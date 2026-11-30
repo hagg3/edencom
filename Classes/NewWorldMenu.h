@@ -81,37 +81,24 @@ private:
     void selectType(int t);
     void buildLabels();                  // title + buttons; on a type switch or a u() change
     void layout();
-    void controlSize(int r, float* w, float* h) const;   // r = kRows index
-    bool rowShown(int k) const;          // k = visible-row slot, inside the scroll window
+    bool rowActive(int r) const;         // kRows[r] is in this type's list (Scale: and the height is 256)
     int  rowOf(const char* key) const;   // kRows index, or -1
     void play();
     void rollSeed();
     void updatePreview();                // H.4: rebuild the Classic preview when its inputs change
     const char* hintFor(int r);          // kRows[r].hint, or a live one (Scale's level, the seed)
+    int  choiceOf(int r) const;          // the selected option of a NW_CHOICE / NW_SLIDER row
 
     bool m_open;
     int  m_type;                         // kTypes index
     int  m_builtType;                    // -1 = labels stale
     float m_builtU;
-    int  m_choice[NW_MAX_ROWS];          // per kRows index: the selected option
-    int  m_heldRow, m_heldOpt;           // a choice button under a held touch
-
-    int  m_nRows;                        // rows shown for this type
-    int  m_rowIdx[NW_MAX_ROWS];          // slot -> kRows index
 
     GLW::Label      m_title;
     GLW::Button     m_back, m_play;
     GLW::IconRail   m_rail;
-    GLW::ScrollView m_scroll;
-    GLW::TwoLineRow m_row[NW_MAX_ROWS];
-    GLW::Button     m_opt[NW_MAX_ROWS][NW_MAX_OPTS];
-    GLW::TextField  m_field[NW_MAX_ROWS];   // per kRows index, NW_TEXT and NW_SEED rows
-    GLW::Toggle     m_toggle[NW_MAX_ROWS];  // per kRows index, NW_TOGGLE rows
-    GLW::Slider     m_slider[NW_MAX_ROWS];  // per kRows index, NW_SLIDER rows
-    GLW::Button     m_dice;                 // the Seed row's Random
+    GLW::RowList    m_rl;                // UI.7: one row per kRows entry (same index); a type shows its own
     std::string     m_hint[NW_MAX_ROWS];
-    int  m_sliderRow, m_sliderTouch;     // a slider under a held touch
-    bool m_diceHeld;
     int  m_randomSeed;                   // what a blank Seed becomes (rolled per visit and by Random)
     Texture2D* m_preview;                // H.4: the Classic preview (128x128 RGBA)
     int  m_previewKey[4];                // seed, scale x4, hilliness, height it was built for
@@ -119,8 +106,7 @@ private:
     std::string     m_autoName;          // the name row's placeholder: what a blank name becomes
     CGRect m_panel, m_content;
     float  m_titleY;
-    int    m_scrollTouch, m_railTouch;
-    bool   m_barDrag;
+    int    m_railTouch;
 };
 
 #endif

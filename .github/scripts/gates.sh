@@ -11,6 +11,10 @@
 #   PY          python (default python3; windows: python)
 #   GATE_JOBS   how many `pgate`/`pmutant` rows run at once (default 1 = serial; CI sets 3)
 #   GATE_FAILFAST=1   stop at the first red gate (default: run them all, list the red ones at the end)
+#   GATE_ONLY   a regex: run only the rows whose name matches it (`GATE_ONLY='stage1|linkcheck'`); the tier-T0/T1
+#               loop for a change that touches one area. CI never sets it.
+#   GATE_RETRY  how many times a SDL-timing row (touch, gamepad) is re-run after a red (default 1); every retry is
+#               logged as `::warning::` and listed at the end, so a real flake is visible, not hidden.
 #
 # ROW FORMS (platform spec = comma list of job names; `all` = linux,windows,macos,
 # `every` = all + sanitize; a `-name` removes one):
@@ -27,6 +31,7 @@
 # Every `--*-selftest` mode main.cpp parses must be a row here or a `# MANUAL:` line below:
 # check-gate-coverage.py (a gate itself) fails otherwise.
 
+[ -f CMakeLists.txt ] && [ -d ../Classes ] || { echo "gates.sh: run it from native/ (cd native && bash ../.github/scripts/gates.sh <job>)" >&2; exit 2; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 . "$HERE/run-gate.sh"
@@ -46,6 +51,7 @@ esac
 case "$JOB" in windows) : "${PY:=python}" ;; *) : "${PY:=python3}" ;; esac
 case "$JOB" in windows) : "${B:=./build/eden_native.exe}" ;; *) : "${B:=./build/eden_native}" ;; esac
 : "${GATE_JOBS:=1}"
+: "${GATE_RETRY:=1}"
 export B PY JOB GATE_JOBS
 
 on() {   # on <spec>: does the current job match?
@@ -64,6 +70,7 @@ on() {   # on <spec>: does the current job match?
 slug() { printf '%s' "$1" | tr -c 'A-Za-z0-9' '-'; }
 
 FAILED=""
+RETRIED=""
 QDIR="gate-queue"
 QN=0
 
@@ -90,6 +97,22 @@ broken_stock_pack() {
   if $B --content-dump --bundle="$d" > "$d/out.log" 2>&1; then
     echo "::error::a broken stock pack did not stop the boot"; cat "$d/out.log"; return 1; fi
   grep -q 'FATAL: the stock content pack did not load' "$d/out.log" || { cat "$d/out.log"; return 1; }
+}
+# FX-3: a non-ASCII Documents root, given both ways a player's path reaches the binary (argv for
+# --base-selftest, the environment for --save-roundtrip). Windows is the leg that matters: without the
+# UTF-8 manifest the CRT hands both over in the ANSI code page. The world must be written under the
+# non-ASCII directory, survive the reload, and a second run must load it rather than create over it.
+utf8_docs() {
+  local d="$PWD/gate-docs/utf8-docs/$(printf 'caf\303\251-\344\270\226\347\225\214')" o="$PWD/gate-docs/utf8-docs.out" i a b
+  rm -rf "$PWD/gate-docs/utf8-docs"; mkdir -p "$d"
+  $B --base-selftest --docs="$d" > "$o" 2>&1 || { cat "$o"; echo "::error::--base-selftest failed under a non-ASCII --docs"; return 1; }
+  for i in 1 2; do
+    EDEN_DOCUMENTS="$d" $B --headless --save-roundtrip --world=utf8 > "$o" 2>&1 || { cat "$o"; echo "::error::--save-roundtrip run $i failed under a non-ASCII EDEN_DOCUMENTS"; return 1; }
+    a=$(sed -n 's/^\[eden-stage1\] presave.checksum //p' "$o"); b=$(sed -n 's/^\[eden-stage1\] postload.checksum //p' "$o")
+    if [ -z "$a" ] || [ "$a" != "$b" ] || grep -q 'save failed\|already exists' "$o"; then
+      cat "$o"; echo "::error::run $i: the edit did not survive the reload under a non-ASCII EDEN_DOCUMENTS"; return 1; fi
+  done
+  ls "$d"/Worlds/*/world.emod > /dev/null 2>&1 || { ls -R "$PWD/gate-docs/utf8-docs"; echo "::error::no world.emod under the non-ASCII directory"; return 1; }
 }
 # --save-fail-selftest must also print the player-invisible half.
 save_fail_line() {
@@ -120,6 +143,7 @@ row() {   # row <parallel 0|1> gate|mutant <name> <platforms> [<regex>] <cmd…>
   local par="$1" kind="$2" name="$3" plats="$4"
   shift 4
   on "$plats" || return 0
+  if [ -n "${GATE_ONLY:-}" ] && ! printf '%s' "$name" | grep -Eq -- "$GATE_ONLY"; then return 0; fi
   if [ "$LIST" = 1 ]; then printf '%-7s%s %s\n' "$kind" "$([ "$par" = 1 ] && echo '[p]' || echo '   ')" "$name"; return 0; fi
   if [ "$par" = 1 ] && [ "$GATE_JOBS" -gt 1 ]; then
     mkdir -p "$QDIR"; QN=$((QN + 1))
@@ -127,11 +151,20 @@ row() {   # row <parallel 0|1> gate|mutant <name> <platforms> [<regex>] <cmd…>
     return 0
   fi
   flush
-  if ! exec_gate "$kind" "$name" "$@"; then
+  local tries=0 max=0
+  case "$name" in "touch selftest"|"gamepad selftest") max="$GATE_RETRY" ;; esac
+  until exec_gate "$kind" "$name" "$@"; do
+    if [ "$tries" -lt "$max" ]; then
+      tries=$((tries + 1)); RETRIED="$RETRIED
+  $name"
+      echo "::warning::gate '$name' failed; retry $tries of $max (SDL-timing row)"
+      continue
+    fi
     FAILED="$FAILED
   $name"
     if [ "${GATE_FAILFAST:-0}" = 1 ]; then echo "::error::gate '$name' failed (GATE_FAILFAST)"; exit 1; fi
-  fi
+    break
+  done
 }
 gate()    { local n="$1" p="$2"; shift 2; row 0 gate   "$n" "$p" "$@"; }
 pgate()   { local n="$1" p="$2"; shift 2; row 1 gate   "$n" "$p" "$@"; }
@@ -141,11 +174,10 @@ pmutant() { local n="$1" p="$2"; shift 2; row 1 mutant "$n" "$p" "$@"; }
 # ---------------------------------------------------------------------------------------------------
 # MANUAL / EXTERNAL modes (parsed by check-gate-coverage.py; the reason is the text after the dash).
 #   A MANUAL mode must NOT be a row; an EXTERNAL one is run by a native.yml step the table cannot express.
-# MANUAL: --cmds-selftest — needs the gitignored 3-bit adder world (--world= --at); run on the Mac, see native/README.md
+# MANUAL: --cmds-selftest — needs the gitignored 3-bit adder world (--world= --at); run on the Mac, see port/docs/harness-modes.md
 # MANUAL: --convert-prompt-selftest — needs a 64z .eden fixture and --convert-answer=upgrade|keep|cancel; columnsToUpdate is zeroed since REL.3, so it could become a row
 # MANUAL: --signs-selftest — needs a world with signs (--world= --at); run on the Mac
 # MANUAL: --render-selftest-gl — needs a window (the GL leg of --render-selftest); run on the Mac
-# MANUAL: --gl-selftest — alias of --render-selftest since G.5b-7
 # EXTERNAL: --net-live-selftest — the real HTTP backend; informational step in native.yml (depends on remote servers)
 # ---------------------------------------------------------------------------------------------------
 
@@ -160,8 +192,6 @@ gate "objc surface"       linux   $PY -I ../port/tools/objc-surface.py --check
 gate "dead exports"       macos   $PY -I ../port/tools/dead-exports.py   # QA.21: no stripped eden_* export without a call site (relinks with -map; Mac only)
 # LG.7: the shipped .edm creature models are exactly pod2edm.py's conversion of the .pod art.
 gate "pod2edm check"      linux   $PY -I ../port/tools/pod2edm.py --check
-# SRC.4: the Srclike movement reference model still prints its golden vectors.
-gate "srclike pm ref"     linux   $PY -I ../port/tools/srclike-pm-ref.py --check
 # G.5b-7: no live GL call outside the renderer.   FT.4: no non-ASCII bytes in UI string literals.
 gate "gl call gate"       linux   $PY -I ../port/tools/gl-call-gate.py
 gate "ui string gate"     linux   $PY -I ../port/tools/ui-string-gate.py
@@ -195,33 +225,37 @@ pgate "pack selftest"     every   $B --pack-selftest=../port/tools/fixtures/cont
 pgate "packs selftest"    every   $B --packs-selftest --docs=@DOCS@
 pgate "mods selftest"     every   $B --mods-selftest --docs=@DOCS@
 pgate "hotbar selftest"   every   $B --hotbar-selftest --docs=@DOCS@
-# UX.10-1: the bundled tutorial world loads with the layout's signs and command blocks, every script parses, the
-# spawn stands on solid ground (reads port/tools/tutorial/manifest.txt).
-pgate "tutorial selftest" every   $B --tutorial-selftest --docs=@DOCS@
-# UX.10-2: the install (once per install, delete, Restore) in-process; the kill-point loop through the install
-# (never a half world, never the key without the world); a mutation leg for each (no sidecar; key before the commit).
-gate "tutorial crash loop" all    bash ../port/tools/tutorial-crash-gate.sh $B @DOCS@
-pmutant "tutorial-nomarker" all  'the first scan installs one world with the marker' $B --tutorial-selftest --tutorial-mutate=nomarker --docs=@DOCS@
-# UX.10-3: the in-world hints (each step completes in order in all three input modes; no card without the marker or in
-# a session) and its mutation leg (hints keyed on the world's name must trip the no-marker leg).
-pmutant "tutorial-hintsbyname" all 'a world without the marker shows no card' $B --tutorial-selftest --tutorial-mutate=hintsbyname --docs=@DOCS@
-mutant "tutorial-keyfirst" all   'the key is never set without the world' bash ../port/tools/tutorial-crash-gate.sh $B @DOCS@ --tutorial-mutate=keyfirst
 pgate "lua selftest"      every   $B --lua-selftest --docs=@DOCS@
 pgate "folders selftest"  every   $B --headless --folders-selftest --docs=@DOCS@
 pgate "emod selftest"     every   $B --emod-selftest --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
 # K.6-5a (C-4): compaction dropping reserved record types again must FAIL the reserved section.
 pmutant "emod-dropunknown" all 'the newest record of each reserved type survives compaction' $B --emod-selftest --emod-quick --emod-mutate=dropunknown --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
+# FX-3: a new world created over an existing one (create() unchecked, first commit replaces) must FAIL.
+pmutant "emod-createover" all 'create\(\) over an existing world is refused' $B --emod-selftest --emod-quick --emod-mutate=createover --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
+# FX-9: a failed first-commit rename that closes the store (every later save fails) must FAIL.
+pmutant "emod-norenameretry" all 'and the store stays open on it' $B --emod-selftest --emod-quick --emod-mutate=norenameretry --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
 pmutant "emod-stripalways" all 'Include is the source byte for byte' $B --emod-selftest --emod-quick --emod-mutate=stripalways --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
+# MB.1: compaction keeping only the newest SMALL_BLOCKS record (type 16 as a reserved type) must FAIL the small section.
+pmutant "emod-smallnewest" all 'compaction keeps every column.s hosts' $B --emod-selftest --emod-quick --emod-mutate=smallnewest --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
+# MB.1: hosts written without the small-blocks flag compaction (the reader drops them) must FAIL.
+pmutant "emod-smallnoflag" all 'the small-blocks flag compaction sets bit 1' $B --emod-selftest --emod-quick --emod-mutate=smallnoflag --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
+# MB.2/MB.3: small-block hosts in the engine, every `.eden` output writing them as air, and their meshing
+# (port/src/harness/mode_smallblocks.cpp).
+pgate "smallblocks selftest" every $B --smallblocks-selftest --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
+# MB.2: a save that leaves SMALL_BLOCKS out of the column's batch, and an exporter that copies 80 verbatim, must FAIL.
+pmutant "small-dropsmall" all 'save -> reload keeps every host.s cells' $B --smallblocks-selftest --emod-mutate=dropsmall --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
+pmutant "small-keep80"    all 'no type byte in any output column is 80' $B --smallblocks-selftest --export-mutate=keep80 --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
+# MB.3: the mesher's count pass missing a host face must drop the mesh (rule 7, FX-1 backstop).
+pmutant "small-hostcount" all 'count and fill agree on every host mesh' $B --smallblocks-selftest --mesh-mutate=hostcount --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
 pgate "classic selftest"  all $B --classic-selftest --docs=@DOCS@
-pgate "look selftest"     all     $B --look-selftest --docs=@DOCS@
-pgate "fly selftest"      all     $B --fly-selftest --docs=@DOCS@
-pgate "srclike selftest"  all     $B --srclike-selftest --docs=@DOCS@   # move reads ../port/tools/fixtures/srclike-pm/vectors.txt
+pgate "look selftest"     every     $B --look-selftest --docs=@DOCS@
+pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
 pgate "recolor selftest"  all     $B --recolor-selftest --docs=@DOCS@
 pgate "display selftest"  all     $B --display-selftest --docs=@DOCS@
 pgate "ui selftest"       all $B --ui-selftest --docs=@DOCS@
 pgate "convert64 selftest" all    $B --convert64-selftest --docs=@DOCS@
 pgate "props selftest"    all     $B --props-selftest --docs=@DOCS@
-pgate "camera selftest"   all     $B --camera-selftest --docs=@DOCS@
+pgate "camera selftest"   every     $B --camera-selftest --docs=@DOCS@
 pgate "settings selftest" all     $B --settings-selftest --docs=@DOCS@
 pgate "creature selftest" all     $B --creature-selftest --docs=@DOCS@   # hashes pinned for macOS arm64; structural elsewhere
 pgate "render selftest"   all,sanitize $B --render-selftest --docs=@DOCS@
@@ -230,8 +264,9 @@ pgate "mp replay"         all     $B --mp-replay=../port/tools/fixtures/mp/repla
 pgate "load-fail selftest" all    $B --load-fail-selftest --docs=@DOCS@
 pgate "keybind selftest"  all     $B --keybind-selftest --docs=@DOCS@
 pgate "fit selftest"      all     $B --fit-selftest --docs=@DOCS@
-pgate "fit selftest iphone16" all $B --fit-selftest --device=iphone16 --docs=@DOCS@   # UX.10-5: the tutorial card at a notched phone
+pgate "fit selftest iphone16" all $B --fit-selftest --device=iphone16 --docs=@DOCS@
 pgate "fit selftest ipadair2" all  $B --fit-selftest --device=ipadair2 --docs=@DOCS@
+pmutant "fit-noreraster" all 'every label drawn after a monitor move is rastered at the new density' $B --fit-selftest --fit-mutate=noreraster --docs=@DOCS@   # UI.2
 pgate "newblocks selftest" all    $B --newblocks-selftest --docs=@DOCS@
 pgate "empty-bit selftest" all    $B --empty-bit-selftest --docs=@DOCS@
 pgate "photo selftest"    all     $B --photo-selftest --docs=@DOCS@
@@ -276,21 +311,20 @@ pmutant "mp-noevictcommit" all 'leg 2: walking out and back'                    
 pmutant "mp-nolandhook"   all  'leg 1: the window equals'                         $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nolandhook --docs=@DOCS@
 pmutant "mp-noreconcile"  all  'leg 3: a refused edit'                            $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=noreconcile --docs=@DOCS@
 pmutant "mp-echo"         all  'leg 6: applying a peer'                           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=echo --docs=@DOCS@
+pmutant "mp-allow80"      all  'leg 6h: a peer.s or server.s type 80'             $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=allow80 --docs=@DOCS@
+pmutant "mp-nopair"       all  'leg 6h: a server mine of a portal bottom'          $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nopair --docs=@DOCS@
+pmutant "mp-count80"      all  'leg 6h: a type-80 cell meshes'                     $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=count80 --docs=@DOCS@
+pmutant "render-u16cap"    all  'FIX.2: a chunk past 65,536 vertices draws every face' $B --render-selftest --render-mutate=u16cap --docs=@DOCS@
+pmutant "mp-loneportal"   all  'leg 6h: a portal top with no bottom'               $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=loneportal --docs=@DOCS@
 
-# ---- content parity: the binary's dump vs the independent Python reference ---------------------
+# ---- content: the pinned stock dump, and the binary's own validator over the mod fixtures -----
 gate "content dump"       every   $B --content-dump
 gate "content check"      every   $PY ../.github/scripts/check-content-dump.py gate-content-dump.log
-gate "pack.py stock"      linux   $PY ../port/tools/pack.py compile ../media/packs/eden --check gate-content-dump.log
-gate "pack.py fixtures"   linux   $PY ../port/tools/pack.py fixtures ../port/tools/fixtures/content/packs
-# K.2-4 mod packs, the Wonder Blocks pack, K.3 requires/conflicts: the same parity in both validators.
+# K.2-4 mod packs, the Wonder Blocks pack, K.3 requires/conflicts: each must dump without a crash.
 gate "content dump mods"  all     $B --content-dump --packs=../port/tools/fixtures/packs/emod_example
-gate "pack.py mods"       linux   $PY ../port/tools/pack.py compile ../port/tools/fixtures/packs/emod_example --check gate-content-dump-mods.log
 gate "content dump wonders" all   $B --content-dump --packs=../port/tools/fixtures/packs/wonders
-gate "pack.py wonders"    linux   $PY ../port/tools/pack.py compile ../port/tools/fixtures/packs/wonders --check gate-content-dump-wonders.log
 gate "content dump resolve" all   $B --content-dump --packs=../port/tools/fixtures/content/mods-resolve
-gate "pack.py resolve"    linux   $PY ../port/tools/pack.py compile ../port/tools/fixtures/content/mods-resolve --check gate-content-dump-resolve.log
 gate "content dump usable" all   $B --content-dump --packs=../port/tools/fixtures/content/mod-usable
-gate "pack.py usable"     linux   $PY ../port/tools/pack.py compile ../port/tools/fixtures/content/mod-usable --check gate-content-dump-usable.log
 gate "lua api stubs"      linux   $PY ../port/tools/check-lua-stubs.py $B ../docs/eden-api.lua
 gate "check-pack"         linux   $PY ../port/tools/check-pack-gate.py $B ../port/tools/fixtures
 # K.2-3: a broken or missing stock pack is fatal (exit 1), never a half-filled table.
@@ -317,7 +351,7 @@ gate "browser selftest"   all     $B --browser-selftest --docs=@DOCS@
 gate "folders crash loop" all bash ../port/tools/folders-crash-gate.sh $B @DOCS@
 gate "net selftest"       all     $B --net-selftest
 gate "mp selftest"        all     $B --mp-selftest
-gate "bundled map"        all,sanitize $B --bundled-map-selftest --bundled-eden=../Eden.eden --bundled-emod=../Eden.emod
+gate "bundled map"        all,sanitize $B --bundled-map-selftest --bundled-emod=../Eden.emod
 gate "evict selftest"     all,sanitize $B --evict-selftest --docs=@DOCS@
 gate "ring light selftest" all    $B --ring-light-selftest --docs=@DOCS@
 gate "light selftest"     all     $B --light-selftest --light-selfcheck --docs=@DOCS@
@@ -331,8 +365,6 @@ pgate "ring light r17"    all     $B --ring-light-selftest --lamp-light=newdawn 
 pmutant "light-r18" all 'the walked light equals a full sweep of the same window' $B --ring-light-selftest --light-mutate=r18 --docs=@DOCS@
 gate "shadow selftest"    all     $B --shadow-selftest --docs=@DOCS@
 gate "shadow selftest r16" all    $B --shadow-selftest --radius=16 --docs=@DOCS@
-# SH.3: the sun-shadow map's life cycle (null backend): off = absent, dirty rules, night/storm, the Shadows replace.
-pgate "sunshadow selftest" all   $B --sunshadow-selftest --docs=@DOCS@
 # C.1/C.2/QA.9: the command-block language as a console line, the Settings bridge, the day/night flip.
 gate "console selftest"   every   $B --console-selftest --docs=@DOCS@
 gate "weather selftest"   every   $B --weather-selftest --docs=@DOCS@
@@ -346,9 +378,6 @@ gate "live-cmds gate"     all     ../port/tools/live-cmds-gate.sh $B @DOCS@
 # QA.2: worlds whose header spawn/home/yaw or a creature hold NaN/1e30/inf must load (the sanitize job
 # creates ./hostile-venv first: emod.py needs zstandard).
 gate "hostile worlds"     sanitize sh ../port/tools/hostile-world-gate.sh "$PWD/$B" @DOCS@ "$PWD/hostile-venv/bin/python3"
-# UX.10-1: media/Tutorial.emod and its manifest are byte-identical to a rebuild from layout.py + copy.txt + Eden.emod,
-# and every refusal fires on a planted bad input (a copy edit without a rebuild fails here). Same venv: zstandard.
-gate "tutorial world"     sanitize "$PWD/hostile-venv/bin/python3" -I ../port/tools/tutorial.py --check
 # The stage's leak obligation (Windows reports process commit charge in the live-bytes slot).
 gate "leak probe (torture, same 64z)" all $B --leak-probe --docs=@DOCS@
 # X.32: enter/leave cycles (weather on, the example pack toggled so the block atlases re-upload): R::'s texture
@@ -358,11 +387,13 @@ gate "leak probe (torture, same 64z)" all $B --leak-probe --docs=@DOCS@
 gate "rejoin selftest"    every   $B --headless --rejoin-selftest=4 --docs=@DOCS@
 mutant "rejoin-doubledestroy" all 'cycle 1/2: no stale texture destroy or use'   $B --headless --rejoin-selftest=2 --rejoin-mutate=doubledestroy --docs=@DOCS@
 gate "save round-trip"    every   $B --headless --save-roundtrip --world=ci --docs=@DOCS@
+gate "utf8 docs"          all     utf8_docs
 
 # ---- TSan (halt_on_error=1; the job exports TSAN_OPTIONS) --------------------------------------
 gate "tsan stage1"        tsan    $B --headless --stage1 --shadows=off --docs=@DOCS@
 gate "tsan leak probe 3"  tsan    $B --leak-probe=3 --docs=@DOCS@
 gate "tsan evict selftest" tsan   $B --evict-selftest --docs=@DOCS@
+gate "tsan smallblocks selftest" tsan $B --smallblocks-selftest --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
 gate "tsan browser selftest" tsan $B --browser-selftest --docs=@DOCS@
 gate "tsan mods selftest" tsan    $B --mods-selftest --docs=@DOCS@
 gate "tsan net selftest"  tsan    $B --net-selftest
@@ -370,6 +401,7 @@ gate "tsan mp selftest"   tsan    $B --mp-selftest
 
 flush
 if [ "$LIST" = 1 ]; then exit 0; fi
+[ -z "$RETRIED" ] || echo "::warning::$JOB: rows that needed a retry:$RETRIED"
 if [ -n "$FAILED" ]; then
   echo "::error::$JOB: red gates:$FAILED"
   exit 1

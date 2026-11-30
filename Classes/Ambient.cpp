@@ -18,7 +18,7 @@
 extern "C" int eden_atmo_tier(void);      // port/src/seam/Settings.cpp (AT.1a): 0 Off, 1 Low, 2 High
 extern "C" int eden_atmo_element(int e);  // AT_AMBIENT, AT_HALOS (Weather.h)
 extern Vector colorTable[256];
-int eden_lamp_positions(float ex,float ey,float ez,float radius,int cap,float (*out)[3]);   // Terrain.cpp (AT.8)
+int eden_lamp_positions(float ex,float ey,float ez,float radius,int cap,float (*out)[3]);   // TerrainRender.cpp (AT.8)
 
 namespace {
 using namespace Ambient;

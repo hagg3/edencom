@@ -6,7 +6,8 @@ Fails when
   1. a `--*-selftest` string literal in port/src/harness/main.cpp (or --p1-gate/--stage1/--leak-probe/
      --save-roundtrip/--mp-replay) is neither used by a gates.sh row nor listed MANUAL/EXTERNAL;
   2. a MANUAL line names a mode main.cpp does not parse (stale) or one that is also a row (then it is not manual);
-  3. native.yml runs a selftest mode of its own that gates.sh does not know (a second copy of the list).
+  3. a parsed mode has no `kModeHelp` row (`eden_native --help`);
+  4. native.yml runs a selftest mode of its own that gates.sh does not know (a second copy of the list).
 
 usage: check-gate-coverage.py          (run from native/ or the repo root; reads paths relative to this file)
 """
@@ -40,6 +41,9 @@ for line in gates.splitlines():
 used = set(re.findall(MODE, "\n".join(rows)))
 
 bad = []
+help_rows = set(re.findall(r'\{"(' + MODE + r')(?:\[=[^"]*\])?",', main_cpp))
+for mode in sorted(parsed - help_rows):
+    bad.append("%s: parsed by main.cpp but no kModeHelp row" % mode)
 for mode in sorted(parsed):
     if mode not in used and mode not in manual and mode not in external:
         bad.append("%s: parsed by main.cpp but no gates.sh row and no `# MANUAL:` line" % mode)

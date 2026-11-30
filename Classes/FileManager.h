@@ -48,19 +48,6 @@ typedef struct{
 	unsigned long long chunk_offset;
 }ColumnIndex;
 static_assert(sizeof(ColumnIndex)==16, "ColumnIndex is raw-memcpy'd to disk: 16 bytes");
-typedef struct{
-	int n_vertices;
-
-// RENAMED from `ChunkHeader` for Phase N Stage 1 (WORKING/native-migration-plan-2026-09-04.md).
-// macOS's real <Foundation/Foundation.h> transitively includes CoreServices, whose
-// CarbonCore/AIFF.h has carried `typedef struct ChunkHeader ChunkHeader;` since the 1990s — so the
-// two collided in every engine translation unit on the native target. This is a portability fix,
-// not a platform #ifdef: the name changes on every target, the struct layout does not, and the
-// type is not written to disk by any live code path (its only uses are inside the commented-out
-// mesh-caching block in FileManager.cpp around line 1359 — archaeology, kept per CLAUDE.md #6 and
-// renamed alongside so it stays coherent if anyone revives it).
-}EdenChunkHeader;
-
 // 256z Stage 3 item 5: the in-app "Convert to 64z" action (Settings -> Storage tab). Same report
 // shape as port/tools/eden-convert.js's --to-64 direction, whose algorithm this is a from-scratch
 // C++ port of (see FileManager::convertWorldTo64's own header comment for what's shared and what
@@ -116,11 +103,7 @@ public:
     void finishLoadOnMain();
     FileManager();
     bool worldExists(std::string name,bool appendArchive);
-    void saveGenColumn(int cx,int cz,int origin);
-    // G.2b-2: `file` is the open `.eden`'s read handle (null for an `.emod`, a session or a world with
-    // no file yet: a column that would be read from it then keeps its slot's old bytes, as a nil
-    // NSFileHandle did).
-    void readColumn(int cx,int cz,EdenFile* file);
+    void readColumn(int cx,int cz);
     // B3 Stage 3. What Terrain's bulk reload calls instead of readColumn(). Identical, except that
     // a column coming from the BUNDLED default map -- the only path with an RLE decode in it, and
     // B1's ~75% of the burst's column-read cost -- may be handed to a worker instead. Returns TRUE
@@ -148,12 +131,7 @@ public:
     // player's own saves (button, exit, warp) always try.
     bool saveHeld() const;
     static const int SAVE_RETRY_HOLD_MS=2000;
-    void loadGenFromDisk();
-    void writeGenToDisk();
-    void fwriteDirectory();
-    void readDirectory();
     void clearDirectory();
-    void compressLastPlayed();
     // G.2b-2: every name/path parameter is a std::string, and a std::string return of "" means what
     // nil meant (getName: unreadable as UTF-8 text; pairedEmodFor/originalOf/conversionError/
     // pendingOriginal: none). getName still answers "error~"/"error" for a missing/blank header.
@@ -170,7 +148,6 @@ public:
     // Returns WP_WROTE_* / WP_LIFTED_* bits, 0 when nothing differed, -1 when the write failed.
     bool readWorldProperties(const std::string& file_name, WorldProps* out);
     int  applyWorldProperties(const std::string& file_name, const WorldProps& edited);
-    void setName(std::string fn,std::string dn);
     void setImageHash(const std::string& hash);
     void loadWorld(const std::string& name,bool fromArchive);
     bool deleteWorld(const std::string& name);
@@ -193,6 +170,14 @@ public:
     bool preparePaletteAllocation(std::string* why);
     // K.2-5: the open world is already flagged for mod blocks (no compaction needed; no first-placement confirm).
     bool paletteFlagged() const;
+    // MB.2 (small-blocks plan §3.3): before the open world's first small-block host. A world with FileHeader flags
+    // bit 1: true. An unflagged one is rewritten once by the small-blocks flag compaction (an older Emod then refuses
+    // the file instead of keeping the 80s and losing their cells). False + `why` in a session, with no open `.emod`,
+    // on a damaged file, or when the rewrite fails. Main thread, in play.
+    bool prepareSmallBlocks(std::string* why);
+    bool smallBlocksFlagged() const;
+    // --emod-mutate=dropsmall: saveEmodWorld writes a column without its SMALL_BLOCKS (--smallblocks-selftest fails).
+    static bool testDropSmall;
     // ---- Stage S: `.emod` worlds (docs/emod-file-format.md; Classes/EdenWorldStore.h) ----
     // A world is an `.emod` iff its file name ends in ".emod"; every method above routes on that.
     static bool isEmodName(const std::string& name);
@@ -244,7 +229,6 @@ public:
     // The world list's two questions about a `.eden`: is it already converted (a `<stem>.emod`
     // whose PROVENANCE names a source of the same size -> the list hides the `.eden`), and does it
     // still need converting.
-    bool edenHasPairedEmod(const std::string& edenName);
     bool worldNeedsConversion(const std::string& name);
     // S.5: the `.emod` a source is paired with ("" if none), the reverse (the kept original `.eden`
     // or archive of an `.emod`, "" if none), and the world list's "Remove original" (deletes only
@@ -252,7 +236,9 @@ public:
     std::string pairedEmodFor(const std::string& srcName);
     std::string originalOf(const std::string& emodName);
     bool removeOriginal(const std::string& emodName);
-    // Deletes stale `*.emod.converting` / `.spill` / `.creating` / `.compact` left by a killed run.
+    // Deletes stale `*.emod.converting` / `.spill` / `.creating` / `.compact` left by a killed run. A
+    // `.creating` (loose, or a folder world's `world.emod.creating`) that holds a commit is adopted under its
+    // final name instead (FX-9: the first save's rename failed); the open store's own is left alone.
     void cleanConversionTemps();
     // Convert `name` (a `.eden`) to a new `.emod`, a time slice per call so the loading screen keeps
     // drawing. Returns 0 while running (`*percent` set), 1 when done (`*outName` = the `.emod`),
@@ -308,9 +294,6 @@ private:
     // The New Dawn specimen has exactly one such column (107,072 B where 131,072 was expected), and
     // reading it at full stride would pull in 24,000 bytes of its neighbour. Keyed by twoToOne(x,z),
     // value is the byte span; a column absent from this map has a full-size record.
-    void* shortSpans;   // map_t (hashmap.h); declared void* so this header stays include-order-free
-    void deriveColumnSpans();
-    void clearColumnSpans();
 };
 std::string fullPathForFilename(const char* fn);
 #endif

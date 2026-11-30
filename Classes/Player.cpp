@@ -14,11 +14,11 @@
 #include "SignTool.h"
 #include "CmdScript.h"
 #include "SkyCycle.h"
-#include "SrclikeMove.h"   // SRC.2/SRC.4: Srclike movement (jump latch, the tick)
 #include "MpWorld.h"   // MP.3a: session gates; MP.4: the intent sites
 #include "TouchLook.h"   // Stage L: the touch drag camera
 #include "Renderer.h"    // G.5b-4: Player::render's cube bracket
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
+#include "SmallPick.h"   // MB.4: cell lookups
 #include "Weather.h"       // AT.1b: eden_default_region
 #define MOVE_SPEED 35.0f
 #define CLIMB_SPEED 3.0f
@@ -57,11 +57,11 @@ float FLY_VERTICAL_MULT=1;   // × the stock JUMP_SPEED*3 rise/fall
 // boxheight in Player::preupdate below so the player fits through 1-block-tall gaps/vents.
 bool CROUCH_HELD=false;
 // Experiments tab toggle (Settings.cpp's "crouch" row, group "Experiments") — off by default.
-// Gates both the keyboard path (CROUCH_HELD) and the HUD button's m_crouch below, and Hud.mm hides
+// Gates both the keyboard path (CROUCH_HELD) and the HUD button's m_crouch below, and Hud.cpp hides
 // the on-screen button entirely while this is false.
 bool CROUCH_ENABLED=false;
 // Settings toggle (Settings.cpp's "touch_controls_sound" row) -- off by default. Gates the
-// joystick begin/release and jump-button press/release sounds (Joystick.mm, Hud.mm); those also
+// joystick begin/release and jump-button press/release sounds (Joystick.cpp, Hud.cpp); those also
 // separately require the touch to be a real one (EdenTouch::isReal), so this setting can never
 // make Space/mouse trigger them even if turned on.
 bool touchControlsSoundEnabled=false;
@@ -85,7 +85,6 @@ Player::Player(World* lworld){
 	boxbase=(BLOCK_SIZE*2.0f)/3.0f;
 	boxheight=STAND_BOX_HEIGHT;
 	autojump_option=true;
-	doublejump=false;
 	crouching=false;
     testbox=makeBox(0,0,0,0,0,0);
    
@@ -149,7 +148,7 @@ void Player::reset(){
 }
 extern Vector minTranDist;
 
-bool Player::test(int tx,int ty,int tz,float r){
+bool Player::test(float tx,float ty,float tz,float r){
     float bot=pos.y-boxheight/2;
 	float top=pos.y+boxheight/2;
 	float left=pos.x-boxbase/2;
@@ -208,6 +207,27 @@ bool Player::test(int tx,int ty,int tz,float r){
 
 }
 
+// MB.5: does an axis box overlap a non-air cell of the host at (x,z,y)? Strict, so standing on a cell's top does not count.
+static bool hostOverlaps(Terrain* ter,int x,int z,int y,float l,float r,float f,float b,float bot,float top){
+    const SmallHost* h=ter->hostAt(x,z,y);
+    if(!h)return false;
+    const float s=1.0f/h->n;
+    for(int cx=0;cx<h->n;cx++)for(int cz=0;cz<h->n;cz++)for(int cy=0;cy<h->n;cy++){
+        if(h->type(sh_index(h->n,cx,cz,cy))<=0)continue;
+        const float x0=x+cx*s,z0=z+cz*s,y0=y+cy*s;
+        if(l<x0+s-.0005f&&r>x0+.0005f&&f<z0+s-.0005f&&b>z0+.0005f&&bot<y0+s-.0005f&&top>y0+.0005f)return true;
+    }
+    return false;
+}
+
+// MB.5: autojump only onto a host whose top cell row is full (a slab or a lower step is walked, not jumped).
+static bool hostTopRowFull(const SmallHost* h){
+    if(!h)return false;
+    for(int cx=0;cx<h->n;cx++)for(int cz=0;cz<h->n;cz++)
+        if(h->type(sh_index(h->n,cx,cz,h->n-1))<=0)return false;
+    return true;
+}
+
 // Can the player's box grow from its current boxheight up to testHeight (feet planted at
 // pos.y-boxheight/2) without poking into solid terrain? Only scans the newly-added slice above the
 // current top, since anything below that already fit. Used to rate-limit the stand-up animation in
@@ -229,6 +249,10 @@ bool Player::canFit(float testHeight){
                 int type=getLandc2(x,z,y);
                 if(type<=0)continue;
                 if(blockinfo[type]&IS_LIQUID)continue;
+                if(type==TYPE_CUSTOM){
+                    if(hostOverlaps(world->terrain,x,z,y,left,right,front,back,bot,top))return false;
+                    continue;
+                }
                 Polyhedra pbox2;
                 if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
                     pbox2=makeRamp(x,x+1,z+1,z,y,y+1,type%4);
@@ -244,7 +268,7 @@ bool Player::canFit(float testHeight){
     return true;
 }
 
-static const int usage_id=10;
+static const int usage_id=TOUCH_PLAYER;
 extern int fwc_result;
 void Player::setSpeed(Vector walk_dir, float walk_speed){
     walk_force=walk_dir;
@@ -254,20 +278,53 @@ void Player::setSpeed(Vector walk_dir, float walk_speed){
 
 }
 
-extern bool hitCustom;
+// MB.4: the whole-voxel placement test at the current Build size is Player::test; a small cell passes its own origin and edge.
+static bool pickPlaceable(const Point3D& point,const FwcCell& fc){
+    Terrain* t=World::getWorld->terrain;
+    if(fc.m)return t->smallCellFree(point.x,point.z,point.y,fc.m,fc.cx,fc.cz,fc.cy);
+    if(World::getWorld->hud->smallDiv()>1)return false;   // a liquid or other non-exact hit at a small size
+    const int type=t->getLand(point.x,point.z,point.y);
+    return type==TYPE_NONE||(type>0&&blockinfo[type]&IS_LIQUID&&getLevel(type)<4);
+}
+// What a touch previews: the voxel, and at a small size the cell in it (Player::render draws the box).
+static void setPreview(itouch& t,const Point3D& point,const FwcCell& fc,int type){
+    t.preview=point;
+    t.previewtype=type;
+    t.previewDiv=fc.m?fc.m:1;
+    t.previewcell[0]=fc.cx;t.previewcell[1]=fc.cy;t.previewcell[2]=fc.cz;
+}
 
-// H.7: Experiments "Double-size build brush" (Settings.cpp), off by default. build_size is 1 or 2
-// (0 is the retired half-size brush). A 2x2x2 brush anchored at (x,z,y) fills only cells that are
-// air or shallow liquid, and is skipped whole when it would poke above the world top. A golden cube
-// stays a single block (each buildBlock spends one).
-bool DOUBLE_BRUSH=false;
-static void buildBrush2(int x,int z,int y){
-    if(World::getWorld->hud->blocktype==TYPE_GOLDEN_CUBE){MpWorld::intentBuild(x,z,y);return;}
-    if(y+1>=T_HEIGHT)return;
-    for(int dy=0;dy<2;dy++)for(int dz=0;dz<2;dz++)for(int dx=0;dx<2;dx++){
-        int c=getLandc(x+dx,z+dz,y+dy);
-        if(c==TYPE_NONE||(c>0&&blockinfo[c]&IS_LIQUID&&getLevel(c)<4))
-            MpWorld::intentBuild(x+dx,z+dz,y+dy);   // MP.4: an intent site, per sub-cell
+// MB.4: one tap at a small size: place, mine or paint a 1/m cell of voxel (x,z,y). The pick (findWorldCoords) named
+// the cell; Terrain::setCell does the edit and refuses what it must (docs/world-and-terrain.md "Small blocks").
+void Player::smallEdit(int mode,const Point3D& point,const FwcCell& fc){
+    Terrain* terrain=World::getWorld->terrain;
+    Hud* hud=World::getWorld->hud;
+    const int x=point.x,z=point.z,y=point.y;
+    std::string why;
+    if(mode==MODE_BUILD){
+        const int type=hud->blocktype;
+        if(!pickPlaceable(point,fc))return;
+        const float s=1.0f/fc.m;
+        if(test(x+fc.cx*s,y+fc.cy*s,z+fc.cz*s,s))return;   // the cell would be inside the player
+        if(MpWorld::intentCell(0,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,type,hud->block_paintcolor,&why))
+            Resources::getResources->playSound(trait_buildSound(type));
+        else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
+        return;
+    }
+    const SmallHost* h=terrain->hostAt(x,z,y);
+    const int ct=h?sp_cellType(*h,fc.m,fc.cx,fc.cz,fc.cy):terrain->getLand(x,z,y);
+    const int cp=h?sp_cellPaint(*h,fc.m,fc.cx,fc.cz,fc.cy):terrain->getColor(x,z,y);
+    if(ct<=0)return;
+    if(mode==MODE_MINE){
+        if(trait_unbreakable(ct))return;
+        if(MpWorld::intentCell(1,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,0,0,&why))
+            Resources::getResources->playSound(trait_breakSound(ct));
+        else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
+    }else if(mode==MODE_PAINT){
+        if(cp==hud->paintColor)return;
+        if(MpWorld::intentCell(2,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,ct,hud->paintColor,&why))
+            Resources::getResources->playSound(S_PAINT_BLOCK);
+        else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
     }
 }
 
@@ -278,30 +335,15 @@ void Player::processInput(float etime){
 	
 	if(jumpandbuild){
         if(vel.y>0&&jumping&&!onground){
-            Point3D testpoint=buildpoint;
-            if(World::getWorld->hud->build_size==0){
-                testpoint.x/=2;
-                testpoint.y/=2;
-                testpoint.z/=2;
-            }
-            bool collidesWithPlayer=false;
-            if(World::getWorld->hud->build_size==2)
-                collidesWithPlayer=this->test(testpoint.x,testpoint.y,testpoint.z,2);
-            else
-                collidesWithPlayer=this->test(testpoint.x,testpoint.y,testpoint.z,1);
+            const Point3D testpoint=buildpoint;
+            const bool collidesWithPlayer=this->test(testpoint.x,testpoint.y,testpoint.z,1);
             
             if(!collidesWithPlayer){
                 
                 int type=World::getWorld->hud->blocktype;
                 
                 Resources::getResources->playSound(trait_buildSound(type));   // K.2-1
-                if(World::getWorld->hud->build_size==0){
-                   // [World::getWorld->terrain buildCustom:buildpoint.x:buildpoint.z:buildpoint.y);
-                } else if(World::getWorld->hud->build_size==2){
-                    buildBrush2(buildpoint.x,buildpoint.z,buildpoint.y);
-                }else{
-                    MpWorld::intentBuild(buildpoint.x,buildpoint.z,buildpoint.y);   // MP.4: an intent site
-                }
+                MpWorld::intentBuild(buildpoint.x,buildpoint.z,buildpoint.y);   // MP.4: an intent site
                 jumpandbuild=false;
             }
         }else {
@@ -332,43 +374,18 @@ void Player::processInput(float etime){
             if(mode==MODE_BUILD){
                 Point3D point=findWorldCoords(touches[i].my,touches[i].mx,FC_PLACE);
                 if(point.x==-1)continue;
-                
-                int type=World::getWorld->terrain->getLand(point.x,point.z,point.y);
-                if(World::getWorld->hud->build_size==0){
-                    type=World::getWorld->terrain->getLand(point.x/2,point.z/2,point.y/2);
-                
-                }
-                
-                if(type==TYPE_NONE||(blockinfo[type]&IS_LIQUID&&getLevel(type)<4)){
-                    touches[i].preview=point;
-                    touches[i].previewtype=hud_picker_is_tool(World::getWorld->hud->blocktype)?TYPE_NONE:World::getWorld->hud->blocktype;
+                // FIX.3: getLand answers -1 above the world; blockinfo[-1] was UB.
+                if(pickPlaceable(point,fwc_cell)){
+                    setPreview(touches[i],point,fwc_cell,hud_picker_is_tool(World::getWorld->hud->blocktype)?TYPE_NONE:World::getWorld->hud->blocktype);
                     touches[i].etime=0;
-                    touches[i].build_size=World::getWorld->hud->build_size;
-                    
-                    
                 }
             }
             if(mode==MODE_PAINT||mode==MODE_MINE||mode==MODE_BURN){
                 Point3D point=findWorldCoords(touches[i].my,touches[i].mx,FC_DESTROY);
                 if(point.x==-1)continue;
-                /*if(hitCustom){
-                    if(getCustomc(point.x,point.z,point.y)==TYPE_NONE)continue;
-                    touches[i].preview=point;
-                    touches[i].previewtype=TYPE_CLOUD;
-                    touches[i].etime=0;
-                    touches[i].build_size=0;
-
-                    
-                }else{*/
-                    if(World::getWorld->terrain->getLand(point.x,point.z,point.y)==TYPE_NONE)continue;
-                    
-                    touches[i].preview=point;
-                    touches[i].previewtype=TYPE_CLOUD;
-                    touches[i].etime=0;
-                    touches[i].build_size=1;
-              // }
-               
-               
+                if(World::getWorld->terrain->getLand(point.x,point.z,point.y)==TYPE_NONE)continue;
+                setPreview(touches[i],point,fwc_cell,TYPE_CLOUD);
+                touches[i].etime=0;
             }
           
 		}
@@ -447,17 +464,9 @@ void Player::processInput(float etime){
                            
                             Vector v;
                             if(point.x!=-1){
-                            v.x=point.x;
-                            v.y=point.y;
-                            v.z=point.z;
-                                if(World::getWorld->hud->build_size==0){
-                                    v.x/=2;
-                                    v.y/=2;
-                                    v.z/=2;
-                                    
-                                }
-                            }else{
-                                
+                                v.x=point.x;
+                                v.y=point.y;
+                                v.z=point.z;
                             }
                             PlaceModel(World::getWorld->hud->holding_creature-1,v);
                             point.x=-1;
@@ -510,59 +519,29 @@ void Player::processInput(float etime){
                         
                         continue;
                     }
-					int type=-1;   // QA.23: the hitCustom branch leaves it unset; -1 is skipped below
                     if(point.x==-1)continue;
-                    if(mode==MODE_BUILD){
-                    if(World::getWorld->hud->build_size==0)
-                        type=World::getWorld->terrain->getLand(point.x/2,point.z/2,point.y/2);
-                    else
-                        type=World::getWorld->terrain->getLand(point.x,point.z,point.y);
-                    }else{
-                        if(hitCustom){
-                           // type=getCustomc(point.x,point.z,point.y);
-                            
-                        }else
-                            type=getLandc(point.x,point.z,point.y);
-                        
-                        
+                    if(fwc_cell.m&&(mode==MODE_BUILD||mode==MODE_MINE||mode==MODE_PAINT)){   // MB.4: a small cell
+                        smallEdit(mode,point,fwc_cell);
+                        continue;
                     }
+                    int type=mode==MODE_BUILD?World::getWorld->terrain->getLand(point.x,point.z,point.y):getLandc(point.x,point.z,point.y);
 					if(type==-1)continue;
 					if(mode==MODE_BUILD){
                      //   printg("building: %d,%d,%d type:%d\n",point.x,point.y,point.z,type);
 						if(type==TYPE_NONE||(blockinfo[type]&IS_LIQUID&&getLevel(type)<4)){
-                            Point3D testpoint=point;
-                            if(World::getWorld->hud->build_size==0){
-                                testpoint.x/=2;
-                                testpoint.y/=2;
-                                testpoint.z/=2;
-                            }
-                            bool collidesWithPlayer=false;
-                            if(World::getWorld->hud->build_size==2)
-                            collidesWithPlayer=test(testpoint.x,testpoint.y,testpoint.z,2);
-                            else
-                             collidesWithPlayer=test(testpoint.x,testpoint.y,testpoint.z,1);
-                                
+                            const Point3D testpoint=point;
+                            const bool collidesWithPlayer=test(testpoint.x,testpoint.y,testpoint.z,1);
 							if(!collidesWithPlayer){
                                 int type=World::getWorld->hud->blocktype;
                                 Resources::getResources->playSound(trait_buildSound(type));   // K.2-1
                               //  printg("building: %d,%d,%d\n",point.x,point.y,point.z);
-                                if(World::getWorld->hud->build_size==1){
-								MpWorld::intentBuild(point.x,point.z,point.y);   // MP.4: an intent site
-                                }else if(World::getWorld->hud->build_size==2){
-                                    buildBrush2(point.x,point.z,point.y);
-                                }else if(World::getWorld->hud->build_size==0){
-                                   
-                                //    [World::getWorld->terrain buildCustom:point.x:point.z:point.y];
-                                   
-                                }
+                                MpWorld::intentBuild(point.x,point.z,point.y);   // MP.4: an intent site
 							}else{
                                 
                                 if(pitch<-50&&onground&&!jumping&&!World::getWorld->hud->m_jump
                                    &&getLandc2(testpoint.x,testpoint.z,testpoint.y+2)<=0
                                    ){
                                     World::getWorld->hud->m_jump=true;
-                                    if(World::getWorld->hud->build_size==2)
-                                    doublejump=true;
                                     jumpandbuild=true;
                                     buildpoint=point;
                                    // printg("jumping to build\n");
@@ -571,9 +550,6 @@ void Player::processInput(float etime){
 							
 						}
 					}else if(mode==MODE_BURN){
-                        if(hitCustom){
-                            printg("burning custom??\n");
-                        }else
                         printg("burning: %d,%d,%d\n",point.x,point.y,point.z);
 						Resources::getResources->playSound(S_ATTEMPT_FIRE);
                          
@@ -591,13 +567,8 @@ void Player::processInput(float etime){
 						if(!trait_unbreakable(type)){   // K.2-1
 							Resources::getResources->playSound(trait_breakSound(type));
 							//NSLog(@"point: %d %d %d %d",point.x,point.z,point.y,type);
-                            if(hitCustom){
-                               //[World::getWorld->terrain destroyCustom:point.x:point.z:point.y];
-                            }else
-                            {
-                                printg("removing block: %d %d %d %d  yaw:%d\n",point.x,point.z,point.y,type,(int)yaw);
-                                MpWorld::intentMine(point.x,point.z,point.y);   // MP.4: an intent site
-                            }
+                            printg("removing block: %d %d %d %d  yaw:%d\n",point.x,point.z,point.y,type,(int)yaw);
+                            MpWorld::intentMine(point.x,point.z,point.y);   // MP.4: an intent site
 							
 						}
 					}else if(mode==MODE_PAINT){
@@ -607,12 +578,7 @@ void Player::processInput(float etime){
                         }else
                         Resources::getResources->playSound(S_PAINT_BLOCK);	
                         
-                        if(hitCustom){
-                           // [World::getWorld->terrain paintCustom:point.x:point.z:point.y:World::getWorld->hud.paintColor];
-                        }else
-                        {
-                            MpWorld::intentPaint(point.x,point.z,point.y,World::getWorld->hud->paintColor);   // MP.4: an intent site
-                        }
+                        MpWorld::intentPaint(point.x,point.z,point.y,World::getWorld->hud->paintColor);   // MP.4: an intent site
                         
                        
                         
@@ -637,41 +603,7 @@ void Player::processInput(float etime){
 			if(touches[i].movecam){
 				touches[i].moved=false;		
 				
-                // Stage L (Classes/TouchLook.h): stock turned by the LAST event's int delta (D1,
-                // D2), 0.4 x 2 degrees per ENGINE point (D3), after a 15-engine-point slop (D4)
-                // re-tested every frame (D5). Its arithmetic, kept as archaeology:
-                /*float sx=1;
-                float sy=1;
-                if(IS_IPAD){
-                    sx=2;
-                    sy=2;
-                }
-				int dx=touches[i].pmx-touches[i].mx;
-				int dy=touches[i].pmy-touches[i].my;
-				if(abs(touches[i].mx-touches[i].fx)>cDist||
-				   abs(touches[i].my-touches[i].fy)>cDist){
-					touches[i].placeBlock=FALSE;				
-				}
-				if(abs(touches[i].mx-touches[i].fx)<=cDist&&
-				   abs(touches[i].my-touches[i].fy)<=cDist){
-					continue;
-				}
-				
-				if(dx!=0){
-					if(invertcam)
-						yaw+=sx*(float)dx*YAW_SPEED;
-					else {
-						yaw-=sx*(float)dx*YAW_SPEED;
-					}
-					
-				}
-				if(dy!=0){
-					//NSLog(@"%f, %f",yaw,pitch);
-					if(invertcam)
-						pitch+=sy*(float)dy*PITCH_SPEED;
-					else
-						pitch+=sy*(float)-dy*PITCH_SPEED;
-				}*/
+                // Touch look: Classes/TouchLook.h.
                 // One slop, in window points, for tap and look: a wiggle inside it is a tap and
                 // turns nothing. Crossing it ends the tap and latches the look until release.
                 const float slop=touchlook_slop_engine_pts();
@@ -705,39 +637,16 @@ void Player::processInput(float etime){
 			}else{
                 if(mode==MODE_BUILD){
                     Point3D point=findWorldCoords(touches[i].my,touches[i].mx,FC_PLACE);
-                    int type=World::getWorld->terrain->getLand(point.x,point.z,point.y);
-                    if(World::getWorld->hud->build_size==0){
-                        type=World::getWorld->terrain->getLand(point.x/2,point.z/2,point.y/2);
-                        
-                    }
-                    if((type==TYPE_NONE||(blockinfo[type]&IS_LIQUID&&getLevel(type)<4))&&mode==MODE_BUILD){
-                        touches[i].preview=point;
-                        touches[i].previewtype=hud_picker_is_tool(World::getWorld->hud->blocktype)?TYPE_NONE:World::getWorld->hud->blocktype;
-                        touches[i].build_size=World::getWorld->hud->build_size;
-                        //touches[i].etime=0;
-                        
-                    }
+                    if(point.x==-1)continue;   // FIX.3: a miss (sky, or inside stone) previewed garbage cells
+                    if(pickPlaceable(point,fwc_cell))
+                        setPreview(touches[i],point,fwc_cell,hud_picker_is_tool(World::getWorld->hud->blocktype)?TYPE_NONE:World::getWorld->hud->blocktype);
                 }else{
                     if(mode==MODE_PAINT||mode==MODE_MINE||mode==MODE_BURN){
                         Point3D point=findWorldCoords(touches[i].my,touches[i].mx,FC_DESTROY);
                         if(point.x==-1)continue;
-                        if(!hitCustom){
                         if(World::getWorld->terrain->getLand(point.x,point.z,point.y)==TYPE_NONE)continue;
-                        touches[i].preview=point;
-                        touches[i].previewtype=TYPE_CLOUD;
+                        setPreview(touches[i],point,fwc_cell,TYPE_CLOUD);
                         touches[i].etime=0;
-                            touches[i].build_size=1;
-                        }else{
-                           /* if(getCustomc(point.x,point.z,point.y)==TYPE_NONE)continue;
-                            touches[i].preview=point;
-                            touches[i].previewtype=TYPE_CLOUD;
-                            touches[i].etime=0; 
-                            touches[i].build_size=0;*/
-                            
-                        }
-                        
-                        
-                        
                     }
                 }
 			}
@@ -858,7 +767,7 @@ bool Player::preupdate(float etime){
     // full-height box into the ceiling block — the old instant-toggle version popped the player
     // through the world here. Shrinking (crouching down) never collides with anything the player
     // wasn't already standing clear of, so it's never gated.
-    bool wantCrouch=(CROUCH_ENABLED||SrclikeMove::enabled())&&(CROUCH_HELD||World::getWorld->hud->m_crouch);
+    bool wantCrouch=CROUCH_ENABLED&&(CROUCH_HELD||World::getWorld->hud->m_crouch);
     float targetHeight=wantCrouch?CROUCH_BOX_HEIGHT:STAND_BOX_HEIGHT;
     if(boxheight!=targetHeight){
         float maxDelta=(STAND_BOX_HEIGHT-CROUCH_BOX_HEIGHT)*etime/CROUCH_ANIM_TIME;
@@ -896,136 +805,7 @@ bool Player::preupdate(float etime){
     }
 }
 
-// SRC.8: the side effects Player::move()/vertc() own that the Srclike path (SrclikeMove::frame) does not
-// run: footsteps, landing sound, golden-cube pickup, lava burn, portal entry and the out-of-world pop.
-// Liquids (splash, underLiquid, swim) and ladders are SRC.6. Called once per frame after frame() wrote
-// pos/vel; anything it moves (portal, respawn) is re-seeded by the frame driver next frame.
-extern Vector colorTable[256];
-void Player::srclikeEffects(float etime,bool wasOnground,float preVelY){
-    Terrain* ter=World::getWorld->terrain;
-    // Footsteps: same cadence as move().
-    if(onground){
-        if(absf(vel.x)>.1f||absf(vel.z)>.1f)walkCount+=etime;
-        const float vv2=sqrtf(vel.x*vel.x+vel.z*vel.z);
-        if(walkCount>.35+(6.0f-vv2)/12.0f){
-            const int collided=getLandc2((int)pos.x,(int)pos.z,(int)(pos.y-boxheight/2+.01)-1);
-            const int stepSound=trait_stepSound(collided);
-            if(stepSound>=0)Resources::getResources->playSound(stepSound);
-            walkCount=0;
-        }
-    }
-    // Landing: air -> ground having fallen (vertc: jumping||vel.y<-1).
-    if(onground&&!wasOnground&&(jumping||preVelY<-1.0f)){
-        const int under=getLandc2((int)pos.x,(int)pos.z,(int)(pos.y-boxheight/2-.05f));
-        const int landSound=under>0?trait_landSound(under):-1;
-        if(landSound>=0)Resources::getResources->playSound(landSound);
-        jumping=false;
-    }
-    // Splash (stock: entering water from above with vel.y < -5), ladder creak and the trampoline boing.
-    {
-        static int lastLevel=0;
-        static float ladderT=0;
-        const SrclikeMove::PmState& st=SrclikeMove::state();
-        if(st.watertype==1&&st.waterlevel>=1&&lastLevel==0&&preVelY<-5.0f)
-            Resources::getResources->playSound(preVelY<-8.0f?S_SPLASH_BIG:S_SPLASH_SMALL);
-        lastLevel=st.watertype==1?st.waterlevel:0;
-        if(st.bounced)Resources::getResources->playSound(S_BOUNCE);
-        if(st.onLadder&&absf(vel.y)>.1f){
-            ladderT+=etime;
-            if(ladderT>=.4f){
-                ladderT=0;
-                Resources::getResources->playSound(S_LADDER);
-            }
-        }else ladderT=0;
-    }
-    // Hull overlap: golden cubes (pickup) and lava (burn), the blocks the trace walks through.
-    const float left=pos.x-boxbase/2,right=pos.x+boxbase/2,front=pos.z-boxbase/2,back=pos.z+boxbase/2;
-    const float bot=pos.y-boxheight/2,top=pos.y+boxheight/2;
-    bool burned=false;
-    for(int x=(int)floorf(left);x<=(int)floorf(right);x++)
-        for(int z=(int)floorf(front);z<=(int)floorf(back);z++)
-            for(int y=(int)floorf(bot);y<=(int)floorf(top);y++){
-                const int type=getLandc2(x,z,y);
-                if(type<=0)continue;
-                if(type==TYPE_GOLDEN_CUBE){
-                    if(MpWorld::active())continue;   // MP.3a: scenery in a session
-                    Hud* hud=World::getWorld->hud;
-                    hud->goldencubes++;
-                    hud->flash=.95f;
-                    Resources::getResources->playSound(S_TREASURE_PICKUP);
-                    const int coli=ter->getColor(x,z,y);
-                    if(coli==0)hud->flashcolor=MakeVector(blockColor[TYPE_GOLDEN_CUBE][0]/255.0f,blockColor[TYPE_GOLDEN_CUBE][1]/255.0f,blockColor[TYPE_GOLDEN_CUBE][2]/255.0f);
-                    else hud->flashcolor=colorTable[coli];
-                    ter->updateChunks(x,z,y,TYPE_NONE);
-                }else if(blockinfo[type]&IS_LAVA){
-                    if(bot<y+getLevel(type)/4.0f)burned=true;   // below the lava's surface
-                }
-            }
-    if(burned){
-        takeDamage(.08f,DEATH_LAVA);
-        Resources::getResources->playSound(S_LAVA_BURN);
-        jumping=false;
-    }
-    // Portal entry: the same probe move() uses (a step ahead along the heading, at hull-centre height).
-    float cosYaw=cos(D2R(yaw)),sinYaw=sin(D2R(yaw));
-    if((vel.x>0&&cosYaw<0)||(vel.x<0&&cosYaw>0)){
-        cosYaw=cos(D2R(yaw+180));
-        sinYaw=sin(D2R(yaw+180));
-    }
-    const int ptype=ter->getLand(pos.x+cosYaw/5.3f,pos.z+sinYaw/5.3f,pos.y+boxbase/2);
-    if(ptype==TYPE_PORTAL_TOP){
-        if(!inPortal){
-            pos.x+=cosYaw/5.3f;
-            pos.z+=sinYaw/5.3f;
-            inPortal=true;
-            Resources::getResources->playSound(S_ENTER_PORTAL);
-            Vector2 ret=ter->portals->enterPortal(pos.x,pos.y+boxbase/2,pos.z,vel);
-            World::getWorld->hud->flash=1;
-            const int color=ter->getColor(pos.x,pos.z,pos.y+boxbase/2);
-            World::getWorld->hud->flashcolor=color==0?MakeVector(1.0,1.0,1.0):colorTable[color];
-            pos.x=ret.x;pos.y=ret.y;pos.z=ret.z;
-            vel.x=ret.x2;vel.y=ret.y2;vel.z=ret.z2;
-            MpWorld::intentMine(pos.x,pos.z,pos.y);
-            MpWorld::intentMine(pos.x,pos.z,pos.y-1);
-        }
-    }else inPortal=false;
-    // Out of the world.
-    if(pos.y<-10){pos.y=T_HEIGHT+3;vel.y=0;}
-    else if(pos.y>T_HEIGHT*3){if(vel.y>0)vel.y=0;}
-}
-
 bool Player::update(float etime){
-    // SRC.4 (plan D1): Srclike movement owns the whole step, before the substep clamp below (its fixed
-    // tick replaces it). Off, or flying/noclip, the stock path runs unchanged.
-    if(SrclikeMove::enabled()&&!FLY_MODE){
-        this->processInput(etime);
-        if(yaw>=360)yaw-=360;
-        if(yaw<=-360)yaw+=360;
-        if(pitch<=-SrclikeMove::kPitchLimit)pitch=-SrclikeMove::kPitchLimit;   // SRC.7 C5
-        if(pitch>=SrclikeMove::kPitchLimit)pitch=SrclikeMove::kPitchLimit;
-        Hud* hud=World::getWorld->hud;
-        bool jumped=false;
-        lpos=pos;
-        const bool wasOnground=onground;
-        const float preVelY=vel.y;
-        onground=SrclikeMove::frame(this,etime,hud->m_jump,CROUCH_HELD||hud->m_crouch,&jumped);
-        onramp=false;
-        {   // SRC.6: the tick's liquid / ladder / ice state, for the sounds and the screen tint
-            const SrclikeMove::PmState& st=SrclikeMove::state();
-            inLiquid=st.waterlevel>=1;
-            climbing=st.onLadder;
-            onIce=onground&&st.groundType>=0&&trait_slippery(st.groundType);
-        }
-        hud->underLiquid=false;
-        jumping=onground?false:(jumping||jumped);
-        lastjump=jumping;
-        if(jumped)Resources::getResources->playSound(S_JUMP);
-        accel=MakeVector(0,0,0);
-        speed=hspeed=vspeed=0;
-        srclikeEffects(etime,wasOnground,preVelY);   // SRC.8
-        return postMove(etime);
-    }
-    SrclikeMove::invalidate();
  
 	//if(etime>1.0f/30.0f)etime=1.0f/30.0f;
     float displacement=etime*sqrt(v_length2(vel));
@@ -1167,7 +947,7 @@ bool Player::update(float etime){
         int z=pos.z+sinYaw*1.25f;
         int y=pos.y-boxheight/2+.01;
         int type=getLandc2(x,z,y);
-        if(autojump_option&&!SrclikeMove::enabled()&&onground&&!jumping&&!World::getWorld->hud->m_jump&&type!=TYPE_NONE&&!trait_climbable(type)&&type!=TYPE_FLOWER&&type!=TYPE_LAVA&&type!=TYPE_GOLDEN_CUBE&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc2(x,z,y+1)<=0){
+        if(autojump_option&&onground&&!jumping&&!World::getWorld->hud->m_jump&&type!=TYPE_NONE&&!trait_climbable(type)&&type!=TYPE_FLOWER&&type!=TYPE_LAVA&&type!=TYPE_GOLDEN_CUBE&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc2(x,z,y+1)<=0&&(type!=TYPE_CUSTOM||hostTopRowFull(world->terrain->hostAt(x,z,y)))){
             // K.2-2: climbables (ladder, vine) never trigger an autojump
             
             if(getLandc2(x,z,y+2)<=0&&getLandc2(pos.x,pos.z,pos.y+2)<=0&&speed>18){
@@ -1177,15 +957,9 @@ bool Player::update(float etime){
         }
             
     }
-    if(hud->m_jump||doublejump)
+    if(hud->m_jump)
 	{
 		if ((lastjump!=true && !jumping)||climbing){
-            if(doublejump){
-                if(vel.y<JUMP_SPEED*2){
-                    vel.y=JUMP_SPEED*2;
-                }
-                doublejump=false;
-            }else
             if(vel.y<JUMP_SPEED)
                 vel.y=JUMP_SPEED;
             if(onground){
@@ -1347,7 +1121,7 @@ bool Player::postMove(float etime){
 	
 	Camera* cam=world->cam;
 	cam->px=pos.x;
-	cam->py=(SrclikeMove::enabled()&&!FLY_MODE)?SrclikeMove::eyeY(this):pos.y+3*boxheight/10;   // SRC.7 C2/C4
+	cam->py=pos.y+3*boxheight/10;
 	cam->pz=pos.z;
 	cam->yaw=yaw;
 	cam->pitch=pitch;
@@ -1574,11 +1348,38 @@ bool Player::vertc(){
     
   Vector minminTranDist=MakeVector(0,0,0);
     int collided=0;
+    float stepLift=0;   // MB.5: the highest low cell the player walked into this pass
+    int stepType=0;     // ...and, should the lift be refused, the push those cells owe (the sideways MTD, as a wall)
+    Vector stepMtd=MakeVector(0,0,0);
     for(int x=(int)left;x<=(int)(right+.5f);x++){
         for(int z=(int)front;z<=(int)(back+.5f);z++){
             for(int y=(int)bot;y<=(int)(top+.5f);y++){
                 int type=getLandc2(x,z,y);
                 if(type<=0)continue;
+                if(type==TYPE_CUSTOM){
+                    // MB.5: one box per non-air cell; a cell no higher than 1/2 above the feet is stepped onto
+                    const SmallHost* hh=ter->hostAt(x,z,y);
+                    if(!hh)continue;
+                    const float cs=1.0f/hh->n;
+                    for(int cx=0;cx<hh->n;cx++)for(int cz=0;cz<hh->n;cz++)for(int cy=0;cy<hh->n;cy++){
+                        const int ct=hh->type(sh_index(hh->n,cx,cz,cy));
+                        if(ct<=0)continue;
+                        const float cx0=x+cx*cs,cz0=z+cz*cs,cy0=y+cy*cs;
+                        Polyhedra cbox=makeBox(cx0-poffsetx,cx0+cs-poffsetx,cz0+cs-poffsetz,cz0-poffsetz,cy0,cy0+cs);
+                        if(!collidePolyhedra(pbox,cbox))continue;
+                        const float rise=cy0+cs-bot;
+                        if(!FLY_MODE&&!inLiquid&&minTranDist.y==0&&rise>0&&rise<=.5f){
+                            if(rise>stepLift)stepLift=rise;
+                            if(v_length2(minTranDist)>v_length2(stepMtd)){stepType=ct;stepMtd=minTranDist;}
+                            continue;
+                        }
+                        if(v_length2(minTranDist)>v_length2(minminTranDist)){
+                            collided=ct;
+                            minminTranDist=minTranDist;
+                        }
+                    }
+                    continue;
+                }
                 
                 int bleft=x;
 				int bright=x+1;
@@ -1721,6 +1522,17 @@ bool Player::vertc(){
     }
     
     
+    if(stepLift>0){
+        pos.y+=stepLift+.002f;
+        if(boxBlocked(.02f)){   // padded: a wall the box only grazes this frame still stops the climb
+            pos.y-=stepLift+.002f;
+            if(v_length2(stepMtd)>v_length2(minminTranDist)){collided=stepType;minminTranDist=stepMtd;}
+        }else{
+            if(vel.y<0)vel.y=0;
+            onground=true;
+            collided=0;   // the lift replaced the sideways push
+        }
+    }
     if(collided){
         
        
@@ -2011,122 +1823,6 @@ bool Player::vertc(){
 	
 }
 
-void Player::horizc(){/*
-	int bx=(int)roundf(pos.x/BLOCK_SIZE-.5f);
-	int bz=(int)roundf(pos.z/BLOCK_SIZE-.5f);
-	Terrain* ter=world.terrain;
-	float left=pos.x-boxbase/2;
-	float right=pos.x+boxbase/2;
-	float front=pos.z-boxbase/2;
-	float back=pos.z+boxbase/2;
-	float bot=pos.y-boxheight/2;
-	int bh=(int)floorf(bot/BLOCK_SIZE);
-	BOOL hitLadder=FALSE;
-    BOOL ladderExists=FALSE;
-	for(int k=0;k<2;k++){
-		int ih=bh+k;//[ter getHeight:bx :bz];
-		for(int i=0;i<3;i++){
-			for(int j=0;j<3;j++){
-				int cx=i+bx-1;
-				int cz=j+bz-1;
-                int type=[ter getLand:cx :cz :ih];
-				if(type<=0)continue;
-                if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4)continue;
-				float bleft=cx*BLOCK_SIZE;
-				float bright=(cx+1)*BLOCK_SIZE;
-				float bfront=cz*BLOCK_SIZE;
-				float bback=(cz+1)*BLOCK_SIZE;
-				//if(i==1&&j==0)
-				
-				//else
-			//	[ter setLand:cx :cz :ih :SAND];
-				if(
-				   (
-					(left<bleft&&bleft<right)  || (right>bright&&bright>left))&&back>bfront&&front<bback
-				   ||(
-					  (front<bfront&&bfront<back)||(back>bback&&bback>front))&&right>bleft&&left<bright)
-				{
-                    if(type==TYPE_LADDER||
-                       type==TYPE_VINE){
-                        hitLadder=TRUE;
-                        
-                    }
-                    if(type==TYPE_WATER||type==TYPE_LAVA){
-                        inLiquid=TRUE;
-                        continue;
-                    }
-
-                  // NSLog(@"truedog %f",pos.y);					if(i==1&&j==1)
-						assert("Zomg wtf");
-					//[ter setLand:cx :cz :ih :BEDROCK];
-					
-					if(i!=1&&j!=1){
-						int idx=-1;					
-						float min=0;
-						float mmin=999;					
-						min=absf(pos.z-(bz*BLOCK_SIZE+boxbase/2));	
-                        int type=[ter getLand:cx :cz+1 :ih];
-						if(j==0&&min<mmin&&type<=0&&type!=TYPE_WATER&&type!=TYPE_LAVA){idx=0; mmin=min;}			
-                        type=[ter getLand:cx :cz-1 :ih];
-						min=absf(pos.z-((bz+1)*BLOCK_SIZE-boxbase/2));
-						if(j==2&&min<mmin&&&type<=0&&type!=TYPE_WATER&&type!=TYPE_LAVA){idx=1; mmin=min;}
-                        type=[ter getLand:cx+1 :cz :ih];
-						min=absf(pos.x-(bx*BLOCK_SIZE+boxbase/2));
-						if(i==0&&min<mmin&&&type<=0&&type!=TYPE_WATER&&type!=TYPE_LAVA){idx=2; mmin=min;}
-                        type=[ter getLand:cx-1 :cz :ih];
-						min=absf(pos.x-((bx+1)*BLOCK_SIZE-boxbase/2)); 
-						if(i==2&&min<mmin&&&type<=0&&type!=TYPE_WATER&&type!=TYPE_LAVA){idx=3; mmin=min;}
-						
-						
-						if(idx==0)     pos.z=bz*BLOCK_SIZE+boxbase/2;
-						else if(idx==1)pos.z=(bz+1)*BLOCK_SIZE-boxbase/2;
-						else if(idx==2)pos.x=bx*BLOCK_SIZE+boxbase/2;
-						else if(idx==3)pos.x=(bx+1)*BLOCK_SIZE-boxbase/2;  
-                        
-                       					}
-					if(i==1){			
-                       
-
-						if(j==0)
-							pos.z=bz*BLOCK_SIZE+boxbase/2;
-						else if(j==2)
-							pos.z=(bz+1)*BLOCK_SIZE-boxbase/2;
-					} 
-					if(j==1){
-                       
-						if(i==0)
-							pos.x=bx*BLOCK_SIZE+boxbase/2;
-						else if(i==2)
-							pos.x=(bx+1)*BLOCK_SIZE-boxbase/2;  
-					}
-				}
-				
-				
-			}
-		}
-		
-		
-	}
-    if((climbing&&vspeed!=0&&!hitLadder)||ladderExists==FALSE){
-        if(climbing&&!ladderExists&&vspeed>0){
-           // vel.y=GRAVITY*-0.2f;
-            printg(@"dismount");
-        }
-        climbing=FALSE;
-         printg(@"drop like its hot");
-       
-    }
-   
-    if(!endClimb&&hitLadder){
-       
-        if(speed<0&&!climbing)
-           climbing=FALSE ;
-        else if(!inLiquid)
-        climbing=TRUE;
-    }
-    endClimb=FALSE;
-    */
-}
 bool Player::checkCollision(){
     int bx=(int)roundf(pos.x/BLOCK_SIZE-.5f);
 	int bz=(int)roundf(pos.z/BLOCK_SIZE-.5f);
@@ -2170,16 +1866,17 @@ void Player::groundPlayer(){
 // box overlaps (checkCollision()'s 3x3 would also count a wall beside the player). Liquids,
 // flowers, doors, portals, golden cubes and ladders/vines don't count, so leaving noclip under
 // water stays under water.
-bool Player::boxBlocked(){
+bool Player::boxBlocked(float pad){
     float bot=pos.y-boxheight/2;
     float top=pos.y+boxheight/2;
-    for(int x=(int)floorf(pos.x-boxbase/2);x<=(int)floorf(pos.x+boxbase/2-.001f);x++){
-        for(int z=(int)floorf(pos.z-boxbase/2);z<=(int)floorf(pos.z+boxbase/2-.001f);z++){
+    for(int x=(int)floorf(pos.x-boxbase/2-pad);x<=(int)floorf(pos.x+boxbase/2+pad-.001f);x++){
+        for(int z=(int)floorf(pos.z-boxbase/2-pad);z<=(int)floorf(pos.z+boxbase/2+pad-.001f);z++){
             for(int y=(int)floorf(bot);y<=(int)floorf(top-.001f);y++){
                 int type=getLandc2(x,z,y);
                 if(type<=0)continue;
                 if(blockinfo[type]&(IS_LIQUID|IS_DOOR|IS_PORTAL))continue;
                 if(type==TYPE_FLOWER||type==TYPE_GOLDEN_CUBE||trait_climbable(type))continue;   // K.2-2: climbables pass
+                if(type==TYPE_CUSTOM&&!hostOverlaps(world->terrain,x,z,y,pos.x-boxbase/2-pad,pos.x+boxbase/2+pad,pos.z-boxbase/2-pad,pos.z+boxbase/2+pad,bot,top))continue;
                 return true;
             }
         }
@@ -2516,7 +2213,7 @@ void Player::render(){
     Graphics::startPreview();
     
 	// H.12: the fallback body, only when the creature PODs are not loaded (Creatures off, or no
-	// GL_OES_matrix_palette until G.5b-5); otherwise RenderModels draws a Green in Model.mm's PLAYER_BODY slot.
+	// GL_OES_matrix_palette until G.5b-5); otherwise RenderModels draws a Green in Model.cpp's PLAYER_BODY slot.
 	// TYPE_CLOUD with buildsize -1 is what reaches Graphics::drawCube's player-box scale branch.
 	if(THIRD_PERSON&&!PlayerBodyAvailable()){
 	float bx= pos.x-boxbase/2;
@@ -2553,11 +2250,13 @@ void Player::render(){
             if(World::getWorld->hud->holding_creature&&touches[i].previewtype==TYPE_CLOUD&&World::getWorld->hud->mode==MODE_BUILD){
                 PlaceModel(-1,fpoint);
             }else{
-                Graphics::drawCube(touches[i].preview.x*BLOCK_SIZE
-							  ,touches[i].preview.y*BLOCK_SIZE
-							  ,touches[i].preview.z*BLOCK_SIZE
+                const int pd=touches[i].previewDiv;   // MB.4: at a small size the box is the cell
+                const float cs=pd>1?1.0f/pd:0.0f;
+                Graphics::drawCube((touches[i].preview.x+touches[i].previewcell[0]*cs)*BLOCK_SIZE
+							  ,(touches[i].preview.y+touches[i].previewcell[1]*cs)*BLOCK_SIZE
+							  ,(touches[i].preview.z+touches[i].previewcell[2]*cs)*BLOCK_SIZE
 							  ,touches[i].previewtype
-                              ,touches[i].build_size);
+                              ,pd);
                 //printg("%d:(%d,%d)\n",i,touches[i].preview.x,touches[i].preview.z);
             }
         }

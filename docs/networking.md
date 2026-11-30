@@ -71,6 +71,8 @@ Pinned from stock 2.1.1 (`Classes/FileUpload.mm` + `zpipe.c`'s `compressFile`) a
 - The world's header `hash` (offset 96) carries the **MD5 hex of that PNG**, so the server can pair
   them (stock `ShareUtil`). The reply is the body `YES`.
 - The **Legacy server takes Legacy64z only** (very old devices): the client forces that target there.
+- **Small blocks are not uploaded (MB.2):** every type byte 80 (a small-block host) goes up as air, as in every
+  `.eden` output (emod-file-format.md "Export to `.eden`"), and the confirm dialog says how many.
 
 The port's side: `Classes/WorldShare.{h,mm}` (the menu's Share > Upload: server, format picker
 defaulting to the world's own format, the pre-flight loss report as the confirm), the body built a
@@ -82,7 +84,7 @@ upload-from-file, libcurl `READFUNCTION` + `POSTFIELDSIZE_LARGE`, WinHTTP `WinHt
 the temp is deleted. An upload needs `<world file>.png` (camera mode, 3:2 PNG ≤ 1440 long side, H.16; uploaded as-is, and its MD5 is the header hash); without it the action says
 so. Fixture mode (`--net-fixtures`) answers a POST from `<root>/<host>/<path>` and saves the body
 beside it as `<path>.posted`, which is how `--browser-selftest` and the `--upload-*` CLI
-(native/README.md) check the bytes offline. **No live upload has been made by a harness**: one per
+(`port/docs/harness-modes.md`) check the bytes offline. **No live upload has been made by a harness**: one per
 host is the user's to do. `--net-live-selftest` exercises the real servers' read side.
 
 **Get Worlds converts (S.5).** A download is staged in `Worlds/.<id>.partial/` and committed by one no-replace rename to `Worlds/<id>/` (K.0w-3; a repeat gets `-xxxx`, a cancel leaves no `.partial`; downloads keep the server id). A finished download is never unpacked to a `.eden`: `WorldBrowser`'s `DL_CONVERT` runs `emod::ImportJob` on it (layers unpacked still
@@ -158,7 +160,7 @@ Plain C++ in `port/src/net/` (no `Classes/` includes; compiled into `eden_native
   on exit), command-block triggers and presses, console lines with a world verb (`tp set fill paint explode fire spawn time gold
   run if unless`: refused whole; `time` / `timefreeze` are allowed while the Day/night cycle is on, because the clock is session-local and never saved) and `world.*` writes, sky paint, Warp Home / Save Game (which sets home) / Take Photo (hidden in
   the pause menu; death still respawns at the session's home = `SPAWN`), golden-cube pick-up (a streamed one is walked through)
-  and placement (purse 0), the H.8 fire rules (`eden_reapply_fire_flags`).
+  and placement (purse 0).
 - **Gate**: `--mp-replay=port/tools/fixtures/mp/replay-1.lines` (every CI leg, iOS-sim included). The fixture is a real
   `edenserver` stream recorded by `port/tools/mp-replay.py record` (a builder edits near the spawn and a far point, a recorder
   joins, asks two `REGION`s and sees five live `ACTION` relays; the spawn reply is three frames with a flag 0/3 pair across a
@@ -184,7 +186,9 @@ Plan §5-§7; code `Classes/MpWorld.cpp` (second half), `Terrain::setCellState`,
   status bar. Before the window loads, `tick()` drains into the overlay at **8 ms** a frame (the join's Syncing step).
 - **Resident writes** go through `Terrain::setCellState(x,z,y,type,colour)` (factored out of `CmdScript`'s `setCell`, which
   keeps its refusals): liquid source out/in, lightbox light out/in, `updateChunks` (air drops signs and `CMB1`), the paint,
-  `refreshChunksInRadius` for lights. No particles or sounds. That is how restores and a peer's builds land; a peer's mine,
+  `refreshChunksInRadius` for lights; a door or portal half overwritten by another family takes its partner half (and the
+  portal entry) with it (FIX.1: a server restore mining a portal bottom used to leave a lone top). No particles or sounds.
+  Type 80 (`TYPE_CUSTOM`) is refused on the wire (`recValid`, `actionRule`; counted in `droppedRecords`). That is how restores and a peer's builds land; a peer's mine,
   burn and paint use the engine's primitives since MP.4 (next section).
   The chunk goes `modified`; the overlay of a resident column is only made exact by a commit.
 - **The pacer** (VuencLink `region.rs`'s rules): the point is `128·floor(p/128+½)` on each axis, switched when the player is
@@ -217,7 +221,7 @@ Plan §5-§7; code `Classes/MpWorld.cpp` (second half), `Terrain::setCellState`,
 ## Edits out and in (Stage MP, MP.4)
 Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyActionLive`, `Terrain::update`'s burn list,
 `SignTool::answer`.
-- **Out, at the intent sites.** `Player::processInput`'s build (tap, jump-and-build, every sub-cell of the H.7 double brush),
+- **Out, at the intent sites.** `Player::processInput`'s build (tap, jump-and-build),
   mine, burn and paint, and the portal exit's two clearing mines, call `MpWorld::intentBuild/Mine/Burn/Paint(x, z, y)` (Terrain
   order) in place of the `Terrain` call. Outside a session that is the plain call. In one, the target and y ± 1 are read
   before and after, and each cell that changed sends one line: became air → `ACTION:x:y:z:1`; another type → `…:0:<type>`
@@ -230,6 +234,8 @@ Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyAct
   above `STOCK_BLOCK_MAX` before the edit, the send loop skips (and logs) any changed cell above it, and region
   decode and incoming `ACTION` keep rejecting ids above it (`MpWorld.cpp`). The console and command blocks
   refuse mod block names in a session. Mod blocks in multiplayer wait for K.3.
+  **Small blocks (MB.2):** the send loop also skips a changed cell of type 80 (a small-block host, whose cells no
+  server can store); `Terrain::setCell` refuses in a session, so nothing there makes one.
 - **Burns (E10).** `intentBurn` sends `…:2` only for an `IS_FLAMMABLE` target (the server deletes whatever it is told to
   burn) and sets the cell's `BurnNode::mpLit`. In `Terrain::update`, a node with `mpLit` whose fuse runs out on time
   (`time <= 0` with the cell still solid) calls `MpWorld::burnFuseOut` → `…:1`, before the blast. A node ended by its cell
@@ -246,7 +252,10 @@ Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyAct
   a paint `paintBlock` on a non-air cell (doors in pairs; colour 0 strips). Non-resident cells keep the overlay rules.
   These are engine primitives, never `intent*`, so a relayed edit cannot be sent again.
 - **Gates.** `--mp-replay` leg 6 (the lines each intent sends, E10's three cases, the sign line, a peer's paint/mine/burn
-  through the engine, nothing sent while applying them; `--mp-mutate=echo` fails it; an `mp.edits` line). Live:
+  through the engine, nothing sent while applying them; `--mp-mutate=echo` fails it; an `mp.edits` line). Leg 6h (FIX.1):
+  a peer's and a server's type 80 are dropped, an 80 from world bytes meshes with count and fill agreeing, a server mine of a
+  portal bottom takes the top and its portal, a lone portal top registers no portal (`--mp-mutate=allow80` / `count80` /
+  `nopair` / `loneportal` each fail it). Live:
   `port/tools/mp-replay.py edits --edenserver PATH` runs a watcher and a builder Emod plus a recorder socket: the watcher's
   window from the relays alone, and both after a closing reconcile, equal the tool's decode of a fresh `REGION`; every
   `ACTION` the builder sent is relayed exactly once and the watcher sends none (`--mutate echo` fails); the sign reaches the

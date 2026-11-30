@@ -1,5 +1,5 @@
 //
-//  GLDialog.mm
+//  GLDialog.cpp
 //  Eden
 //
 //  See GLDialog.h. Drawn from World::render()'s tail and pumped from World::update()'s head so it
@@ -30,6 +30,7 @@ GLDialog::GLDialog() {
     m_onEnd = NULL;
     m_hasLink = false;
     m_footerTop = 0.0f;
+    m_layoutU = 0.0f;
     m_panel = CGRectMake(0, 0, 0, 0);
 }
 
@@ -179,12 +180,14 @@ void GLDialog::choose(int j) {
 // what puts "Cancel" on its own full-width row in all three of the port's dialogs.
 void GLDialog::layout() {
     using namespace GLW;
+    m_layoutU = u();
     const float pad   = du(16);
-    const float gap   = du(8);
-    // Compact on a pointer, the 44 OS-pt floor on touch (GLW::controlH) — the same density rule as
-    // SettingsMenu. Title and buttons are the display face, so they run ~1.3x the body size.
-    const float rowH  = controlH(32);
-    const float titlePt = du(30), bodyPt = du(14), btnPt = du(20);
+    const float gap   = tokGapBetween(tok(TOK_BTN));
+    // Token-sized art with floor-sized hits (UI.9), as every other screen. Title and buttons are the
+    // display face, so they run ~1.3x the body size.
+    const float rowH  = tok(TOK_BTN);
+    const float linkH = tok(TOK_BAR_BTN);
+    const float titlePt = du(30), bodyPt = textPt(14, FACE_BODY), btnPt = du(20);
 
     float pw = du(420);
     const CGRect safe = GLW::safeRect();   // I.2: centred clear of the island and home bar
@@ -200,15 +203,18 @@ void GLDialog::layout() {
     float footerRowH = 0.0f;
     float linkW = 0.0f;
     if (!m_footerText.empty() || m_hasLink) {
-        if (m_hasLink) { linkW = m_link.fitWidth(); m_link.setRect(CGRectMake(0, 0, linkW, controlH(26))); }
-        m_footer.set(m_footerText.c_str(), du(12), UITextAlignmentLeft, std::max(du(40), innerW - linkW - (m_hasLink ? du(8) : 0.0f)), FACE_BODY);
-        footerRowH = std::max(m_footer.height(), m_hasLink ? controlH(26) : 0.0f);
+        if (m_hasLink) { linkW = m_link.fitWidth(); m_link.setRect(CGRectMake(0, 0, linkW, linkH)); }
+        m_footer.set(m_footerText.c_str(), textPt(12, FACE_BODY), UITextAlignmentLeft, std::max(du(40), innerW - linkW - (m_hasLink ? du(8) : 0.0f)), FACE_BODY);
+        footerRowH = std::max(m_footer.height(), m_hasLink ? linkH : 0.0f);
     } else m_footer.clear();
     const int rows = (m_nButtons + 1) / 2;
-    const float fieldH = m_hasField ? std::max(rowH, m_field.heightForLines(m_field.lines())) : rowH;
+    if (m_hasField) m_field.setPointSize(txt(TXT_FIELD));
+    const float fieldH = m_hasField ? std::max(touchFloor() > 0.0f ? 0.0f : rowH, m_field.heightForLines(m_field.lines())) : rowH;
+    // The field's hit box and the first button's both reach out to the floor: keep them apart.
+    const float fieldGap = !m_hasField ? du(14) : std::max(du(14), touchFloor() > 0.0f ? touchFloor() - (fieldH + rowH) * 0.5f : 0.0f);
     const float fixedH = pad + m_title.height()
              + (m_hasField ? du(12) + fieldH : 0.0f)
-             + du(14) + rows * (rowH + gap) - gap + pad
+             + fieldGap + rows * (rowH + gap) - gap + pad
              + (footerRowH > 0.0f ? du(10) + footerRowH : 0.0f);
     m_bodyShown = m_bodyText;
     m_body.set(m_bodyShown.c_str(), bodyPt, UITextAlignmentLeft, innerW, FACE_BODY);
@@ -247,7 +253,7 @@ void GLDialog::layout() {
         // The iOS keyboard lifts the view only as far as this rect's bottom: the field alone left
         // the buttons under the keyboard (T.B1). The whole panel keeps them, and the title, on screen.
         m_field.setKeepVisible(m_panel);
-        rowTop -= fieldH + du(14);
+        rowTop -= fieldH + fieldGap;
     }
     for (int j = 0; j < m_nButtons; j++) {
         const bool lastOdd = (j == m_nButtons - 1) && (m_nButtons % 2 == 1);
@@ -258,6 +264,10 @@ void GLDialog::layout() {
         m_btn[j].setRect(CGRectMake(x, rowTop - rowH, w, rowH));
         if (lastOdd || col == 1) rowTop -= (rowH + gap);
     }
+    std::vector<GLW::Button*> hb;
+    for (int j = 0; j < m_nButtons; j++) hb.push_back(&m_btn[j]);
+    if (m_hasLink) hb.push_back(&m_link);
+    spreadHits(hb, m_hasField ? &m_field : NULL);
 }
 
 void GLDialog::update(float etime) {
@@ -266,7 +276,7 @@ void GLDialog::update(float etime) {
 
     Input* input = Input::getInput();
     itouch* touches = input->getTouches();
-    static const int usage_id = 9;   // distinct from Menu / SettingsMenu (3) / Hud
+    static const int usage_id = TOUCH_DIALOG;
 
     if (m_hasField) {
         const GLW::TextField::Event ev = m_field.update();
@@ -309,6 +319,7 @@ bool GLDialog::escape() {
 
 void GLDialog::render() {
     if (!m_active) return;
+    if (m_layoutU != GLW::u()) layout();
 
     GLW::begin2D();
     // UX.7: the dialog draws last, so it takes the focus from the screen under it. Return is button 0
@@ -317,6 +328,7 @@ void GLDialog::render() {
     GLW::Focus::screen(this, (m_hasField || m_nButtons == 1) ? &m_btn[0] : NULL);
 
     GLW::fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), GLW::kScrim);
+    GLW::debugDropRecorded();
     GLW::bevel(m_panel, GLW::BEVEL_WINDOW);
 
     const float tx = m_panel.origin.x + GLW::du(16);

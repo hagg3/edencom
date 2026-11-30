@@ -11,6 +11,17 @@ page's one-line header says where they are — tag `web-port-final`, public snap
 [`../../docs/web-port-archive.md`](../../docs/web-port-archive.md) lists what was dropped and which
 native check replaced each web test.
 
+## Map of `port/src/`
+- `harness/`: `main()`, the interactive SDL loop and every `--*` mode (`eden_native --help`).
+- `seam/`: replacement files for stock engine files, and the `eden_*` C accessors a host drives the engine through
+  (settings, menu, storage, input, display profile, app lifecycle, dev console). `*_native.cpp` are the SDL-side halves.
+- The three Apple **walls** (`seam/AppleNet_native.mm`, `AppleAudio_native.mm`, `IOSKeyboard_native.mm`): the only
+  Objective-C, each its own object library behind a plain-C header. `tools/objc-surface.py` enforces it.
+- `shim/`: plain-C++ implementations of what a target lacks: `foundation/` (files, prefs, images, `eden_base.h`)
+  and `vendor/` (stb, zstd, Lua).
+- `render/`: the renderer `R::` and its GL backend (`render/gl/`); no other file calls GL.
+- `net/`: the multiplayer client transport and session; no engine includes.
+
 | Location | What it is | Read it for |
 |---|---|---|
 | `port/docs/` (here) | Durable reference for the port layer | "how does X work" |

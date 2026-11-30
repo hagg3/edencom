@@ -15,7 +15,6 @@
 #include "Terrain.h"
 #include "Graphics.h"
 #include "World.h"
-#include "Gamepad.h"
 #include "Joystick.h"
 #include "statusbar.h"
 #include "Globals.h"
@@ -70,7 +69,12 @@ public:
     int holding_creature;
     int creature_color;
     int goldencubes;
-    int build_size;
+    // MB.4: the Build size, as the grid divisor: 1 = whole blocks, 2 = 1/2, 4 = 1/4. Not saved: a new world starts at 1.
+    // smallDiv() is the divisor the pick, the preview and the edit use right now (1 when small blocks do not apply).
+    int buildDiv;
+    int smallDiv();
+    void buildButtonTap();  // a tap on the Build button: the picker, or back to building
+    void cycleBuildDiv();   // the Build button's long-press and the buildSize key: 1 -> 1/2 -> 1/4 -> 1; refuses with a status line
 	float flash;
     float fade_out;
     
@@ -91,13 +95,11 @@ public:
 	statusbar* sb;
     CGRect rpaintframe;
     CGRect rmenuframe;
-    Button rtSave,rtHome,rtCam,rtExit;
     // Stage 5.5: the in-game menu is a GL-kit panel. Two actions stock never had (Resume, and
     // Settings on targets where the GL settings screen is live); the kit state lives behind a
     // pointer so this header stays includable without GLWidgets.h.
-    Button rresume,rsettings,rconsole;   // C.3: rconsole opens the Console (ConsoleMenu)
+    Button rresume,rsettings;
     Button rmods;   // K.7-3b: the Mods page (only when a loaded pack has settings or a menu)
-    Button rhints;   // UX.10-5: Hide tutorial hints (only in a tutorial-marked world)
     Button rdebug;   // the Debug menu (Classes/DebugMenu.h): only with Settings > Experiments > Debug menu on
     struct HudPauseKit* pauseKit;
     
@@ -151,11 +153,6 @@ public:
     bool hotbarAssignAt(int slot,int x,int y);        // 1-9 over a picker cell: that cell -> slot; false = no cell
     int hotbarCellAt(float x,float y);                // the slot under a point (point space, y up), -1 none
     Button hotbarButton(int idx);                     // hit rect: 0-8 slot cells, 9/10 chevrons; zero-size when absent
-    // UX.10-3 (Classes/Tutorial): the hint card sits where neither of these is. overlayBlocked: the HUD is hidden or
-    // something covers the world (menu, picker, photo mode, a respawn fade). touchChromeRects: the touch controls'
-    // hit rects (mode column, jump/crouch/fly, menu, console, the pad), point space y up; returns how many.
-    bool overlayBlocked();
-    int touchChromeRects(CGRect* out,int cap);
     // D.2p: the type in picker cell `i` of `page` (-1 = no cell there).
     static int pickerCell(int page,int i);
     // K.2-3: the stock pack's two pages (ContentPack::commitStock).
@@ -167,6 +164,15 @@ public:
     bool handlePickMenu(int x,int y);
     void worldLoaded();
     bool update(float etime);
+    // Hud::update's parts, one per touch owner (Input.h TouchOwner); update() orders them.
+    void updateTimers(float& etime);
+    void touchBuildButton(itouch* touches,int i,float etime);   // TOUCH_HUD_BUILD
+    void touchHotbar(itouch* touches,int i,float etime);        // TOUCH_HOTBAR
+    void touchMenuRelease(itouch* touches,int i);               // TOUCH_HUD2, on release
+    int touchClaim(itouch* touches,int i,Input* input);         // a fresh touch: 0 carry on, 1 continue, 2 break
+    void touchPickDrag(itouch* touches);                        // TOUCH_HUD, moved
+    void touchJumpCrouch(itouch* touches);                      // jump / crouch / fly slots
+    void touchPickRelease(itouch* touches);                     // TOUCH_HUD, on release
     void render();
     void asetHome();
     void awarpHome();
@@ -186,30 +192,7 @@ private:
 };
 
 
-/*
- - (BOOL)handlePickBlock:(int)x:(int)y;
- - (BOOL)handlePickColor:(int)x:(int)y;
- - (BOOL)handlePickMenu:(int)x:(int)y;
- - (void)worldLoaded;
- - (BOOL)update:(float)etime;
- - (void)render;
- - (void)asetHome;
- - (void)awarpHome;
- +(void)genColorTable;
- 
- @property(nonatomic,readonly) int fps;
-@property(nonatomic,assign) BOOL m_jump,m_left,m_right,m_fwd,m_back,m_joy,underLiquid,heartbeat;
-@property(nonatomic,assign) int mode,build_size;
-@property(nonatomic,assign) int leftymode;
-@property(nonatomic,assign) int blocktype,block_paintcolor,creature_color;
-@property(nonatomic,readonly) color8 paintColor;
-@property(nonatomic,assign) Vector liquidColor,flashcolor;
-@property(nonatomic,assign) float flash,var1,var2,var3,fade_out;
-@property(nonatomic,readonly) float test_a;
-@property(nonatomic,assign) BOOL hideui;
-@property(nonatomic,readonly) statusbar* sb;
-@property(nonatomic,assign) int use_joystick,justLoaded;
-@property(nonatomic,assign) BOOL take_screenshot,inmenu;
-@property(nonatomic,assign) int holding_creature,goldencubes;*/
+
+
 
 #endif

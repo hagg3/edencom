@@ -18,45 +18,30 @@ unsigned g_tex_uploads = 0;
 // by a flush cost 1.0-1.3x nominal: the driver keeps per-upload staging and glGenerateMipmap's
 // working memory until the work is submitted, and nothing submitted it until the first frame
 // presented. Measured: 64z footprint 338 -> 145 MB (criterion 3 is 300). The Mac and web already
-// cost ~1.0x and are unchanged by it. `--tex-exp=noflush` turns it off for an A/B.
+// cost ~1.0x and are unchanged by it.
 // Write-up: WORKING/n49-r4-device-results-2026-10-04.md.
-bool g_tex_flush = true;
 
-// N.4.9 per-texture probe and texture experiments (diagnostics; all off by default).
+// N.4.9 per-texture probe (diagnostics; off by default).
 //  - g_tex_probe: set by native --mem-trace=2 (HeapProbe_native.cpp). Called around each upload
 //    with phase 0 = before glTexImage2D, 1 = after it, 2 = after glGenerateMipmap (and the flush
 //    above), 3 = after a glFinish the probe itself issues.
-//  - g_tex_exp (native --tex-exp=): EDEN_TEX_EXP_NOMIPS never builds a mip chain (any *_MIPMAP_*
-//    min filter becomes GL_LINEAR, else the texture is incomplete and samples black);
-//    EDEN_TEX_EXP_STORAGE allocates with glTexStorage2D (immutable, exact level count) and fills
-//    level 0 with glTexSubImage2D — ES 3.0 only, so iOS only. On the iPad: nomips 64z 119 MB
-//    (with the flush off); storage made it WORSE (402 MB against 338).
-//    EDEN_TEX_EXP_FP16UV (I.1) is read by gl_programs.cpp, not here: it rounds every fragment
-//    stage's texcoord to fp16, the pre-I.1 iOS mediump varying, so the Mac shows that look.
 //  - g_tex_label: the asset name Texture2D.cpp is uploading, for the probe's line only.
-enum { EDEN_TEX_EXP_NOMIPS = 1, EDEN_TEX_EXP_STORAGE = 2 };
 void (*g_tex_probe)(int phase, const char* label, int w, int h, unsigned format, unsigned type,
                     int mips) = nullptr;
-int g_tex_exp = 0;
 const char* g_tex_label = nullptr;
 }
 extern "C" void eden_gl_set_tex_probe(void (*fn)(int, const char*, int, int, unsigned, unsigned, int)) {
     g_tex_probe = fn;
 }
-extern "C" void eden_gl_set_tex_experiments(int bits) { g_tex_exp = bits; }
-extern "C" void eden_gl_set_tex_flush(int on) { g_tex_flush = (on != 0); }
-extern "C" int eden_gl_tex_experiments(void) { return g_tex_exp; }
 extern "C" void eden_gl_debug_tex_label(const char* label) { g_tex_label = label; }
 
 namespace rgl {
 
 void texParameteri(GLenum target, GLenum pname, GLint param) {
     if (pname == GL_GENERATE_MIPMAP) {
-        g_pending_generate_mipmap = (param != 0) && !(g_tex_exp & EDEN_TEX_EXP_NOMIPS);
+        g_pending_generate_mipmap = (param != 0);
         return; // no GLES2 equivalent enum to forward — see comment above
     }
-    if ((g_tex_exp & EDEN_TEX_EXP_NOMIPS) && pname == GL_TEXTURE_MIN_FILTER &&
-        param != GL_NEAREST && param != GL_LINEAR) param = GL_LINEAR;
     glTexParameteri(target, pname, param);
 }
 
@@ -128,17 +113,6 @@ void texImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width,
         // image); a caller that starts to must reset the swizzle.
         eden_tex_core_legacy_format(target, &format, &internalformat);
 #endif
-#if defined(EDEN_PLATFORM_IOS)
-        GLenum sized = 0;
-        if ((g_tex_exp & EDEN_TEX_EXP_STORAGE) && level == 0 && border == 0)
-            sized = eden_tex_sized_format(format, type);
-        if (sized) {
-            GLsizei levels = 1;
-            if (mips) for (GLsizei m = width > height ? width : height; m > 1; m >>= 1) ++levels;
-            glTexStorage2D(target, levels, sized, width, height);
-            if (pixels) glTexSubImage2D(target, 0, 0, 0, width, height, format, type, pixels);
-        } else
-#endif
         glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
         if (g_tex_probe) g_tex_probe(1, g_tex_label, width, height, esFormat, type, mips);
         {
@@ -147,7 +121,6 @@ void texImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width,
                 type == GL_UNSIGNED_SHORT_5_5_5_1) bpp = 2;
             else if (esFormat == GL_ALPHA || esFormat == GL_LUMINANCE) bpp = 1;
             else if (esFormat == GL_LUMINANCE_ALPHA) bpp = 2;
-            else if (esFormat == GL_DEPTH_COMPONENT) bpp = 2;   // SH.2: TF_DEPTH16
             unsigned long long b = (unsigned long long)width * (unsigned long long)height * bpp;
             if (g_pending_generate_mipmap && level == 0) b = b * 4 / 3;
             g_tex_upload_bytes += b;
@@ -155,7 +128,7 @@ void texImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width,
         }
         if (g_pending_generate_mipmap && level == 0) glGenerateMipmap(target);
         g_pending_generate_mipmap = false;
-        if (g_tex_flush) glFlush();   // N.4.9: see g_tex_flush
+        glFlush();   // N.4.9: after every upload, see above
         if (g_tex_probe) {
             g_tex_probe(2, g_tex_label, width, height, esFormat, type, mips);
             glFinish();

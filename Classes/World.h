@@ -33,7 +33,6 @@ class Menu;
 #define GAME_MODE_MENU 0
 #define GAME_MODE_WAIT 2
 #define GAME_MODE_PLAY 1
-#define JUST_TERRAIN_GEN 0
 class World{
 public:
 	// X.34: null until World::World() builds each one. The constructor's own callees read them first

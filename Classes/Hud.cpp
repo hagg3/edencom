@@ -27,13 +27,13 @@ extern bool pendingRespawnSound;
 #include "BlockRegistry.h"
 #include "Hotbar.h"
 #include "ModScript.h"   // K.7-3b: the Mods page
-#include "Tutorial.h"   // UX.10-3: the hint card      // UX.8-3: applyHand / noteHand
+// UX.8-3: applyHand / noteHand
+#include "SmallPick.h"   // MB.4: the Build-size cycle
 #include "BlockIcon.h"   // UX.8-1: the build button's block picture
 
-// FM.3: fly state for the jump/crouch/cycle buttons (Player.mm; fly_* are declared in Player.h)
+// FM.3: fly state for the jump/crouch/cycle buttons (Player.cpp; fly_* are declared in Player.h)
 extern bool FLY_ALLOWED;
-bool DEV_CONSOLE_ALLOWED=false;   // Settings > Experiments > Allow developer console: the singleplayer HUD console button
-static inline bool consoleBtnShown(){ return DEV_CONSOLE_ALLOWED&&!MpWorld::active(); }
+static inline bool consoleBtnShown(){ return DEV_TOOLS_ALLOWED&&!MpWorld::active(); }
 extern bool FLY_MODE;
 int  fly_get_state();
 void fly_cycle_state();
@@ -138,18 +138,10 @@ static int marginLeft2=10-6;
 //static int marginRight=60;
 Vector colorTable[256];
 
-//@implementation Hud
-//@synthesize mode,blocktype,leftymode,use_joystick,paintColor,liquidColor,block_paintcolor,heartbeat,goldencubes,build_size,fade_out;
-//@synthesize m_jump,m_back,m_fwd,m_left,m_right,test_a,m_joy,fps,justLoaded,flash,flashcolor;
-//@synthesize sb,hideui,take_screenshot,underLiquid,holding_creature,creature_color,inmenu,var1,var2,var3;
 
 
 
 
-static Vector test1;
-static Vector test2;
-static CGRect test1r;
-static CGRect test2r;
 extern bool IS_WIDESCREEN;
 
 void Hud::genColorTable(){
@@ -202,30 +194,25 @@ void Hud::genColorTable(){
 // ---------------------------------------------------------------------------------------------
 // Stage 5.5 — the in-game (pause) menu on the GL widget kit.
 // ---------------------------------------------------------------------------------------------
-// Stock drew a 2010 frame texture with four icon buttons and four text-image buttons beside them
-// (rsave/rhome/rcam/rexit + rtSave/...), hit-tested by handlePickMenu(). That input path is KEPT
-// — the claim on touch-down (inbox3), the action on release (inbox2), the actions themselves —
-// and only two things change: layoutPauseMenu() places those same Button rects as a column of
-// kit buttons in a WINDOW panel, and renderMenuScreen() draws the kit instead of the textures.
-// Each rt* text rect now equals its icon rect (the label is ON the button), so every existing
-// `inbox2(r)||inbox2(rt)` test still means "this button".
+// The buttons (rresume/rsave/rhome/rcam/rsettings/rmods/rdebug/rexit) are hit rects, floor-sized on touch,
+// hit-tested by handlePickMenu(): the claim on touch-down (inbox3, 4 pt of slop a side), the action on
+// release (inbox2). layoutPauseMenu() places them as a column in a WINDOW panel; renderMenuScreen() draws
+// the kit's token-sized art centred in each.
 //
 // Two actions are new, both from the DOM pause menu (web-port-final:web/public/eden-pausemenu.js): Resume, and
-// Settings — the GL SettingsMenu as an in-game modal (World::update), offered only where that
-// screen is live (eden_gl_settings_available(): not on web, where the DOM owns settings).
+// Settings — the GL SettingsMenu as an in-game modal (World::update).
 //
 // The engine's own action icons stay, drawn on the left of each button — design-system.md's
 // "Action icons" rule: the same painted objects the 2010 HUD used for these actions.
-extern "C" int eden_gl_settings_available(void);   // port/src/seam/Settings.cpp (both targets)
 extern "C" int eden_get_hotbar_shown(void);       // Settings.cpp: Settings > Gameplay > Hotbar (UX.8-4)
 extern "C" int eden_get_crosshair(void);           // Settings.cpp: Settings > Interface > Crosshair
 extern "C" void eden_console_menu_open(void);      // Menu.cpp (C.3): opens ConsoleMenu over the world
 extern "C" int  eden_profile_touch_chrome(void);   // DisplayProfile.cpp (UX.3): hide the jump button on keyboard + mouse
 extern "C" int  eden_chat_open(int slash);          // Menu.cpp (MP.7): the Console screen on its Chat tile
 
-enum { PM_RESUME, PM_SAVE, PM_HOME, PM_PHOTO, PM_SETTINGS, PM_MODS, PM_CONSOLE, PM_DEBUG, PM_HINTS, PM_QUIT, PM_COUNT };
+enum { PM_RESUME, PM_SAVE, PM_HOME, PM_PHOTO, PM_SETTINGS, PM_MODS, PM_DEBUG, PM_QUIT, PM_COUNT };
 static const char* kPauseLabels[PM_COUNT] = {
-    "Resume", "Save game", "Warp home", "Take photo", "Settings", "Mods", "Console", "Debug", "Hide tutorial hints", "Quit to menu"   // ui-label
+    "Resume", "Save game", "Warp home", "Take photo", "Settings", "Mods", "Debug", "Quit to menu"   // ui-label
 };
 
 struct HudPauseKit {
@@ -233,8 +220,8 @@ struct HudPauseKit {
     GLW::Button btn[PM_COUNT];
     CGRect      panel;
     float       titleTop;
-    bool        built;
-    HudPauseKit() : titleTop(0), built(false) { panel = CGRectMake(0, 0, 0, 0); }
+    float       builtU;   // u() the labels were set at: a point-space change re-sets them
+    HudPauseKit() : titleTop(0), builtU(0) { panel = CGRectMake(0, 0, 0, 0); }
 };
 
 Hud::Hud(){
@@ -242,7 +229,7 @@ Hud::Hud(){
 
     fps=60;
 	flash=-1;
-    build_size=1;
+    buildDiv=1;
     flashcolor=MakeVector(1.0,1.0,1.0);
    //  printf("flashcolor memlocation1: %X",(unsigned int)(&flashcolor));
 	hideui=false;
@@ -277,11 +264,6 @@ Hud::Hud(){
     sb->useToast();   // N.5.11: every HUD message is the GL kit's toast (GLWidgets.h)
 	//gamepad=[[Gamepad alloc] init];
 	joystick=new Joystick();
-
-    test1r=CGRectMake(0,0,50,50);
-    test2r=CGRectMake(0,0,100,100);
-    test1=MakeVector(randf(1),randf(1),randf(1));
-    test2=colorTable[lookupColor(test1)];
 
     this->layoutForScreen();
 }
@@ -437,7 +419,7 @@ void Hud::layoutForScreen(){
         const CGRect first=blockBounds[NUM_DISPLAY_BLOCKS-7], last=blockBounds[NUM_DISPLAY_BLOCKS-1];
         const float h=22.0f;
         // I.2: never into the home-bar band; on a 320-point phone that eats into the 6-point gap.
-        const float py=std::max((float)(first.origin.y-6.0f-h),s0y);
+        const float py=std::max((float)(first.origin.y-6.0f-h),s0y+std::max(0.0f,GLW::touchFloor()-h));   // the hit grows downward to the floor: keep it inside the safe rect
         pickerPrev=CGRectMake(first.origin.x,py,first.size.width,h);
         pickerNext=CGRectMake(last.origin.x,py,last.size.width,h);
     }
@@ -506,38 +488,23 @@ void Hud::layoutForScreen(){
         rmenuframe.origin.y+=(SCREEN_HEIGHT-IPHONE_HEIGHT)/2.0f;
         rmenuframe.size.height-=(SCREEN_HEIGHT-IPHONE_HEIGHT);
     }
-    rsave.origin.x=rmenuframe.origin.x+17;
-    rhome.origin.x=rmenuframe.origin.x+17;
-    rexit.origin.x=rmenuframe.origin.x+17;
-    rcam.origin.x=rmenuframe.origin.x+17;
-    int sep=50;
-    rsave.origin.y=rmenuframe.origin.y+rmenuframe.size.height-60-sep*0;
-    rhome.origin.y=rmenuframe.origin.y+rmenuframe.size.height-60-sep*1;
-    rexit.origin.y=rmenuframe.origin.y+rmenuframe.size.height-60-sep*3;
-    rcam.origin.y=rmenuframe.origin.y+rmenuframe.size.height-60-sep*2;
-    
-    
-    rtSave=ButtonMake(rsave.origin.x+57,rsave.origin.y+5,180,56/2+10);
-    rtHome=ButtonMake(rhome.origin.x+57,rhome.origin.y+5,180,56/2+10);
-    rtCam=ButtonMake(rcam.origin.x+57,rcam.origin.y+5,180,56/2+10);
-    rtExit=ButtonMake(rexit.origin.x+57,rexit.origin.y+5,180,56/2+10);
-    layoutPauseMenu();   // Stage 5.5: replaces the four rects above with the kit column
+    layoutPauseMenu();
     if(joystick) joystick->layoutForScreen();   // I.2: the stick pad follows the safe left edge
 }
 
 void Hud::layoutPauseMenu(){
     using namespace GLW;
-    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rconsole,&rdebug,&rhints,&rexit};
-    const bool withSettings=eden_gl_settings_available()!=0;
+    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rdebug,&rexit};
     // MP.3a: a multiplayer session has no world file, no home and no thumbnail (engine plan §11), so
     // Save Game (which also sets home), Warp Home and Take Photo go the way Settings does without a GL screen.
     const bool session=MpWorld::active();
-    auto hidden=[&](int k){ return k==PM_CONSOLE||(k==PM_DEBUG&&!DebugMenu::shown())||(k==PM_HINTS&&!Tutorial::active())||(k==PM_SETTINGS&&!withSettings)||(k==PM_MODS&&!ModScript::modsPageAvailable())||(session&&(k==PM_SAVE||k==PM_HOME||k==PM_PHOTO)); };
+    auto hidden=[&](int k){ return (k==PM_DEBUG&&!DebugMenu::shown())||(k==PM_MODS&&!ModScript::modsPageAvailable())||(session&&(k==PM_SAVE||k==PM_HOME||k==PM_PHOTO)); };
     int n=0;
     for(int k=0;k<PM_COUNT;k++) if(!hidden(k)) n++;
     // Gap > 8pt on purpose: inbox2/inbox3 add 4pt of slop on every side, and a smaller gap would
     // let one release land on two buttons — handlePickMenu runs every matching action.
-    const float btnH=controlH(34);
+    // r[] are the hit rects (floor-sized on touch); renderMenuScreen draws the token-sized art centred in each.
+    const float btnH=std::max(tok(TOK_BTN),touchFloor());
     const float gap=std::max(du(10),10.0f), pad=du(14), titleH=du(40);
     const float bw=du(240);
     const CGRect safe=safeRect();   // I.2: centred on the safe rect
@@ -579,11 +546,10 @@ void Hud::layoutPauseMenu(){
         }
         slot++;
     }
-    // The label is on the button now: each text rect IS its button (see the block comment above).
-    rtSave=rsave; rtHome=rhome; rtCam=rcam; rtExit=rexit;
 }
 static float at1=0,at2=0,at3=0;
 void Hud::worldLoaded(){
+    buildDiv=1;   // MB.4: the size is not saved
     blocktype_pressed=-1;
     inmenu=false;
     pickSecondBlock=false;
@@ -689,10 +655,12 @@ HotbarSlot Hud::handSlot(){
 }
 void Hud::noteHand(){ Hotbar::get().noteHand(handSlot()); }
 
-static const int usage_id=15;
-static const int usage_id2=16;
-static const int usage_hb=17;   // UX.8-5: a touch that went down on the hotbar strip
-static const int usage_tut=18;  // UX.10-3: a touch that went down on the tutorial hint card's close box
+static const int usage_id=TOUCH_HUD;
+static const int usage_id2=TOUCH_HUD2;
+static const int usage_bb=TOUCH_HUD_BUILD;   // MB.4: a touch that went down on the Build button while small blocks are on (tap = picker, hold = size)
+static float bbHeld[MAX_TOUCHES];
+static bool bbDone[MAX_TOUCHES];
+static const int usage_hb=TOUCH_HOTBAR;   // UX.8-5: a touch that went down on the hotbar strip
 static int delayedaction=0;
 static int delayedtimer=0;
 
@@ -724,7 +692,6 @@ static void show_save_fail_exit(){
 extern int chunks_rendered;
 extern int chunks_rendered2;
 extern int vertices_rendered;
-extern int max_vertices;
 extern float P_ZFAR;
 extern bool SUPPORTS_OGL2;
 
@@ -744,8 +711,39 @@ static bool s_hbChoosing=false;   // UX.8-5: a picker is open for a slot (its st
 static int hbCell[MAX_TOUCHES],hbBase[MAX_TOUCHES];   // UX.8-5: per-touch strip state (slot or chevron, window start at down)
 static float hbHeld[MAX_TOUCHES];
 static bool hbDone[MAX_TOUCHES],hbMoved[MAX_TOUCHES];
-bool Hud::update(float etime){
-    Tutorial::update(etime);   // UX.10-3: first, before any early return below (it hides itself while a menu is up)
+
+// MB.4: the grid the pick, preview and edit use right now. 1 for whole blocks and wherever the size does not apply: a
+// multiplayer session, a creature in hand, a tool, a block that cannot be small (D9), and every mode but build, mine, paint.
+int Hud::smallDiv(){
+    if(buildDiv==1||MpWorld::active()||holding_creature)return 1;
+    if(mode==MODE_BUILD)return (hud_picker_is_tool(blocktype)||hud_picker_is_mod(blocktype)||!trait_smallCellAllowed(blocktype))?1:buildDiv;
+    if(mode==MODE_MINE||mode==MODE_PAINT)return buildDiv;
+    return 1;
+}
+void Hud::cycleBuildDiv(){
+    if(MpWorld::active()){sb->setStatus("Small blocks are single-player only",2.0f);return;}
+    buildDiv=sp_nextDiv(buildDiv);
+    sb->setStatus(buildDiv==1?"Whole blocks":(buildDiv==2?"Half blocks":"Quarter blocks"),1.5f);
+}
+void Hud::buildButtonTap(){
+    if(mode==MODE_PAINT){
+        block_paintcolor=paintColor;
+        mode=MODE_BUILD;
+        noteHand();   // UX.8-3: the painted block is a hotbar item
+    }else if(mode!=MODE_PICK_BLOCK){
+        mode=MODE_PICK_BLOCK;
+        pickerPage=picker_page_of(blocktype);   // D.2p: open on the current block's page
+        pickSecondBlock=false;
+        sb->clear();
+        inmenu=false;
+    }else
+        mode=MODE_BUILD;
+    blocktype_pressed=-1;
+    Input::getInput()->clearAll();
+}
+
+// Per-frame timers and animation: fades, the FPS counter, the menu/picker slide factors.
+void Hud::updateTimers(float& etime){
     if(s_hbLabelT>0) s_hbLabelT-=etime;
     if(s_hbChoosing&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR){   // UX.8-5: picker closed (commit or Escape)
         s_hbChoosing=false;
@@ -758,9 +756,6 @@ bool Hud::update(float etime){
     if(pickSecondBlock&&mode!=MODE_PICK_BLOCK){
         pickSecondBlock=false;
         sb->clear();
-    }
-    if(World::getWorld->player->flash>0){
-       // World::getWorld->player.flash-=etime;
     }
 	if(World::getWorld->player->dead){
         if(fade_out<1){
@@ -806,7 +801,6 @@ bool Hud::update(float etime){
         if(at1<=0)
             at1=0;
     }
-   //if(mode==MODE_PICK_BLOCK){
     
     // D.2p: the wheel over an open block picker turns its page (away from the user = back).
     // Native only: eden_ui_take_wheel() is 0 on web, whose wheel reaches eden_picker_page_step.
@@ -835,92 +829,30 @@ bool Hud::update(float etime){
 	if(ttime>=1.0f){
         heartbeat=true;
 		fps=fpsc;
-       // float fpsf=1/World::getWorld->realtime;
-        test1=MakeVector(randf(1),randf(1),randf(1));
-        test2=colorTable[lookupColor(test1)];
-       //  [sb setStatus:[NSString stringWithFormat:@"FPS: %d chunks:%d vertices:%d",fpsc,var1,var2] :2];
-       //[sb setStatus:[NSString stringWithFormat:@"FPS: %d player:(%.1f,%.1f)",fpsc,World::getWorld->player.pos.x,World::getWorld->player.pos.z] :2];
-		//printg("Fps:%d   vertices:%d   max_vertices:%d chunks:%d.\n",fpsc,vertices_rendered,max_vertices,chunks_rendered);
-       // float pz=P_ZFAR;
-        if(!SUPPORTS_OGL2){
-           /* if( fpsf<28){
-                 if(P_ZFAR>15.0f)
-                P_ZFAR-=.1f;
-                
-            }else if(fpsf>35){
-                 if(P_ZFAR<T_SIZE)
-                P_ZFAR+=.1f;
-            }*/ 
-            
-        }else{
-             //[Graphics setZFAR:T_SIZE];
-            //P_ZFAR=T_SIZE;
-            if(fpsc<=59){
-               
-              //  max_vertices-=100*(60-fpsc);
-            }else if(fpsc>60&&vertices_rendered>=max_vertices){
-                //max_vertices+=100;
-            }
-            /*
-            if( fpsc<59){
-                P_ZFAR-=(60-fpsc);
-            }else if(fpsc>=60){
-                if(P_ZFAR<T_SIZE)
-                P_ZFAR+=1;
-            }*/
-        }
-        
-    
 		fpsc=0;
 		ttime=0;
         
 	}
-	if(delayedtimer==1){
-        delayedtimer=0;
+}
 
-        
-		if(delayedaction==6){
-            // Play before warpToHome(): it calls loadTerrain(), which sets firstframe=TRUE for the
-            // rest of this frame, and Resources::playSound drops everything while firstframe is set
-            // -- called after, this sound was silently discarded every time.
-            Resources::getResources->playSound(S_WARP_HOME_ACTIVATED);
-			if(World::getWorld->terrain->warpToHome())sb->clear();   // QA.5: a failed save keeps its status line
-		}else if(delayedaction==5){
-            mode=MODE_NONE;
-           // printg("trying to exit\n!!!");
-			if(!World::getWorld->requestExit()){   // K.6-2: `leave`, the save, exitToMenu
-                show_save_fail_exit();   // QA.5: stay in the world; the dialog offers retry / leave / stay
-            }else{
-                Resources::getResources->playSound(S_EXIT_WORLD);
-                sb->clear();
+// A touch the Build button claimed (MB.4): a hold cycles the small-block size, a quick release is the tap.
+void Hud::touchBuildButton(itouch* touches,int i,float etime){
+            bbHeld[i]+=etime;
+            const bool rel=touches[i].down==M_RELEASE;
+            if(!bbDone[i]&&!rel&&bbHeld[i]>=0.5f){
+                bbDone[i]=true;
+                cycleBuildDiv();
+                Resources::getResources->playSound(S_MENU_BUTTON_RELEASE);
             }
-			
-		}
-        delayedaction=0;
-				return false;
-		
-	}
-  
-
-    
-    if(delayedtimer>1){delayedtimer--; return false;}
-	
-	Input* input=Input::getInput();
-    itouch* touches=input->getTouches();
-	
-	
-	
-	
-	for(int i=0;i<MAX_TOUCHES;i++){
-        if(touches[i].inuse==usage_tut){   // UX.10-3: a touch that went down on the hint card's close box
-            if(touches[i].down==M_RELEASE){
-                if(Tutorial::closeHit((float)touches[i].mx,(float)touches[i].my)) Tutorial::tapClose();
+            if(rel){
+                if(!bbDone[i]&&inbox2(touches[i].mx,touches[i].my,&rbuild))buildButtonTap();
                 touches[i].inuse=0;
                 touches[i].down=M_NONE;
             }
-            continue;
-        }
-        if(touches[i].inuse==usage_hb){   // UX.8-5: tap selects, hold clears, drag slides the window
+}
+
+// A touch the hotbar strip claimed (UX.8-5).
+void Hud::touchHotbar(itouch* touches,int i,float etime){
             hbHeld[i]+=etime;
             const bool rel=touches[i].down==M_RELEASE;
             const int c=hbCell[i];
@@ -953,9 +885,10 @@ bool Hud::update(float etime){
                 touches[i].inuse=0;
                 touches[i].down=M_NONE;
             }
-            continue;
-        }
-        if(touches[i].inuse==usage_id2&&touches[i].down==M_RELEASE){
+}
+
+// Release of a touch the menu buttons (usage_id2) claimed.
+void Hud::touchMenuRelease(itouch* touches,int i){
             bool handled;
             Resources::getResources->playSound(S_MENU_BUTTON_RELEASE);
             if(inmenu){
@@ -981,9 +914,8 @@ bool Hud::update(float etime){
             if(inbox2(touches[i].mx,touches[i].my,&rmenu)){	
                 inmenu=!inmenu;
                 if(inmenu==true){
-                    rcam.pressed=rtCam.pressed=false;rhome.pressed=rtHome.pressed=false;
-                    rsave.pressed=rtSave.pressed=false;rexit.pressed=rtExit.pressed=false;
-                    rresume.pressed=rsettings.pressed=rmods.pressed=rconsole.pressed=rdebug.pressed=rhints.pressed=false;
+                    rcam.pressed=rhome.pressed=rsave.pressed=rexit.pressed=false;
+                    rresume.pressed=rsettings.pressed=rmods.pressed=rdebug.pressed=false;
                     if(mode==MODE_PICK_BLOCK){
                         mode=MODE_BUILD;
                         
@@ -998,40 +930,7 @@ bool Hud::update(float etime){
                     blocktype_pressed=-1;
                 }else{
                     
-                    extern bool FLY_MODE;
-                  /*  FLY_MODE=!FLY_MODE;
-                    printg("Fly mode set to %d\n",FLY_MODE);*/
-                    
-                    
-                    
-                   /*
-                    int ppx,ppz,ppy;
-                    ppy=3*T_HEIGHT/4;
-                    ppx=144+4096*CHUNK_SIZE-GSIZE/2;
-                    ppz=144+4096*CHUNK_SIZE-GSIZE/2;
-                    int dwarpx[]={0,      0,      0,        0,GSIZE/4,GSIZE/2,3*GSIZE/4};
-                    int dwarpz[]={0,GSIZE/4,GSIZE/2,3*GSIZE/4,0,      0,      0,};
-                    ppx+=dwarpx[warpCount];
-                    ppz+=dwarpz[warpCount];
-                    
-                    [World::getWorld->terrain warpToPoint:ppx:ppz:ppy];
-                    printg("warping to: %d,%d,%d\n",ppx,ppz,ppy);
-                    warpCount++;
-                    if(warpCount==7){
-                        warpCount=0;
-                    }
-                    */
-                   /* int ppx=player.pos.x-4096*CHUNK_SIZE+GSIZE/2;
-                    int ppz=player.pos.z-4096*CHUNK_SIZE+GSIZE/2;
-                    ppx=ppx/(GSIZE/4);
-                    ppz=ppz/(GSIZE/4);
-                    if(ppx>4)ppx=4;
-                    if(ppz>4)ppz=4;
-                    if(ppx<0)ppx=0;
-                    if(ppz<0)ppz=0;*/
-                    
                 }
-              //  printg("menu touched\n");
                 handled=true;
             }
                        if(handled){
@@ -1041,15 +940,11 @@ bool Hud::update(float etime){
             }
              touches[i].down=M_NONE;
             touches[i].inuse=0;
-        }
-            
-        
-        if(touches[i].inuse==0&&touches[i].down==M_DOWN){
-            if(!inmenu&&Tutorial::closeHit((float)touches[i].mx,(float)touches[i].my)){   // UX.10-3: the hint card's close box
-                touches[i].inuse=usage_tut;
-                touches[i].down=M_NONE;
-                continue;
-            }
+}
+
+// A touch that went down unclaimed: the hotbar/build/menu buttons claim it, the tool buttons act at once.
+// Returns 0 to carry on, 1 for the loop's `continue`, 2 for its `break`.
+int Hud::touchClaim(itouch* touches,int i,Input* input){
             if(!inmenu){   // UX.8-5: the hotbar strip claims the touch (no placing, no camera turn)
                 const int hc=hotbarCellAt((float)touches[i].mx,(float)touches[i].my);
                 if(hc!=-1){
@@ -1058,40 +953,33 @@ bool Hud::update(float etime){
                     touches[i].down=M_NONE;
                     hbCell[i]=hc;hbHeld[i]=0;hbDone[i]=false;hbMoved[i]=false;
                     hbBase[i]=hotbarLayout(&L)?L.start:0;
-                    continue;
+                    return 1;
                 }
+            }
+            if(!inmenu&&!MpWorld::active()&&inbox2(touches[i].mx,touches[i].my,&rbuild)){   // MB.4: claimed, acted on at release
+                touches[i].inuse=usage_bb;
+                touches[i].down=M_NONE;
+                bbHeld[i]=0;bbDone[i]=false;
+                return 1;
             }
             if(inmenu){
                 if(inbox3(touches[i].mx,touches[i].my,&rresume)||
                    inbox3(touches[i].mx,touches[i].my,&rsettings)||
                    inbox3(touches[i].mx,touches[i].my,&rmods)||
-                   inbox3(touches[i].mx,touches[i].my,&rconsole)||
                    inbox3(touches[i].mx,touches[i].my,&rdebug)||
-                   inbox3(touches[i].mx,touches[i].my,&rhints)||
                    inbox3(touches[i].mx,touches[i].my,&rcam)||
                    inbox3(touches[i].mx,touches[i].my,&rhome)||
                    inbox3(touches[i].mx,touches[i].my,&rsave)||
-                   inbox3(touches[i].mx,touches[i].my,&rexit)||
-                   inbox3(touches[i].mx,touches[i].my,&rtCam)||
-                   inbox3(touches[i].mx,touches[i].my,&rtHome)||
-                   inbox3(touches[i].mx,touches[i].my,&rtSave)||
-                   inbox3(touches[i].mx,touches[i].my,&rtExit))
+                   inbox3(touches[i].mx,touches[i].my,&rexit))
                 {
-                    printg("something touched in menu\n");
                     inbox3(touches[i].mx,touches[i].my,&rresume);
                     inbox3(touches[i].mx,touches[i].my,&rsettings);
                     inbox3(touches[i].mx,touches[i].my,&rmods);
-                    inbox3(touches[i].mx,touches[i].my,&rconsole);
                     inbox3(touches[i].mx,touches[i].my,&rdebug);
-                    inbox3(touches[i].mx,touches[i].my,&rhints);
                     inbox3(touches[i].mx,touches[i].my,&rcam);
                     inbox3(touches[i].mx,touches[i].my,&rhome);
                     inbox3(touches[i].mx,touches[i].my,&rsave);
                     inbox3(touches[i].mx,touches[i].my,&rexit);
-                    inbox3(touches[i].mx,touches[i].my,&rtCam);
-                    inbox3(touches[i].mx,touches[i].my,&rtHome);
-                    inbox3(touches[i].mx,touches[i].my,&rtSave);
-                    inbox3(touches[i].mx,touches[i].my,&rtExit);
                     touches[i].inuse=usage_id2;
                     touches[i].down=M_NONE;
                     Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
@@ -1117,20 +1005,6 @@ bool Hud::update(float etime){
                 touches[i].down=M_NONE;
                 Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
             }
-        /*    if(inbox3(touches[i].mx,touches[i].my,&rburn)){
-                 touches[i].inuse=usage_id2;
-            }
-            if(inbox3(touches[i].mx,touches[i].my,&rbuild)){
-                 touches[i].inuse=usage_id2;
-			}
-            
-            if(inbox3(touches[i].mx,touches[i].my,&rpaint)){
-				 touches[i].inuse=usage_id2;
-			}
-			if(inbox3(touches[i].mx,touches[i].my,&rmine)){	
-                touches[i].inuse=usage_id2;
-			}*/
-        
 			bool handled=false;
             if(inbox2(touches[i].mx,touches[i].my,&rburn)){	
                 flamecount++;
@@ -1147,24 +1021,8 @@ bool Hud::update(float etime){
                     handled=true;
 			}
             if(inbox2(touches[i].mx,touches[i].my,&rbuild)){
-                if(mode==MODE_PAINT){
-                    block_paintcolor=paintColor;
-                    mode=MODE_BUILD;
-                    noteHand();   // UX.8-3: the painted block is a hotbar item
-                }else
-                    if(mode!=MODE_PICK_BLOCK){
-                        mode=MODE_PICK_BLOCK;
-                        pickerPage=picker_page_of(blocktype);   // D.2p: open on the current block's page
-                        pickSecondBlock=false;
-                        sb->clear();
-                        inmenu=false;
-                    }else 
-                        mode=MODE_BUILD;
-                
-                blocktype_pressed=-1;
-                Input::getInput()->clearAll();
-                
-                break;
+                buildButtonTap();
+                return 2;
                 inmenu=false;
 				handled=true;
 			}
@@ -1178,7 +1036,7 @@ bool Hud::update(float etime){
                 blocktype_pressed=-1;
                 input->clearAll();
                 
-                break;
+                return 2;
                 inmenu=false;
 				handled=true;
 			}
@@ -1214,10 +1072,13 @@ bool Hud::update(float etime){
 				touches[i].inuse=usage_id;
                 touches[i].moved=false;
 				touches[i].down=M_NONE;	
-				break;
-			}						
-		}
-	}
+				return 2;
+			}
+    return 0;
+}
+
+// A moved touch the HUD owns while the colour picker is open.
+void Hud::touchPickDrag(itouch* touches){
 	for(int i=0;i<MAX_TOUCHES;i++){
 		if(touches[i].inuse==usage_id&&touches[i].moved){
             if(mode==MODE_PICK_BLOCK){
@@ -1240,6 +1101,10 @@ bool Hud::update(float etime){
     
 	/*
      */
+}
+
+// The jump and crouch (fly up / down) slots, re-derived from touches every frame.
+void Hud::touchJumpCrouch(itouch* touches){
     // m_jump is re-derived from touches every frame (level, not edge -- it stays TRUE every frame
     // the button is held), so the press/release sounds below need their own prev-frame latch.
     // touchControlsSoundEnabled (Settings) gates both this and the joystick begin/release sounds,
@@ -1295,13 +1160,10 @@ bool Hud::update(float etime){
 			}
 		}
 	}
+}
 
-	if(use_joystick&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR){   // UX.2 (B11): the picker window covers the pad; it must not take (or draw under) the touch
-		joystick->update((float)etime);
-	}else{
-		//[gamepad update:(float) etime];
-	}
-	sb->update(etime);
+// Release of a touch the HUD owns: commits a block or colour pick.
+void Hud::touchPickRelease(itouch* touches){
 	for(int i=0;i<MAX_TOUCHES;i++){
 		
 		if(touches[i].inuse==usage_id&&touches[i].down==M_RELEASE){
@@ -1319,14 +1181,6 @@ bool Hud::update(float etime){
                             printg("set paintcolor %d \n",block_paintcolor);
                           
                         }
-                    }else if(blocktype_pressed==TYPE_CUSTOM){
-                        /*
-                        build_size++;
-                        if(build_size==2){
-                            build_size=0;
-                        }
-                        printg("Setting buildsize: %d\n",build_size);
-                         */
                     }else if(blocktype_pressed==TYPE_DOOR_TOP){
                       block_paintcolor=20;
                         mode=MODE_BUILD;
@@ -1360,8 +1214,65 @@ bool Hud::update(float etime){
 		
 		
 	}
+}
+
+bool Hud::update(float etime){
+    updateTimers(etime);
+	if(delayedtimer==1){
+        delayedtimer=0;
+
+        
+		if(delayedaction==6){
+            // Play before warpToHome(): it calls loadTerrain(), which sets firstframe=TRUE for the
+            // rest of this frame, and Resources::playSound drops everything while firstframe is set
+            // -- called after, this sound was silently discarded every time.
+            Resources::getResources->playSound(S_WARP_HOME_ACTIVATED);
+			if(World::getWorld->terrain->warpToHome())sb->clear();   // QA.5: a failed save keeps its status line
+		}else if(delayedaction==5){
+            mode=MODE_NONE;
+           // printg("trying to exit\n!!!");
+			if(!World::getWorld->requestExit()){   // K.6-2: `leave`, the save, exitToMenu
+                show_save_fail_exit();   // QA.5: stay in the world; the dialog offers retry / leave / stay
+            }else{
+                Resources::getResources->playSound(S_EXIT_WORLD);
+                sb->clear();
+            }
+			
+		}
+        delayedaction=0;
+				return false;
+		
+	}
+  
+
+    
+    if(delayedtimer>1){delayedtimer--; return false;}
+	
+	Input* input=Input::getInput();
+    itouch* touches=input->getTouches();
 	
 	
+	
+	
+	for(int i=0;i<MAX_TOUCHES;i++){
+        if(touches[i].inuse==usage_bb){touchBuildButton(touches,i,etime);continue;}
+        if(touches[i].inuse==usage_hb){touchHotbar(touches,i,etime);continue;}
+        if(touches[i].inuse==usage_id2&&touches[i].down==M_RELEASE)touchMenuRelease(touches,i);
+        if(touches[i].inuse==0&&touches[i].down==M_DOWN){
+            const int c=touchClaim(touches,i,input);
+            if(c==1)continue;
+            if(c==2)break;
+        }
+    }
+    touchPickDrag(touches);
+    touchJumpCrouch(touches);
+	if(use_joystick&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR){   // UX.2 (B11): the picker window covers the pad; it must not take (or draw under) the touch
+		joystick->update((float)etime);
+	}else{
+		//[gamepad update:(float) etime];
+	}
+	sb->update(etime);
+	touchPickRelease(touches);
 	return false;
 }
 
@@ -1391,7 +1302,7 @@ bool Hud::handlePickMenu(int x,int y){
         inmenu=false;
         return true;
     }
-    if(inbox2(x,y,&rsettings)&&eden_gl_settings_available()){
+    if(inbox2(x,y,&rsettings)){
         // The menu stays open underneath: Settings' Back returns here, as on web.
         World::getWorld->menu->settings->resetView();
         World::getWorld->menu->showsettings=true;
@@ -1406,15 +1317,6 @@ bool Hud::handlePickMenu(int x,int y){
         ModScript::openModsPage();
         return true;
     }
-    if(inbox2(x,y,&rconsole)){
-        // C.3: the Console takes over from the pause menu; closing it returns to play (the key opens
-        // it from play too), not to this menu. The world keeps running behind it.
-        inmenu=false;
-        rconsole.pressed=false;
-        eden_console_menu_open();
-        Input::getInput()->clearAll();
-        return true;
-    }
     if(inbox2(x,y,&rdebug)&&DebugMenu::shown()){
         // The Debug menu replaces the pause menu (its pages are GLDialogs over the frozen world); Close returns to play.
         inmenu=false;
@@ -1423,17 +1325,9 @@ bool Hud::handlePickMenu(int x,int y){
         DebugMenu::open();
         return true;
     }
-    if(inbox2(x,y,&rhints)&&Tutorial::active()){
-        // UX.10-5: the keyboard/pad route to the card's "Hide all" (the card's close box is pointer-only).
-        inmenu=false;
-        rhints.pressed=false;
-        Input::getInput()->clearAll();
-        Tutorial::askHideAll();
-        return true;
-    }
-    if(inbox2(x,y,&rcam)||inbox2(x,y,&rtCam)){
+    if(inbox2(x,y,&rcam)){
         
-        rcam.pressed=rtCam.pressed=false;
+        rcam.pressed=false;
         
 		mode=MODE_CAMERA;
 		if(!SUPPORTS_OGL2){
@@ -1444,8 +1338,8 @@ bool Hud::handlePickMenu(int x,int y){
         inmenu=false;
 		handled=true;
 	}
-	if(inbox2(x,y,&rhome)||inbox2(x,y,&rtHome)){	
-        rhome.pressed=rtHome.pressed=false;
+	if(inbox2(x,y,&rhome)){	
+        rhome.pressed=false;
     /*    if(!World::getWorld->FLIPPED){
             [UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeRight;
         }
@@ -1458,15 +1352,14 @@ bool Hud::handlePickMenu(int x,int y){
 		inmenu=false;
 		handled=true;
 	}
-	if(inbox2(x,y,&rsave)||inbox2(x,y,&rtSave)){
-        rsave.pressed=rtSave.pressed=false;
+	if(inbox2(x,y,&rsave)){
+        rsave.pressed=false;
 		const bool saved=World::getWorld->fm->saveWorld();
         if(saved)Resources::getResources->playSound(S_WORLD_SAVED);
         //[World::getWorld->terrain updateAllImportantChunks];
       //  NSLog(@"saving..");
         Input::getInput()->clearAll();
         
-        World::getWorld->terrain->startDynamics();
 		if(saved)sb->setStatus("World Saved" ,3);   // QA.5: else saveFailed's status line stays
         
         
@@ -1475,8 +1368,8 @@ bool Hud::handlePickMenu(int x,int y){
         inmenu=false;
 		handled=true;
 	}
-	if(inbox2(x,y,&rexit)||inbox2(x,y,&rtExit)){	
-        rexit.pressed=rtExit.pressed=false;
+	if(inbox2(x,y,&rexit)){	
+        rexit.pressed=false;
 		delayedtimer=1;
 		delayedaction=5;
 		sb->setStatus("Saving and quitting..." ,999);
@@ -1679,7 +1572,6 @@ void Hud::renderColorPickScreen(){
     Pen::color(1.0f,1.0f,1.0f,1.0f);
     Pen::blend(true);
 }
-extern bool DOUBLE_BRUSH;   // Player.mm, H.7
 void Hud::renderBlockAndBorder(CGRect recto){
     int type=blocktype;
     if(hud_picker_is_mod(type)){
@@ -1799,20 +1691,12 @@ void Hud::renderBlockAndBorder(CGRect recto){
             
             recto.origin.x-=offsetx;
            recto.origin.y-=offsety;
-            if(build_size!=0)
-                Resources::getResources->getTex(ICO_BUILD3_ACTIVE)->drawTextHalfsies(recto);
-            else {
-                Resources::getResources->getTex(ICO_BUILD3_ACTIVE2)->drawTextHalfsies(recto);
-            }
+            Resources::getResources->getTex(ICO_BUILD3_ACTIVE)->drawTextHalfsies(recto);
             
             recto.origin.x+=offsetx;
             recto.origin.y+=offsety;
         }else{
-            if(build_size==0)
-                Resources::getResources->getTex(ICO_BUILD2_UNDER2)->drawTextHalfsies(recto);
-            else {
-                Resources::getResources->getTex(ICO_BUILD3)->drawTextHalfsies(recto);
-            }
+            Resources::getResources->getTex(ICO_BUILD3)->drawTextHalfsies(recto);
             
         }
     }else{
@@ -1834,21 +1718,12 @@ void Hud::renderBlockAndBorder(CGRect recto){
             
             recto.origin.x-=offsetx;
             recto.origin.y-=offsety;
-           // Resources::getResources->getTex:ICO_BUILD2_ACTIVE]->drawTextHalfsies(recto);
-            if(build_size==0){
-            Resources::getResources->getTex(ICO_BUILD2_ACTIVE2)->drawTextHalfsies(recto);
-            }else{
-                Resources::getResources->getTex(ICO_BUILD2_ACTIVE)->drawTextHalfsies(recto);
-            }
+            Resources::getResources->getTex(ICO_BUILD2_ACTIVE)->drawTextHalfsies(recto);
             
             recto.origin.x+=offsetx;
             recto.origin.y+=offsety;
         }else{
-            if(build_size==0)
-            Resources::getResources->getTex(ICO_BUILD_UNDER2)->drawTextHalfsies(recto);
-            else {
-                Resources::getResources->getTex(ICO_BUILD2)->drawTextHalfsies(recto);
-            }
+            Resources::getResources->getTex(ICO_BUILD2)->drawTextHalfsies(recto);
         }
     }
 	//glDisable(GL_BLEND);
@@ -1861,14 +1736,6 @@ void Hud::renderBlockAndBorder(CGRect recto){
     geo.offx=0;
     geo.offy=4;
     int depth=24;
-    if(build_size==0){
-        depth=17;
-        if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4)depth=19;
-        size=24;
-        geo.offx+=9;
-        geo.offy+=9;
-    }
-    if(build_size==2)size=45;
 
     CGRect rect=recto;
     if(!IS_RETINA&&SUPPORTS_RETINA){
@@ -1897,17 +1764,10 @@ void Hud::renderBlockAndBorder(CGRect recto){
     Pen::color(1.0f,1.0f,1.0f,1.0f);
     if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
              
-        if(build_size!=0)
         Resources::getResources->getTex(ICO_BUILD3_TOP)->drawTextHalfsies(recto);
-        else
-         Resources::getResources->getTex(ICO_BUILD3_TOP2)->drawTextHalfsies(recto);
         Resources::getResources->getTex(ICO_BUILD_PLUS)->drawTextHalfsies(recto);
     }else{
-        if(build_size!=0)
         Resources::getResources->getTex(ICO_BUILD2_TOP)->drawTextHalfsies(recto);
-        else {
-             Resources::getResources->getTex(ICO_BUILD_OVER2)->drawTextHalfsies(recto);
-        }
         
          Resources::getResources->getTex(ICO_BUILD_PLUS)->drawTextHalfsies(recto);
     }
@@ -1926,15 +1786,12 @@ void Hud::renderMenuScreen(){
     using namespace GLW;
     layoutPauseMenu();   // cheap; keeps up with a display-profile switch mid-game
     HudPauseKit* k=pauseKit;
-    if(!k->built){
-        k->built=true;
+    if(k->builtU!=u()){
+        k->builtU=u();
         k->title.set("Paused", du(34), UITextAlignmentCenter);
         for(int j=0;j<PM_COUNT;j++) k->btn[j].setLabel(kPauseLabels[j], du(22));
-        // C.3's UIICON_TERMINAL glyph gave way to the Maysunbo console_button art (2026-10-27).
     }
-    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rconsole,&rdebug,&rhints,&rexit};
-    // An rt* rect may carry the press (handlePickMenu tests both), so either lights the button.
-    const bool rtp[PM_COUNT]={false,rtSave.pressed,rtHome.pressed,rtCam.pressed,false,false,false,false,false,rtExit.pressed};
+    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rdebug,&rexit};
 
     // Same GL set-up as GLDialog::render, minus the projection: the HUD's ortho (Graphics::
     // beginHud) is already SCREEN*2, the space GLW draws in.
@@ -1951,17 +1808,20 @@ void Hud::renderMenuScreen(){
     Resources* res=Resources::getResources;
     Texture2D* icon[PM_COUNT]={NULL,res->getTex(ICO_SAVE),res->getTex(ICO_HOME),
                                res->getTex(ICO_SCREENSHOT),res->getTex(ICO_OPEN_MENU),NULL,
-                               res->getArtTex(ART_CONSOLE),NULL,NULL,res->getTex(ICO_EXIT)};
+                               NULL,res->getTex(ICO_EXIT)};
     for(int j=0;j<PM_COUNT;j++){
         if(r[j]->size.width<=0) continue;
-        k->btn[j].setRect(CGRectMake(r[j]->origin.x,r[j]->origin.y,r[j]->size.width,r[j]->size.height));
-        k->btn[j].setPressed(r[j]->pressed||rtp[j]);
+        const float ah=std::min<float>(tok(TOK_BTN),r[j]->size.height);
+        const CGRect art=CGRectMake(r[j]->origin.x,r[j]->origin.y+(r[j]->size.height-ah)*0.5f,r[j]->size.width,ah);
+        k->btn[j].setRect(art);
+        k->btn[j].setHitRect(CGRectMake(r[j]->origin.x,r[j]->origin.y,r[j]->size.width,r[j]->size.height));
+        k->btn[j].setPressed(r[j]->pressed);
         k->btn[j].render();
         if(icon[j]&&r[j]->size.width>=du(236)){   // UX.2 (B6): no icon in the narrow two-column cells (it sat over the label)
-            const float sz=r[j]->size.height-du(8);
+            const float sz=art.size.height-du(8);
             Pen::color(1.0f,1.0f,1.0f,1.0f);
-            icon[j]->drawInRect(CGRectMake(r[j]->origin.x+du(6),
-                                           r[j]->origin.y+(r[j]->size.height-sz)*0.5f,sz,sz));
+            icon[j]->drawInRect(CGRectMake(art.origin.x+du(6),
+                                           art.origin.y+(art.size.height-sz)*0.5f,sz,sz));
         }
     }
     Pen::color(1.0f,1.0f,1.0f,1.0f);
@@ -1993,8 +1853,14 @@ void Hud::renderBlockScreen(){
         k->next.setLabel(keys?"> ]":">",18.0f);
         k->built=true;
     }
-    if(memcmp(&k->prevAt,&pickerPrev,sizeof(CGRect))){ k->prevAt=pickerPrev; k->prev.setRect(pickerPrev); }
-    if(memcmp(&k->nextAt,&pickerNext,sizeof(CGRect))){ k->nextAt=pickerNext; k->next.setRect(pickerNext); }
+    // The art is token-sized under the grid's last row; the hit is picker_hit's (grown downward to the floor).
+    auto place=[](GLW::Button& b,CGRect r){
+        const float ah=std::min<float>(r.size.height,GLW::tok(GLW::TOK_BTN));
+        b.setRect(CGRectMake(r.origin.x,r.origin.y+r.size.height-ah,r.size.width,ah));
+        b.setHitRect(picker_hit(r));
+    };
+    if(memcmp(&k->prevAt,&pickerPrev,sizeof(CGRect))){ k->prevAt=pickerPrev; place(k->prev,pickerPrev); }
+    if(memcmp(&k->nextAt,&pickerNext,sizeof(CGRect))){ k->nextAt=pickerNext; place(k->next,pickerNext); }
 
     // The window is page 1's on both pages (the 2026 game's), grown down over the page strip.
     {
@@ -2113,47 +1979,6 @@ void Hud::renderBlockScreen(){
         Resources::getResources->getTex(TEXT_NUMBERS)->drawNumbers(num_rect,goldencubes);
         Pen::color(1.0f,1.0f,1.0f,1.0f);
     }
-	/*
-    glColor4f(1.0, 1.0, 1.0, 1.0f);
-    glEnable(GL_BLEND);
-    for(int i=0;i<NUM_DISPLAY_BLOCKS;i++){
-        int type=hudBlocks[i];
-        if(build_size==0){blockBounds[i].size.width-=10;
-            blockBounds[i].size.height-=10;
-        }
-               if(build_size==2){blockBounds[i].size.width+=10;
-            blockBounds[i].size.height+=10;
-        }
-        if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
-            if(pressed==i)
-                Resources::getResources->getTex:ICO_TRIANGLE_BORDER_PRESSED] drawInRect2:blockBounds[i]];
-            else
-                Resources::getResources->getTex:ICO_TRIANGLE_BORDER] drawInRect2:blockBounds[i]];
-        }else{
-            if(pressed==i)
-                Resources::getResources->getTex:ICO_BLOCK_BORDER_PRESSED] drawInRect2:blockBounds[i]];
-            else
-                Resources::getResources->getTex:ICO_BLOCK_BORDER]->drawText(blockBounds[i]];
-        }
-                if(build_size==0){blockBounds[i].size.width+=10;
-            blockBounds[i].size.height+=10;
-        }
-        if(build_size==2){blockBounds[i].size.width-=10;
-            blockBounds[i].size.height-=10;
-        }
-        
-    }*/
-
-	/*
-     Resources* res=Resources getResources];
-     Texture2D* tsave=[res getTex:ICO_SAVE];	
-     Texture2D* thome=[res getTex:ICO_HOME];	
-     Texture2D* texit=[res getTex:ICO_EXIT];	
-     Texture2D* tcam=[res getTex:ICO_SCREENSHOT];
-     [tsave drawInRect2: rsave];		
-	[thome drawInRect2: rhome];		
-	[texit drawInRect2: rexit];	
-	[tcam drawInRect2: rcam];*/
 	
 	
 	return;
@@ -2274,23 +2099,6 @@ int Hud::hotbarCellAt(float x,float y){
     return -1;
 }
 
-bool Hud::overlayBlocked(){
-    return hideui||inmenu||at1>0||at2>0||at3>0||fade_out>0||mode==MODE_CAMERA||mode==MODE_PICK_BLOCK||mode==MODE_PICK_COLOR||
-           World::getWorld->player->dead;
-}
-
-int Hud::touchChromeRects(CGRect* out,int cap){
-    int n=0;
-    const Button* bs[]={&rmine,&rburn,&rbuild,&rpaint,&rjumphit,&rcrouchhit,&rmenu};
-    for(const Button* b:bs){
-        if(n<cap&&b->size.width>0) out[n++]=CGRectMake(b->origin.x,b->origin.y,b->size.width,b->size.height);
-    }
-    if(FLY_ALLOWED&&n<cap&&rflyhit.size.width>0) out[n++]=CGRectMake(rflyhit.origin.x,rflyhit.origin.y,rflyhit.size.width,rflyhit.size.height);
-    if(consoleBtnShown()&&n<cap&&rcons.size.width>0) out[n++]=CGRectMake(rcons.origin.x,rcons.origin.y,rcons.size.width,rcons.size.height);
-    if(use_joystick&&n<cap){extern CGRect padbounds;out[n++]=padbounds;}
-    return n;
-}
-
 void Hud::hotbarTarget(int i){
     Hotbar::get().setPickerTarget(i);
     s_hbChoosing=true;
@@ -2382,6 +2190,7 @@ void Hud::renderHotbar(){
     Pen::blendFunc(R::B_ALPHA);
     static GLW::Label hintLbl[Hotbar::SLOTS];
     static std::string hintTxt[Hotbar::SLOTS];
+    static float hintPt=0;
     static GLW::Label chevL,chevR;
     for(int k=0;k<n;k++){
         const int i=start+k;
@@ -2426,7 +2235,8 @@ void Hud::renderHotbar(){
             std::snprintf(nm,sizeof(nm),"hotbar%d",i+1);
             const char* kl=eden_keybind_code_label(eden_keybind_get(eden_keybind_index(nm)));
             if(kl&&*kl){
-                if(hintTxt[i]!=kl){hintTxt[i]=kl;hintLbl[i].set(kl,du(11),UITextAlignmentLeft);}
+                const float hpt=GLW::textPt(11,FACE_DISPLAY);   // the 15 pt display floor, UI.9
+                if(hintTxt[i]!=kl||hintPt!=hpt){hintTxt[i]=kl;hintPt=hpt;hintLbl[i].set(kl,hpt,UITextAlignmentLeft);}
                 hintLbl[i].draw(r.origin.x+3*u1+(cur?3*u1:0),r.origin.y+r.size.height-2*u1-(cur?3*u1:0),GLW::rgb(0xffffff,0.85f));
             }
         }
@@ -2559,15 +2369,6 @@ void Hud::render(){
         
     }
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
-    // H.7: with the Experiments "Double-size build brush" on, a corner badge shows what the size key
-    // does next (blocktoggle2: small to big, blocktoggle1: big to small).
-    if(DOUBLE_BRUSH&&(mode==MODE_BUILD||mode==MODE_PICK_BLOCK)&&!hud_picker_is_tool(blocktype)){
-        CGRect br=RectFromButton(rbuild);
-        br.origin.x+=br.size.width*0.55f;
-        br.size.width*=0.45f;
-        br.size.height*=0.45f;
-        Resources::getResources->getTex(build_size==2?ICO_SIZETOGGLE1:ICO_SIZETOGGLE2)->drawInRect2(br);
-    }
     float offsetx;
     float offsety;
 
@@ -2662,6 +2463,24 @@ void Hud::render(){
 
 
 
+    if(buildDiv!=1&&!MpWorld::active()&&!inmenu){   // MB.4: the size badge on Build, and on Mine and Paint, which it also applies to
+        static GLW::Label lbl[2];
+        const int k=buildDiv==2?0:1;
+        static float lblPt=0;
+        const float pt=GLW::textPt(11,GLW::FACE_DISPLAY);   // the 15 pt display floor (UI.9)
+        if(pt!=lblPt){lblPt=pt;lbl[0].set("1/2",pt,UITextAlignmentCenter);lbl[1].set("1/4",pt,UITextAlignmentCenter);}
+        const Button* bs[3]={&rbuild,&rmine,&rpaint};
+        Pen::blend(true);
+        Pen::blendFunc(R::B_ALPHA);
+        for(int b=0;b<3;b++){
+            const float pad=GLW::du(3),w=lbl[k].width()+2*pad,h=lbl[k].height()+pad;
+            const float x=bs[b]->origin.x+bs[b]->size.width-w,y=bs[b]->origin.y+bs[b]->size.height-h;
+            GLW::fill(x,y,w,h,GLW::rgb(0x000000,0.7f));
+            lbl[k].drawCentered(x+w/2,y+h-pad*0.5f,GLW::rgb(0xc6f175));
+        }
+        Pen::color(1,1,1,1);
+    }
+
 	res->getTex(ICO_OPEN_MENU)->drawButton(rmenu);
     if(inmenu||at1>0){
 
@@ -2694,7 +2513,6 @@ void Hud::render(){
     }
     renderHotbar();   // UX.8-4 (sets the toast lift before the toast draws)
 	sb->render();
-    Tutorial::render();   // UX.10-3: the hint card, above the status toast
     // Crosshair: a small cross with a gap at the screen centre (where mouse mine/build aims), drawn
     // dark first then light so it reads on any background. Hidden with no tool in hand and while a
     // picker is open.
@@ -2748,15 +2566,6 @@ void Hud::render(){
         if(cover>fade_out)sb->render(); // status text was drawn before the overlay; redraw on top
 
     }
-  /*  glDisable(GL_TEXTURE_2D);
-    glColor4f(test2.x,test2.y,test2.z,1.0f);
-    
-    [Graphics drawRect:test2r.origin.x:test2r.origin.y:test2r.size.width:test2r.size.height);
-    glColor4f(test1.x,test1.y,test1.z,1.0f);
-   
-     [Graphics drawRect:test1r.origin.x:test1r.origin.y:test1r.size.width:test1r.size.height);
-   */
-
     Pen::color(1.0f,1.0f,1.0f,1.0f);
   
     Pen::textured(true);
@@ -2780,7 +2589,6 @@ void Hud::asetHome(){
     //NSLog(@"saving..");
     Input::getInput()->clearAll();
 
-    World::getWorld->terrain->startDynamics();
     Resources::getResources->playSound(S_WARP_HOME_LOCATION_SET);
     if(saved)sb->setStatus("World Saved",3);
 

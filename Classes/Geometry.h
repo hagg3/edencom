@@ -11,7 +11,6 @@
 
 
 #include <stdint.h>
-#define INDICES_MAX 32768
 
 
 void tc_initGeometry();

@@ -3,7 +3,15 @@
 // stock-dump.txt, `## oracle` / `## tiles`), i.e. from the per-site `type==TYPE_X` chains as they stood;
 // `--content-dump` re-prints those sections from these tables and check-content-dump.py pins them.
 #include "BlockTraits.h"
+#include "EdenWorldStore.h"   // MB.2: emod::small_cell_type_ok, the format's stock list
 #include <string.h>
+
+// MB.2 (plan D9): the format's list for stock ids (verify's S5 and this must agree, so this calls it); a palette id
+// 128..255 is a mod `cube` (the only kind a mod pack defines) or the missing block, both plain cubes.
+bool trait_smallCellAllowed(int t){
+    if(t>=128&&t<BLOCK_IDS)return true;
+    return emod::small_cell_type_ok(t);
+}
 
 // K.2-3: every table below is filled from the stock pack (media/packs/eden/pack.json "sound_sets", each
 // block's "sounds" / "paint_art_sites" / the paint_art trait, each tile's "unpainted" / "particle_art") by

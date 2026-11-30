@@ -23,10 +23,11 @@ bundles libzstd 1.5.7 -- the version S.0(c) measured and S.2 vendors); zlib is s
   python3 emod.py export    WORLD.emod [-o OUT.eden] [--force]   own format; a block palette goes in a BPL1 section
   python3 emod.py verify    WORLD.emod [--no-crc]          exit 0 clean, 3 clean + uncommitted tail, 1 damaged/invalid
   python3 emod.py dump      WORLD.emod [--records]
-  python3 emod.py compact   WORLD.emod [--set-palette-flag] [--palette-entry ID:TYPE:PAINT:NAME ...]
+  python3 emod.py compact   WORLD.emod [--set-palette-flag] [--palette-entry ID:TYPE:PAINT:NAME ...] [--set-small-flag]
                                                           the engine's compaction (EdenWorldStore::compact), byte for
                                                           byte; --set-palette-flag is K.1's flag compaction (FileHeader
-                                                          flags bit 0 + a BLOCK_PALETTE; latent bytes >= 128 reserved)
+                                                          flags bit 0 + a BLOCK_PALETTE; latent bytes >= 128 reserved);
+                                                          --set-small-flag is MB.1's (flags bit 1: SMALL_BLOCKS allowed)
   python3 emod.py trailer   WORLD.eden|WORLD.emod [--records] [--check] [--diff OTHER]
                                                           D.3a: the trailer's sections; --check = parse ->
                                                           serialise byte-identical; --diff = per-record and
@@ -74,9 +75,11 @@ T_SKY_CLOCK = 11                 # DN.2: the day/night clock (docs/emod-file-for
 T_WEATHER = 12                   # AT.1b: the weather state (docs/emod-file-format.md "WEATHER")
 T_MOD_DATA = 13                  # K.6-5: per-pack saved script data, eden.store (docs/emod-file-format.md "MOD_DATA")
 T_LIGHTING = 14                  # LM.2: the lamp light mode (docs/emod-file-format.md "LIGHTING")
+T_SMALL_BLOCKS = 16              # MB.1: a column's small-block hosts, keyed (x, z) (docs/emod-file-format.md "SMALL_BLOCKS");
+                                 # 16, not 15: 15 stays the fixtures' example of a reserved type
 TYPE_NAMES = {1: 'COLUMN', 2: 'WORLD_HEADER', 3: 'CREATURES', 4: 'SIGN_TRAILER', 5: 'PROVENANCE',
               6: 'SUMMARY', 7: 'COMMIT', 8: 'INDEX', 9: 'GENERATOR', 10: 'BLOCK_PALETTE', 11: 'SKY_CLOCK',
-              12: 'WEATHER', 13: 'MOD_DATA', 14: 'LIGHTING'}
+              12: 'WEATHER', 13: 'MOD_DATA', 14: 'LIGHTING', 16: 'SMALL_BLOCKS'}
 GENERATOR_LEN = 28
 SKY_CLOCK_LEN = 16
 WEATHER_LEN = 32
@@ -87,9 +90,17 @@ MOD_DATA_MAX_PACKS = 64
 MOD_DATA_ENTRY_MAX = 64 << 10
 MOD_DATA_MAX = 1 << 20           # decoded, the whole record
 RAW_TYPES = (2, 9, 10, 11, 12, 14)   # WORLD_HEADER, GENERATOR, BLOCK_PALETTE, SKY_CLOCK, WEATHER, LIGHTING: codec 0 by spec
-# K.1-2: FileHeader.flags bit 0 -- type bytes 128-255 are defined by the live BLOCK_PALETTE. Any other bit
-# is still "written by a newer build".
+# K.1-2: FileHeader.flags bit 0 -- type bytes 128-255 are defined by the live BLOCK_PALETTE. MB.1: bit 1 -- a type
+# byte 80 is a small-block host whose cells are in its column's live SMALL_BLOCKS. Any other bit is still "written by a
+# newer build".
 FH_FLAG_BLOCK_PALETTE = 1
+FH_FLAG_SMALL_BLOCKS = 2
+SMALL_VERSION = 1
+SMALL_HOST_TYPE = 80             # TYPE_CUSTOM; the host voxel's paint is 0
+SMALL_MAX_HOSTS = 4096           # per column record
+SMALL_MAX_PER_CHUNK = 256        # per 16^3 chunk
+SMALL_RAW_MAX = 64               # a payload up to this many bytes is stored codec 0, a larger one compressed
+SMALL_DECODED_MAX = 4 + SMALL_MAX_HOSTS * (4 + 2 * 64)   # 540,676
 PALETTE_VERSION = 1
 PALETTE_ENTRY = 68               # u8 id, u8 fallback_type, u8 fallback_paint, u8 flags, char name[64]
 PALETTE_MAX = 128
@@ -109,7 +120,7 @@ SUMMARY_FMT = '<IIHHI'           # live_columns, next_ord, band_or, reserved, re
 DECODED_MAX = {T_COLUMN: 16 * BAND, T_WORLD_HEADER: EDEN_HEADER, T_CREATURES: MAX_SLOTS * ENT,
                T_SIGN_TRAILER: TRAILER_MAX, T_SUMMARY: 16, T_COMMIT: 24, T_GENERATOR: GENERATOR_LEN,
                T_BLOCK_PALETTE: 8 + PALETTE_MAX * PALETTE_ENTRY, T_SKY_CLOCK: SKY_CLOCK_LEN, T_WEATHER: WEATHER_LEN,
-               T_MOD_DATA: MOD_DATA_MAX, T_LIGHTING: LIGHTING_LEN}
+               T_MOD_DATA: MOD_DATA_MAX, T_LIGHTING: LIGHTING_LEN, T_SMALL_BLOCKS: SMALL_DECODED_MAX}
 
 # PROVENANCE flags: each names one reason an export cannot be byte-identical to the source.
 PF_NONCANONICAL_LAYOUT = 1       # columns not packed from offset 192 at full stride, or dead bytes
@@ -398,6 +409,118 @@ def file_header(bands, created, flags=0):
 
 def summary_payload(live_cols, next_ord, band_or):
     return struct.pack(SUMMARY_FMT, live_cols, next_ord, band_or, 0, 0)
+
+
+# ================================================================== SMALL_BLOCKS (MB.1)
+# docs/emod-file-format.md "SMALL_BLOCKS"; EdenWorldStore.cpp small_blocks_parse / small_cells_problem, the same messages.
+# An entry is (pos, n, cells): pos = lx << 12 | lz << 8 | y, n 2 or 4, cells = n^3 types then n^3 paints, index
+# (cx * n + cz) * n + cy (y fastest, like CC).
+def small_blocks_payload(entries):
+    out = struct.pack('<HH', SMALL_VERSION, len(entries))
+    for pos, n, cells in sorted(entries):
+        out += struct.pack('<HBB', pos, n, 0) + bytes(cells)
+    return out
+
+
+def parse_small_blocks(p, bands):
+    """(entries, None), or ([], the first broken rule) -- a reader treats such a record as one that does not decode."""
+    n = len(p)
+    if n < 4:
+        return [], 'SMALL_BLOCKS is %d B, shorter than its 4-byte head' % n
+    ver, count = struct.unpack_from('<HH', p, 0)
+    if ver != SMALL_VERSION:
+        return [], 'SMALL_BLOCKS version %d (this reader knows %d)' % (ver, SMALL_VERSION)
+    if count > SMALL_MAX_HOSTS:
+        return [], 'SMALL_BLOCKS count %d > %d' % (count, SMALL_MAX_HOSTS)
+    per_chunk = [0] * 16
+    o, last, out = 4, 0, []
+    for i in range(count):
+        if n - o < 4:
+            return [], 'SMALL_BLOCKS entry %d: the record ends inside its head' % i
+        pos, k, fl = struct.unpack_from('<HBB', p, o)
+        if i and pos <= last:
+            return [], 'SMALL_BLOCKS entry %d: pos %d not after %d (ascending, distinct)' % (i, pos, last)
+        if k not in (2, 4):
+            return [], 'SMALL_BLOCKS entry %d: n %d is neither 2 nor 4' % (i, k)
+        if fl:
+            return [], 'SMALL_BLOCKS entry %d: flags %d (must be 0)' % (i, fl)
+        if (pos & 255) >= bands * 16:
+            return [], 'SMALL_BLOCKS entry %d: y %d is above a %d-band world' % (i, pos & 255, bands)
+        per_chunk[(pos & 255) >> 4] += 1
+        if per_chunk[(pos & 255) >> 4] > SMALL_MAX_PER_CHUNK:
+            return [], 'SMALL_BLOCKS entry %d: over %d hosts in the chunk at y %d' % (i, SMALL_MAX_PER_CHUNK, (pos & 255) & ~15)
+        cells = 2 * k * k * k
+        if n - o - 4 < cells:
+            return [], 'SMALL_BLOCKS entry %d: its cells run past the record' % i
+        out.append((pos, k, bytes(p[o + 4:o + 4 + cells])))
+        o += 4 + cells
+        last = pos
+    if o != n:
+        return [], 'SMALL_BLOCKS has %d trailing byte(s) after entry %d' % (n - o, count)
+    return out, None
+
+
+# D9, stock ids: the plain cubes and grasses (not TNT, fireworks, block TNT, vines, algae, objects, lamps, ramps, sides,
+# liquids or 80); any byte >= 128 too, whose meaning only the pack knows. EdenWorldStore.cpp small_cell_type_ok.
+SMALL_CELL_TYPES = frozenset(list(range(1, 9)) + list(range(10, 20)) + [21, 56, 57, 58, 74] + list(range(112, 127)))
+
+
+def small_cells_problem(n, cells):
+    """S5 for one entry: (problem or '', non-canonical warning or '')."""
+    m = n * n * n
+    if len(cells) != 2 * m:
+        return '%d cell bytes, not %d' % (len(cells), 2 * m), ''
+    ty, pa = cells[:m], cells[m:]
+    for i in range(m):
+        if ty[i] and ty[i] < 128 and ty[i] not in SMALL_CELL_TYPES:
+            return 'cell %d has type %d, which a small block cannot hold' % (i, ty[i]), ''
+        if pa[i] > PALETTE_PAINT_MAX:
+            return 'cell %d has paint %d (over %d)' % (i, pa[i], PALETTE_PAINT_MAX), ''
+    if not any(ty):
+        return 'every cell is air', ''
+    if all(ty[i] == ty[0] and pa[i] == pa[0] for i in range(m)):
+        return '', 'every cell is the same (a full block, not a host)'
+    if n == 4:
+        def base(c):
+            cx, cz, cy = c >> 4, (c >> 2) & 3, c & 3
+            return ((cx & ~1) * 4 + (cz & ~1)) * 4 + (cy & ~1)
+        if all(ty[c] == ty[base(c)] and pa[c] == pa[base(c)] for c in range(64)):
+            return '', 'a 1/4 host that could be stored as 1/2'
+    return '', ''
+
+
+def small_pairing_errors(x, z, data, mask, bands, ents):
+    """S4: every entry's voxel in the column (`data` = its stored bands) is 80 paint 0, and every 80 has an entry."""
+    errs = []
+    slot, k = {}, 0
+    for b in range(bands):
+        if mask >> b & 1:
+            slot[b] = k
+            k += 1
+    at = set()
+    for pos, n, cells in ents:
+        at.add(pos)
+        lx, lz, y = pos >> 12, (pos >> 8) & 15, pos & 255
+        i = lx * 256 + lz * 16 + (y & 15)
+        sb = slot.get(y >> 4)
+        t, pt = (0, 0) if sb is None else (data[sb * BAND + i], data[sb * BAND + 4096 + i])
+        if t != SMALL_HOST_TYPE or pt:
+            errs.append('SMALL_BLOCKS (%d,%d) host (%d,%d,%d): its voxel is type %d paint %d, not 80 paint 0'
+                        % (x, z, lx, lz, y, t, pt))
+    for b, sb in sorted(slot.items()):
+        plane = data[sb * BAND:sb * BAND + 4096]
+        i = plane.find(SMALL_HOST_TYPE)
+        while i != -1:
+            lx, lz, y = i >> 8, (i >> 4) & 15, b * 16 + (i & 15)
+            if (lx << 12 | lz << 8 | y) not in at:
+                errs.append('COLUMN (%d,%d): type 80 at (%d,%d,%d) has no SMALL_BLOCKS entry' % (x, z, lx, lz, y))
+            i = plane.find(SMALL_HOST_TYPE, i + 1)
+    return errs
+
+
+def small_hosts(cells_by_pos):
+    """Sugar for fixtures and tests: {(lx, lz, y): (n, types, paints)} -> entries."""
+    return [((lx << 12) | (lz << 8) | y, n, bytes(t) + bytes(p)) for (lx, lz, y), (n, t, p) in cells_by_pos.items()]
 
 
 # ================================================================== BLOCK_PALETTE (K.1-2)
@@ -989,7 +1112,7 @@ class Store:
         if bands not in (4, 16):
             self.errors.append('bands %d is neither 4 nor 16' % bands)
             return False
-        if (flags & ~FH_FLAG_BLOCK_PALETTE) or res.count(0) != len(res):   # K.1-2: bit 0 is known
+        if (flags & ~(FH_FLAG_BLOCK_PALETTE | FH_FLAG_SMALL_BLOCKS)) or res.count(0) != len(res):   # K.1-2 bit 0, MB.1 bit 1
             self.errors.append('non-zero flags/reserved in the file header (written by a newer build)')
             return False
         return True
@@ -1100,7 +1223,9 @@ class Store:
 
     @staticmethod
     def key(r):
-        return ('C', r.x, r.z) if r.type == T_COLUMN else ('T', r.type)
+        if r.type == T_COLUMN:
+            return ('C', r.x, r.z)
+        return ('S', r.x, r.z) if r.type == T_SMALL_BLOCKS else ('T', r.type)
 
     # -- live view
     def live(self, rtype):
@@ -1109,6 +1234,26 @@ class Store:
 
     def columns(self):
         return {(k[1], k[2]): h[-1] for k, h in self.history.items() if k[0] == 'C'}
+
+    def small_all(self):
+        """MB.1: the newest applied SMALL_BLOCKS of each key, flagged or not (verify's S1 needs the stray ones)."""
+        return {(k[1], k[2]): h[-1] for k, h in self.history.items() if k[0] == 'S'}
+
+    def small(self):
+        """The live SMALL_BLOCKS: none without FileHeader flags bit 1 (the reader ignores a stray type-16 record)."""
+        return self.small_all() if self.flags & FH_FLAG_SMALL_BLOCKS else {}
+
+    def decode_small(self, key):
+        """EdenWorldStore::decodeSmall: (rec, entries, back) of the newest version that decodes AND parses."""
+        h = self.history.get(('S',) + key, [])
+        for i in range(len(h) - 1, -1, -1):
+            try:
+                ents, why = parse_small_blocks(self.decode(h[i]), self.bands)
+            except Exception:
+                continue
+            if why is None:
+                return h[i], ents, len(h) - 1 - i
+        return None, [], len(h)
 
     def decode(self, r):
         p = bytes(self.buf[r.poff:r.poff + r.plen])
@@ -1261,6 +1406,38 @@ class Store:
             except Exception as ex:
                 errs.append('PROVENANCE: %s' % ex)
         cols = self.columns()
+        # MB.1: SMALL_BLOCKS. S1: none in a file without bit 1. Then per live key (ascending): S3 (decodes and parses;
+        # band_mask 0), S2 (hosts need a live COLUMN), S5 (cells); S4 pairs the entries with the column below.
+        small_flagged = bool(self.flags & FH_FLAG_SMALL_BLOCKS)
+        hosts = {}
+        for (x, z), r in sorted(self.small_all().items()):
+            if not small_flagged:
+                errs.append('SMALL_BLOCKS (%d,%d) @%d in a file without FileHeader flags bit 1' % (x, z, r.off))
+                continue
+            if r.mask:
+                errs.append('SMALL_BLOCKS (%d,%d): band_mask must be 0' % (x, z))
+            why = ''
+            try:
+                _, pw = parse_small_blocks(self.decode(r), self.bands)
+                if pw:
+                    why = 'does not parse: ' + pw
+            except Exception:
+                why = 'does not decode'
+            used, ents, back = self.decode_small((x, z))
+            if used is None:
+                errs.append('SMALL_BLOCKS (%d,%d) %s and has no earlier version' % (x, z, why))
+            elif back:
+                errs.append('SMALL_BLOCKS (%d,%d) %s; fell back %d version(s)' % (x, z, why, back))
+            if ents and (x, z) not in cols:
+                errs.append('SMALL_BLOCKS (%d,%d) has hosts but no live COLUMN' % (x, z))
+            for pos, n, cells in ents:
+                prob, warn = small_cells_problem(n, cells)
+                at = (pos >> 12, (pos >> 8) & 15, pos & 255)
+                if prob:
+                    errs.append('SMALL_BLOCKS (%d,%d) host (%d,%d,%d): %s' % ((x, z) + at + (prob,)))
+                elif warn:
+                    self.warnings.append('SMALL_BLOCKS (%d,%d) host (%d,%d,%d): %s (non-canonical)' % ((x, z) + at + (warn,)))
+            hosts[(x, z)] = ents
         ords = {}
         band_or = 0
         high = set()
@@ -1285,6 +1462,8 @@ class Store:
                     if data[i * BAND:(i + 1) * BAND].count(0) == BAND:
                         self.warnings.append('COLUMN (%d,%d): band %d stored but all zero (non-canonical)' % (x, z, b))
                 high |= high_type_bytes(data, r.mask)
+                if small_flagged:
+                    errs.extend(small_pairing_errors(x, z, data, r.mask, self.bands, hosts.get((x, z), [])))
         # K.1-2: placeholders are legal (a mod that is not installed), so these are warnings, not damage
         if high and not flagged:
             self.warnings.append('type byte(s) >= 128 in a file without the palette flag: %s' % sorted(high))
@@ -1310,6 +1489,22 @@ def open_emod(path, check_crc=True):
 
 
 # ================================================================== export
+def drop_hosts(colbytes, bands):
+    """MB.2 (D2): every `.eden` output writes air (type 0, paint 0) at each type byte 80 (a small-block host, or a
+    stray 80 in an unflagged world) and changes no other byte. EdenExporter::transform's rule, byte for byte."""
+    if SMALL_HOST_TYPE not in colbytes:
+        return colbytes
+    b = bytearray(colbytes)
+    for band in range(bands):
+        o = band * BAND
+        i = b.find(SMALL_HOST_TYPE, o, o + 4096)
+        while i >= 0:
+            b[i] = 0
+            b[i + 4096] = 0
+            i = b.find(SMALL_HOST_TYPE, i + 1, o + 4096)
+    return bytes(b)
+
+
 def export(src, out, force=False, quiet=False):
     st = open_emod(src)
     probs = st.verify()
@@ -1359,7 +1554,7 @@ def export(src, out, force=False, quiet=False):
         f.write(hdr)
         for k, r in cols:
             rr, data, _ = st.decode_live(('C',) + k)          # --force: newest decodable version, else air
-            f.write(join_bands(rr.mask, data, st.bands) if data is not None else bytes(col))
+            f.write(drop_hosts(join_bands(rr.mask, data, st.bands), st.bands) if data is not None else bytes(col))
         f.write(creatures)
         f.write(b''.join(struct.pack('<iiQ', x, z, slot[(x, z)]) for x, z in rows))
         f.write(trailer)
@@ -1542,7 +1737,9 @@ def dump(path, records=False):
     print('%s: %d B' % (path, st.size))
     if st.size >= FILE_HEADER:
         print('file header: fmt_version=%d bands=%d created_unix=%d flags=%#x%s' % (
-            st.fmt_version, st.bands, st.created, st.flags, ' (block palette)' if st.flags & FH_FLAG_BLOCK_PALETTE else ''))
+            st.fmt_version, st.bands, st.created, st.flags,
+            ''.join(t for b, t in ((FH_FLAG_BLOCK_PALETTE, ' (block palette)'), (FH_FLAG_SMALL_BLOCKS, ' (small blocks)'))
+                    if st.flags & b)))
     if records:
         for r in st.recs:
             print('  @%-10d %-12s codec=%-4s mask=%#06x x=%-5d z=%-5d aux=%-7d len=%-7d seq=%d' % (
@@ -1598,6 +1795,28 @@ def dump(path, records=False):
             print('  %3d %-40s fallback type %d paint %d' % (pid, name.decode('ascii'), ft, fp))
         for e in perrs:
             print('  ERROR: ' + e)
+    stray = st.small_all() if not st.flags & FH_FLAG_SMALL_BLOCKS else {}
+    if stray:
+        print('small blocks: %d SMALL_BLOCKS record(s) in a file without flags bit 1 (ignored by the game)' % len(stray))
+    if st.small():                                   # MB.1: hosts per column
+        total = 0
+        lines = []
+        for k in sorted(st.small()):
+            used, ents, back = st.decode_small(k)
+            if used is None:
+                lines.append('  (%d,%d): does not decode' % k)
+                continue
+            total += len(ents)
+            if ents:
+                halves = sum(1 for e in ents if e[1] == 2)
+                lines.append('  (%d,%d): %d host%s (%d 1/2, %d 1/4)%s' % (k + (len(ents), '' if len(ents) == 1 else 's', halves,
+                                                                          len(ents) - halves, ', fell back %d' % back if back else '')))
+            else:
+                lines.append('  (%d,%d): no hosts (an emptied column)' % k)
+        print('small blocks: %d host%s in %d record%s' % (total, '' if total == 1 else 's', len(st.small()),
+                                                         '' if len(st.small()) == 1 else 's'))
+        for l in lines:
+            print(l)
     sm = st.live(T_SUMMARY)
     if sm:
         lc, no, bo, _, _ = struct.unpack(SUMMARY_FMT, st.decode(sm))
@@ -1771,10 +1990,12 @@ def verify_cmd(path, check_crc=True):
 
 
 # ================================================================== append (used by the corrupt gate)
-def append_batch(path, columns=None, creatures=None, header=None, codec=C_ZSTD, palette=None, extra=None):
-    """Append one committed batch: truncate any torn tail, then COLUMN.../CREATURES/WORLD_HEADER/BLOCK_PALETTE,
-    `extra`, SUMMARY, COMMIT. `palette` is the record's bytes, written as given (fixtures may break the rules on
-    purpose). `extra` is a list of (type, codec, decoded bytes, mask, x, z): records of any type (K.6-5a)."""
+def append_batch(path, columns=None, creatures=None, header=None, codec=C_ZSTD, palette=None, extra=None, small=None):
+    """Append one committed batch: truncate any torn tail, then COLUMN.../SMALL_BLOCKS.../CREATURES/WORLD_HEADER/
+    BLOCK_PALETTE, `extra`, SUMMARY, COMMIT. `palette` is the record's bytes, written as given (fixtures may break the
+    rules on purpose). `extra` is a list of (type, codec, decoded bytes, mask, x, z): records of any type (K.6-5a).
+    `small` (MB.1) is {(x, z): record bytes}, stored as EdenWorldStore::putSmallBlocks does (codec 0 up to 64 B, else
+    `codec`); the flag is not checked (compact(set_small_flag=True) first, or a fixture breaks the rule on purpose)."""
     st = open_emod(path)
     if st.errors:
         die('append: %s' % '; '.join(st.errors))
@@ -1796,6 +2017,8 @@ def append_batch(path, columns=None, creatures=None, header=None, codec=C_ZSTD, 
             mask, payload = split_bands(data, bands)
             masks[(x, z)] = mask
             w.rec(T_COLUMN, payload, mask=mask, x=x, z=z, aux=ords[(x, z)])
+        for (x, z), payload in sorted((small or {}).items()):
+            w.rec(T_SMALL_BLOCKS, payload, x=x, z=z, compress=len(payload) > SMALL_RAW_MAX)
         if creatures is not None:
             w.rec(T_CREATURES, creatures)
         if header is not None:
@@ -1842,12 +2065,16 @@ def hostile(path, what):
 
 
 # ================================================================== compaction (the engine's, byte for byte)
-def compact(path, set_palette_flag=False, palette=None, quiet=False):
-    """EdenWorldStore::compact(setPaletteFlag, palette): the live state as one batch (seq 1) in `path`.compact,
+def compact(path, set_palette_flag=False, palette=None, quiet=False, set_small_flag=False):
+    """EdenWorldStore::compact(setPaletteFlag, palette, setSmallFlag): the live state as one batch (seq 1) in `path`.compact,
     fsync, rename over `path`. Order: WORLD_HEADER, CREATURES, a non-empty SIGN_TRAILER, PROVENANCE, GENERATOR,
-    SKY_CLOCK, WEATHER, MOD_DATA and the newest record of each reserved type 15-255 (ascending, verbatim: codec, header fields
-    and stored bytes, a malformed MOD_DATA included; K.6-5a/K.6-5), COLUMNs by (ord, x, z), BLOCK_PALETTE, SUMMARY, COMMIT. zstd payloads are copied verbatim after they
+    SKY_CLOCK, WEATHER, MOD_DATA, LIGHTING and the newest record of each reserved type 15, 17-255 (ascending, verbatim: codec,
+    header fields and stored bytes, a malformed MOD_DATA included; K.6-5a/K.6-5), COLUMNs by (ord, x, z), SMALL_BLOCKS in
+    their columns' order (MB.1), BLOCK_PALETTE, SUMMARY, COMMIT. zstd payloads are copied verbatim after they
     decode; codec 0 is kept for the raw types and empty payloads; anything else is re-encoded at zstd-3.
+    MB.1: `set_small_flag` sets FileHeader flags bit 1 (kept once set). With bit 1, each COLUMN's live SMALL_BLOCKS
+    follows the COLUMNs unless its count is 0 (zstd verbatim after it decodes and parses; else re-encoded codec 0 up to
+    64 B, zstd-3 above); a key with no live COLUMN, and every type-16 record of a file without bit 1, is dropped.
     K.1-2 flag compaction (`set_palette_flag` on an unflagged file): FileHeader flags bit 0, and a BLOCK_PALETTE of
     `palette` (record bytes; None = no entries) plus an `emod:unknown_<id>` entry for every type byte >= 128 found in
     a live column with no entry (D13). A supplied entry whose id is such a latent byte is refused (it would give old
@@ -1870,7 +2097,9 @@ def compact(path, set_palette_flag=False, palette=None, quiet=False):
     tmp = path + '.compact'
     latent = set()
     with open(tmp, 'wb') as f:
-        f.write(file_header(st.bands, st.created, FH_FLAG_BLOCK_PALETTE if (flagged or flag_now) else 0))
+        small = bool(st.flags & FH_FLAG_SMALL_BLOCKS)
+        f.write(file_header(st.bands, st.created, (FH_FLAG_BLOCK_PALETTE if (flagged or flag_now) else 0) |
+                            (FH_FLAG_SMALL_BLOCKS if (small or set_small_flag) else 0)))
         w = Writer(f, 1, 0)
 
         def copy(r):
@@ -1892,7 +2121,7 @@ def compact(path, set_palette_flag=False, palette=None, quiet=False):
         # K.6-5a (C-4): the newest record of each reserved type (15-255, ascending), verbatim after it decodes; K.6-5's
         # MOD_DATA (13) and LM.2's LIGHTING (14) the same way, first
         for t in range(T_WEATHER + 1, 256):
-            r = st.live(t)
+            r = st.live(t)                            # never SMALL_BLOCKS: it is keyed (('S', x, z))
             if r:
                 try:
                     st.decode(r)
@@ -1904,6 +2133,25 @@ def compact(path, set_palette_flag=False, palette=None, quiet=False):
             data = copy(r)
             if flag_now:
                 latent |= high_type_bytes(data, r.mask)
+        sb = st.small()
+        for k, _ in cols:
+            r = sb.get(k)
+            if not r:
+                continue
+            try:
+                data = st.decode(r)
+                _, why = parse_small_blocks(data, st.bands)
+            except Exception as ex:
+                why = str(ex)
+            if why:
+                die('compact: live SMALL_BLOCKS @%d does not decode (%s); nothing was replaced' % (r.off, why))
+            if struct.unpack_from('<H', data, 2)[0] == 0:
+                continue
+            if r.codec == C_ZSTD:
+                w.rec_encoded(r.type, r.codec, bytes(st.buf[r.poff:r.poff + r.plen]), r.mask, r.x, r.z, r.aux)
+            else:
+                codec, enc = w.encode(data, len(data) > SMALL_RAW_MAX)
+                w.rec_encoded(r.type, codec, enc, r.mask, r.x, r.z, r.aux)
         if flag_now:
             clash = sorted(latent & set(supplied))
             if clash:
@@ -1926,7 +2174,8 @@ def compact(path, set_palette_flag=False, palette=None, quiet=False):
     st.close()
     os.replace(tmp, path)
     if not quiet:
-        print('%s: compacted%s (%d columns%s)' % (path, ', palette flag set' if flag_now else '', len(cols),
+        print('%s: compacted%s%s (%d columns%s)' % (path, ', palette flag set' if flag_now else '',
+                                                    ', small-blocks flag set' if set_small_flag and not small else '', len(cols),
                                                   ', latent ids %s' % sorted(latent) if latent else ''))
     return sorted(latent)
 
@@ -2152,6 +2401,19 @@ def state_digest_store(st):
     bp = st.live(T_BLOCK_PALETTE)                     # K.1-2: what bytes >= 128 mean; absent -> nothing (older digests hold)
     if bp:
         h.update(b'BPL' + st.decode(bp))
+    # MB.1: what compaction keeps of SMALL_BLOCKS (bit 1, a live COLUMN, count not 0), ascending (x, z), each as
+    # u32 x, u32 z, u32 length, the decoded bytes; none -> nothing (older digests hold). EdenWorldStore::stateDigest.
+    cols, head = st.columns(), False
+    for (x, z), r in sorted(st.small().items()):
+        if (x, z) not in cols:
+            continue
+        d = st.decode(r)
+        if len(d) >= 4 and struct.unpack_from('<H', d, 2)[0] == 0:
+            continue
+        if not head:
+            h.update(b'SBK')
+            head = True
+        h.update(struct.pack('<III', x & 0xffffffff, z & 0xffffffff, len(d)) + d)
     return h.hexdigest()
 
 
@@ -2312,6 +2574,22 @@ def fixtures_pack(d):
     shutil.copyfile(rv, t)
     compact(t, quiet=True)
     lines.append('compact %s %s %s' % (os.path.basename(rv), sha256_file(t), state_digest(t)))
+    # MB.1: SMALL_BLOCKS. `smallflag F` = copy F, EdenWorldStore::compact(false, null, setSmallFlag = true) == emod.py
+    # `compact --set-small-flag`. f256-small.emod = the palette fixture, small-flagged, then small_fixture()'s two
+    # batches (cells include palette byte 128 and the entry-less 200); `compact` of it keeps every host, drops the
+    # count-0 record and puts SMALL_BLOCKS between the COLUMNs and BLOCK_PALETTE.
+    t = os.path.join(tmp, 'sf.emod')
+    shutil.copyfile(pp, t)
+    compact(t, quiet=True, set_small_flag=True)
+    lines.append('smallflag %s %s %s' % (os.path.basename(pp), sha256_file(t), state_digest(t)))
+    sm = os.path.join(d, 'f256-small.emod')
+    shutil.copyfile(pp, sm)
+    small_fixture(sm, quarter_types=(128, 200))
+    lines.append('read %s %s %s' % (os.path.basename(sm), sha256_file(sm), state_digest(sm)))
+    t = os.path.join(tmp, 'sc.emod')
+    shutil.copyfile(sm, t)
+    compact(t, quiet=True)
+    lines.append('compact %s %s %s' % (os.path.basename(sm), sha256_file(t), state_digest(t)))
     open(os.path.join(d, 'expected.txt'), 'w').write('\n'.join(lines) + '\n')
     shutil.rmtree(tmp)
     print('\n'.join(lines))
@@ -2518,7 +2796,7 @@ def palette_selftest(work):
           palette_payload([(129, 2, 0, 'emod:unknown_129'), (140, 2, 0, 'emod:unknown_140')]),
           'converted_palette: another id\'s emod:unknown_* name refuses the BPL1; latent bytes are reserved')
     b = fresh('b.emod')
-    open(b, 'r+b').write(file_header(e.bands, 0, 2)[:64])
+    open(b, 'r+b').write(file_header(e.bands, 0, 4)[:64])          # bit 2 (bit 1 is MB.1's small blocks)
     check(has(probs(b)[0], 'newer build'), 'any other FileHeader flag bit is still refused')
     open(b, 'r+b').write(file_header(e.bands, 0, FH_FLAG_BLOCK_PALETTE)[:64])
     check(has(probs(b)[0], 'no BLOCK_PALETTE'), 'flag without a record: invalid')
@@ -2678,6 +2956,220 @@ def lighting_selftest(work):
     return ok
 
 
+# ================================================================== SMALL_BLOCKS self-test + fixture (MB.1)
+SMALL_HALF_SLAB = (2, [2, 0] * 4, [0, 5] * 4)                     # a 1/2 stone slab: the bottom cells, painted 5 above
+SMALL_QUARTER_TRIM = (4, [7] + [0] * 62 + [58], [12] + [0] * 63)  # one 1/4 wood cell (paint 12) and one 1/4 glass cell
+
+
+def small_set_voxels(col, bands, cells_at, host=True):
+    """`col` (full stride) with SMALL_HOST_TYPE paint 0 at each (lx, lz, y) (or stone 2 when `host` is False)."""
+    c = bytearray(col)
+    for lx, lz, y in cells_at:
+        i = (y >> 4) * BAND + lx * 256 + lz * 16 + (y & 15)
+        c[i], c[i + 4096] = (SMALL_HOST_TYPE, 0) if host else (2, 0)
+    return bytes(c)
+
+
+def small_fixture(path, quarter_types=(7, 58)):
+    """The MB.1 fixture on top of a 256z `.emod` with >= 3 live columns: the flag compaction, then two batches. Batch 1:
+    column A hosts at y 0 (1/2), 63 (1/4), 64 (1/2) and 255 (1/4); B two; C one; a new column N (6000, 6000) whose only
+    content is three hosts. Batch 2: B's record superseded (a cell changed); C's host becomes stone, its record count 0.
+    Returns {key: entries} of the live hosts (what every reader and every compaction must keep)."""
+    compact(path, quiet=True, set_small_flag=True)
+    st = open_emod(path)
+    keys = [k for k, _ in sorted(st.columns().items(), key=lambda kv: kv[1].aux)][:3]
+    bands = st.bands
+    cols = {k: st.decode_live(('C',) + k)[1] for k in keys}
+    masks = {k: st.columns()[k].mask for k in keys}
+    st.close()
+    full = {k: join_bands(masks[k], cols[k], bands) for k in keys}
+    q = (4, [quarter_types[0]] + [0] * 62 + [quarter_types[1]], SMALL_QUARTER_TRIM[2])
+    a, b, c = keys
+    n = (6000, 6000)
+    hosts = {a: {(0, 0, 0): SMALL_HALF_SLAB, (3, 4, 63): q, (3, 4, 64): SMALL_HALF_SLAB, (15, 15, 255): q},
+             b: {(8, 8, 10): SMALL_HALF_SLAB, (8, 9, 10): q},
+             c: {(1, 2, 3): SMALL_HALF_SLAB},
+             n: {(5, 5, 100): SMALL_HALF_SLAB, (5, 6, 100): q, (5, 6, 101): SMALL_HALF_SLAB}}
+    full[n] = bytes(bands * BAND)
+    batch = {k: small_set_voxels(full[k], bands, hosts[k]) for k in hosts}
+    append_batch(path, columns=batch, small={k: small_blocks_payload(small_hosts(hosts[k])) for k in hosts})
+    b2 = dict(hosts[b])
+    b2[(8, 9, 10)] = (4, [13] + q[1][1:], q[2])     # brick for the wood cell
+    append_batch(path, columns={c: small_set_voxels(batch[c], bands, hosts[c], host=False)},
+                 small={b: small_blocks_payload(small_hosts(b2)), c: small_blocks_payload([])})
+    return {a: small_hosts(hosts[a]), b: small_hosts(b2), n: small_hosts(hosts[n])}
+
+
+def small_selftest(work):
+    """MB.1: SMALL_BLOCKS + FileHeader flags bit 1 (EdenWorldStore.cpp; --emod-selftest section `small`, the same cases)."""
+    import shutil
+    os.makedirs(work, exist_ok=True)
+    ok = True
+
+    def check(cond, what):
+        nonlocal ok
+        print('  %s: %s' % (what, 'ok' if cond else 'FAILED'))
+        ok &= bool(cond)
+
+    def live_hosts(p):
+        st = open_emod(p)
+        out = {k: st.decode_small(k)[1] for k in st.small()}
+        st.close()
+        return {k: v for k, v in out.items() if v}
+
+    def verify_msgs(p):
+        st = open_emod(p)
+        v = st.verify()
+        w = list(st.warnings)
+        st.close()
+        return v, w
+    r = random.Random(1129)
+    src = os.path.join(work, 's.eden')
+    write_eden(src, 5, [((1200 + i, 1300), _column(r, 16, 5)) for i in range(3)], 400)
+    p = os.path.join(work, 's.emod')
+    convert(src, p, epoch=0, quiet=True)
+    d0 = state_digest(p)
+    check(DECODED_MAX[T_SMALL_BLOCKS] == 540676 and TYPE_NAMES[T_SMALL_BLOCKS] == 'SMALL_BLOCKS' and 15 not in TYPE_NAMES,
+          'type 16 is SMALL_BLOCKS with a 540,676-byte decode ceiling; 15 stays reserved')
+    # S1: a type-16 record in a file without bit 1 is ignored, reported, and dropped by compaction
+    stray = os.path.join(work, 'stray.emod')
+    shutil.copyfile(p, stray)
+    append_batch(stray, small={(1200, 1300): small_blocks_payload(small_hosts({(0, 0, 0): SMALL_HALF_SLAB}))})
+    st = open_emod(stray)
+    v = st.verify()
+    check(not st.small() and state_digest_store(st) == d0 and any('without FileHeader flags bit 1' in e for e in v),
+          'S1: SMALL_BLOCKS without flags bit 1 is ignored (digest unchanged) and verify reports it')
+    st.close()
+    compact(stray, quiet=True)
+    st = open_emod(stray)
+    check(not st.small_all() and not st.verify() and state_digest_store(st) == d0, 'compaction drops it; verify clean')
+    st.close()
+    # the flag compaction, then hosts
+    want = small_fixture(p)
+    st = open_emod(p)
+    check(st.flags == FH_FLAG_SMALL_BLOCKS, 'compact --set-small-flag sets bit 1 only')
+    st.close()
+    v, w = verify_msgs(p)
+    check(not v and not w, 'hosts over two batches: verify clean, no warnings (%s)' % (v[:1] or w[:1]))
+    got = live_hosts(p)
+    check(got == want, 'every column reads its newest hosts; the count-0 column has none')
+    st = open_emod(p)
+    raw = {k: r.codec for k, r in st.small().items()}
+    st.close()
+    check(sorted(set(raw.values())) == [C_NONE, C_ZSTD], 'small records codec 0 (<= 64 B) and zstd (larger)')
+    d1 = state_digest(p)
+    check(d1 != d0, 'the hosts are part of the state digest')
+    compact(p, quiet=True)
+    st = open_emod(p)
+    order = [(r.type, r.x, r.z) for r in st.recs]
+    cols_by_ord = [k for k, _ in sorted(st.columns().items(), key=lambda kv: kv[1].aux)]
+    sb_order = [(x, z) for t, x, z in order if t == T_SMALL_BLOCKS]
+    first_sb = [t for t, _, _ in order].index(T_SMALL_BLOCKS)
+    check(sb_order == [k for k in cols_by_ord if k in want] and
+          max(i for i, (t, _, _) in enumerate(order) if t == T_COLUMN) < first_sb,
+          'compaction: SMALL_BLOCKS after every COLUMN, in their order; the count-0 record dropped')
+    st.close()
+    check(live_hosts(p) == want and state_digest(p) == d1 and not verify_msgs(p)[0], 'compaction keeps every host; digest unchanged')
+    once = open(p, 'rb').read()
+    compact(p, quiet=True)
+    check(open(p, 'rb').read() == once, 'compacting again reproduces it byte for byte')
+    # S3: structural rules (the same messages as EdenWorldStore.cpp small_blocks_parse)
+    ent = small_hosts({(0, 0, 0): SMALL_HALF_SLAB})[0]
+    good = small_blocks_payload([ent])
+    cases = [
+        (good[:3], 'shorter than its 4-byte head'),
+        (struct.pack('<HH', 2, 0), 'version 2'),
+        (struct.pack('<HH', 1, 4097), 'count 4097 > 4096'),
+        (struct.pack('<HH', 1, 2) + good[4:] + good[4:], 'pos 0 not after 0'),
+        (good[:6] + b'\x03' + good[7:], 'n 3 is neither 2 nor 4'),
+        (good[:7] + b'\x01' + good[8:], 'flags 1 (must be 0)'),
+        (good + b'\0', '1 trailing byte(s) after entry 1'),
+        (good[:-1], 'its cells run past the record'),
+        (struct.pack('<HH', 1, 257) + b''.join(struct.pack('<HBB', pos, 2, 0) + bytes(16) for pos in sorted(
+            ((i >> 4) & 15) << 12 | (i & 15) << 8 | (i >> 8) for i in range(257))), 'over 256 hosts in the chunk at y 0'),
+    ]
+    for payload, text in cases:
+        _, why = parse_small_blocks(payload, 16)
+        check(why and text in why, 'parse refuses: %s' % text)
+    _, why = parse_small_blocks(small_blocks_payload([((0 << 12) | 64, 2, ent[2])]), 4)
+    check(why and 'y 64 is above a 4-band world' in why, 'parse refuses: y 64 in a 4-band world')
+    # a newest version that does not parse: verify names it, the reader falls back (damage)
+    bad = os.path.join(work, 'bad.emod')
+    shutil.copyfile(p, bad)
+    k0 = sorted(want)[0]
+    append_batch(bad, small={k0: good[:7] + b'\x01' + good[8:]})
+    st = open_emod(bad)
+    used, ents, back = st.decode_small(k0)
+    v = st.verify()
+    check(back == 1 and ents == want[k0] and any('does not parse' in e and 'fell back 1' in e for e in v),
+          'a newest SMALL_BLOCKS that does not parse: fallback to the one before, verify names it')
+    st.close()
+    # S4 + S5
+    s4 = os.path.join(work, 's4.emod')
+    shutil.copyfile(p, s4)
+    st = open_emod(s4)
+    bands = st.bands
+    col = join_bands(st.columns()[k0].mask, st.decode_live(('C',) + k0)[1], bands)
+    st.close()
+    col = bytearray(small_set_voxels(col, bands, [(9, 9, 9)]))
+    col[0] = 2                                              # host (0,0,0) now sits on stone
+    append_batch(s4, columns={k0: bytes(col)})
+    v, _ = verify_msgs(s4)
+    check(any('type 80 at (9,9,9) has no SMALL_BLOCKS entry' in e for e in v) and
+          any('host (0,0,0): its voxel is type 2 paint 0, not 80 paint 0' in e for e in v), 'S4: pairing both ways')
+    for cells, text, is_err in (
+            ((2, [9] + [0] * 7, [0] * 8), 'cell 0 has type 9, which a small block cannot hold', True),
+            ((2, [2] + [0] * 7, [55] + [0] * 7), 'cell 0 has paint 55 (over 54)', True),
+            ((2, [0] * 8, [0] * 8), 'every cell is air', True),
+            ((2, [2] * 8, [0] * 8), 'every cell is the same', False),
+            ((4, [2 if (c >> 4) < 2 else 0 for c in range(64)], [0] * 64), 'a 1/4 host that could be stored as 1/2', False),
+            ((2, [200, 0, 128] + [0] * 5, [0] * 8), None, False)):
+        prob, warn = small_cells_problem(cells[0], bytes(cells[1]) + bytes(cells[2]))
+        if text is None:
+            check(not prob and not warn, 'S5: palette bytes (>= 128) are legal cells')
+        else:
+            check(text in (prob if is_err else warn) and not (warn if is_err else prob),
+                  'S5 %s: %s' % ('error' if is_err else 'warning', text))
+    check(all(small_cells_problem(2, bytes([t] + [0] * 7) + bytes(8))[0] for t in (9, 20, 22, 65, 71, 72, 73, 80, 81, 127)) and
+          not any(small_cells_problem(2, bytes([t] + [0] * 7) + bytes(8))[0] for t in (1, 8, 12, 21, 58, 74, 112, 126)),
+          'D9: TNT, a liquid, vines, fireworks, objects, the lamp, 80, block TNT and algae refused; cubes and grass allowed')
+    # MB.2 (D2): export writes air at every host and changes nothing else: export(W) == export(R), R = W with its hosts
+    # cleared in one appended batch (each host voxel (0, 0), an empty record per key); no type byte 80 in the output.
+    w = os.path.join(work, 'w.emod')
+    convert(src, w, epoch=0, quiet=True)
+    live = small_fixture(w)
+    rr = os.path.join(work, 'r.emod')
+    shutil.copyfile(w, rr)
+    st = open_emod(w)
+    bands = st.bands
+    cleared, empties = {}, {}
+    for k in st.small():
+        empties[k] = small_blocks_payload([])
+        r0, data, _ = st.decode_live(('C',) + k)
+        if data is None:
+            continue
+        c = bytearray(join_bands(r0.mask, data, bands))
+        for b in range(bands):
+            for i in range(b * BAND, b * BAND + 4096):
+                if c[i] == SMALL_HOST_TYPE:
+                    c[i] = c[i + 4096] = 0
+        cleared[k] = bytes(c)
+    st.close()
+    append_batch(rr, columns=cleared, small=empties)
+    sha_w = hashlib.sha256(open(w, 'rb').read()).hexdigest()
+    ew, er = os.path.join(work, 'w.eden'), os.path.join(work, 'r.eden')
+    export(w, ew, quiet=True)
+    export(rr, er, quiet=True)
+    e = Eden(ew)
+    no80 = all(SMALL_HOST_TYPE not in e.column(cc)[b * BAND:b * BAND + 4096] for cc in e.cols for b in range(e.bands))
+    check(files_equal(ew, er) and no80 and sum(len(v) for v in live.values()) > 0,
+          'export drops every host to air: export(W) == export(hosts-cleared W), no type byte 80')
+    check(hashlib.sha256(open(w, 'rb').read()).hexdigest() == sha_w and not open_emod(w).verify(),
+          'export only reads the source (SHA-256 unchanged, verify clean)')
+    shutil.rmtree(work)
+    return ok
+
+
 def ceiling_selftest():
     """QA.4: a record declaring more decoded bytes than its type's DECODED_MAX does not decode (the
     native --emod-selftest "decode ceilings" section is the same rule)."""
@@ -2776,6 +3268,8 @@ def selftest(work):
     ok &= moddata_selftest(os.path.join(work, 'moddata'))
     print('== LIGHTING (LM.2)')
     ok &= lighting_selftest(os.path.join(work, 'lighting'))
+    print('== SMALL_BLOCKS + flags bit 1 (MB.1)')
+    ok &= small_selftest(os.path.join(work, 'small'))
     print('== decode ceilings (QA.4)')
     ok &= ceiling_selftest()
     print('== resync budget (QA.13)')
@@ -2800,6 +3294,7 @@ def main():
     v = sub.add_parser('verify'); v.add_argument('world'); v.add_argument('--no-crc', action='store_true')
     d = sub.add_parser('dump'); d.add_argument('world'); d.add_argument('--records', action='store_true')
     cp = sub.add_parser('compact'); cp.add_argument('world'); cp.add_argument('--set-palette-flag', action='store_true')
+    cp.add_argument('--set-small-flag', action='store_true')
     cp.add_argument('--palette-entry', action='append', default=[], metavar='ID:TYPE:PAINT:NAME')
     tr = sub.add_parser('trailer'); tr.add_argument('world'); tr.add_argument('--check', action='store_true')
     tr.add_argument('--records', action='store_true'); tr.add_argument('--diff')
@@ -2843,7 +3338,7 @@ def main():
     elif a.cmd == 'compact':
         need_zstd()
         ents = [parse_entry_arg(e) for e in a.palette_entry]
-        compact(a.world, a.set_palette_flag, palette_payload(ents) if ents else None)
+        compact(a.world, a.set_palette_flag, palette_payload(ents) if ents else None, set_small_flag=a.set_small_flag)
     elif a.cmd == 'hostile':
         need_zstd()
         hostile(a.world, a.kind)

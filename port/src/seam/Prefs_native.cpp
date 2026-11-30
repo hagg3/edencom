@@ -127,7 +127,6 @@ void eden_prefs_set_str(const char* key, const char* value) {
     flush();
 }
 
-void eden_prefs_sync(void) {}   // every set already wrote through
 
 // X.21 on every target since G.2b-1 (Apple had an NSUserDefaults suite swizzle, PrefsEphemeral_apple.mm).
 void eden_prefs_set_ephemeral(int on) { g_ephemeral = (on != 0); }

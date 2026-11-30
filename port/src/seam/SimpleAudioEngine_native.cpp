@@ -408,7 +408,7 @@ void SimpleAudioEngine::resumeAllEffects() {
 }
 
 // Decode now so the first play does not pay for it. The engine's own preload loop is commented
-// out in Classes/Resources.mm (loadGameAssets), so in practice every clip is decoded lazily on
+// out in Classes/Resources.cpp (loadGameAssets), so in practice every clip is decoded lazily on
 // its first play — a sub-millisecond hitch for a one-second .caf, but a real one for a long .mp3.
 void SimpleAudioEngine::preloadEffect(const char* pszFilePath) {
     if (!g_enabled || !pszFilePath) return;

@@ -29,13 +29,11 @@
 #include <chrono>
 #include "port/src/shim/foundation/platform_shims.h"   // eden_platform_now_ms, eden_platform_bundle_root
 
-#include "VKeyboard.h"
 #include "SkyCycle.h"   // DN.2
 #include "Weather.h"    // AT.1b
 #include "Precip.h"
 #include "Ambient.h"     // AT.7
 #include "Clouds.h"     // AT.6
-#include "SunShadow.h"  // SH.3
 #include "ContentPack.h"   // K.2-4: mod packs at world entry
 #include "ModScript.h"     // K.4: mod scripts
 #include "ModMenuScreen.h" // K.7-3a: a script's eden.menu screen
@@ -50,7 +48,7 @@ extern "C" const char* eden_load_failed_reason(void);
 // Web port hook (port/src/seam/DisplayProfile.cpp) — ROADMAP Phase M / M5.3. Non-zero when the
 // page has flagged this device as too RAM-poor for the port's 256z ("New Dawn") worlds. loadWorld
 // below refuses such a world through the same eden_report_load_failure() channel a corrupt save
-// uses, so the JS recovery dialog can point the player at Settings -> Storage -> "Convert to 64z".
+// uses.
 extern "C" int eden_low_memory(void);
 extern "C" int eden_window_radius_for_world(int height);   // Settings.cpp (B.5b-2)
 extern "C" void eden_report_load_failure(const char* world_file_name, const char* reason);
@@ -62,134 +60,6 @@ extern "C" void eden_report_load_failure(const char* world_file_name, const char
 //@synthesize game_mode,menu;
  bool exit_to_menu=false;
 
-void RLETEST(){
-    
-    bool passed=true;
-    printg("rleTest started\n");
-    //rand init data;
-    for(int test=0;test<100;test++){
-    block8 blocks[CHUNK_SIZE3];
-    color8 colors[CHUNK_SIZE3];
-    
-    for(int i=0;i<CHUNK_SIZE3;i++){
-        blocks[i]=arc4random()%2;
-        colors[i]=arc4random()%2;
-    }
-    
-    //compress
-    
-    color8 rledata[CHUNK_SIZE3*3];
-    int marker=-1;
-    int marker_color=-1;
-    int count =0;
-    int dataidx=0;
-    for(int i=0;i<CHUNK_SIZE3;i++){
-        int t=blocks[i];
-        int c=colors[i];
-        if(t==marker&&c==marker_color&&count!=127){
-            count++;
-            
-        }else{
-            if(count>0){
-                
-                
-                rledata[dataidx++]=marker;
-                rledata[dataidx++]=marker_color;
-               
-                rledata[dataidx++]=count;
-                count=0;
-                marker=-1;
-                marker_color=-1;
-            }
-            marker_color=c;
-            marker=t;
-            count++;
-            
-            
-        }
-    }
-    if(count>0){
-        rledata[dataidx++]=marker;
-        rledata[dataidx++]=marker_color;
-        rledata[dataidx++]=count;
-        count=0;
-        marker=-1;
-        marker_color=-1;
-    }
-    
-    if(dataidx>CHUNK_SIZE3*3){
-        printg("dataidx overflow\n");
-    }
-    else {
-      /*  if(dataidx/CHUNK_SIZE3>1)
-            putchar('!');
-        else putchar('.');*/
-        
-        
-      //  sfh->directory_offset+=dataidx;
-    }
-    
-    
-    ///DECOMPRESS
-    
-    color8* buf=rledata;
-    
-    block8 rblocks[CHUNK_SIZE3];
-    color8 rcolors[CHUNK_SIZE3];
-    
-        memset(rblocks,-1,CHUNK_SIZE3*sizeof(block8));
-        memset(rcolors,-1,CHUNK_SIZE3*sizeof(block8));
-   // NSData* data=[rcfile readDataOfLength:(CHUNK_SIZE3*3*sizeof(block8))];
-    int n=CHUNK_SIZE3*3;
-    //[data getBytes:buf length:n];
-    
-    int idx=0;
-    int idx2=0;
-    while(idx<n){
-        int marker=buf[idx++];
-        int marker_color=buf[idx++];
-        int count=buf[idx++];
-        //printg("count %d\n",count);
-        for(int i=0;i<count;i++){
-            if(idx2>CHUNK_SIZE3){
-                printg("data overflow %d\n",idx2);
-                //break;
-            }
-            rblocks[idx2]=marker;
-            rcolors[idx2]=marker_color;
-            idx2++;
-           
-            
-        }
-        if(idx2>=CHUNK_SIZE3){
-            
-            break;
-            
-        }
-    }
-        
-        if(idx2>CHUNK_SIZE3)
-        {printg("data overflow %d\n",idx2);
-        }else if(idx2<CHUNK_SIZE3)
-        {printg("data underflow\n");}
-    
-    
-    for(int i=0;i<CHUNK_SIZE3;i++){
-        if(rblocks[i]!=blocks[i]){
-            passed=false;
-        }
-        if(rcolors[i]!=colors[i]){
-            passed=false;
-        }
-    }
-   
-    
-    }
-    if(passed){printg("RLE passed\n");}
-    else{ printg("rle failed\n");}
-    
-    
-}
 World* World::getWorld=NULL;
 World::World(){
    
@@ -199,36 +69,12 @@ World::World(){
     World::getWorld=this;
     fm=NULL;   // Hud::Hud() runs before fm is created and asks MpWorld::active() (reads fm->sessionWorld); a C++ new doesn't zero (Windows crashed, Linux got lucky)
 
-    if(JUST_TERRAIN_GEN){
-        RLETEST();
-        double start=eden_platform_now_ms()/1000.0;
-        printg("Terrain gen started\n");
-        fm=new FileManager();
-        Hud::genColorTable();
-        fm->loadGenFromDisk();
-        tg2_init();
-        
-        printg("Terrain gen finished %f\n",(eden_platform_now_ms()/1000.0-start));
-        start=eden_platform_now_ms()/1000.0;
-         fm->writeGenToDisk();
-        printg("File write finished %f\n",(eden_platform_now_ms()/1000.0-start));
-        
-        
-        bestGraphics=true;
-        Graphics::initGraphics();
-       
-        return;
-    }
-    
     tc_initGeometry();
     game_mode=GAME_MODE_MENU;
     
     bestGraphics=true;
     terrain=new Terrain();
     Graphics::initGraphics();
-    
-    alert_init();
-    vkeyboard_init();
     
     cam=new Camera();
     
@@ -355,8 +201,6 @@ void* loadWorldThread(void* ptr){
 }
 
 
-extern int chunk_load_count;
-
 void World::loadWorld(const std::string& nameIn){
     std::string name=nameIn;   // G.2b-2: a copy, because a finished conversion swaps in the `.emod`'s name below
     if(doneLoading==0){
@@ -423,8 +267,7 @@ void World::loadWorld(const std::string& nameIn){
         // objects and GL buffers on top of the 64z budget. On a device the page has flagged as
         // low-memory that is very likely never viable, and a clear "too large for this device"
         // beats a tab kill with an unsaved world. Bail the same way the doneLoading==2 corrupt-load
-        // check below does (terrain untouched, parked in the menu) and let eden-loaderror.js own
-        // the message + the "Convert to 64z" pointer.
+        // check below does (terrain untouched, parked in the menu).
         if(probed_height>=T_HEIGHT_MAX && eden_low_memory()){
             eden_report_load_failure(name.c_str(),"TALL_WORLD_LOW_MEM");
             doneLoading=0;
@@ -612,7 +455,6 @@ void World::exitToMenu(){
 	target_game_mode=GAME_MODE_WAIT;
     game_mode=GAME_MODE_WAIT;
 
-    fm->compressLastPlayed();
     MpWorld::endSession();   // MP.3a: leaving a session drops its overlay (nothing was saved)
    
 //printg("hi\n");
@@ -726,9 +568,6 @@ bool World::update(float etime){
     f3_frame_begin();
     f3_drive(this);
     PassScope _passUpdate(P_UPDATE);
-    if(JUST_TERRAIN_GEN){
-        return false;
-    }
     if(game_mode==GAME_MODE_WAIT){
         if(SUPPORTS_RETINA&&!bestGraphics){
             return true;
@@ -738,7 +577,6 @@ bool World::update(float etime){
     }
     realtime=etime;
    // NSLog(@"Hi");
-	if(menu->is_sharing!=1){
 	/*if([UIDevice currentDevice].orientation==UIDeviceOrientationLandscapeRight){
 		//[UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeRight;
         if(FLIPPED==FALSE)
@@ -755,7 +593,6 @@ bool World::update(float etime){
          
 		
 	}*/
-	}
     
 	
 	Resources::getResources->update(etime);
@@ -771,7 +608,7 @@ bool World::update(float etime){
 	}
 	// Stage 5.5: Settings opened from the in-game (pause) menu is the same kind of modal — the
 	// world is frozen under it, and Back returns to the pause menu. Only the GL pause menu sets
-	// this in play (it asks eden_gl_settings_available() first), so on web it never happens.
+	// this in play.
 	if(game_mode==GAME_MODE_PLAY&&menu->showsettings){
 		menu->settings->update(etime);
 		MpWorld::update(etime);   // MP.3b: as under a GLDialog
@@ -799,7 +636,6 @@ bool World::update(float etime){
         Precip::update(etime,skyHold);     // AT.2b: the rain's motion clock (nothing while it is off)
         Clouds::update(etime,skyHold);     // AT.6: the wind (nothing while the clouds are off)
         Ambient::update(etime,skyHold);    // AT.7: ambient particles (the pool empties while they are off)
-        cam->update(etime);
 		
         pass_begin(P_U_TERRAIN);
 		terrain->update(etime);
@@ -829,9 +665,6 @@ bool World::update(float etime){
         pass_begin(P_U_MESH);
         terrain->prepareAndLoadGeometry();
         pass_end(P_U_MESH);
-        pass_begin(P_U_UPLOAD);
-        terrain->updateAllImportantChunks();
-        pass_end(P_U_UPLOAD);
        
 		
 	}
@@ -849,33 +682,6 @@ void World::render(){
 // wedge the world in WAIT forever, so "skip the draw" and "skip the frame" must not be the same
 // thing. render() itself is unchanged for every other caller.
 void World::renderFrame(bool draw){
-    if(JUST_TERRAIN_GEN&&draw){
-        R::setClearColor(R::Rgba{.39f, .25f, .39f, 1.0f});
-        Graphics::prepareScene();
-        Graphics::prepareMenu();
-        
-        Pen::blend(true);
-        Pen::blendFunc(R::B_ALPHA);
-		Pen::color(1.0,0.0, 0.0, 1.0f);
-        Pen::textured(false);
-        
-        tg2_render();
-        /* int size=1;
-        for(int x=0;x<1024;x++){
-            for(int y=0;y<768;y++){
-                glColor4f(randf(1.0f),0,0,.05f);
-                [Graphics drawRect:x*size:y*size:x*size+15:y*size+15];
-            }
-        }*/
-        
-        
-        Pen::textured(true);
-        Pen::blend(false);
-        Graphics::endMenu();
-        
-        
-        //printg("hi");
-    }
     if(game_mode==GAME_MODE_WAIT){
        
         game_mode=target_game_mode;
@@ -889,7 +695,6 @@ void World::renderFrame(bool draw){
 		menu->render();
 	}else if(game_mode==GAME_MODE_PLAY){
         pass_begin(P_RENDER);
-        SunShadow::renderMap();   // SH.3: before the scene pass (iOS: no framebuffer switch inside it); P_R_SHADOW
         pass_begin(P_R_SETUP);
         R::beginScene(); //render-scale: the 3D pass may draw offscreen at its own resolution (FT.16: via R::)
         Graphics::prepareScene();

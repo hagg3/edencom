@@ -402,15 +402,15 @@ extern "C" void eden_mem_trace(const char* where) {
 // The level-1 trace put 192 MB of IOAccelerator on 44.8 MB of nominal uploads on the iPad Air 2
 // (1.0x on the Mac) and a further +80 MB on the first menu frames with no new uploads. This says
 // which step of an upload the multiplier lives in. The shim calls eden_tex_probe() around every
-// glTexImage2D: phase 0 before it, 1 after it, 2 after glGenerateMipmap (+ the --tex-exp=flush
-// glFlush if on), 3 after a glFinish the probe issues itself. Each phase reads the footprint, the
+// glTexImage2D: phase 0 before it, 1 after it, 2 after glGenerateMipmap (+ the
+// glFlush), 3 after a glFinish the probe issues itself. Each phase reads the footprint, the
 // graphics ledger and the IOAccelerator/IOSurface dirty bytes of a region walk, and phase 3 prints
 // one `[eden-tex]` line of deltas. Running totals are printed at every eden_mem_trace() point, and
 // eden_mem_trace_frame() samples the first kFrameSamples presented frames.
 //
 // The glFinish changes what it measures (a driver that defers work until a flush is made to do it
 // per texture), so the totals of a level-2 run are NOT the level-1 run's numbers; compare them to
-// a level-1 run with --tex-exp=noflush (the pre-fix behaviour) and to one without it.
+// a level-1 run.
 #if defined(__APPLE__)
 struct TexSnap { int64_t fp = 0, gfx = 0, ioa = 0, ios = 0; };
 static TexSnap tex_snap() {

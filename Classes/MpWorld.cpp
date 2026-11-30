@@ -1,5 +1,5 @@
 //
-//  MpWorld.mm
+//  MpWorld.cpp
 //  Emod — Stage MP / MP.3a: the session world's overlay, landing hook and commit to RAM; MP.3b: the live
 //  world (queue, step 5c apply, REGION pacer, reconcile); MP.4: edits out at the intent sites, peers' edits in. See MpWorld.h and
 //  WORKING/multiplayer-engine-plan-2026-10-17.md §2-§7.
@@ -22,7 +22,6 @@
 #include "SkyCycle.h"   // DN.2: the session-local clock
 #include "Weather.h"    // AT.1b: session-local weather, never saved
 #include "ModScript.h"  // K.4: the player's edits are mod-script events
-#include "Tutorial.h"   // UX.10-3: the tutorial hints watch the same edits
 
 #include <algorithm>
 #include <chrono>
@@ -37,15 +36,15 @@
 
 extern float eden_fov_degrees;   // Settings.cpp: the vertical FOV setting (MP.5's name tags)
 extern block8* blockarray;
-extern int g_offcx, g_offcz;   // GBLOCK reads them (Terrain.mm)
-extern BurnNode* burnList;      // Terrain.mm: the fires (MP.4 marks the player's own)
-extern "C" void eden_reapply_fire_flags(void);   // Terrain.mm (H.8: forced off in a session)
+extern int g_offcx, g_offcz;   // GBLOCK reads them (Globals.cpp)
+extern BurnNode* burnList;      // TerrainStream.cpp: the fires (MP.4 marks the player's own)
 
 namespace MpWorld {
 
 void peersClear();   // MP.5, below
 
 bool testNoEvictCommit = false;
+bool testAllow80 = false;
 bool testNoLandHook = false;
 size_t overlayCapBytes = size_t(48) << 20;
 
@@ -175,10 +174,9 @@ void beginSession(const char* host, int port, const char* displayName) {
     w->fm->trailer()->clear();
     SkyCycle::reset();   // DN.2 (plan D9): a session-local clock from 0.30, kept across its warps, never saved
     Weather::reset();    // AT.1b (A13): session-local weather, kept across its warps, never saved
-    // E11: no creatures (Model.mm paints blocks nobody else would see), no H.8 fire rules.
+    // E11: no creatures (Model.cpp paints blocks nobody else would see).
     if (!g_creaturesKnown) { g_creaturesWanted = CREATURES_ON; g_creaturesKnown = true; }
     CREATURES_ON = false;
-    eden_reapply_fire_flags();
 }
 
 void setSpawn(float x, float y, float z) {
@@ -209,7 +207,6 @@ void endSession() {
     if (w->menu) w->menu->session_world_name.clear();
     g_name.clear();
     CREATURES_ON = g_creaturesWanted;
-    eden_reapply_fire_flags();
 }
 
 const std::string& worldName() { return g_name; }
@@ -220,7 +217,8 @@ void* header() { return &g_header; }
 namespace {
 bool recValid(const MpRec& r) {
     bool ok = cellInRange(r.x, r.y, r.z);
-    if (ok && r.flag == 0) ok = r.type >= 1 && r.type <= STOCK_BLOCK_MAX;
+    // FX-1: never the custom block (80): the mesher counts none of its faces.
+    if (ok && r.flag == 0) ok = r.type >= 1 && r.type <= STOCK_BLOCK_MAX && (r.type != TYPE_CUSTOM || testAllow80);
     else if (ok && r.flag == 3) ok = r.type >= 0 && r.type <= 54;
     else if (ok) ok = r.flag == 1;
     return ok;
@@ -274,7 +272,7 @@ void mergeRecs(const MpRec* recs, size_t n) {
 int actionRule(bool server, int mode, int extra, int* t, int* c) {
     switch (mode) {
         case 0:
-            if (extra < 0 || extra > STOCK_BLOCK_MAX) return -1;
+            if (extra < 0 || extra > STOCK_BLOCK_MAX || (extra == TYPE_CUSTOM && !testAllow80)) return -1;   // FX-1
             // A peer's bare build does not overwrite (protocol "legacy snapshot"); a restore does.
             if (!server && *t != TYPE_NONE && !(*t > 0 && (blockinfo[*t] & IS_LIQUID))) return 0;
             *t = extra; *c = 0;
@@ -1256,6 +1254,9 @@ struct Intent {
             // build ids are 0..127; 254/255 are its cell sentinels). Nothing in a session can make one
             // (no palette, intentBuild refuses), so this only guards a future bug.
             if (t > STOCK_BLOCK_MAX) { std::fprintf(stderr, "mp: not sending local block id %d\n", t); continue; }
+            // MB.2: nor a small-block host (80): its cells are local data no server can store, and the wire refuses
+            // 80 inbound (recValid). Nothing in a session makes one (the size is pinned to 1); a future-bug guard.
+            if (t == TYPE_CUSTOM) { std::fprintf(stderr, "mp: not sending a small-block host\n"); continue; }
             char l[64];
             if (t == TYPE_NONE) {
                 std::snprintf(l, sizeof l, "ACTION:%d:%d:%d:1", o.x, o.y, o.z);
@@ -1285,7 +1286,6 @@ void intentBuild(int x, int z, int y) {
         const int before = World::getWorld->terrain->getLand(x, z, y);
         World::getWorld->terrain->buildBlock(x, z, y);
         ModScript::noteEdit(ModScript::EV_BUILD, x, z, y, before);   // K.4: mod scripts' "build" event
-        Tutorial::note(Tutorial::EV_PLACE);
         return;
     }
     if (World::getWorld->hud->blocktype > STOCK_BLOCK_MAX) return;   // K.1-3 (D7): refused before the edit
@@ -1294,12 +1294,19 @@ void intentBuild(int x, int z, int y) {
     in.send();
 }
 
+bool intentCell(int kind, int x, int z, int y, int m, int cx, int cz, int cy, int type, int paint, std::string* why) {
+    Terrain* t = World::getWorld->terrain;
+    const int before = t->getLand(x, z, y);
+    if (!t->setCell(x, z, y, m, cx, cz, cy, type, paint, why)) return false;
+    ModScript::noteEdit(kind == 0 ? ModScript::EV_BUILD : (kind == 1 ? ModScript::EV_MINE : ModScript::EV_PAINT), x, z, y, before);
+    return true;
+}
+
 void intentMine(int x, int z, int y) {
     if (!active()) {
         const int before = World::getWorld->terrain->getLand(x, z, y);
         World::getWorld->terrain->destroyBlock(x, z, y);
         ModScript::noteEdit(ModScript::EV_MINE, x, z, y, before);   // K.4
-        Tutorial::note(Tutorial::EV_BREAK);
         return;
     }
     Intent in(x, z, y);
@@ -1309,9 +1316,11 @@ void intentMine(int x, int z, int y) {
 
 void intentPaint(int x, int z, int y, int color) {
     if (!active()) {
-        World::getWorld->terrain->paintBlock(x, z, y, color);
-        ModScript::noteEdit(ModScript::EV_PAINT, x, z, y, World::getWorld->terrain->getLand(x, z, y));   // K.4
-        Tutorial::note(Tutorial::EV_PAINT);
+        Terrain* t = World::getWorld->terrain;
+        const int was = t->getColor(x, z, y);
+        t->paintBlock(x, z, y, color);
+        if (t->getColor(x, z, y) != was)   // a repaint in the same colour is no event
+            ModScript::noteEdit(ModScript::EV_PAINT, x, z, y, t->getLand(x, z, y));   // K.4
         return;
     }
     Intent in(x, z, y);

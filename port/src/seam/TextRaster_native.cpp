@@ -21,7 +21,7 @@
 //     these textures with the current colour, so a coloured raster here would multiply twice.
 //
 // Real call sites are the same as on web (they are the reason this is not dead code):
-// statusbar.mm's `new Texture2D(status, ...)` draws the world-name label under the menu's world
+// statusbar.cpp's `new Texture2D(status, ...)` draws the world-name label under the menu's world
 // picker, and SharedList.mm draws world/date labels.
 
 #include <cmath>
@@ -30,143 +30,17 @@
 #include <cstring>
 #include <string>
 #include <vector>
-#if defined(EDEN_PLATFORM_IOS)
-#include <dirent.h>     // the system-font directory scan below
-#endif
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
+#include "eden_text_raster.h"
 
 extern "C" const char* eden_platform_bundle_root(void);   // port/src/shim/foundation/platform_shims.cpp
 
 namespace {
 
-// One font, loaded once, kept for the process lifetime — these rasters happen at UI-build time,
-// not per frame, but re-reading a 20 MB system font per label would still be silly.
-//
-// Candidates in preference order. A .ttc (font collection) is handled by asking stb_truetype for
-// face 0's offset, which is what stbtt_GetFontOffsetForIndex exists for — without that call the
-// header parse silently produces a font with no glyphs, which is the failure mode that looks like
-// "text renders as nothing" rather than like an error.
-const char* kFontCandidates[] = {
-#if defined(EDEN_PLATFORM_IOS)
-    // iOS (Phase N Stage 4.1). The device's fonts live under /System/Library/Fonts/, which a
-    // sandboxed app CAN read — but the file NAMES there are not API and have changed across
-    // releases (Core/ vs Cache/ vs AppFonts/, .ttc collections that come and go), and this stage
-    // targets iOS 15 through 26. So the list below is a best guess and the DIRECTORY SCAN in
-    // Font::Font() is the real answer; the named entries only exist to skip the scan on the
-    // common case.
-    //
-    // The alternative — CoreText, which would answer authoritatively — was rejected for the same
-    // reason the CGImage layer stays this port's own (native/CMakeLists.txt's header): pulling
-    // <CoreText/CoreText.h> into this translation unit drags CoreGraphics in behind it, and this
-    // file is compiled with the port's shadowing framework/ directory on its include path.
-    "/System/Library/Fonts/Core/Helvetica.ttc",
-    "/System/Library/Fonts/Core/HelveticaNeue.ttc",
-    "/System/Library/Fonts/Cache/Helvetica.ttc",
-    "/System/Library/Fonts/CoreAddition/ArialHB.ttc",
-#elif defined(__APPLE__)
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
-    "/System/Library/Fonts/SFNSMono.ttf",
-    "/Library/Fonts/Arial.ttf",
-#elif defined(_WIN32)
-    // Phase N Stage 3. %WINDIR% rather than a literal C:\Windows — the system drive is not
-    // guaranteed to be C:, and getenv is cheaper than pulling in <windows.h> for
-    // GetWindowsDirectory in a file that otherwise needs nothing from it. Arial first because it
-    // is what the iOS original used; Segoe UI is the shipped default on every supported Windows
-    // and Tahoma is the fallback that predates it.
-    "%WINDIR%/Fonts/arial.ttf",
-    "%WINDIR%/Fonts/segoeui.ttf",
-    "%WINDIR%/Fonts/tahoma.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-#else
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-#endif
-};
-
-struct Font {
-    std::vector<unsigned char> bytes;
-    stbtt_fontinfo info;
-    bool ok = false;
-
-    Font() {
-        for (const char* candidate : kFontCandidates) {
-            // "%WINDIR%/..." -> the real directory. One variable, expanded only when the entry
-            // starts with it, so every other candidate is still a plain literal.
-            std::string path = candidate;
-            if (path.compare(0, 8, "%WINDIR%") == 0) {
-                const char* win = getenv("WINDIR");
-                if (!win || !*win) continue;
-                path = std::string(win) + path.substr(8);
-            }
-            FILE* f = fopen(path.c_str(), "rb");
-            if (!f) continue;
-            fseek(f, 0, SEEK_END);
-            long len = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            if (len <= 0) { fclose(f); continue; }
-            bytes.resize((size_t)len);
-            size_t got = fread(bytes.data(), 1, (size_t)len, f);
-            fclose(f);
-            if (got != (size_t)len) { bytes.clear(); continue; }
-            int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
-            if (offset < 0) { bytes.clear(); continue; }
-            if (!stbtt_InitFont(&info, bytes.data(), offset)) { bytes.clear(); continue; }
-            ok = true;
-            return;
-        }
-#if defined(EDEN_PLATFORM_IOS)
-        // THE SCAN, and it is the iOS path's primary mechanism rather than its fallback (see the
-        // candidate list). Take the first .ttf/.ttc in any of the three directories iOS has ever
-        // kept its system faces in: which face it is does not matter here — every one of them
-        // covers ASCII, and this rasteriser only ever draws world names and dates.
-        //
-        // Same failure shape as Stage 3's Windows leg, which shipped with an empty candidate list
-        // and rendered every label blank without erroring. A scan cannot have that bug.
-        for (const char* dir : { "/System/Library/Fonts/Core", "/System/Library/Fonts/Cache",
-                                 "/System/Library/Fonts", "/System/Library/Fonts/AppFonts" }) {
-            DIR* d = opendir(dir);
-            if (!d) continue;
-            while (struct dirent* e = readdir(d)) {
-                const char* dot = std::strrchr(e->d_name, '.');
-                if (!dot) continue;
-                if (std::strcmp(dot, ".ttf") != 0 && std::strcmp(dot, ".ttc") != 0 &&
-                    std::strcmp(dot, ".otf") != 0) continue;
-                std::string path = std::string(dir) + "/" + e->d_name;
-                FILE* f = fopen(path.c_str(), "rb");
-                if (!f) continue;
-                fseek(f, 0, SEEK_END);
-                long len = ftell(f);
-                fseek(f, 0, SEEK_SET);
-                if (len <= 0) { fclose(f); continue; }
-                bytes.resize((size_t)len);
-                size_t got = fread(bytes.data(), 1, (size_t)len, f);
-                fclose(f);
-                if (got != (size_t)len) { bytes.clear(); continue; }
-                int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
-                if (offset < 0) { bytes.clear(); continue; }
-                if (!stbtt_InitFont(&info, bytes.data(), offset)) { bytes.clear(); continue; }
-                std::fprintf(stderr, "[eden-text] using scanned system font %s\n", path.c_str());
-                ok = true;
-                closedir(d);
-                return;
-            }
-            closedir(d);
-        }
-#endif
-        // Not fatal, and deliberately loud exactly once: a build with no system font still runs,
-        // it just draws blank labels, and silence there would be indistinguishable from a
-        // layout bug.
-        std::fprintf(stderr, "[eden-text] no usable system font found — string textures will be "
-                             "blank (see TextRaster_native.cpp's candidate list).\n");
-    }
-};
-
-// The BODY face: Rubik Regular (SIL OFL, media/fonts/), bundled beside Jersey. Tried
-// first; the system-font candidate list above is now only the fallback when the file is missing.
+// The BODY face: Rubik Regular (SIL OFL, media/fonts/), bundled beside Jersey. Loaded once, kept for
+// the process lifetime. A missing file means blank string textures (the loud line below, once).
 struct BodyFont {
     std::vector<unsigned char> bytes;
     stbtt_fontinfo info;
@@ -175,41 +49,9 @@ struct BodyFont {
     BodyFont() {
         const std::string path = std::string(eden_platform_bundle_root()) + "/Rubik-Regular.ttf";
         FILE* f = fopen(path.c_str(), "rb");
-        if (!f) return;
-        fseek(f, 0, SEEK_END);
-        long len = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (len > 0) {
-            bytes.resize((size_t)len);
-            if (fread(bytes.data(), 1, (size_t)len, f) == (size_t)len) {
-                int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
-                ok = offset >= 0 && stbtt_InitFont(&info, bytes.data(), offset);
-            }
-        }
-        fclose(f);
-    }
-};
-
-Font& font() {
-    static Font f;
-    return f;
-}
-
-// The design system's DISPLAY face (web-port-final:web/docs/design-system.md, "Type"): Jersey 10, SIL OFL, the
-// same file the retired web UI self-hosted (now media/fonts/), linked into the flat bundle by
-// native/CMakeLists.txt. Only GL-kit chrome asks for it (eden_text_raster_set_face below); a
-// missing file falls back to the body face rather than to blank labels.
-struct DisplayFont {
-    std::vector<unsigned char> bytes;
-    stbtt_fontinfo info;
-    bool ok = false;
-
-    DisplayFont() {
-        const std::string path = std::string(eden_platform_bundle_root()) + "/Jersey10-Regular.ttf";
-        FILE* f = fopen(path.c_str(), "rb");
         if (!f) {
-            std::fprintf(stderr, "[eden-text] display face missing (%s) — chrome falls back to "
-                                 "the body face.\n", path.c_str());
+            std::fprintf(stderr, "[eden-text] body face missing (%s) — string textures will be "
+                                 "blank.\n", path.c_str());
             return;
         }
         fseek(f, 0, SEEK_END);
@@ -226,36 +68,114 @@ struct DisplayFont {
     }
 };
 
-int g_face = 0;   // 0 = body (system sans), 1 = display (Jersey 10)
+// The design system's DISPLAY face (web-port-final:web/docs/design-system.md, "Type"): the Jersey family,
+// SIL OFL (media/fonts/, linked into the flat bundle by native/CMakeLists.txt). Jersey 10/15/20/25 share one
+// cap height (750 units) and differ in the pixel grid it is drawn on: 10, 15, 20 and 25 cells tall, so a
+// cell is 75, 50, 38 and 30 font units. Only GL-kit chrome asks for the family (eden_text_raster_set_face
+// below). Jersey 10 is required; the others are optional, and a missing 10 falls back to the body face
+// rather than to blank labels.
+struct DisplayFont {
+    const char* file;
+    int cellUnits;   // font units per grid cell
+    std::vector<unsigned char> bytes;
+    stbtt_fontinfo info;
+    bool ok = false;
 
-const stbtt_fontinfo* active_font() {
-    if (g_face == 1) {
-        static DisplayFont d;
-        if (d.ok) return &d.info;
+    void load() {
+        const std::string path = std::string(eden_platform_bundle_root()) + "/" + file;
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) {
+            std::fprintf(stderr, "[eden-text] display face missing (%s)\n", path.c_str());
+            return;
+        }
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > 0) {
+            bytes.resize((size_t)len);
+            if (fread(bytes.data(), 1, (size_t)len, f) == (size_t)len) {
+                int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
+                ok = offset >= 0 && stbtt_InitFont(&info, bytes.data(), offset);
+            }
+        }
+        fclose(f);
     }
+};
+
+struct DisplayFamily {
+    DisplayFont v[4] = { { "Jersey10-Regular.ttf", 75 }, { "Jersey15-Regular.ttf", 50 },
+                         { "Jersey20-Regular.ttf", 38 }, { "Jersey25-Regular.ttf", 30 } };
+    DisplayFamily() { for (DisplayFont& f : v) f.load(); }
+};
+
+int g_face = 0;   // 0 = body (system sans), 1 = display (Jersey)
+
+const stbtt_fontinfo* body_font() {
     static BodyFont b;
-    if (b.ok) return &b.info;
-    Font& f = font();
-    return f.ok ? &f.info : nullptr;
+    return b.ok ? &b.info : nullptr;
 }
 
-// X.22(a): Jersey 10 is a pixel font drawn on a 75-font-unit grid. At a raster size where one grid
-// cell is not a whole number of device pixels every cell edge is antialiased, so the "pixels" go
-// soft. For the display face the scale is snapped so a cell is a whole number of pixels (>= 1); the
-// size moves by at most half a cell. Measuring and rasterising both go through here, so they agree.
-float face_scale(const stbtt_fontinfo* fi, float fontPx) {
-    const float scale = stbtt_ScaleForPixelHeight(fi, fontPx);
-    if (g_face != 1) return scale;
-    const float cell = 75.0f * scale;           // device px per grid cell
-    if (cell < 0.5f) return scale;              // too small to hold a grid; leave it alone
-    const float snapped = std::floor(cell + 0.5f);
-    return snapped / 75.0f;
+// X.22(a): Jersey is a pixel font. At a raster size where one grid cell is not a whole number of device
+// pixels every cell edge is antialiased, so the "pixels" go soft. For the display face the size is
+// snapped so a cell is a whole number of pixels, but (UI.1) only where that moves the size by at most
+// kSnapTol: at the 1-2 px cells a 2 px/pt desktop gives (28.8 px = 1.44 px a cell), rounding to the
+// nearest whole cell drew a du 18 label at 0.69x and a du 20 one beside it at 1.25x. Between whole cells
+// the glyphs are rasterised at the whole cell below (`raster`) and stretched NEAREST to the asked size
+// (`layout`), so every edge stays hard and the size is right; cells are then 1 or 2 px wide in a pattern.
+// Below one px a cell is drawn at 1 px (larger than asked: a sub-pixel cell cannot hold the grid).
+// The four Jersey grids give four lattices of whole-cell sizes (cap height 10, 15, 20, 25 px and their
+// multiples), so the variant whose cell is nearest a whole pixel at the asked size is used; Jersey 10 wins
+// whenever it is within kKeep10, so neighbouring sizes keep one look. All four share the cap height, so a
+// size asked in px means the same ink height in each. Measuring and rasterising both go through here.
+struct FaceScale {
+    const stbtt_fontinfo* fi;   // the face (and Jersey variant) to measure and draw with; null = none loaded
+    float layout;   // font units -> output px: the advance and the size the caller sees
+    float raster;   // font units -> px the glyphs are rasterised at (== layout unless stretched)
+    float nominal;  // the unsnapped font units -> px at the asked size (what the ink height is judged against)
+};
+const float kSnapTol = 0.15f;
+const float kKeep10 = 0.04f;
+FaceScale face_scale(float fontPx) {
+    if (g_face == 1) {
+        static DisplayFamily d;
+        if (d.v[0].ok) {
+            const float scale = fontPx / 1500.0f;   // Jersey 10's own: 1500 font units from descender to ascender
+            const float cell10 = 75.0f * scale;     // device px per Jersey 10 grid cell
+            if (cell10 < 0.5f) return { &d.v[0].info, scale, scale, scale };   // too small to hold a grid; leave it alone
+            if (cell10 < 1.0f) return { &d.v[0].info, 1.0f / 75.0f, 1.0f / 75.0f, scale };
+            int best = -1;
+            float bestErr = 1e9f, bestSnap = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                if (!d.v[i].ok) continue;
+                const float cell = d.v[i].cellUnits * scale;
+                if (cell < 1.0f) continue;
+                const float snapped = std::floor(cell + 0.5f);
+                const float err = std::fabs(snapped / cell - 1.0f);
+                if (i == 0 && err <= kKeep10) { best = 0; bestErr = err; bestSnap = snapped; break; }
+                if (err < bestErr) { best = i; bestErr = err; bestSnap = snapped; }
+            }
+            if (best >= 0 && bestErr <= kSnapTol) {
+                const float k = bestSnap / d.v[best].cellUnits;
+                return { &d.v[best].info, k, k, scale };
+            }
+            return { &d.v[0].info, scale, std::floor(cell10) / 75.0f, scale };
+        }
+    }
+    const stbtt_fontinfo* b = body_font();
+    if (!b) return { nullptr, 0.0f, 0.0f, 0.0f };
+    const float scale = stbtt_ScaleForPixelHeight(b, fontPx);
+    return { b, scale, scale, scale };
 }
+
+// UI.1: --fit-selftest's record of every display-face raster since the last take: the text, the
+// size asked, the height of the ink drawn and the height the font's own boxes give at that size.
+bool g_recordOn = false;
+std::vector<EdenRasterRecord> g_records;
 
 }  // namespace
 
 // Selects the face the NEXT rasters use. Sticky, so a caller sets it, builds, and puts it back —
-// GLW::Label does exactly that. Every other caller (statusbar.mm, SharedList.mm) never calls this
+// GLW::Label does exactly that. Every other caller (statusbar.cpp, SharedList.mm) never calls this
 // and keeps the body face.
 extern "C" void eden_text_raster_set_face(int face) { g_face = (face == 1) ? 1 : 0; }
 
@@ -264,9 +184,10 @@ extern "C" void eden_text_raster_set_face(int face) { g_face = (face == 1) ? 1 :
 // GLW::Label::width() uses it to shrink-wrap the toast's pill. 0 when no font loaded.
 extern "C" float eden_text_raster_measure(const char* textC, float fontPx) {
     if (!textC || fontPx <= 0.0f) return 0.0f;
-    const stbtt_fontinfo* fi = active_font();
+    const FaceScale fs = face_scale(fontPx);
+    const stbtt_fontinfo* fi = fs.fi;
     if (!fi) return 0.0f;
-    const float scale = face_scale(fi, fontPx);
+    const float scale = fs.layout;
     float advance = 0.0f;
     for (const char* p = textC; *p; ++p) {
         int aw = 0, lsb = 0;
@@ -279,13 +200,10 @@ extern "C" float eden_text_raster_measure(const char* textC, float fontPx) {
     return advance;
 }
 
-extern "C" void eden_rasterize_text_rgba(const char* textC, int width, int height, float fontPx,
-                                         int align, unsigned char* outPtr) {
-    if (!textC || !outPtr || width <= 0 || height <= 0) return;
-    const stbtt_fontinfo* fi = active_font();
-    if (!fi) return;   // pre-zeroed buffer stands — see the contract note above
-
-    const float scale = face_scale(fi, fontPx);
+namespace {
+// The raster proper, at `scale` font units -> px with no snapping of its own.
+void raster_at(const stbtt_fontinfo* fi, const char* textC, int width, int height, float scale,
+               int align, unsigned char* outPtr) {
     int ascent = 0, descent = 0, lineGap = 0;
     stbtt_GetFontVMetrics(fi, &ascent, &descent, &lineGap);
 
@@ -342,4 +260,98 @@ extern "C" void eden_rasterize_text_rgba(const char* textC, int width, int heigh
         x += aw * scale;
         if (p[1]) x += stbtt_GetCodepointKernAdvance(fi, cp, (unsigned char)p[1]) * scale;
     }
+}
+
+// Rows holding ink (alpha >= 128) from the first to the last; 0 when none.
+int ink_rows(const unsigned char* px, int width, int height) {
+    int top = -1, bottom = -1;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            if (px[((size_t)y * width + x) * 4 + 3] >= 128) { if (top < 0) top = y; bottom = y; break; }
+    return top < 0 ? 0 : bottom - top + 1;
+}
+
+// The ink height the font's glyph boxes give `textC` at `scale`, in px (unsnapped).
+float ideal_rows(const stbtt_fontinfo* fi, const char* textC, float scale) {
+    int lo = 1 << 30, hi = -(1 << 30);
+    for (const char* p = textC; *p; ++p) {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (!stbtt_GetCodepointBox(fi, (unsigned char)*p, &x0, &y0, &x1, &y1) || y1 <= y0) continue;
+        if (y0 < lo) lo = y0;
+        if (y1 > hi) hi = y1;
+    }
+    return hi > lo ? (hi - lo) * scale : 0.0f;
+}
+}  // namespace
+
+extern "C" void eden_rasterize_text_rgba(const char* textC, int width, int height, float fontPx,
+                                         int align, unsigned char* outPtr) {
+    if (!textC || !outPtr || width <= 0 || height <= 0) return;
+    const FaceScale fs = face_scale(fontPx);
+    const stbtt_fontinfo* fi = fs.fi;
+    if (!fi) return;   // pre-zeroed buffer stands — see the contract note above
+
+    if (fs.raster == fs.layout) {
+        raster_at(fi, textC, width, height, fs.raster, align, outPtr);
+    } else {
+        // UI.1: rasterise at the whole cell below into a buffer 1/f the size, then stretch it NEAREST
+        // by f about the same anchor the alignment uses (left / centre / right; vertically centred).
+        const float f = fs.layout / fs.raster;
+        const int tw = (int)std::ceil(width / f) + 1, th = (int)std::ceil(height / f) + 1;
+        std::vector<unsigned char> tmp((size_t)tw * th * 4, 0);
+        raster_at(fi, textC, tw, th, fs.raster, align, tmp.data());
+        const float ox = align == 1 ? (width - tw * f) * 0.5f : align == 2 ? width - tw * f : 0.0f;
+        const float oy = (height - th * f) * 0.5f;
+        for (int y = 0; y < height; ++y) {
+            const int ty = (int)std::floor((y + 0.5f - oy) / f);
+            if (ty < 0 || ty >= th) continue;
+            for (int x = 0; x < width; ++x) {
+                const int tx = (int)std::floor((x + 0.5f - ox) / f);
+                if (tx < 0 || tx >= tw) continue;
+                std::memcpy(outPtr + ((size_t)y * width + x) * 4, tmp.data() + ((size_t)ty * tw + tx) * 4, 4);
+            }
+        }
+    }
+    if (g_recordOn && g_face == 1) {
+        const float ideal = ideal_rows(fi, textC, fs.nominal);
+        if (ideal > 0.0f && g_records.size() < 4096)
+            g_records.push_back({ std::string(textC).substr(0, 47), fontPx,
+                                  (float)ink_rows(outPtr, width, height), ideal });
+    }
+}
+
+extern "C" int eden_text_raster_ink_sweep(float fromPx, float toPx, float step, char* worst, int worstLen) {
+    // UI.1: the display face's raster at every size in [fromPx, toPx], measured like the record above.
+    if (worst && worstLen > 0) worst[0] = 0;
+    const int face = g_face;
+    g_face = 1;
+    const bool fi = face_scale(toPx).fi != nullptr;
+    int bad = 0;
+    float worstErr = 0.0f;
+    for (float px = fromPx; fi && px <= toPx + 1e-3f; px += step) {
+        const char* text = "Back Down Installed";
+        const int w = (int)std::ceil(eden_text_raster_measure(text, px)) + 8, h = (int)std::ceil(px * 1.6f);
+        std::vector<unsigned char> buf((size_t)w * h * 4, 0);
+        eden_rasterize_text_rgba(text, w, h, px, 1, buf.data());
+        const FaceScale fs = face_scale(px);
+        const float ideal = ideal_rows(fs.fi, text, fs.nominal);
+        const float ink = (float)ink_rows(buf.data(), w, h);
+        const float err = std::fabs(ink - ideal) - (0.15f * ideal + 1.5f);
+        if (err > 0.0f) {
+            bad++;
+            if (err > worstErr && worst && worstLen > 0) {
+                worstErr = err;
+                std::snprintf(worst, (size_t)worstLen, "%.1fpx ink %.0f want %.1f", px, ink, ideal);
+            }
+        }
+    }
+    g_face = face;
+    return fi ? bad : -1;
+}
+
+extern "C" void eden_text_raster_record(int on) { g_recordOn = on != 0; g_records.clear(); }
+std::vector<EdenRasterRecord> eden_text_raster_take_records() {
+    std::vector<EdenRasterRecord> r;
+    r.swap(g_records);
+    return r;
 }

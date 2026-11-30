@@ -1,5 +1,5 @@
 //
-//  WorldShare.mm — see WorldShare.h.
+//  WorldShare.cpp — see WorldShare.h.
 //
 #include "WorldShare.h"
 #include "GLDialog.h"
@@ -135,9 +135,24 @@ void modata_cb(int chosen) {
     if (chosen == 0 || chosen == 1) do_copy(chosen == 0);
 }
 
+void copy_mod_data();
+
+// MB.2 (plan D3): a copy keeps the small blocks, so it warns who can't open it instead of what it loses.
+void small_cb(int chosen) { if (chosen == 0) copy_mod_data(); }
+
 void copy_start() {
     ShareState& s = st();
     if (s.src.size() < 5 || s.src.compare(s.src.size() - 5, 5, ".emod") != 0) { finish("Export: this world is not an .emod", false); return; }
+    if (emod::world_small_blocks(s.src) != 0) {
+        static const char* const kS[] = {"Export", "Cancel"};
+        GLDialog::show("World copy", "This world has small blocks. Emod builds before 0.7 can't open this world.", kS, 2, small_cb);
+        return;
+    }
+    copy_mod_data();
+}
+
+void copy_mod_data() {
+    ShareState& s = st();
     std::vector<std::string> ids;
     if (!emod::world_mod_data_packs(s.src, &ids)) { do_copy(true); return; }
     static std::string body;

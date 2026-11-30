@@ -86,6 +86,7 @@ private:
     GLDialog();
     void reset();
     void layout();
+    float m_layoutU;                                // u() the last layout ran at: a point-space change re-lays out
     void choose(int j);
     void layoutFooter(float px, float pad, float innerW, float py);
     void endOwned(int why);

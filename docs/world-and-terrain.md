@@ -141,7 +141,7 @@ shadows. **Since K.1-1 (2026-10-31) `block8` is an unsigned char** (it was signe
 table (`blockinfo`, `blockColor`, `blockTypeFaces`, `hudBlocksMap`, `blockTntMap`, `g_shadow_caster`)
 has `BLOCK_IDS` = 256 rows. Before K.1-1 a byte ≥ 128 was negative and indexed the tables out of bounds;
 `getLand()` callers that treated it as "invalid" (`< 0`) now see a solid type. The non-type byte arrays
-that used to borrow `block8` (`TerrainGen2` `elevation`/`biomez`, `TerrainGenerator` `tcolors`) are `sbyte`.
+that used to borrow `block8` (stock `TerrainGen2`'s `elevation`/`biomez`, `TerrainGenerator` `tcolors`) are `sbyte`.
 
 ### The block registry and the world palette (K.1-3, 2026-10-31)
 `Classes/BlockRegistry.{h,cpp}`; plan `WORKING/block-registry-plan-2026-10-31.md` §4. Type bytes 0–127 are
@@ -227,26 +227,24 @@ trait, each tile's `"unpainted"`/`"particle_art"`.
 
 | Where | Lines | Verdict |
 |---|---|---|
-| `TerrainGen2`, `TerrainGenerator`, `MpWorld` (stock worldgen, the wire's default column) | 166 + 58 + 17 | stock ids by design: worldgen is K.2-W |
+| `TerrainGenerator`, `MpWorld` (stock worldgen, the wire's default column) | 58 + 17 | stock ids by design: worldgen is K.2-W |
 | `Hud.cpp` | 172 | the stock picker pages + `hudBlocksMap` (pack data since K.2-3; `picker_page_of` reads the pages); the icon/picker tile picks (TNT side, firework, brick colour, ladder face 3, ramp shape) and the object icons (flower, golden cube, door, portal) are bespoke kinds; cloud + held creature is the creature tool |
-| `Terrain.cpp` | 132 | kinds: TNT/firework/block TNT, doors, portals, golden cube, lightbox light, liquids, ramps (ice ramp melt), fire (`FIRE_CHARS_VINES` vine → dark stone, ice melt), `blockTntMap` (data) |
+| `Terrain*.cpp` | 132 | kinds: TNT/firework/block TNT, doors, portals, golden cube, lightbox light, liquids, ramps (ice ramp melt), fire, `blockTntMap` (data) |
 | `Player.cpp` | 72 | kinds: liquids (water/lava physics), ramps/sides (`vertc`'s ramp + ice-ramp ranges), golden cube pickup, portals, firework/lightbox placement, cloud = creature preview. **Stock-only on purpose:** the climb sound (`collided==TYPE_VINE` → `S_VINE`, else `S_LADDER`: a mod climbable sounds like a ladder; a climb sound per set is K.2-A) |
 | `TerrainChunk.cpp` | 53 | kinds: ramp/side meshes, custom, lightbox, objects, liquids; the paint-art branch's `type!=TYPE_VINE` (vine keeps white with no twin: a mod gets that by naming a tile as its own twin) and grass-top / dirt tints stay |
-| `Liquids`, root `Lighting.cpp`, `Firework`, `Resources`, `Util`, `SrclikeTrace`, `Graphics` (ramp shapes, cloud alpha), `BlockBreak` (cloud = generic debris tile, firework, dirt tint) | 38 + 6 + 2 + 11 + 6 + 3 + 14 + 9 | kinds (liquid levels, light emitters = K.2-L, shapes = K.2-S) |
+| `Liquids`, root `Lighting.cpp`, `Firework`, `Resources`, `Util`, `Graphics` (ramp shapes, cloud alpha), `BlockBreak` (cloud = generic debris tile, firework, dirt tint) | 38 + 6 + 2 + 11 + 6 + 14 + 9 | kinds (liquid levels, light emitters = K.2-L, shapes = K.2-S) |
 | `Model.cpp` | 14 | ramps/ice-ramp ranges (kinds); creature spawn refuses leaves (stock-only: creatures, K.2-C); creature grass recolour |
 | `CmdScript.cpp` | 12 | `set`/`fill` refuse bedrock only (the world floor; a mod `unbreakable` block stays settable, as the golden cube is); `explode` skips TNT and relights a lightbox (kinds) |
 | `FileManager`, `FileManagerHelper`, `SignTool`, `Input`, `EdenWorldStore.h`, `WorldProps*` | small | file conversion, the sign tool's steel post, `TYPE_NORMAL`/`TYPE_FLAT` are world types, not blocks |
 
 **`--content-dump`** prints every per-type table (`blockinfo`, `blockColor`, `blockTypeFaces`, `hudBlocksMap`,
 `blockTntMap`, `g_shadow_caster`, the stock names), the console aliases, both picker pages, the oracle (each
-function above over all 256 type values, the twins over every atlas tile, fire toggles off), and since K.2-2
-the `## sound sets` and `## traits` (per-type set name + art mask) sections, then its SHA-256 and the D9 fire-toggle
-check. `.github/scripts/check-content-dump.py` (CI, every leg incl. the iOS simulator) pins the SHA, diffs
+function above over all 256 type values, the twins over every atlas tile), and since K.2-2
+the `## sound sets` and `## traits` (per-type set name + art mask) sections, then its SHA-256. `.github/scripts/check-content-dump.py` (CI, every leg incl. the iOS simulator) pins the SHA, diffs
 against `port/tools/fixtures/content/stock-dump.txt`, and separately pins the `## oracle` + `## tiles` text
 (`ORACLE_PINNED`, K.2-1's, never moves in K.2). A deliberate behaviour or table change re-pins `PINNED` and the
 fixture in the same commit. Since K.2-3 this text is what the `eden` pack compiles to: the engine prints it
-from the tables `loadStock` filled, and `port/tools/pack.py compile media/packs/eden` must print the same
-bytes (CI, linux).
+from the tables `loadStock` filled.
 
 ## The toroidal resident window
 
@@ -300,7 +298,7 @@ lightarray ≈ 15.9 MB, which is why `LOW_MEM_DEVICE` (< ~300 MB RAM) drops the 
 synchronously; with R.3's brick store the light costs ~12 KB per lit chunk, so that carve-out now
 saves almost nothing (and it turns colored lighting off; do not wire it up on native "for memory").
 
-## Reading and writing blocks (`Terrain.cpp`)
+## Reading and writing blocks (`TerrainOps.cpp`)
 
 Read APIs (world coordinates, `(x, z, y)` order — see
 [conventions-and-pitfalls.md](conventions-and-pitfalls.md)):
@@ -312,51 +310,86 @@ Read APIs (world coordinates, `(x, z, y)` order — see
 Write path — always go through these, never poke arrays directly:
 - `Terrain::setLand(x,z,y,type,chunkToo)` — writes `blockarray` and (if `chunkToo`)
   the owning chunk's `pblocks` + `modified` flag. Does **not** mark meshes dirty — except, since
-  H.2 (*modified from stock*), `shadow_onSetLand` after the write keeps the column's diagnostic shadow top
-  current, and with shadows on dirties the chunks a block turning into or out of a caster re-shades (3×3 columns ×
+  H.2 (*modified from stock*), `shadow_onSetLand` after the write, with shadows on, dirties the chunks a block turning into or out of a caster re-shades (3×3 columns ×
   `[y−23, y−1]`; docs/lighting-liquids-effects.md "Baked shadows"). Every runtime edit comes
   through here; the landing paths (`readColumn`, `fmh_publishColumnFromDefault`, TerrainGenerator)
-  do not, and are covered by `addChunk`'s per-column flag and `shadow_syncLandedColumns()`, which
-  runs unconditionally right before the mesh pass. AT.2b: `Precip::onSetLand` / `Precip::onLanded` (from
+  do not, and need no shadow upkeep (the mesher reads `blockarray` directly). AT.2b: `Precip::onSetLand` / `Precip::onLanded` (from
   `addChunk`) keep the rain's column-top cache current the same way (no-ops while rain is off;
   docs/lighting-liquids-effects.md "Weather" › Rain).
 - `Terrain::updateChunks(x,z,y,type)` — the standard "place a
   block" primitive: clears color if erasing, calls `setLand`, then marks the chunk
-  and all 6 face-neighbouring chunks dirty via `addToUpdateList2`. **Modified from stock
+  and all 6 face-neighbouring chunks dirty via `addToUpdateList`. **Modified from stock
   (D.3c, 2026-10-10):** erasing (type 0) also calls `SignTool::anchorBecameAir`, which drops
   every sign and the command-block (`CMB1`) record anchored on that block (and, since D.4b, its
   runtime "running" flag) — mining, TNT
-  (`explodeBlock`), fire and receding liquids all write air through here, so this is the one
+  (`destroyBlock(…, blast=true)`), fire and receding liquids all write air through here, so this is the one
   hook. Load and column streaming never come through it, so out-of-window records are never
   touched; a block placed *in front* of a sign only hides it (docs/rendering.md).
   Command-block scripts (D.4c, `CmdScript::setCell`) write through the same pair as a build
   (`updateChunks` + `setColor`, lightbox light out/in, liquid sources removed/added — since MP.3b that
-  sequence is `Terrain::setCellState`, which a multiplayer session's remote edits share), so their `set
+  sequence is `Terrain::setCellState`, which a multiplayer session's remote edits share; since FIX.1
+  overwriting a door or portal half with anything outside its family clears the partner half and
+  the portal entry, as `destroyBlock` does), so their `set
   … air` takes a command block's record too. They never write a non-resident cell (the toroidal
   arrays would wrap it onto another column: `CmdScript.cpp`'s `resident()` checks the chunk's
   `pbounds`), bedrock, a door/portal half, the player's cell or (with a solid block) another command
   block.
 - `Terrain::setColor` — writes chunk color, returns whether it changed.
 
+### Small blocks (MB.2, 2026-11-29) — *modified from stock*
+A **host** is a voxel whose type byte is 80 (`TYPE_CUSTOM`, row 80 `custom` in the stock pack) and paint 0; its
+n³ cells (n = 2 for ½ blocks, 4 for ¼) are in its chunk's `TerrainChunk::hosts`, a vector of `SmallHost`
+(`Classes/SmallHost.h`: `idx` = CC index, `n`, `cells` = n³ types then n³ paints, index `(cx·n + cz)·n + cy`)
+sorted by `idx`, empty in almost every chunk (24 B per chunk + 132 B per host, ≤ 256 hosts per chunk). Stock
+had only commented-out scaffolding (a dense `SmallBlock*` array that never shipped); it is gone.
+- **One API** on `Terrain`: `hostAt`, `setCell(x,z,y, m, cx,cz,cy, type, paint, &why)` (a 1/m cell; a plain voxel
+  of an allowed type becomes a host of itself first, a ¼ cell upgrades a ½ host losslessly, and the result is
+  stored canonical: uniform → that block or air, a ¼ host that fits ½ → ½) and `clearHost`. It refuses in a
+  session, for a cell type `trait_smallCellAllowed` rejects (plain cubes and grasses, stock list
+  `emod::small_cell_type_ok`, plus every palette id), splitting a block that is not allowed, a non-resident
+  column, the 257th host in a chunk, and a file that cannot be flagged (`FileManager::prepareSmallBlocks`). Edits
+  go through `updateChunks`, so the chunk is `modified` and re-meshed.
+- **The choke point:** `Terrain::setLand` erases the host entry whenever anything but 80 is written over an 80,
+  so mining, TNT, fire, a console `set` or a remote edit can never leave stale cells. `setBounds` and
+  `resetForReuse` empty the vector, so a column landing in a slot never inherits the old occupant's hosts.
+- **Load:** `FileManager::readColumn` fills `hosts` from the column's `SMALL_BLOCKS` in the same call;
+  `Terrain::addChunk` runs `resolveHosts` first (an 80 without cells → air, not `modified`; `g_orphan80`).
+  Save and the file side: save-load.md "`.emod` worlds", emod-file-format.md "SMALL_BLOCKS".
+- **Meshing:** each non-air cell is drawn as a cube of its own size with the cropped tile (rendering.md
+  "Small-block hosts"); a full block always draws its face toward a host. A host is solid to every other
+  reader. Gate: `--smallblocks-selftest`.
+- **Rules (MB.6):** a host is solid to liquids (water spreads around it, never into it), never burns, and a mine or
+  an explosion removes it whole; creatures see a full voxel. A sign (`SignTool::use`/`set`, `eden.setsign`) can't
+  hang on one; the command-block tool only ever places into an empty cell, so a host is never its anchor. Type 80
+  stays unplaceable by `set`/`fill`/`eden.set` (`CmdScript.cpp` `placeable`); `set … air` over a host removes it
+  through the `setLand` choke point. Gate: `--smallblocks-selftest` section 7.
+- **Editing (MB.4):** `Terrain::smallCellFree`, `paintHost` (a size-1 paint: every cell takes the colour, the voxel's
+  own paint byte stays 0) and `destroyBlock` on a host (clears it; the break or blast debris is the host's most common cell type). The pick, the Build size and the
+  badge: player-input-camera.md "Block picking".
+
 Dirty-list mechanics: `chunksToUpdate[]` (per chunk) + `columnsToUpdate[]` (per
 column, an iteration accelerator). Drained once per frame by
-`prepareAndLoadGeometry`; `chunksToUpdateImmediatley[]` then queues the rebuilt
-chunks for VBO upload in `updateAllImportantChunks`.
+`prepareAndLoadGeometry`, which calls `prepareVBO()` on each chunk straight after its successful
+`rebuild2()` (mesh-before-upload by construction). `refreshChunksInRadius` marks the 27 chunks at
+{-r,0,+r}³ around a block (r ≤ `CHUNK_SIZE`).
 
 ## Gameplay operations on blocks
 
-All in `Terrain.cpp`:
+All in `TerrainOps.cpp`:
 
 - **`buildBlock(x,z,y)`** — places `hud->blocktype` with
   `hud->block_paintcolor`. Ramp types auto-orient: `getRampType` inspects which of the
   4 side neighbours are solid; two adjacent solid sides ⇒ becomes a corner ("side")
-  piece, otherwise faces the player's yaw quadrant. Doors/portals place two stacked
+  piece, otherwise faces the player's yaw quadrant (`yawQuadrant()`; block TNT's side fill passes
+  `fullWhenEnclosed`, which makes three or more solid sides the full block). Doors/portals place two stacked
   blocks (`TYPE_*1+r` bottom encoding direction, `TYPE_*_TOP` top). Lightboxes call
   `addlight(…, +1)` and refresh chunks in `light_refreshRadius()` (the lamp light profile's radius, `docs/lighting-liquids-effects.md`). Golden cubes decrement the
   `goldencubes` inventory.
-- **`destroyBlock` / `explodeBlock`** — refuse bedrock/golden-cube
-  (destroy) and bedrock/steel (explosion); remove liquid sources; spawn break/explode
-  particles; remove paired door/portal halves; lightboxes subtract their light.
+- **`destroyBlock(x,z,y,blast)`** — one removal for a break and a blast: a break refuses
+  `trait_unbreakable` (bedrock, golden cube) and spawns break particles; a blast (`blast=true`,
+  from `explode`, whose caller already skips `trait_blastproof`) refuses only the golden cube and
+  spawns explode particles. Both remove liquid sources, keep the paint on the air cell, remove
+  paired door/portal halves, and lightboxes subtract their light.
 - **`paintBlock(x,z,y,color)`** — recolors, handles lightbox re-light and painting
   both door/portal halves.
 - **`burnBlock(x,z,y,causedByExplosion)`** — adds a `BurnNode` to the global
@@ -372,10 +405,6 @@ All in `Terrain.cpp`:
   blocks launch, `TYPE_BT*` → `blocktntexplode` (builds a diamond of the base
   material, or ramps for the side variants). More than 300 simultaneous burns trips
   `endDynamics` which clears all fire/liquids/effects — the anti-meltdown valve.
-- **Fire melts ice / chars vines (H.8, Experiments, both off by default):** `FIRE_MELTS_ICE` /
-  `FIRE_CHARS_VINES` (`Terrain.cpp`, set by `eden_set_fire_melts_ice/chars_vines`) add `IS_FLAMMABLE`
-  to the ice family (block, ramps, sides) / `TYPE_VINE` in `blockinfo` (now a non-const table). On
-  burn expiry ice becomes a water source and vines become `TYPE_DARK_STONE`; off, they never burn.
 - **Spread stops at the window edge** (modified from stock by B.5b-1b, 2026-10-12): `burnBlock`, the
   liquid spread in `Liquids.cpp` and `explode`'s block loop first ask `isColumnResident(x,z)`
   (`Terrain.h`: does the slot for that column hold it?). The toroidal arrays alias columns `T_SIZE`
@@ -395,7 +424,7 @@ streaming"); the `count > 140` bulk reload is left for jumps.** The stock descri
 item 3, because the bulk path still runs it for teleports. Plan and gates:
 `WORKING/render-distance-runtime-plan-2026-10-11.md` §3.
 
-`Terrain::prepareAndLoadGeometry` (grep it; `Terrain.cpp`), every frame while `loaded`:
+`Terrain::prepareAndLoadGeometry` (grep it; `TerrainStream.cpp`), every frame while `loaded`:
 
 1. Compute desired window origin `m_chunkOffset* = windowOriginChunk(player.pos)` (`Terrain.h`):
    `floor((pos+8)/16) − T_RADIUS`, centred on the nearest chunk **corner**, so every edge is
@@ -409,9 +438,8 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    absolute coordinates → count stale slots.
 
    **2a. Ring streaming (`0 < count ≤ 140`, B.5b-1a).** Each frame lands the nearest stale
-   columns, `RING_COLUMN_BUDGET` (1) of them. Per column:
-   - skip it if it or a lateral neighbour has a mesh job in flight (`columnOrLateralBusy`, which the
-     bulk path now uses too: a worker meshing a neighbour reads one block into this slot);
+   columns, `RING_COLUMN_BUDGET` (1) of them. Per column (`Terrain::landColumn`, which the bulk
+   reload's slices below call too):
    - **drop the departing occupant's dynamics** (B.5b-1b, `Terrain::dropDynamicsInColumn`): its
      burn nodes end the way `endDynamics` ends them (the block becomes air) and its liquid nodes are
      dropped (`Liquids::dropColumn`). They are keyed by absolute coordinates and read through the
@@ -433,7 +461,8 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    exit, the Save button, app background and the bulk reload keep the full `saveWorld()`.
    `--evict-selftest` (native) is the gate: edits survive a walk out and back and a reload, a fire
    tower + water in the evicted column leave no node outside the window and no other column changed,
-   and its `--evict-mutate=nosave|nodrop` legs fail.
+   an edit to a not-yet-landed slot during a bulk reload survives the return trip (FX-8), and its
+   `--evict-mutate=nosave|nodrop` legs fail.
 
    When `count` is back to 0 the ring settles what it owes: `addMoreCreaturesIfNeeded()` after a
    shift. Light is per column (B.5b-1c, 2026-10-12): after the ring's landings and before meshing,
@@ -456,7 +485,7 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    edge's data.) Two things keep the ring undrawn. `Terrain::addChunk` calls
    `TerrainChunk::dropGeometry()` on every landing, because the slot's old mesh belongs to the column
    that left. A per-frame sweep drops whatever a ring chunk still holds (a trailing column that was
-   inner before the shift, or a worker publish) and re-dirties it. `dropGeometry` keeps the GL
+   inner before the shift) and re-dirties it. `dropGeometry` keeps the GL
    buffer names (M3(a)) and resets the flags `rebuild2()` leaves, so a dropped chunk hashes the same
    however it got there. The ring stays dirty while it is the ring, and `f3_frameEnd` ignores it.
    **With baked shadows on (H.2)** `columnMeshable` also waits for the 4 diagonal columns, because a
@@ -492,8 +521,11 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    - **frame-budgeted from here on** (modified from stock, 2026-08-13 — the whole reload used
      to happen inside this one call, a measured 104–131 ms main-thread block on a teleport or a
      Warp Home): `bulk_reload_active` latches, and each frame spends
-     `BULK_RELOAD_CHUNK_BUDGET` (96) chunks' worth of `fm->readColumn(cx,cz,file)` —
-     **nearest-to-the-player first**, since collision reads `blockarray` directly — from the save
+     `BULK_RELOAD_CHUNK_BUDGET` (96) chunks' worth of `landColumn(cx,cz)` (the ring's
+     drop-dynamics → evict-save-if-modified → `readColumn`; the start's save leaves nothing modified,
+     so the evict-save only fires for an edit made to a still-stale slot during the slices: a command
+     block, Lua, an MP `writeResident`) — **nearest-to-the-player first**, since collision reads
+     `blockarray` directly — from the save
      file if the directory has it, else from the bundled default world / generator. The budget is
      in chunks rather than columns so it stays flat at 256z, where a column is 4× the bytes and
      4× the mesh work. The file handle is reopened per slice, because an autosave in between
@@ -579,13 +611,12 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    that draws a chunk which has not been meshed since it was allocated, and until 2026-08-27
    `TerrainChunk`'s constructor left the whole mesh-count block uninitialised, so
    `render()`'s `n_vertices==0` guard read garbage from a recycled heap and the index `memcpy`
-   walked off `allIndices`. See [rendering.md](rendering.md) and
+   walked off the old index array. See [rendering.md](rendering.md) and
    `WORKING/chunk-streaming-redesign-prompt.md` §2. **Any future deferral that leaves a resident
    chunk unmeshed depends on that initialisation.**
 
-The old octree (`TreeNode troot`, `addToTree`, …) is vestigial: `renderTree()` says it
-plainly — "once upon a time this descended an oct-tree, profiling showed it was
-useless, now just iterates through chunk list" (`Terrain::renderTree`).
+The old octree (`TreeNode troot`, `addToTree`, …) is deleted: profiling showed it was
+useless, and `Terrain::renderTree` just iterates the chunk table.
 
 ## Lifecycle
 - `Terrain()` constructed at app start; `allocateMemory()` only when entering a world;
@@ -595,8 +626,8 @@ useless, now just iterates through chunk list" (`Terrain::renderTree`).
   `MpWorld`'s overlay, written by `MpWorld::applyDelta` in that branch after the recipe and before the `GBLOCK` copy and
   `addChunk` (so `blockarray`, `typesEmpty`, light and shadows see final voxels). Always 256z, Render distance capped at 9,
   unbounded. The streamer is unchanged; its saves commit to RAM. [networking.md](networking.md) "The session world".
-- `unloadTerrain(exitToMenu)` only clears portals/fireworks and resets the mesh cache
-  (`troot`) when `exitToMenu==TRUE` — i.e. when actually leaving the world, not on the
+- `unloadTerrain(exitToMenu)` only clears portals/fireworks
+  when `exitToMenu==TRUE` — i.e. when actually leaving the world, not on the
   internal `unloadTerrain(FALSE)` calls (`warpToHome` among them) that keep chunk
   objects around for reuse. It used to clear the portal registry unconditionally, which
   silently broke both portal teleportation (`Portal::enterPortal`) and portal proximity
@@ -619,7 +650,8 @@ useless, now just iterates through chunk list" (`Terrain::renderTree`).
   chunk arrays (persisted) or a parallel toroidal array (transient, like light).
 - The `TYPE_CUSTOM` / `SmallBlock` half-resolution sub-block system is dead code
   (commented out everywhere) — don't resurrect it casually; the save format never
-  supported it.
+  supported it. A type-80 byte can still arrive from a world file; since FIX.1 it meshes as
+  nothing (rendering.md, "The count/fill guard"), and multiplayer drops an 80 from the wire.
 
 ## Safe vs. risky to modify
 - **Safe:** stock block properties in `media/packs/eden/pack.json` (K.2-3; never renumber a `stock_id`

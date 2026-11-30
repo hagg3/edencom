@@ -3,7 +3,7 @@
 // this historical name because ~64 harness call sites use these exports. Gated behind EDEN_DIAGNOSTICS
 // (CMakeLists.txt) so it never ships in a build meant to be played.
 //
-// Plain C exports, static buffer, single frame use (the DebugState.cpp convention).
+// Plain C exports, static buffer, single frame use (the probes.cpp convention).
 #include "../shim/foundation/eden_base.h"
 #include <unistd.h>
 #include "../shim/foundation/eden_image.h"
@@ -23,7 +23,7 @@
 
 extern "C" {
 
-// tp x y z — Vector convention (y UP, per CLAUDE.md #1 "Vector.y is up"), NOT Terrain's (x,z,y)
+// tp x y z — Vector convention (y UP, "Vector.y is up"), NOT Terrain's (x,z,y)
 // argument order — this writes Player::pos directly, so it takes exactly what that field expects.
 // No bounds/collision check: a console teleport is allowed to put the player somewhere the normal
 // game never would (e.g. outside the resident toroidal window), same as it would in any game with
@@ -38,7 +38,7 @@ int eden_console_teleport(float x, float y, float z) {
     return 1;
 }
 
-// setblock x z y type — Terrain's own (x,z,y) argument order (CLAUDE.md #1), NOT Vector's.
+// setblock x z y type — Terrain's own (x,z,y) argument order , NOT Vector's.
 // Calls Terrain::updateChunks, the same dirty-marking entry point Player::processInput's
 // buildBlock eventually reaches (CLAUDE.md's "Trace a block edit"), skipping only buildBlock's
 // own HUD-coupled side effects (golden-cube inventory, liquid sources, ramp/door orientation

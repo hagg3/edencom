@@ -140,7 +140,7 @@ slots are still elided. `glMapBufferRange` / `glUnmapBuffer` are in the non-Appl
 ring wrapped. Measured on the M2 (`sample`, 8 s of repeated TNT blasts, main thread):
 `eden_gl_setup_attributes` 67–70 → 17–28 samples, `BlockBreak::render` 18–23 → 2–8,
 `glBufferData` 39–52 → 0. UI pixels are unchanged (`--shot` diffs only in the animated background).
-The bench is `TESTERS/q5-shim-streaming/bench.sh`; the iPad Air 2 number is still owed.
+The iPad Air 2 number is still owed.
 
 **Only arrays the program reads are copied (G.2s-1, 2026-10-24).** `eden_gl_slot_live()` treats an
 enabled `GL_TEXTURE_COORD_ARRAY` as off while `GL_TEXTURE_2D` is disabled: both programs then set
@@ -264,13 +264,7 @@ Two diagnostic hooks sit beside it, both off by default:
   `glGenerateMipmap` (and the flush), and after a `glFinish` it issues itself; `HeapProbe_native.cpp`
   turns that into one `[eden-tex]` line of deltas per texture. `Texture2D.cpp` names the asset
   through `eden_gl_debug_tex_label()` (`<text>` for rasterised labels).
-- **`g_tex_exp`** (native `--tex-exp=`): `nomips` drops the mip flag and rewrites any `*_MIPMAP_*` min
-  filter to `GL_LINEAR` (without that the texture is incomplete and samples black); `storage`
-  allocates with `glTexStorage2D` at the exact level count and fills level 0 with `glTexSubImage2D`
-  (ES 3.0 only, so iOS only; it made the iPad footprint *worse*, 402 MB against 338); `noflush`
-  turns the flush above off, i.e. the pre-fix behaviour, for an A/B. `fp16uv` (I.1, read by
-  `gl_programs.cpp`, not the upload path) rounds the fragment texcoord to fp16: the old iOS look
-  (`port/docs/renderer.md` "Texcoord precision").
+- **`g_tex_exp`** (`--tex-exp=`: `nomips`, `storage`, `fp16uv`, `noflush`) is shelved (`shelved/tex-exp`). Results: `storage` made the iPad footprint *worse* (402 MB against 338); `noflush` is the pre-fix behaviour above; `fp16uv` is the old iOS look (`port/docs/renderer.md` "Texcoord precision").
 
 ## Debugging note
 Add an `fprintf` in the shim and rebuild, or use the diagnostics build's counters

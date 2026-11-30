@@ -13,6 +13,7 @@
 
 #include "VecMath.h"
 #include "Renderer.h"
+#include "Model.h"   // MO-4: kCreatureDefs
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 //#import "SpecialEffects.h"
 
@@ -305,7 +306,6 @@ static int getPVBI2(){
 }
 extern Vector colorTable[256];
 extern uint8_t blockColor[BLOCK_IDS][3];
-extern const uint8_t creatureColor[NUM_CREATURES][3];
 extern int blockTypeFaces[BLOCK_IDS][6];
 
 void BlockBreak::addBlockExplode(int x,int z,int y,int type, int color) {
@@ -586,9 +586,9 @@ void BlockBreak::addCreatureVanish2(float x,float z,float y,int color,int type){
         for(int j=0;j<12;j++){
             if(color==0){  
                 if(type<NUM_CREATURES){
-                pbuffer2[pvbi+j].colors[0]=(int)(creatureColor[type][0])%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(creatureColor[type][1])%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(creatureColor[type][2])%256;
+                pbuffer2[pvbi+j].colors[0]=(int)(kCreatureDefs[type].color[0])%256;
+                pbuffer2[pvbi+j].colors[1]=(int)(kCreatureDefs[type].color[1])%256;
+                pbuffer2[pvbi+j].colors[2]=(int)(kCreatureDefs[type].color[2])%256;
                 }else{
                     pbuffer2[pvbi+j].colors[0]=(int)(blockColor[TYPE_DIRT][0])%256;
                     pbuffer2[pvbi+j].colors[1]=(int)(blockColor[TYPE_DIRT][1])%256;

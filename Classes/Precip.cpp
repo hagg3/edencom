@@ -17,7 +17,7 @@
 
 extern "C" int eden_atmo_tier(void);      // port/src/seam/Settings.cpp (AT.1a): 0 Off, 1 Low, 2 High
 extern "C" int eden_atmo_element(int e);  // AT_PRECIP, AT_SPLASH (Weather.h)
-extern int g_offcx,g_offcz;               // GBLOCK reads them (Terrain.cpp)
+extern int g_offcx,g_offcz;               // GBLOCK reads them (Globals.cpp)
 extern TerrainChunk** chunkTablec;
 extern block8* blockarray;
 

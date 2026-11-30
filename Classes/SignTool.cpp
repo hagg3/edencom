@@ -1,5 +1,5 @@
 //
-//  SignTool.mm
+//  SignTool.cpp
 //  Eden — Stage D / D.3c. See SignTool.h.
 //
 #include "SignTool.h"
@@ -101,6 +101,10 @@ int SignTool::use(int x, int z, int y, int dx, int dyUp, int dz, float yaw) {
         return USE_REFUSED_BOTTOM;
     }
     if (w->terrain->getLand(x, z, y) <= 0) return USE_REFUSED_AIR;
+    if (w->terrain->getLand(x, z, y) == TYPE_CUSTOM) {   // MB.6: a small-block host has no one face to hang a sign on
+        w->hud->sb->setStatus("Can't place a sign on small blocks", 2);
+        return USE_REFUSED_AIR;
+    }
     WorldTrailer* t = w->fm->trailer();
     if (!t->parsed()) {
         w->fm->reportTrailerRefusal(WorldTrailer::TR_OPAQUE);
@@ -179,6 +183,10 @@ bool SignTool::set(int x, int z, int y, int face, const char* text, int colour, 
     const TrailerPos pos = TrailerPos::fromTerrainArgs(x, z, y);
     if (!blank && t->findSign(pos, face) < 0 && w->terrain->getLand(x, z, y) <= 0) {
         *W = "no block there to hang a sign on";
+        return false;
+    }
+    if (!blank && w->terrain->getLand(x, z, y) == TYPE_CUSTOM) {   // MB.6
+        *W = "a sign can't hang on small blocks";
         return false;
     }
     // A new standing sign faces the player, like the prompt's; a wall sign its face's direction.

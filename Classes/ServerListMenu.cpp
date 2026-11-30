@@ -1,5 +1,5 @@
 //
-//  ServerListMenu.mm
+//  ServerListMenu.cpp
 //  Eden
 //
 //  MP.6: see ServerListMenu.h. The list is a row-snapped GLW::ScrollView of uniform two-line rows
@@ -24,7 +24,7 @@
 extern float SCREEN_WIDTH;
 extern float SCREEN_HEIGHT;
 
-static const int usage_id=19;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), ..., Console (17), ServerForm (18)
+static const int usage_id=TOUCH_SERVERLIST;
 static ServerListMenu* s_self=NULL;   // the dialog callbacks' way back (one list exists)
 
 // The selection tint of GLW::ListRow (a light lime wash + a 4u lime bar).
@@ -176,10 +176,10 @@ void ServerListMenu::buildRow(int slot,int index){
     if(ui.key==key) return;
     ui.key=key;
     const float textW=m_list.size.width-du(18)-du(6)-du(20)-sl_lockW()-sl_pingW()-sl_playersW();
-    sl_fit(ui.title,title,du(22),textW,FACE_DISPLAY);
-    sl_fit(ui.sub,sub,du(14),m_list.size.width-du(18)-du(6)-du(24),FACE_BODY);
+    sl_fit(ui.title,title,txt(TXT_ROW),textW,FACE_DISPLAY);
+    sl_fit(ui.sub,sub,txt(TXT_ROW_DETAIL),m_list.size.width-du(18)-du(6)-du(24),FACE_BODY);
     ui.players.set(players,du(20),UITextAlignmentLeft);
-    ui.ping.set(ping,du(16),UITextAlignmentLeft);
+    ui.ping.set(ping,textPt(16,FACE_DISPLAY),UITextAlignmentLeft);
     if(ui.q.empty()) ui.q.set("?",du(16),UITextAlignmentLeft);
 }
 
@@ -194,7 +194,6 @@ void ServerListMenu::buildPane(){
     std::snprintf(b,sizeof(b),"%s:%d",r.host,r.port); L.push_back(b); face.push_back(0);
     if(m_tab==1){   // MP.8: a matchmaker row knows only the players, the lock and who listed it
         if(r.players>=0){ std::snprintf(b,sizeof(b),"%d playing",r.players); L.push_back(b); face.push_back(0); }
-        L.push_back(r.locked==1?"Locked":r.locked==0?"Open":"Lock not known"); face.push_back(0);
         L.push_back(std::string("Listed ")+r.motd); face.push_back(0);
         L.push_back("Save it to My servers to see its details."); face.push_back(0);
     }else if(r.status==EDEN_MP_ST_ONLINE){
@@ -204,11 +203,8 @@ void ServerListMenu::buildPane(){
     }else if(r.status==EDEN_MP_ST_PROBING||r.status==EDEN_MP_ST_CACHED) L.push_back("Checking...");
     else L.push_back(sl_statusWord(r.status));
     if(m_tab==0) face.push_back(0);
-    if(m_tab==0&&r.pingMs>=0){ std::snprintf(b,sizeof(b),"Ping %d ms",r.pingMs); L.push_back(b); face.push_back(0); }
-    if(m_tab==0&&r.status!=EDEN_MP_ST_UNKNOWN_HOST){
-        L.push_back(r.locked==1?(r.hasPassword?"Locked (password saved)":"Locked"):r.locked==0?"Open":"Lock not known yet");
-        face.push_back(0);
-    }
+    // UI.5 (H3): the row shows the ping and the lock; the pane keeps only what it does not (a saved password).
+    if(m_tab==0&&r.locked==1&&r.hasPassword){ L.push_back("Password saved"); face.push_back(0); }
     std::string fl;
     for(const char* c=r.flags;*c;c++){
         const char* w=*c=='t'?"TNT off":*c=='f'?"Fire off":*c=='z'?"Protected areas":*c=='p'?"PvP on":NULL;
@@ -236,28 +232,28 @@ void ServerListMenu::buildPane(){
     m_paneN=std::min((int)L.size(),8);
     const float w=m_paneRect.size.width-du(16);
     for(int i=0;i<m_paneN;i++){
-        if(face[i]) m_paneLines[i].set(L[i].c_str(),du(24),UITextAlignmentLeft,w,FACE_DISPLAY);
-        else m_paneLines[i].set(L[i].c_str(),du(14),UITextAlignmentLeft,w,FACE_BODY);
+        if(face[i]) m_paneLines[i].set(L[i].c_str(),textPt(24,FACE_DISPLAY),UITextAlignmentLeft,w,FACE_DISPLAY);
+        else m_paneLines[i].set(L[i].c_str(),textPt(14,FACE_BODY),UITextAlignmentLeft,w,FACE_BODY);
     }
 }
 
 void ServerListMenu::layout(){
     using namespace GLW;
-    if(!m_built||m_builtU!=u()){
+    if(!m_built||m_builtU!=u()*1000.0f+tok(TOK_BAR)){
         m_built=true;
-        m_builtU=u();
+        m_builtU=u()*1000.0f+tok(TOK_BAR);
         m_title.set("Multiplayer",du(32),UITextAlignmentCenter);
-        m_back.setLabel("Back",du(20)); m_back.sizeToFit();
-        m_add.setLabel("+ Add",du(20)); m_add.sizeToFit();
-        m_edit.setLabel("Edit",du(20)); m_edit.sizeToFit();
-        m_refresh.setLabel("Refresh",du(20)); m_refresh.sizeToFit();
-        m_join.setLabel("Join",du(20)); m_join.setIcon(UIICON_PLAY); m_join.setTone(GLW::Button::TONE_POSITIVE); m_join.sizeToFit();
-        m_emptyAdd.setLabel("+ Add server",du(20)); m_emptyAdd.sizeToFit();
+        m_back.setLabel("Back",txt(TXT_BTN)); m_back.sizeToFit();
+        m_add.setLabel("+ Add",txt(TXT_BTN)); m_add.sizeToFit();
+        m_edit.setLabel("Edit",txt(TXT_BTN)); m_edit.sizeToFit();
+        m_refresh.setLabel("Refresh",txt(TXT_BTN)); m_refresh.sizeToFit();
+        m_join.setLabel("Join",txt(TXT_BTN)); m_join.setIcon(UIICON_PLAY); m_join.setTone(GLW::Button::TONE_POSITIVE); m_join.sizeToFit();
+        m_emptyAdd.setLabel("+ Add server",txt(TXT_BTN)); m_emptyAdd.sizeToFit();
         m_empty.set("No servers yet. Add one by its address.",du(16),UITextAlignmentCenter,0,FACE_BODY);
         m_cancel.setLabel("Cancel",du(20));
-        m_save.setLabel("Save",du(20)); m_save.sizeToFit();
+        m_save.setLabel("Save",txt(TXT_BTN)); m_save.sizeToFit();
         static const char* const kTabs[]={"My servers","Matchmakers"};
-        m_tabs.setTabs(kTabs,2,du(18));
+        m_tabs.setTabs(kTabs,2,txt(TXT_TAB));
         m_profileName.clear();
         for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].key.clear();
         m_paneKey.clear();
@@ -277,31 +273,33 @@ void ServerListMenu::layout(){
     char nm[32];
     std::string prof=eden_mp_profile_name(nm,sizeof(nm))?std::string("Profile: ")+nm:std::string("Set a name first");   // UX.4 (U10)
     m_hasName=eden_mp_profile_name(nm,sizeof(nm))!=0;
-    if(prof!=m_profileName){ m_profileName=prof; m_profile.setLabel(prof.c_str(),du(20)); m_profile.setIcon(UIICON_USERS); m_profile.sizeToFit(); }
+    if(prof!=m_profileName){ m_profileName=prof; m_profile.setLabel(prof.c_str(),txt(TXT_BTN)); m_profile.setIcon(UIICON_USERS); m_profile.sizeToFit(); }
 
-    const RailFrame f=railFrame();
+    // UI.5 (H1): the shared frame (Mods and Get Worlds use it too); the tabs take the title's place.
+    const MenuFrame f=menuFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
-    m_back.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
+    const float gap=tok(TOK_GUTTER);
+    m_back.setRect(f.barButton(T.origin.x));
     titlebarHit(m_back);
-    m_add.setRect(CGRectMake(T.origin.x+T.size.width-m_add.fitWidth(),T.origin.y,0,T.size.height));
+    m_add.setRect(f.barButton(T.origin.x+T.size.width-m_add.fitWidth()));
     titlebarHit(m_add);
     m_add.setEnabled(eden_mp_servers_count()<eden_mp_servers_cap());
-    // MP.8: the tabs take the title's place between Back and Add.
     {
-        const float x0=m_back.rect().origin.x+m_back.rect().size.width+du(10);
-        const float x1=m_add.rect().origin.x-du(10);
-        const float w=std::min((float)du(330),x1-x0);
-        m_tabs.setRect(CGRectMake(x0+(x1-x0-w)*0.5f,T.origin.y,w,T.size.height));
+        const float x0=m_back.rect().origin.x+m_back.rect().size.width+gap;
+        const float x1=m_add.rect().origin.x-gap;
+        const float w=std::max(0.0f,std::min((float)du(330),x1-x0));
+        m_tabs.setRect(CGRectMake(x0+(x1-x0-w)*0.5f,T.origin.y+(T.size.height-f.barBtnH)*0.5f,w,f.barBtnH));
         m_tabs.setSelected(m_tab);
         m_tabs.setHeld(m_tabHeld);
     }
     m_titleY=f.titleY(m_title);
 
-    const float left=f.rail.origin.x, right=f.bar.origin.x+f.bar.size.width;
-    const float barH=controlH(30), gap=du(6);
-    m_barRect=CGRectMake(left,f.content.origin.y,right-left,barH);
-    const CGRect area=CGRectMake(left,f.content.origin.y+barH+gap,right-left,f.content.size.height-barH-gap);
+    const float left=f.body.origin.x, right=f.body.origin.x+f.body.size.width;
+    const float barH=tok(TOK_BTN);
+    m_barRect=CGRectMake(left,f.body.origin.y,right-left,barH);
+    const float areaBot=f.body.origin.y+barH+tokGapBelow(barH);
+    const CGRect area=CGRectMake(left,areaBot,right-left,f.body.origin.y+f.body.size.height-areaBot);
     // The pane needs height for its lines and width beside a full row (UI plan §2.1): the desktop
     // and the iPad keep it, a phone's 320-point landscape does not.
     m_pane=area.size.height>=300.0f&&area.size.width>=du(560);
@@ -309,14 +307,14 @@ void ServerListMenu::layout(){
     m_paneRect=CGRectMake(area.origin.x+area.size.width-paneW,area.origin.y,paneW,area.size.height);
     m_list=CGRectMake(area.origin.x,area.origin.y,area.size.width-(m_pane?paneW+gap:0.0f),area.size.height);
 
-    m_rowH=std::max(touchFloor(),du(48));
-    int vis=(int)std::floor(m_list.size.height/m_rowH);
+    m_rowH=tok(TOK_ROW2);
+    int vis=(int)std::floor((m_list.size.height+0.5f)/m_rowH);
     if(vis<1) vis=1;
     if(vis>SL_MAX_VISIBLE) vis=SL_MAX_VISIBLE;
     m_scroll.setRows(n,vis);
     m_scroll.setPitch(m_rowH);
     const float barW=du(18);
-    m_scroll.setBarRect(CGRectMake(m_list.origin.x+m_list.size.width-barW,m_list.origin.y,barW,m_list.size.height));
+    m_scroll.setBarRect(CGRectMake(m_list.origin.x+m_list.size.width-barW,m_list.origin.y+m_list.size.height-vis*m_rowH,barW,vis*m_rowH));
     for(int s=0;s<vis;s++){
         m_rowUi[s].rect=CGRectMake(m_list.origin.x,m_list.origin.y+m_list.size.height-(s+1)*m_rowH,
                                    m_list.size.width-barW-du(4),m_rowH);
@@ -338,11 +336,13 @@ void ServerListMenu::layout(){
     const bool hasSel=m_sel>=0&&m_sel<n;
     m_edit.setEnabled(hasSel&&m_tab==0);
     m_save.setRect(m_edit.rect());
+    { std::vector<GLW::Button*> hb; hb.push_back(&m_profile); hb.push_back(m_tab==1?&m_save:&m_edit); hb.push_back(&m_refresh); hb.push_back(&m_join); spreadHits(hb); }
     m_save.setEnabled(hasSel&&m_tab==1);
     m_refresh.setEnabled(m_tab==1?m_mmPending==0:(n>0&&m_pending==0));
     m_join.setEnabled(m_hasName&&hasSel&&m_rows[m_sel].status!=EDEN_MP_ST_UNKNOWN_HOST);   // UX.4 (U10): the Profile button beside it says why
     m_emptyAdd.setRect(CGRectMake(m_list.origin.x+(m_list.size.width-m_emptyAdd.fitWidth())*0.5f,
                                   m_list.origin.y+m_list.size.height*0.5f-barH-du(6),0,barH));
+    { std::vector<GLW::Button*> hb; hb.push_back(&m_emptyAdd); spreadHits(hb); }
 
     // The Connecting window: the dialog's width, centred in the safe rect, sized in render.
     const CGRect safe=safeRect();
@@ -666,7 +666,7 @@ void ServerListMenu::renderConnecting(){
     char sl[64];
     if(m_js.progress>=0.0f&&m_js.stage>=EDEN_MP_JOIN_RECEIVING) std::snprintf(sl,sizeof(sl),"%s  %d%%",stage,(int)(m_js.progress*100.0f+0.5f));
     else std::snprintf(sl,sizeof(sl),"%s",stage);
-    if(m_cStageKey!=sl){ m_cStageKey=sl; m_cStage.set(sl,du(18),UITextAlignmentLeft); }
+    if(m_cStageKey!=sl){ m_cStageKey=sl; m_cStage.set(sl,textPt(18,FACE_DISPLAY),UITextAlignmentLeft); }
     // The welcome / MOTD lines (§6), plus the row's flags, oldest dropped to fit the safe rect.
     std::vector<std::string> lines;
     char b[256];
@@ -680,7 +680,7 @@ void ServerListMenu::renderConnecting(){
         }
         if(!fl.empty()) lines.push_back(fl);
     }
-    const float btnH=controlH(30), barH=du(14);
+    const float btnH=tok(TOK_BTN), barH=du(14);
     const float fixed=pad+m_cTitle.height()+du(10)+m_cStage.height()+du(6)+barH+du(10)+btnH+pad;
     float room=safe.size.height-du(24)-fixed;
     // Line labels: rebuilt per slot when their text changes.
@@ -692,7 +692,7 @@ void ServerListMenu::renderConnecting(){
     std::vector<int> idx;
     for(int i=(int)lines.size()-1;i>=first;i--){
         const int slot=i-first;
-        if(s_keys[slot]!=lines[i]){ s_keys[slot]=lines[i]; s_lines[slot].set(lines[i].c_str(),du(14),UITextAlignmentLeft,inner,FACE_BODY); }
+        if(s_keys[slot]!=lines[i]){ s_keys[slot]=lines[i]; s_lines[slot].set(lines[i].c_str(),textPt(14,FACE_BODY),UITextAlignmentLeft,inner,FACE_BODY); }
         if(lh+s_lines[slot].height()+du(2)>room) break;
         lh+=s_lines[slot].height()+du(2);
         idx.insert(idx.begin(),slot);
@@ -714,6 +714,7 @@ void ServerListMenu::renderConnecting(){
     for(int s:idx){ s_lines[s].draw(x,y,kTextSecondary); y-=s_lines[s].height()+du(2); }
     m_cancel.setPointSize(du(20));
     m_cancel.setRect(CGRectMake(m_cPanel.origin.x+(w-du(140))*0.5f,m_cPanel.origin.y+pad,du(140),btnH));
+    m_cancel.setHitRect(hitFor(m_cancel.rect()));
     m_cancel.render();
 }
 

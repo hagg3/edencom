@@ -43,7 +43,7 @@ void App::boot() {
     if (g_app) return;
     // 1. The screen-metric globals. ORDER IS LOAD-BEARING: World::World() reads SCREEN_WIDTH/
     // SCREEN_HEIGHT/P_ASPECT_RATIO through Graphics. The engine is landscape, so SCREEN_WIDTH is the
-    // LONG axis -- do not "fix" that apparent inversion (CLAUDE.md convention #3). The point space is
+    // LONG axis -- do not "fix" that apparent inversion (IS_IPAD is always true). The point space is
     // DERIVED (window aspect x ui_scale) by DisplayProfile.cpp; this asks DisplayMode_native.cpp to
     // hand it the shape of the real window and fit the drawable to the aspect it chose.
     eden_native_apply_display_mode();

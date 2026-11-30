@@ -1,13 +1,5 @@
-// main.cpp — the native `int main()` (Phase N Stage 1,
-// WORKING/native-migration-plan-2026-09-04.md). Twin of web-port-final:web/port/src/harness/eden_main.cpp; that file
-// registers an emscripten_set_main_loop callback and returns, this one owns a real while-loop.
-//
-// It also carries Stage 1's HARNESS, because Stage 1's deliverable is "two numbers and one diff,
-// then stop" and there is no `node eden.js` here to script the module from the outside. The
-// scripted modes below drive the same engine exports the web harnesses drive
-// (eden_menu_create_world / eden_menu_play / eden_tap_hud_button_* / eden_debug_*), so the two
-// sides are running the same session and their outputs are directly comparable — which is the
-// whole point of the criteria.
+// main.cpp: the native `int main()`, the interactive SDL loop and every scripted harness mode.
+// `eden_native --help` lists the test modes (`kModeHelp` below); the option notes follow in this header.
 //
 //   --headless           no window; every GL call no-ops behind the shim's context guard, exactly
 //                        as `node eden.js` does. Geometry, memory and save round-trips are all
@@ -56,7 +48,7 @@
 //                        backspace, the byte cap, Return, Escape); and the world rename, checked
 //                        on disk — only WorldFileHeader::name may change; the N.5.11 toast's
 //                        lifetime and statusbar routing. Headless.
-//   --browser-selftest   ROADMAP 5.9: Get Worlds (Classes/WorldBrowser.mm) end to end, OFFLINE —
+//   --browser-selftest   ROADMAP 5.9: Get Worlds (Classes/WorldBrowser.cpp) end to end, OFFLINE —
 //                        it writes fixtures under <docs>/.net-fixtures and points the net seam at
 //                        them, then drives the menu button, the source tabs, the archive filter,
 //                        the servers' Featured/Recent/More/Search, five downloads (deflate zip,
@@ -144,12 +136,6 @@
 //                        empty bit follows both transitions and the block really meshes.
 //   --newblocks-selftest D.2a: builds each of ids 112-127 (the 2026 blocks) through buildBlock,
 //                        asserts each meshes, then saves, reloads and reads every id back.
-//   --srclike-selftest[=leg]  Stage SRC: Srclike movement. SRC.2 leg `input`: settings, wheel jump pulse, jump latch,
-//                        Auto-bhop, autojump off, raw key axes, crouch implied, move.* cvars. SRC.3 leg `trace`: SrclikeMove::traceHull
-//                        on the toroidal seam (shapes vs stock, walls, ramps, sides, corners, start-solid). SRC.4 leg `move`:
-//                        the core tick vs port/tools/fixtures/srclike-pm/vectors.txt within 1 % (--srclike-vectors=PATH,
-//                        default relative to native/), rebuilt in voxels, plus the frame driver (tick rate,
-//                        interpolation at 60/144 Hz, re-seed on teleport, momentum adopted, start-solid lift).
 //   --lua-api-dump       K.8-8: the LuaLS stub file for eden.* on stdout (docs/eden-api.lua is this output); exit 1 if a kApi name has no doc line.
 //   --check-pack=DIR     K.8-8: validate DIR (a pack folder) like the loader does, plus a Lua syntax check of each script; prints the
 //                        loader's lines; exit 1 on an error (warnings alone exit 0).
@@ -173,17 +159,6 @@
 //   --hotbar-selftest    UX.8-3: the hotbar's model and sidecar (Classes/Hotbar): the hotbar.json reader's refusals,
 //                        select/scroll, smart replace, picker target swap, the Hud's pick sites, save + re-enter,
 //                        hostile files, a mod slot with its pack on and off. Headless; plays worlds in --docs.
-//   --tutorial-selftest  UX.10-1: the bundled tutorial world (media/Tutorial.emod, port/tools/tutorial.py) planted in
-//                        --docs/Worlds lists under its name, opens as a seed-333333 64z world with the layout's signs
-//                        and command blocks (port/tools/tutorial/manifest.txt, --tutorial-manifest=PATH), every script
-//                        parses, every command block is steel, every sign hangs on a solid block, the player spawns
-//                        standing on solid ground in the layout's cell. Headless.
-//                        UX.10-2: and its install: once per install (prefs tutorial.installed, set only after the commit),
-//                        never again after a delete, Restore replaces or re-adds, a failed install leaves the key unset;
-//                        --tutorial-phase=install|verify with EDEN_TEST_STAGE_KILL_AFTER=n is port/tools/tutorial-crash-gate.sh's
-//                        kill-point loop; --tutorial-mutate=nomarker|keyfirst must FAIL it.
-//                        UX.10-3: and the in-world hints: every step completes in order in each input mode, no card without the marker or in a
-//                        session; --tutorial-mutate=hintsbyname (hints keyed on the world's name) must FAIL the no-marker leg.
 //   --lua-selftest       K.4: sandboxed Lua mod scripts (docs/scripting.md): four test packs in --docs/Packs; load
 //                        order, the sandbox, the API vs the block verbs, player-edit events, eden.wait, the shared
 //                        work budget, CPU preemption + stops, the memory cap, maxErrors, the pack hash, session/close.
@@ -192,7 +167,7 @@
 //                        blocks via the console (flag compaction, save, reload), the pack unregistered
 //                        (placeholders, bytes unchanged) and back, refusals (session, full), K.1-4 export
 //                        (own = BPL1, NewFormat256z = fallbacks), Convert to 64z (--height=256), reset.
-//   --photo-selftest     H.16: the in-game photo's PNG encoder (Util.mm photoEncodePNG): signature, IHDR
+//   --photo-selftest     H.16: the in-game photo's PNG encoder (Util.cpp photoEncodePNG): signature, IHDR
 //                        size/type, IDAT inflates to the exact filtered rows, chunk CRCs. Headless.
 //   --folders-selftest   K.0w-2: world-folder adoption (plan §4) on a fixture in --docs: layout, bytes unchanged,
 //                        recovery of every .migrating state, idempotence, delete/rename/photo, the rule-4 guard.
@@ -259,7 +234,9 @@
 //                        HUD states and the scene's objects (balanced stacks/brackets, no draw outside
 //                        a frame, the signs pass contract) with the null backend. With a window it
 //                        also compiles the five programs and checks each against CPU expectations.
-//                        --gl-selftest (W.2) is an alias since G.5b-7.
+//                        FIX.2: a chunk filled with a 3-D
+//                        checkerboard (> 65,536 opaque vertices) draws every visible face on u32 indices;
+//                        --render-mutate=u16cap (stock's 32,768 cap) must FAIL it.
 //   --lit-oracle[=DIR]   G.5b-4, macOS window: the lit program vs real fixed-function GL (a CGL legacy
 //                        context), seven scenes, max delta 2/255; DIR gets each scene's two BMPs.
 //   --light-selftest     R.3: lightbox place/repaint/break (incl. saturation, the y clip and the
@@ -272,6 +249,16 @@
 //                        walking, leave no node outside the window and no committed column but their
 //                        own (gate 3); the autosave timer saves an edit and the fire keeps burning.
 //                        --evict-mutate=nosave|nodrop puts the bug back (gate 6: each must FAIL).
+//   --smallblocks-selftest MB.2: small-block hosts. The host functions, every `.eden` output writing air at each
+//                        host (W vs W with its hosts cleared, all targets and both upload bodies, the report's
+//                        count, Convert to 64z refused) from --emod-fixtures' f256-small.emod, then the host API,
+//                        save in one batch, reload, count-0 records and orphan 80s on a 256z world.
+//                        MB.3: the mesher's host faces (exact counts, culling against cells, hosts and full
+//                        blocks, cropped world-aligned uv, count == fill).
+//                        --emod-mutate=dropsmall | --export-mutate=keep80 | --mesh-mutate=hostcount put a bug
+//                        back (each must FAIL).
+//   --smallblocks-selftest=budget MB.3: writes the vertex-budget fixture (A street, A' its full-block twin, B
+//                        the worst chunk) to ../TESTERS/mb/budget/ and prints their counts and B's rebuild ms.
 //   --ring-light-selftest B.5b-1c: per-column light under ring streaming, in one process (the CI form
 //                        of port/tools/ring-light-gate.sh). Lightbox lattice + night sky (as
 //                        --light-lattice), then a +x and a +z 160-block walk; the walked window's light
@@ -285,7 +272,7 @@
 //                        floor below (the edit hook's dirtying), mining it back to the floor's exact
 //                        mesh, a lightbox at night, a walk vs a re-scan + re-mesh, Off -> Classic ->
 //                        Smooth -> Off. Classic unless --shadows= says otherwise.
-//                        --shadow-mutate=nohook|nodirty|nolanding|nodiag must each FAIL it.
+//                        --shadow-mutate=nodirty|nodiag must each FAIL it.
 //   --classic-selftest   H.4: the seeded "Classic" generator (generator-plan.md §7 gates 1-3, 6). 1.x
 //                        columns regenerate byte for byte (--classic-fixture=PATH, default the checked-in
 //                        port/tools/fixtures/classic/ cut), pinned per-profile hashes, a 64x64 window vs
@@ -309,23 +296,13 @@
 //                        (AT.1b) reads the kind from eden_weather_override().
 //   --shadows=off|classic|smooth  H.2: override the Shadows setting for this run, NOT stored (native
 //                        prefs are global, not per --docs). CI's geometry pair passes --shadows=off.
-//   --sunshadows=off|on  SH.3: override Video > Sun shadows for this run, NOT stored. Every scripted mode
-//                        (any --mode) runs with them off unless this is given, so no selftest, shot or
-//                        --stage1 pin moves (and --shadows= keeps the mesher's mode: they replace it).
-//   --sunshadow-selftest SH.3: the sun-shadow map's life cycle (Classes/SunShadow.h), headless: off = absent,
-//                        idle -> no re-render, walking (1 block: none, a snap: one), one sun step, an edit in
-//                        and far outside the box, a caster behind the camera, night and overcast = no pass, the
-//                        Shadows replace (one whole-window re-mesh each way), the Air 2 class (hidden, off).
 //   --light-selfcheck    R.3: also keep the stock dense light array, written by the stock code,
 //                        and report voxels where it and the brick store disagree (`.light`'s
 //                        `mismatch`, must be 0). --light-selftest asserts it when present.
 //   --empty-selfcheck    R.2's stale-bit check: rebuild2() scans the chunks the empty bit lets it
 //                        skip and counts any that were not empty. Reported on `.chunkstate`.
-//   --codec-bench        Stage S / S.2: zstd-1/-3/-3+checksum vs zlib-6 encode/decode µs per column over
-//                        ~500 columns of --codec-file=PATH (a RAW .eden; --height=64|256). No world load.
-//   --bundled-map-selftest  Stage S / S.6: every column of the bundled map through the engine's own
-//                        read + decode, once from the RLE `Eden.eden` and once from its bake `Eden.emod`
-//                        (--bundled-eden=PATH --bundled-emod=PATH; default: beside the executable). 0 differ.
+//   --bundled-map-selftest  Stage S / S.6: every column of the bundled map `Eden.emod` read back
+//                        through the store (--bundled-emod=PATH; default: beside the executable). 0 damaged.
 //   --net-selftest       MP.1: the multiplayer TCP seam (port/src/net): the `\n` framer (8 KB cap, 64 MB for
 //                        `SNAPZ:`), base64, the SNAPZ codec and a loopback socket round trip against an in-process
 //                        mock. --server=host:port adds a live leg on a local `edenserver`.
@@ -353,13 +330,16 @@
 //                        vectors; EdenFile, eden_fs_*, eden_bundle_path; the flat prefs store). Needs --docs=DIR.
 //   --creature-selftest  LG.7: the seven creature models (.edm) load, pose and skin on the CPU for every
 //                        quarter frame; hashes pinned on macOS arm64 to the PowerVR SDK's own output
-//                        (Classes/CreatureModelSelftest.cpp). Headless, needs only the bundle.
+//                        (port/src/harness/CreatureModelSelftest.cpp). Headless, needs only the bundle.
 //   --emod-selftest      Stage S / S.3: EdenWorldStore + the streaming converter's gates (Classes/
 //                        EdenWorldStoreSelftest.cpp). --emod-fixtures=DIR (port/tools/fixtures/emod: the
 //                        emod.py byte comparison + the cross-target gate), --emod-work=DIR (scratch,
 //                        default ./emod-work), --emod-quick. With --emod-file=W.eden[.gz] [--emod-ref=R.emod]
 //                        it instead stream-converts one real world and compares it with emod.py's output.
-//                        --emod-mutate=dropunknown (compaction drops reserved types again, C-4) or =stripalways (K.6-5b: the Include copy strips record 13) must FAIL it.
+//                        --emod-mutate=dropunknown (compaction drops reserved types again, C-4) or =stripalways (K.6-5b: the Include copy strips record 13)
+//                        or =createover (FX-3: a new world is created over an existing one) or =norenameretry
+//                        (FX-9: a failed first-commit rename closes the store) or =smallnewest (MB.1: compaction keeps
+//                        only the newest SMALL_BLOCKS) or =smallnoflag (MB.1: hosts without the flag compaction) must FAIL it.
 //   --export=SRC         Stage S / S.5(b): export a world (`.emod` or `.eden`) with --export-out=PATH,
 //                        --export-target=own|Legacy64z|NewDawn256z|NewFormat256z, --export-signs=keep|prune,
 //                        --export-gz, --export-dry (pre-flight only). Prints `export-report {json}`.
@@ -392,7 +372,7 @@
 //   --lamp-light=legacy|newdawn  LM.1: the lamp light profile for this run (Lighting.h; default Legacy).
 //   --lamp-radius=R      LM.1: New Dawn's radius (default 16), clamped to [1,17].
 //   --docs=DIR           the save directory. WORKS AS OF STAGE 2 — through Stage 1 it was inert,
-//                        because Classes/FileManager.mm asked real Foundation for
+//                        because Classes/FileManager.cpp asked real Foundation for
 //                        NSSearchPathForDirectoriesInDomains(NSDocumentDirectory) and the
 //                        eden_platform_documents_root() seam this flag drives was only read by the
 //                        Foundation SHIM, which this target does not compile. That call site now
@@ -412,6 +392,9 @@
 // its own harness::g_<group> namespace) and harness.h (the includes, externs and the declarations they share).
 
 #include "harness.h"
+#ifndef _WIN32
+#include <signal.h>
+#endif
 #include "../seam/AppLifecycle.h"   // QA.14: eden_world_load_join
 
 // <SDL3/SDL_main.h> defines `main` to `SDL_main` and supplies a real main() that calls
@@ -453,6 +436,9 @@ static int arg_error_exit(int rc) {
 }
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);   // FX-4: CURLOPT_NOSIGNAL stops libcurl ignoring it; a dropped HTTPS peer must not kill the process
+#endif
     for (int i = 1; i < argc; ++i) {
         if (int rc = parse_one_arg(argv[i])) return arg_error_exit(rc);
     }
@@ -556,9 +542,16 @@ static int parse_arg_string(const char* text) {
 // cannot drift into two parsers.
 
 // QA.26: `--help`. One line per test mode, printed and exit 0; the full option notes are the header
-// comment above. Keep this list in step with parse_one_arg when a mode is added.
+// comment above. check-gate-coverage.py fails a parsed mode with no row here.
 static const char* const kModeHelp[][2] = {
     {"--stage1", "boot a world, walk it, print the frame checksums (the CI boot gate)"},
+    {"--p1-gate", "boot and three engine ticks"},
+    {"--leak-probe[=N]", "N world loads and unloads; the memory footprint must not climb"},
+    {"--save-roundtrip", "save a world, reload it, compare every column"},
+    {"--mp-replay", "replay a recorded multiplayer session through the client"},
+    {"--pack-selftest", "content packs: loading, validation and installs"},
+    {"--rejoin-selftest[=N]", "N leave-and-rejoin cycles; the texture ledger must stay clean"},
+    {"--render-selftest-gl", "the renderer against real GL (Mac only)"},
     {"--smoke", "open a window, render a few frames, quit"},
     {"--shot", "capture a UI page or scene to a PNG (see the header for the options)"},
     {"--scene-shot", "capture a world scene to a PNG"},
@@ -572,7 +565,7 @@ static const char* const kModeHelp[][2] = {
     {"--cmds-selftest", "command blocks against a world with a built circuit"},
     {"--console-selftest", "the command-block language as a console line"},
     {"--convert-prompt-selftest", "the prompt for converting a 64-high .eden world"},
-    {"--convert64-selftest", "the 64-high to 128-high world converter"},
+    {"--convert64-selftest", "the 256-high to 64-high world converter (convertWorldTo64)"},
     {"--creature-selftest", "creature models load, pose and skin"},
     {"--display-selftest", "display profiles, UI scale and letterboxing"},
     {"--emod-selftest", "the .emod container and the streaming converter"},
@@ -582,9 +575,7 @@ static const char* const kModeHelp[][2] = {
     {"--fly-selftest", "fly and noclip movement"},
     {"--folders-selftest", "world folders: adoption and layout"},
     {"--gamepad-selftest", "a virtual gamepad drives the sticks and buttons"},
-    {"--gl-selftest", "the renderer's GL backend"},
     {"--hotbar-selftest", "the hotbar model and its sidecar file"},
-    {"--tutorial-selftest", "the bundled tutorial world loads with its signs, scripts and spawn"},
     {"--input-selftest", "synthetic key and mouse events through the real input path"},
     {"--json-selftest", "the JSON reader and writer, and every refusal"},
     {"--keybind-selftest", "the keybind model and the rebind path"},
@@ -609,9 +600,8 @@ static const char* const kModeHelp[][2] = {
     {"--save-fail-selftest", "a save that fails leaves the world intact"},
     {"--settings-selftest", "every settings row and what it writes"},
     {"--shadow-selftest", "baked top-face shadows"},
-    {"--sunshadow-selftest", "GPU sun shadows: when the map re-renders, the Shadows replace"},
     {"--signs-selftest", "signs: model, rendering, tool"},
-    {"--srclike-selftest[=leg]", "Srclike movement"},
+    {"--smallblocks-selftest", "small blocks: host store, save and reload, every .eden output drops them"},
     {"--touch-selftest", "touch events reach the HUD"},
     {"--trailer-selftest", "the sign and command-block trailer model"},
     {"--ui-selftest", "the GL widgets and menus: taps, drags, dialogs"},
@@ -623,7 +613,7 @@ static void print_help() {
                 "With no MODE the game starts normally. Test modes (each prints PASS/FAIL, exit 0 on pass):\n\n");
     for (const auto& m : kModeHelp) std::printf("  %-26s %s\n", m[0], m[1]);
     std::printf("\nOptions and per-mode notes: the header comment of port/src/harness/main.cpp.\n"
-                "The full CI gate list: .github/scripts/run-gate.sh and .github/workflows/native.yml.\n"
+                "The full CI gate list: .github/scripts/gates.sh (`gates.sh --list <job>`).\n"
                 "Fixture paths default to this source tree, so any working directory works.\n");
 }
 
@@ -642,9 +632,6 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--touch-selftest")) { g_opt.mode = "touch-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--look-selftest"))  { g_opt.mode = "look-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--fly-selftest"))   { g_opt.mode = "fly-selftest"; g_opt.headless = true; }
-        else if (!std::strcmp(a, "--srclike-selftest"))  { g_opt.mode = "srclike-selftest"; g_opt.headless = true; }
-        else if (starts_with(a, "--srclike-selftest="))  { g_opt.mode = "srclike-selftest"; g_opt.headless = true; g_opt.sourceLeg = a + 19; }
-        else if (starts_with(a, "--srclike-vectors="))   g_opt.srclikeVectors = a + 17;
         else if (!std::strcmp(a, "--look-trace"))     eden_look_trace_enable(1);
         else if (starts_with(a, "--fly-mutate="))     g_opt.flyMutate = a + 13;
         else if (starts_with(a, "--look-mutate="))    g_opt.lookMutate = a + 14;
@@ -667,6 +654,7 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--signs-mutate="))  g_opt.signsMutate = a + 15;
         else if (!std::strcmp(a, "--cmds-selftest"))  { g_opt.mode = "cmds-selftest"; g_opt.headless = true; }
         else if (starts_with(a, "--cmds-mutate="))   g_opt.cmdsMutate = a + 14;
+        else if (starts_with(a, "--fit-mutate="))    g_opt.fitMutate = a + 13;
         else if (!std::strcmp(a, "--cmds-trace"))     g_opt.cmdsTrace = true;
         else if (!std::strcmp(a, "--console-selftest")) { g_opt.mode = "console-selftest"; g_opt.headless = true; }
         else if (starts_with(a, "--console-mutate=")) g_opt.consoleMutate = a + 17;
@@ -680,10 +668,6 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--packs-selftest")) { g_opt.mode = "packs-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--mods-selftest")) { g_opt.mode = "mods-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--hotbar-selftest")) { g_opt.mode = "hotbar-selftest"; g_opt.headless = true; }
-        else if (!std::strcmp(a, "--tutorial-selftest")) { g_opt.mode = "tutorial-selftest"; g_opt.headless = true; }
-        else if (starts_with(a, "--tutorial-manifest=")) g_opt.tutorialManifest = a + 20;
-        else if (starts_with(a, "--tutorial-mutate=")) g_opt.tutorialMutate = a + 18;
-        else if (starts_with(a, "--tutorial-phase=")) g_opt.tutorialPhase = a + 17;
         else if (!std::strcmp(a, "--lua-selftest")) { g_opt.mode = "lua-selftest"; g_opt.headless = true; }
         else if (starts_with(a, "--packs="))         g_opt.packs.push_back(a + 8);
         else if (starts_with(a, "--pack-selftest=")) { g_opt.mode = "pack-selftest"; g_opt.headless = true; g_opt.packFixtures = a + 16; }
@@ -725,10 +709,7 @@ static int parse_one_arg(const char* a) {
             const int n = std::sscanf(a + 7, "%f,%f,%f,%f,%f,%f,%f,%f", w, w + 1, w + 2, w + 3, w + 4, w + 5, w + 6, w + 7);
             g_opt.walkLegs = n / 2;
         }
-        else if (!std::strcmp(a, "--codec-bench"))   { g_opt.mode = "codec-bench"; g_opt.headless = true; }
-        else if (starts_with(a, "--codec-file="))    g_opt.codecFile = a + 13;
         else if (!std::strcmp(a, "--bundled-map-selftest")) { g_opt.mode = "bundled-map-selftest"; g_opt.headless = true; }
-        else if (starts_with(a, "--bundled-eden="))  g_opt.bundledEden = a + 15;
         else if (starts_with(a, "--bundled-emod="))  g_opt.bundledEmod = a + 15;
         else if (!std::strcmp(a, "--net-selftest"))  { g_opt.mode = "net-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--mp-selftest"))   { g_opt.mode = "mp-selftest"; g_opt.headless = true; }
@@ -736,6 +717,7 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--mp-replay="))     { g_opt.mode = "mp-replay"; g_opt.headless = true; g_opt.mpReplay = a + 12; }
         else if (!std::strcmp(a, "--windowed"))       g_windowed = true;   // FT.11: --mp-replay leg 7's pixel check
         else if (starts_with(a, "--mp-mutate="))     g_opt.mpMutate = a + 12;
+        else if (starts_with(a, "--render-mutate=")) g_opt.renderMutate = a + 16;
         else if (starts_with(a, "--mp-overlay-mb=")) g_opt.mpOverlayMb = atoi(a + 16);
         else if (starts_with(a, "--mp-join="))       g_opt.mpJoin = a + 10;
         else if (starts_with(a, "--mp-name="))       g_opt.mpName = a + 10;
@@ -758,19 +740,16 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--light-selftest")) { g_opt.mode = "light-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--light-selftest=modes")) { g_opt.mode = "light-modes-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--evict-selftest")) { g_opt.mode = "evict-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--smallblocks-selftest")) { g_opt.mode = "smallblocks-selftest"; g_opt.headless = true; }
+        else if (starts_with(a, "--smallblocks-selftest=")) { g_opt.mode = "smallblocks-selftest"; g_opt.headless = true; g_opt.smallSub = a + 23; }
+        else if (starts_with(a, "--mesh-mutate="))   g_opt.meshMutate = a + 14;
+        else if (starts_with(a, "--export-mutate=")) g_opt.exportMutate = a + 16;
         else if (!std::strcmp(a, "--ring-light-selftest")) { g_opt.mode = "ring-light-selftest"; g_opt.headless = true; }
         else if (starts_with(a, "--weather-mutate=")) g_opt.weatherMutate = a + 17;
         else if (starts_with(a, "--rejoin-mutate=")) g_opt.rejoinMutate = a + 16;
         else if (starts_with(a, "--evict-mutate="))  g_opt.evictMutate = a + 15;
         else if (starts_with(a, "--light-lattice=")) g_opt.lightLattice = atoi(a + 16);
         else if (!std::strcmp(a, "--shadow-selftest")) { g_opt.mode = "shadow-selftest"; g_opt.headless = true; }
-        else if (!std::strcmp(a, "--sunshadow-selftest")) { g_opt.mode = "sunshadow-selftest"; g_opt.headless = true; }
-        else if (starts_with(a, "--sunshadows=")) {
-            const char* m = a + 13;
-            const int v = !std::strcmp(m, "off") ? 0 : !std::strcmp(m, "on") ? 1 : -1;
-            if (v < 0) { std::fprintf(stderr, "[eden] --sunshadows= takes off|on\n"); return 2; }
-            SunShadow::setOverride(v);
-        }
         else if (!std::strcmp(a, "--classic-selftest")) { g_opt.mode = "classic-selftest"; g_opt.headless = true; }
         else if (starts_with(a, "--classic-fixture=")) g_opt.classicFixture = a + 18;
         else if (starts_with(a, "--classic-mutate=")) g_opt.classicMutate = a + 17;
@@ -789,8 +768,7 @@ static int parse_one_arg(const char* a) {
         }
         else if (starts_with(a, "--shadow-mutate=")) {
             const char* m = a + 16;
-            g_shadow_test_mutation = !std::strcmp(m, "nohook") ? 1 : !std::strcmp(m, "nodirty") ? 2
-                                   : !std::strcmp(m, "nolanding") ? 3 : !std::strcmp(m, "nodiag") ? 4 : 0;
+            g_shadow_test_mutation = !std::strcmp(m, "nodirty") ? 2 : !std::strcmp(m, "nodiag") ? 4 : 0;
         }
         else if (starts_with(a, "--light-mutate=")) {
             const char* m = a + 15;
@@ -815,7 +793,6 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--net-fixtures="))  eden_net_set_fixture_root(a + 15);
         // G.5b-7 folded the shim's no-context check into --render-selftest ("null backend: ids nonzero
         // and distinct"); the old flag runs it.
-        else if (!std::strcmp(a, "--gl-selftest"))   { g_opt.mode = "render-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--recolor-selftest")) { g_opt.mode = "recolor-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--display-selftest")) { g_opt.mode = "display-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--convert64-selftest")) { g_opt.mode = "convert64-selftest"; g_opt.headless = true; }
@@ -900,27 +877,6 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--preset-probe"))   g_opt.mode = "preset-probe";
         else if (!std::strcmp(a, "--mem-trace"))      g_eden_mem_trace = 1;
         else if (starts_with(a, "--mem-trace="))      g_eden_mem_trace = atoi(a + 12);
-        else if (starts_with(a, "--tex-exp=")) {
-            // N.4.9 texture experiments (gl_textures.cpp): comma list of nomips, storage, fp16uv,
-            // noflush. Diagnostics for a device A/B. The per-upload flush has been the default
-            // since N.4.9's fix, so `noflush` is the old behaviour; `flush` is accepted as a no-op.
-            int bits = 0;
-            for (const char* p = a + 10; *p; ) {
-                const char* e = std::strchr(p, ',');
-                const size_t n = e ? (size_t)(e - p) : std::strlen(p);
-                if (n == 6 && !std::strncmp(p, "nomips", 6))       bits |= 1;
-                else if (n == 7 && !std::strncmp(p, "storage", 7)) bits |= 2;
-                else if (n == 6 && !std::strncmp(p, "fp16uv", 6))  bits |= 4;   // I.1: old iOS mediump UVs
-                else if (n == 5 && !std::strncmp(p, "flush", 5))   eden_gl_set_tex_flush(1);
-                else if (n == 7 && !std::strncmp(p, "noflush", 7)) eden_gl_set_tex_flush(0);
-                else { std::fprintf(stderr, "eden: unknown --tex-exp entry in '%s'\n", a); return 2; }
-                p += n; if (*p == ',') ++p;
-            }
-#if !defined(EDEN_PLATFORM_IOS)
-            if (bits & 2) std::fprintf(stderr, "eden: --tex-exp=storage is ES 3.0 (iOS) only; ignored here\n");
-#endif
-            eden_gl_set_tex_experiments(bits);
-        }
         else if (starts_with(a, "--at=")) {
             if (sscanf(a + 5, "%f,%f,%f", &g_opt.at[0], &g_opt.at[1], &g_opt.at[2]) == 3)
                 g_opt.haveAt = true;
@@ -965,9 +921,6 @@ static int eden_main_after_args(int argc, char** argv) {
         const bool plays = g_opt.mode && !std::strcmp(g_opt.mode, "mp-join");   // a real join keeps the profile
         if (selftest || !plays) eden_prefs_set_ephemeral(1);
     }
-    // UX.10-2: the once-per-install tutorial world (Menu::loadWorlds) belongs to the real game: a scripted mode's
-    // world list is its own (--tutorial-selftest switches it on for its legs).
-    if (g_opt.mode || !g_opt.liveCmds.empty()) TutorialInstall::autoInstall = false;
     // AT.1a P11: the reference-pinned modes run with atmosphere and weather off unless --atmo= / --weather= asks,
     // so clouds, particles and water tint (High on the Mac) never move --stage1 / --scene-shot / --sky-shot.
     if (g_opt.mode && (!std::strcmp(g_opt.mode, "stage1") || !std::strcmp(g_opt.mode, "scene-shot") ||
@@ -983,10 +936,6 @@ static int eden_main_after_args(int argc, char** argv) {
         if (g_opt.lampRadius > 0) light_setNewDawnRadius(g_opt.lampRadius);
         if (g_opt.lampMode >= 0) light_forceProfile(g_opt.lampMode);
     }
-    // SH.3: every scripted mode runs without sun shadows unless --sunshadows= asks (a desktop default of On would
-    // otherwise replace the baked shadows under every selftest and add a depth pass to every shot).
-    if (g_opt.mode && std::strcmp(g_opt.mode, "sunshadow-selftest") != 0 && SunShadow::override() < 0)
-        SunShadow::setOverride(0);
     // `--touch-selftest --window=WxH` runs WINDOWED, and that is the whole point of the
     // combination: headless has no window, so the letterbox is degenerate and the mapping under
     // test is the fallback rather than the real one. With a window — and `--touch-profile` for the
@@ -1156,7 +1105,7 @@ static int eden_main_after_args(int argc, char** argv) {
     //
     //   * The check teleports to a fixed origin that lands the player INSIDE terrain, and got out
     //     of it by holding Space — which lifts you only because this fork ships FLY_MODE=true
-    //     (Classes/Player.mm:32). The `fly` row's schema default is 0, so loading the settings
+    //     (Classes/Player.cpp). The `fly` row's schema default is 0, so loading the settings
     //     correctly turned fly OFF, Space became an ordinary jump, the player stayed embedded in
     //     the hill and walked exactly 0.00 blocks. A buried player who cannot walk is the engine
     //     behaving; the harness was asserting on a default it never declared.
@@ -1211,7 +1160,7 @@ static int eden_main_after_args(int argc, char** argv) {
         }
         else if (!std::strcmp(g_opt.mode, "bundled-map-selftest")) {
             int n = 0;
-            int bad = fmh_selftestCompare(g_opt.bundledEden.c_str(), g_opt.bundledEmod.c_str(), &n);
+            int bad = fmh_selftestReadAll(g_opt.bundledEmod.c_str(), &n);
             std::printf("[bundled-map] %d columns compared, %d differ -> %s\n", n, bad, bad == 0 ? "ALL PASS" : "FAILURES");
             rc = bad == 0 ? 0 : 1;
         }
@@ -1222,14 +1171,12 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "touch-selftest")) rc = run_touch_selftest();
         else if (!std::strcmp(g_opt.mode, "look-selftest")) rc = run_look_selftest();
         else if (!std::strcmp(g_opt.mode, "fly-selftest")) rc = run_fly_selftest();
-        else if (!std::strcmp(g_opt.mode, "srclike-selftest")) rc = run_srclike_selftest();
         else if (!std::strcmp(g_opt.mode, "empty-bit-selftest")) rc = run_empty_bit_selftest();
         else if (!std::strcmp(g_opt.mode, "newblocks-selftest")) rc = run_newblocks_selftest();
         else if (!std::strcmp(g_opt.mode, "registry-selftest")) rc = run_registry_selftest();
         else if (!std::strcmp(g_opt.mode, "packs-selftest")) rc = run_packs_selftest();
         else if (!std::strcmp(g_opt.mode, "mods-selftest")) rc = run_mods_selftest();
         else if (!std::strcmp(g_opt.mode, "hotbar-selftest")) rc = g_hotbar::run_hotbar_selftest();
-        else if (!std::strcmp(g_opt.mode, "tutorial-selftest")) rc = g_tutorial::run_tutorial_selftest();
         else if (!std::strcmp(g_opt.mode, "lua-selftest")) rc = run_lua_selftest();
         else if (!std::strcmp(g_opt.mode, "base-selftest")) rc = eden_base_selftest_run(g_opt.docs.c_str());
         else if (!std::strcmp(g_opt.mode, "net-selftest"))  rc = eden_net_selftest_run(g_opt.netServer.c_str());
@@ -1254,17 +1201,18 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "light-selftest")) rc = run_light_selftest();
         else if (!std::strcmp(g_opt.mode, "light-modes-selftest")) rc = run_light_modes_selftest();
         else if (!std::strcmp(g_opt.mode, "evict-selftest")) rc = run_evict_selftest();
+        else if (!std::strcmp(g_opt.mode, "smallblocks-selftest")) rc = run_smallblocks_selftest();
         else if (!std::strcmp(g_opt.mode, "ring-light-selftest")) rc = run_ring_light_selftest();
         else if (!std::strcmp(g_opt.mode, "shadow-selftest")) rc = run_shadow_selftest();
-        else if (!std::strcmp(g_opt.mode, "sunshadow-selftest")) rc = run_sunshadow_selftest();
         else if (!std::strcmp(g_opt.mode, "classic-selftest")) rc = run_classic_selftest();
         else if (!std::strcmp(g_opt.mode, "props-selftest")) rc = run_props_selftest();
-        else if (!std::strcmp(g_opt.mode, "codec-bench"))   rc = eden_codec_bench(g_opt.codecFile.c_str(), g_opt.height, 500);
         else if (!std::strcmp(g_opt.mode, "creature-selftest")) rc = eden_creature_selftest_run(eden_platform_bundle_root());
         else if (!std::strcmp(g_opt.mode, "emod-selftest"))
-            rc = !mutation_known("eden-emod", "--emod-mutate", g_opt.emodMutate, {"dropunknown", "stripalways"}) ? 2 :
+            rc = !mutation_known("eden-emod", "--emod-mutate", g_opt.emodMutate, {"dropunknown", "stripalways", "createover", "norenameretry", "smallnewest", "smallnoflag"}) ? 2 :
                  eden_emod_selftest_run(g_opt.emodFixtures.c_str(), g_opt.emodWork.c_str(),
-                                        (g_opt.emodQuick ? 1 : 0) | (g_opt.emodMutate == "dropunknown" ? 2 : 0) | (g_opt.emodMutate == "stripalways" ? 4 : 0),
+                                        (g_opt.emodQuick ? 1 : 0) | (g_opt.emodMutate == "dropunknown" ? 2 : 0) | (g_opt.emodMutate == "stripalways" ? 4 : 0) |
+                                        (g_opt.emodMutate == "createover" ? 8 : 0) | (g_opt.emodMutate == "norenameretry" ? 16 : 0) |
+                                        (g_opt.emodMutate == "smallnewest" ? 32 : 0) | (g_opt.emodMutate == "smallnoflag" ? 64 : 0),
                                         g_opt.emodFile.c_str(), g_opt.emodRef.c_str());
         else if (!std::strcmp(g_opt.mode, "recolor-selftest")) rc = run_recolor_selftest();
         else if (!std::strcmp(g_opt.mode, "display-selftest")) rc = run_display_selftest();
@@ -1289,7 +1237,7 @@ static int eden_main_after_args(int argc, char** argv) {
         // 2026-09-25 it ran `drawFrame(false)` + SDL_Delay(1) on every capped iteration, i.e. ~540
         // engine ticks/s against 58 draws/s under the touch profile's default 60 fps cap. The engine
         // cannot tick that fast (N.4.7, "walking barely moves on iOS"): ground friction is
-        // per-TICK (Player.mm, vel*=.90), so walk speed falls with the tick rate, and positions
+        // per-TICK (Player.cpp, vel*=.90), so walk speed falls with the tick rate, and positions
         // near the map centre are float32 at ~65536 where one ULP is 1/128 block — a 1.8 ms tick's
         // walking step is below half of that and `pos += vel*etime` rounds to no movement at all.
         // Fly mode (0.995 damping, far higher speed) cleared the ULP, which is why only walking died.

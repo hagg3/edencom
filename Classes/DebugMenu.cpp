@@ -18,7 +18,7 @@
 #include <ctime>
 #include <vector>
 
-bool DEBUG_MENU_ALLOWED = false;
+bool DEV_TOOLS_ALLOWED = false;
 
 bool photoEncodePNG(const unsigned char* rgb, int w, int h, std::vector<unsigned char>& out);   // Util.cpp
 
@@ -43,7 +43,7 @@ static void showPage(int page);
 static World* w() { return World::getWorld; }
 static bool inPlay() { return w() && w()->game_mode == GAME_MODE_PLAY && w()->player && w()->hud; }
 
-bool shown() { return DEBUG_MENU_ALLOWED && !MpWorld::active(); }
+bool shown() { return DEV_TOOLS_ALLOWED && !MpWorld::active(); }
 const std::string& lastShot() { return s_lastShot; }
 
 // A console line, with the last line it printed as the note (errors included: "Needs Gameplay > Weather").

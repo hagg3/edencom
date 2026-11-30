@@ -67,8 +67,6 @@ void eden_apply_look_delta(float dx, float dy);
 void eden_click_begin(int isBuild);
 void eden_click_end(int isBuild);
 void eden_hotbar_scroll(int dir);
-void eden_wheel_action(int dir);   // SRC.2: jump pulse in Srclike movement, else the hotbar
-void eden_select_hotbar_slot(int slot);
 void eden_hotbar_key(int n);            // Input.cpp (UX.8-5): number key (assign / activate)
 int  eden_hotbar_right_click(float x, float yUp);   // Input.cpp (UX.8-5)
 int  eden_pick_block_at_crosshair(void);
@@ -95,11 +93,11 @@ int  eden_hud_in_menu(void);
 void eden_cycle_fly_mode(void);
 void eden_set_block_preview(int on);
 int  eden_get_block_preview(void);
-void eden_toggle_build_size(void);
 void eden_toggle_hide_hud(void);
 void eden_take_screenshot(void);
 void eden_window_fullscreen_toggle(void);   // WindowState_native.cpp (UX.5)
 void eden_cycle_camera_view(void);   // H.12, Settings.cpp
+void eden_cycle_build_size(void);    // MB.4, Input.cpp
 void eden_gl_context_get_drawable_size(int* width, int* height);
 void eden_native_gl_get_letterbox(int* x, int* y, int* w, int* h);
 
@@ -173,7 +171,7 @@ int  g_contAction[kMaxModelActions];   // model row -> Action, or -1
 int  g_miHotbar[9];
 int  g_miConsole = -1, g_miChat = -1, g_miChatCmd = -1;   // MP.7
 int  g_miMenu = -1, g_miBlockPicker = -1, g_miColorPicker = -1, g_miFireTool = -1;
-int  g_miFlyToggle = -1, g_miBlockPreview = -1, g_miBuildSize = -1, g_miHideHud = -1, g_miScreenshot = -1, g_miCameraView = -1, g_miFullscreen = -1;
+int  g_miFlyToggle = -1, g_miBlockPreview = -1, g_miHideHud = -1, g_miScreenshot = -1, g_miCameraView = -1, g_miFullscreen = -1, g_miBuildSize = -1;
 bool g_modelResolved = false;
 
 void resolve_model(void) {
@@ -202,11 +200,11 @@ void resolve_model(void) {
     g_miFireTool     = eden_keybind_index("fireTool");
     g_miFlyToggle    = eden_keybind_index("flyToggle");
     g_miBlockPreview = eden_keybind_index("blockPreview");
-    g_miBuildSize    = eden_keybind_index("buildSize");
     g_miHideHud      = eden_keybind_index("hideHud");
     g_miScreenshot   = eden_keybind_index("screenshot");
     g_miFullscreen   = eden_keybind_index("fullscreen");   // UX.5
     g_miCameraView   = eden_keybind_index("cameraView");
+    g_miBuildSize    = eden_keybind_index("buildSize");   // MB.4
     // Resolved one by one rather than as "hotbar1 + n": the table's rows happen to be contiguous
     // today and nothing promises they stay that way.
     for (int n = 0; n < 9; ++n) {
@@ -291,7 +289,7 @@ void release_held_input() {
 }
 
 // The mouse identity the menu path uses. Negative on purpose: EdenTouch::isReal (Input.h) is
-// "identity >= 0", which is how engine code (Hud.mm, Joystick.mm) tells a real touchscreen gesture
+// "identity >= 0", which is how engine code (Hud.cpp, Joystick.cpp) tells a real touchscreen gesture
 // from one this layer manufactures. Matches Input.cpp's own MOUSE_IDENTITY convention.
 constexpr int kMouseIdentity = -20;
 
@@ -436,7 +434,6 @@ constexpr float kTriggerThreshold = 0.5f;
 double g_padLastLookMs = 0.0;
 // Edge tracking. Indexed by SDL_GamepadButton, so it is dense and needs no map.
 bool g_padPrev[SDL_GAMEPAD_BUTTON_COUNT] = {false};
-bool g_padLast = false;                  // UX.10-3: the last input came from the pad (key, mouse or finger clears it)
 int  g_padHeldTrigger = -1;              // SDL_GAMEPAD_AXIS_LEFT/RIGHT_TRIGGER, or -1
 
 bool gamepad_on() { return g_pad != nullptr && eden_gamepad_enabled != 0.0f; }
@@ -547,15 +544,6 @@ void gamepad_button_edges() {
 void gamepad_tick() {
     if (!gamepad_on()) return;
 
-    // UX.10-3: which device the player is using, for the tutorial's per-device hint copy. Any button down or
-    // a stick/trigger past the deadzone claims it; the first key, mouse or finger event gives it back.
-    {
-        bool any = false;
-        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !any; ++b) any = SDL_GetGamepadButton(g_pad, (SDL_GamepadButton)b);
-        const SDL_GamepadAxis ax[] = {SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY};
-        for (SDL_GamepadAxis a : ax) any = any || std::fabs(axis01(a)) > 0.5f;
-        if (any || trigger_pressed(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) || trigger_pressed(SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) g_padLast = true;
-    }
 
     // The engine's own menus own input while they are up — the native counterpart of
     // eden-gamepad.js's `bridge.isBlocked()`, which asks the same question about DOM panels.
@@ -883,7 +871,7 @@ extern "C" int eden_ui_pointer(float* x, float* y) {
 void eden_native_debug_set_pointer(float x, float yUp, int valid) {
     g_ptrX = x; g_ptrY = yUp; g_ptrOverride = valid;
 }
-extern "C" int  eden_ui_focus_key(int key);    // Classes/GLWidgets.cpp (GLW::Focus::key)
+extern "C" int  eden_ui_focus_key(int key);    // Classes/GLWidgetsFocus.cpp (GLW::Focus::key)
 extern "C" void eden_ui_focus_frame(void);
 // GLW::Focus::Key's numbers.
 enum { kFocusTab = 1, kFocusBackTab, kFocusUp, kFocusDown, kFocusLeft, kFocusRight, kFocusReturn, kFocusSpace, kFocusPointer };
@@ -930,14 +918,7 @@ void eden_native_input_init(SDL_Window* window) {
     }
 }
 
-// UX.10-3: 1 when the pad was the last device used (Classes/Tutorial picks its hint copy by it). The test hook sets it.
-extern "C" int eden_input_pad_is_last(void) { return g_padLast ? 1 : 0; }
-extern "C" void eden_input_test_set_pad_last(int on) { g_padLast = on != 0; }
-
 void eden_native_input_handle_event(const SDL_Event& e) {
-    if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_FINGER_DOWN ||
-        (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.xrel != 0 || e.motion.yrel != 0)))
-        g_padLast = false;
     switch (e.type) {
         case SDL_EVENT_TEXT_INPUT: {
             // C.3: the key that opened the Console can deliver its own character after the field took
@@ -1007,7 +988,7 @@ void eden_native_input_handle_event(const SDL_Event& e) {
                     continue;
                 }
                 // The one-shot actions. Tools and pickers go through the REAL HUD button rects
-                // rather than reimplementing Hud.mm's mode toggles, which live inline in
+                // rather than reimplementing Hud.cpp's mode toggles, which live inline in
                 // Hud::update's touch loop — tapping the rect tracks any future layout or
                 // behaviour change for free. Indices are Input.cpp's: 0=menu, 1=blocks,
                 // 2=colours, 7=fire/burn.
@@ -1022,11 +1003,11 @@ void eden_native_input_handle_event(const SDL_Event& e) {
                 else if (mi == g_miFireTool)     hud_tap(7);
                 else if (mi == g_miFlyToggle)    eden_cycle_fly_mode();
                 else if (mi == g_miBlockPreview) eden_set_block_preview(eden_get_block_preview() ? 0 : 1);
-                else if (mi == g_miBuildSize)    eden_toggle_build_size();
                 else if (mi == g_miHideHud)      eden_toggle_hide_hud();
                 else if (mi == g_miScreenshot)   eden_take_screenshot();
                 else if (mi == g_miFullscreen)   eden_window_fullscreen_toggle();   // UX.5
                 else if (mi == g_miCameraView)   eden_cycle_camera_view();
+                else if (mi == g_miBuildSize)    eden_cycle_build_size();   // MB.4
                 else {
                     for (int n = 0; n < 9; ++n)
                         if (mi == g_miHotbar[n]) { eden_hotbar_key(n); break; }
@@ -1187,7 +1168,7 @@ void eden_native_input_handle_event(const SDL_Event& e) {
             // platform flips it ("natural" scrolling), which SDL reports in `direction`.
             if (is_synthetic_mouse(e.wheel.which)) return;
             if (g_relativeMouse) {
-                if (e.wheel.y != 0) eden_wheel_action(e.wheel.y > 0 ? 1 : -1);
+                if (e.wheel.y != 0) eden_hotbar_scroll(e.wheel.y > 0 ? 1 : -1);
             } else {
                 g_uiWheel += (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -e.wheel.y : e.wheel.y;
             }

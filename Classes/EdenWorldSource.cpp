@@ -3,6 +3,7 @@
 //
 #include "EdenWorldSource.h"
 #include "EdenWorldStore.h"   // emod::io: UTF-8 paths, 64-bit offsets (a > 2 GB archive on Windows)
+#include "ZipReader.h"        // CX-10: the zip reader PackInstall shares
 
 #include <algorithm>
 #include <chrono>
@@ -14,7 +15,6 @@
 
 namespace emod {
 
-static unsigned u16le(const unsigned char* p) { return p[0] | (p[1] << 8); }
 static uint32_t u32le(const unsigned char* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
 static std::string lower(std::string s) {
     for (size_t i = 0; i < s.size(); i++) s[i] = (char)std::tolower((unsigned char)s[i]);
@@ -152,55 +152,41 @@ bool WorldSource::nextIsGzip() {
     return zs_.next_in[0] == 0x1f && zs_.next_in[1] == 0x8b;
 }
 
-// The entry to extract: the first `.eden` in the central directory, else the first file. The central
-// directory's sizes are authoritative -- the local header's are legitimately zero when the archiver
-// streamed (general-purpose bit 3).
+// The entry to extract: the first `.eden` in the central directory, else the first file (ZipReader:
+// the central directory's sizes are authoritative).
 bool WorldSource::zipEntry(uint64_t* dataStart, uint64_t* compSize, bool* stored) {
-    const long long size = (long long)io::file_size(in_);
-    const long long tailLen = std::min<long long>(size, 65557);
-    std::vector<unsigned char> tail((size_t)tailLen);
-    io::seek_to(in_, (uint64_t)(size - tailLen));
-    if (std::fread(tail.data(), 1, tail.size(), in_) != tail.size()) return fail("could not read the file");
-    long long eocd = -1;
-    for (long long i = tailLen - 22; i >= 0; i--)
-        if (u32le(&tail[(size_t)i]) == 0x06054b50) { eocd = i; break; }
-    if (eocd < 0) return fail("not a zip archive");
-    const unsigned entries = u16le(&tail[(size_t)eocd + 10]);
-    const unsigned cdSize = u32le(&tail[(size_t)eocd + 12]);
-    const unsigned cdOff = u32le(&tail[(size_t)eocd + 16]);
-    if (cdOff == 0xFFFFFFFFu || (long long)cdOff + cdSize > size) return fail("this zip format is not supported (zip64)");
-    std::vector<unsigned char> cd(cdSize);
-    io::seek_to(in_, cdOff);
-    if (std::fread(cd.data(), 1, cd.size(), in_) != cd.size()) return fail("could not read the file");
-    long long pickOff = -1, pickSize = 0;
-    unsigned pickMethod = 0;
-    size_t at = 0;
-    for (unsigned k = 0; k < entries && at + 46 <= cd.size(); k++) {
-        if (u32le(&cd[at]) != 0x02014b50) break;
-        const unsigned method = u16le(&cd[at + 10]);
-        const unsigned csize = u32le(&cd[at + 20]);
-        const unsigned nlen = u16le(&cd[at + 28]), xlen = u16le(&cd[at + 30]), clen = u16le(&cd[at + 32]);
-        const unsigned loff = u32le(&cd[at + 42]);
-        const std::string name(cd.begin() + (long)(at + 46), cd.begin() + (long)std::min(cd.size(), at + 46 + nlen));
-        const bool isDir = !name.empty() && name[name.size() - 1] == '/';
-        const bool junk = name.compare(0, 9, "__MACOSX/") == 0;
-        if (!isDir && !junk) {
-            const bool isEden = endsWith(lower(name), ".eden");
-            if (pickOff < 0 || isEden) { pickOff = loff; pickSize = csize; pickMethod = method; }
-            if (isEden) break;
-        }
-        at += 46 + nlen + xlen + clen;
+    const uint64_t size = io::file_size(in_);
+    FILE* f = in_;
+    const zip::ReadAt readAt = [f](uint64_t off, void* dst, size_t n) {
+        return io::seek_to(f, off) && std::fread(dst, 1, n, f) == n;
+    };
+    std::vector<zip::Entry> all;
+    switch (zip::readDirectory(size, readAt, 0xfffe, &all)) {
+        case zip::OK: break;
+        case zip::NOT_ZIP: return fail("not a zip archive");
+        case zip::ZIP64: return fail("this zip format is not supported (zip64)");
+        case zip::READ_FAILED: return fail("could not read the file");
+        default: return fail("the zip archive is damaged");
     }
-    if (pickOff < 0) return fail("the zip archive is empty");
-    if (pickSize == 0xFFFFFFFFLL || pickOff == 0xFFFFFFFFLL) return fail("this zip format is not supported (zip64)");
-    if (pickMethod != 0 && pickMethod != 8) return fail("this zip compression is not supported");
-    unsigned char lh[30];
-    io::seek_to(in_, (uint64_t)pickOff);
-    if (std::fread(lh, 1, 30, in_) != 30 || u32le(lh) != 0x04034b50) return fail("the zip archive is damaged");
-    *dataStart = (uint64_t)pickOff + 30 + u16le(lh + 26) + u16le(lh + 28);
-    *compSize = (uint64_t)pickSize;
-    if (*dataStart + *compSize > (uint64_t)size) return fail("the file is truncated");
-    *stored = (pickMethod == 0);
+    const zip::Entry* pick = nullptr;
+    for (const zip::Entry& e : all) {
+        const bool isDir = !e.name.empty() && e.name[e.name.size() - 1] == '/';
+        const bool junk = e.name.compare(0, 9, "__MACOSX/") == 0;
+        if (isDir || junk) continue;
+        const bool isEden = endsWith(lower(e.name), ".eden");
+        if (!pick || isEden) pick = &e;
+        if (isEden) break;
+    }
+    if (!pick) return fail("the zip archive is empty");
+    if (pick->method != 0 && pick->method != 8) return fail("this zip compression is not supported");
+    switch (zip::dataStart(size, readAt, *pick, dataStart)) {
+        case zip::OK: break;
+        case zip::TRUNCATED: return fail("the file is truncated");
+        case zip::READ_FAILED: return fail("could not read the file");
+        default: return fail("the zip archive is damaged");
+    }
+    *compSize = pick->csize;
+    *stored = (pick->method == 0);
     return true;
 }
 

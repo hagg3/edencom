@@ -1,7 +1,7 @@
 # Content packs (`pack.json`)
 
 Normative schema for Emod's content packs (Stage K.2).
-Where `Classes/ContentPack.cpp` or `port/tools/pack.py` disagree with this page, this page wins and the code
+Where `Classes/ContentPack.cpp` disagrees with this page, this page wins and the code
 has a bug. Status: **K.2-3 (2026-11-01)** loads the stock pack `eden` at boot; **K.2-4 (2026-11-01)** loads
 mod packs (`Documents/Packs/`, `--packs=`) at every world entry ("Mod packs" below). **K.2-5
 (2026-11-01)** adds the Mods picker pages ("Mods page" in `ui.md`); a mod block can also be placed by name from the console
@@ -155,8 +155,8 @@ A trait or flag listed twice is an error.
 ## Validation and messages
 
 Every refusal is one line `<pack>@<byte offset>: <message>`: the offset is where the offending value starts
-(a JSON error: where the reader stopped; a missing key: the containing object). The engine and `pack.py`
-check the same rules **in the same order** and print the same lines. A JSON error stops at the first; any
+(a JSON error: where the reader stopped; a missing key: the containing object). The engine
+checks the rules **in a fixed order**. A JSON error stops at the first; any
 other error is collected and the check goes on, so a broken pack reports everything at once. `eden`: any
 error refuses the pack (and the boot). A mod pack's lines are headed by its **folder** name (the id may be
 the broken part): a `warning:` refuses nothing, an error inside a tile makes that tile unknown (its blocks
@@ -235,7 +235,7 @@ skips the whole pack. Every line goes to stderr as `[pack] ...` and to the conso
   `[a-z0-9_]{1,24}`; a script says `"<pack id>:wire"`. At most 8 a pack and 32 a world (in load order); a bad,
   wrong-size or surplus icon is skipped with a loader line and the rest of the pack loads. The icons of the loaded
   packs are packed into one 512×256 atlas texture built when a world is entered (first draw) and freed at the next
-  entry; a multiplayer session has none. The PNG bytes join the pack's hash. `port/tools/pack.py` checks the same rules.
+  entry; a multiplayer session has none. The PNG bytes join the pack's hash.
 - **Settings (K.7-2a).** `"settings"` declares the pack's settings page: an array of at most 32 objects (else the
   pack is refused, like a bad `scripts`). Types: `heading` (`label` only), `toggle` (`default` boolean), `slider`
   (`min < max`, `step > 0`, `(max - min) / step <= 1000`, `default` in range and on a step), `choice` (2 to 8
@@ -243,8 +243,7 @@ skips the whole pack. Every line goes to stderr as `[pack] ...` and to the conso
   within it). Every setting but a heading has an `id` (`[a-z0-9_]{1,24}`, unique in the pack); `label` is 1 to 40
   bytes, `hint` at most 120. An error skips that setting with a line; an unknown type or key is a `warning:` and is
   ignored, so a pack written for a later build still loads.
-  `--content-dump`'s `## mods` lists each kept setting as a `setting <pack> <id> <type> ...` line (`pack.py compile`
-  prints the same); fixtures `mod-settings`, `mod-settings-bad`, `mod-settings-top`.
+  `--content-dump`'s `## mods` lists each kept setting as a `setting <pack> <id> <type> ...` line ; fixtures `mod-settings`, `mod-settings-bad`, `mod-settings-top`.
 - **Setting values (K.7-2b, V15).** The player's values are not in the pack: `Packs/.settings/<pack id>.json`,
   `{"format": 1, "values": {"speed": 2, "glow": false}}`, written one change at a time with `eden_fs_write_atomic`
   (`ContentPack::saveSetting`; `settingValues` reads). So reinstalling or updating the pack's zip keeps them, and they
@@ -265,8 +264,7 @@ world mods) and `Classes/PackInstall` (zip install, catalogue). Gate: `eden_nati
   requirements are not loaded are skipped (to a fixpoint), then a pack that conflicts with an **earlier** loaded
   pack (declared on either side) is skipped, then requirements again. Each skip is one loader line, `<folder>:
   needs "x" (not loaded)` / `(not installed)` / `needs "x" 1.2 or newer (found "1.0")` / `conflicts with "x"`,
-  each ending `(skipped)`. A requirement does not change the order. `pack.py` resolves `--packs=` folders the same
-  way (`port/tools/fixtures/content/mods-resolve/`, parity in CI).
+  each ending `(skipped)`. A requirement does not change the order.  The fixture `port/tools/fixtures/content/mods-resolve/` covers `--packs=` folders.
   `emod` is a virtual pack that is always loaded and whose version is the scripting API version
   (`ModScript::API_VERSION`, `eden.version`): `"requires": ["emod>=2"]` loads here, and `emod>=99` skips the pack
   with `needs Emod scripting 99 or newer (this game has 2)` (a build before version 2 says `needs "emod" (not
@@ -283,7 +281,8 @@ world mods) and `Classes/PackInstall` (zip install, catalogue). Gate: `eden_nati
 - **The mod-list hash** (`ContentPack::modsHash()`): SHA-256 over `"<id> <version> <pack hash>\n"` per loaded pack
   in load order, where the pack hash covers `pack.json` and every tile PNG it reads; `""` with no pack. It is what
   a server will advertise as INFO `mods=` (`docs/networking.md`); the console's `packs` prints its first 16 digits.
-- **Installing a zip** (`PackInstall::installZip`): one pack per zip, `pack.json` at the root or inside one top
+- **Installing a zip** (`PackInstall::installZip`; the central directory and local headers are read by
+  `Classes/ZipReader`, the one zip reader, which a world `.zip` import shares): one pack per zip, `pack.json` at the root or inside one top
   folder (Finder's/Explorer's "Compress" output; `__MACOSX/` and dot files are skipped). Refused before anything
   reaches `Packs/`: an unsafe entry name (absolute, `..`, `\`, `:`), encryption, zip64, a method other than stored
   or deflate, a CRC mismatch, over 32 MiB zipped / 16 MiB unpacked / 4 MiB per file / 1024 entries, a SHA-256
@@ -321,7 +320,7 @@ A mod block is a folder with a `pack.json` and a PNG. No code, no rebuild.
    ```
    `color` tints grey art (use white for full-colour art); `traits` are the table in "Traits"; `fallback` is
    the stock block other players (and you, without the pack) see.
-5. **Check it.** `python3 port/tools/pack.py validate Packs/my_blocks` prints every problem, one per line; in the
+5. **Check it.** `eden_native --check-pack=Packs/my_blocks` prints every problem, one per line; in the
    game the console verb `packs` lists the same lines and `packs my_blocks` lists the blocks and their bytes.
 6. **Use it.** Open a world (packs are read at every world entry, no restart). Place it from the Mods pages of the
    block picker, or `set ~ ~ ~2 my_blocks:brick` in the console. The first placement in a world asks to confirm,
@@ -340,28 +339,24 @@ and re-imported with the palette intact.
   order, requires/conflicts, the hash, `worldMods`, zip install/update and every refusal, the catalogue parser.
   CI: every desktop leg and sanitize.
 
-- `python3 port/tools/pack.py validate DIR` — the verdict, one line per error (stock rules for a folder named
-  `eden` or with `--stock`, the mod rules otherwise; reads the repo's `media/packs/eden` for `eden:` names).
+- `eden_native --check-pack=DIR` — the one validator for a mod pack folder: the loader's own `compileMod` lines
+  (`<pack>@<offset>: <message>`, warnings included), a Lua syntax check of every script (`file:line: message`)
+  and a summary line; exit 1 on any error, 0 with warnings alone. It needs no game data and no window. The stock
+  pack `eden` is checked by booting (a bad one exits 1) and by the pinned `--content-dump`.
 - `eden_native --content-dump --packs=DIR` also prints the `## mods` section (packs, lines, each block's rows,
-  the tile allocation, the twins) after the pinned text; `python3 port/tools/pack.py compile DIR... [--check
-  LOG]` prints the same section independently (CI, linux: parity on the example pack).
+  the tile allocation, the twins) after the pinned text.
 - `eden_native --packs-selftest --docs=<fresh>` — the mod runtime gate (`port/src/harness/mode_packs.cpp`): the
   example pack copied into `Documents/Packs/` beside an impostor, a broken, an empty and a duplicate folder;
   every block placed by the console; save + reload; the pack removed (placeholders, bytes, paint and palette
   unchanged) and restored (the mesh hash returns); a pack over both budgets (60 opaque and 12 transparent
   tiles); the load order; a session; the atlas upload count and pixels (all 8 frames of a strip). CI: every leg, sanitize and the iOS simulator.
-- `python3 port/tools/pack.py compile media/packs/eden [--check DUMP]` — the `--content-dump` text the pack
-  compiles to, independent of the engine; CI (linux) checks it against the binary's dump (parity).
-- `python3 port/tools/pack.py fixtures port/tools/fixtures/content/packs` and `eden_native
-  --pack-selftest=port/tools/fixtures/content/packs` — every `<case>/pack.json` must be refused with exactly
-  the lines of its `expect.txt`, in order; the selftest also re-compiles the loaded stock pack against the live
+- `eden_native --pack-selftest=port/tools/fixtures/content/packs` — every `<case>/pack.json` must be refused with
+  exactly the lines of its `expect.txt`, in order; it also re-compiles the loaded stock pack against the live
   tables, checks the 1 MiB cap, and that a refused pack leaves the tables alone. A case folder named `mod-*`
   is a mod pack (its PNGs beside it): its `expect.txt` holds every line, warnings included, and the verdict
   `= refused` or `= blocks N`. CI: every leg, the iOS simulator with the fixtures copied into the container.
-  A new rule needs a fixture line in both.
+  A new rule needs a fixture.
 - CI (linux) boots with a broken stock pack (`--bundle=` a copy holding the `blocks` fixture) and requires exit 1.
-- `pack.py extract DUMP -o PACK.json` — the one-off that wrote `media/packs/eden/pack.json` from the K.2-2 dump.
-  Kept so the derivation stays reviewable; the shipped file is hand-edited from K.2-3 on.
 
 ## The default catalogue (K.3-8)
 

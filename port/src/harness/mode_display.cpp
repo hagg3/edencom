@@ -52,8 +52,8 @@ std::string rect_str(const ProbeRect& r) {
 // --recolor-selftest  (W.2 (b); was web-port-final:web/tools/headless-recolor-test.js, audit row 11 / A5)
 // The paint / door / creature-skin recolour pipeline. Its failure is invisible: a Texture2D whose
 // GL name stayed 0 draws as nothing and reports no error. eden_debug_recolor_state(color)
-// (port/src/seam/DebugState.cpp) reports the stored source images, the recoloured textures'
-// names and the positional skin/mask tables Resources fills while loading. Headless, the names are
+// (port/src/seam/probes.cpp) reports the stored source images, the recoloured textures'
+// names and the skin/mask tables Resources fills by file name while loading. Headless, the names are
 // the shim's fake ones -- nonzero is still exactly the "something was uploaded" signal.
 extern "C" const char* eden_debug_recolor_state(int color);
 int run_recolor_selftest() {
@@ -91,15 +91,11 @@ int run_recolor_selftest() {
     check(probe_int(b.c_str(), "paint_tex") > 0, "a second paint colour also produces a texture", "");
     check(da > 0 && db > 0 && da != db, "door textures for two colours are distinct names", d);
 
-    // The creature half: Resources fills storedSkins/storedMasks POSITIONALLY (the Nth texture load
-    // after loadResources zeroes the counters), so a reordered load silently swaps creatures' skins.
-    // 5 models x 2 states; 15 skin PNGs load and every third (the Rage variant) is not stored.
-    std::snprintf(d, sizeof(d), "skins %d, masks %d, counters %d/%d", probe_int(s, "skins_filled"),
-                  probe_int(s, "masks_filled"), probe_int(s, "skin_counter"), probe_int(s, "mask_counter"));
+    // The creature half: Resources' kRecolourSources table fills storedSkins/storedMasks by file name.
+    // 5 models x 2 states; the Rage skin is not stored.
+    std::snprintf(d, sizeof(d), "skins %d, masks %d", probe_int(s, "skins_filled"), probe_int(s, "masks_filled"));
     check(probe_int(s, "skins_filled") == 10, "all 10 creature skins captured", d);
     check(probe_int(s, "masks_filled") == 10, "all 10 creature masks captured", d);
-    check(probe_int(s, "skin_counter") == 10, "skin counter stopped at 10 (every 3rd skipped)", d);
-    check(probe_int(s, "mask_counter") == 10, "mask counter stopped at 10", d);
 
     const std::string a2 = eden_debug_recolor_state(2);
     std::snprintf(d, sizeof(d), "%d then %d", da, probe_int(a2.c_str(), "door_tex"));
@@ -139,7 +135,7 @@ int run_display_selftest() {
         tick(2);
     };
     auto pickViewport = [&](const char* label, const char* s) {
-        // Util.mm's findWorldCoords unprojects a point-space tap scaled by SCALE_* (2) against
+        // Util.cpp's findWorldCoords unprojects a point-space tap scaled by SCALE_* (2) against
         // GL_VIEWPORT, so GL_VIEWPORT must answer the point space x2, never the real drawable.
         ProbeRect pv = probe_rect(s, "pick_viewport");   // two numbers; the other two stay -1
         const double w = probe_num(s, "SCREEN_WIDTH"), h = probe_num(s, "SCREEN_HEIGHT");
@@ -357,15 +353,13 @@ int run_display_selftest() {
 }
 
 // --convert64-selftest  (W.2 (e); was web-port-final:web/tools/headless-256z-convert-crosscheck.js)
-// FileManager::convertWorldTo64 is a from-scratch C++ restatement of port/tools/eden-convert.js's
-// `--to-64`; the two are kept in step by hand. This authors a 256z world with known content above
+// FileManager::convertWorldTo64 (the `.emod` route; its `.eden` branch was deleted) restates the cut rules of
+// port/tools/eden-convert.js's `--to-64` through the Legacy64z exporter; the two are checked against each other. This authors a 256z world with known content above
 // y=63 (a 6x6 lattice of brick pillars at four heights, 20 apart so each lands in its own column,
 // and three door pairs straddling the cut: DOOR1 at 63 kept, DOOR_TOP at 64 cut = one orphan each),
-// saves it, exports the `.emod` to a NewDawn256z `.eden`, then converts with the engine twice --
-// the `.emod` (what the Storage tab runs on a live world) and a copy of the `.eden` (an import
-// source) -- and prints each report. port/tools/convert64-crosscheck.js runs this mode, converts the
-// kept reference copy (<docs>/convert64-ref/src256.eden) with eden-convert.js and asserts all
-// three agree. The in-process checks below are only the floor: the content really landed above 63.
+// saves it, exports the `.emod` to a NewDawn256z `.eden` (the reference copy), converts the `.emod` with the
+// engine and prints the report. port/tools/convert64-crosscheck.js runs this mode, converts the
+// kept reference copy (<docs>/convert64-ref/src256.eden) with eden-convert.js and asserts both agree. The in-process checks below are only the floor: the content really landed above 63.
 int run_convert64_selftest() {
     g_selftestTag = "eden-convert64";
     const char* name = g_opt.world.empty() ? "convert64-xcheck" : g_opt.world.c_str();
@@ -414,15 +408,14 @@ int run_convert64_selftest() {
     const std::string file = eden_menu_world_file(idx);
     const std::string refDir = docs + "/convert64-ref";
     mkdirs(refDir);
-    const std::string ref = refDir + "/src256.eden", engEden = "convert64-xcheck-src.eden";
+    const std::string ref = refDir + "/src256.eden";
     emod::ExportOptions xo;
     xo.target = emod::X_NEWDAWN256Z;
     std::string err;
     const bool exA = emod::export_world_file(docs + "/" + file, ref, xo, false, nullptr, &err);
-    const bool exB = exA && emod::export_world_file(docs + "/" + file, docs + "/" + engEden, xo, false, nullptr, &err);
     std::snprintf(d, sizeof(d), "%s -> %s: %s", file.c_str(), ref.c_str(), err.empty() ? "ok" : err.c_str());
-    check(exA && exB, "the 256z world exports to a NewDawn256z .eden (twice)", d);
-    if (!exA || !exB) return 1;
+    check(exA, "the 256z world exports to a NewDawn256z .eden", d);
+    if (!exA) return 1;
     std::printf("[eden-convert64] ref %s\n", ref.c_str());
     std::printf("[eden-convert64] placed %d\n", placed + 3);
 
@@ -442,7 +435,6 @@ int run_convert64_selftest() {
         check(r.creaturesDropped >= 1, "it drops the creatures above the cut", d);
     };
     report("emod", file);
-    report("eden", engEden);
 
     std::printf("[eden-convert64] %s (%d failure(s))\n", g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);
     return g_selftestFailures ? 1 : 0;
@@ -457,7 +449,7 @@ int run_convert64_selftest() {
 // formats the sound library actually ships, and that a played effect reached the MIXER — and
 // leaves the one thing it cannot judge (does it sound right) to a human.
 //
-// The five probes are one real file per format, chosen from what Classes/Resources.mm names:
+// The five probes are one real file per format, chosen from what Classes/Resources.cpp names:
 // IMA4 .caf is 428 of the 436 effects, the others are a handful each.
 int run_audio_selftest() {
     g_selftestTag = "eden-audio";

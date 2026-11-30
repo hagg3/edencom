@@ -12,7 +12,7 @@ file only covers what the port adds or replaces.
 ## The engine is (mostly) the real engine
 `World`/`Terrain`/`Player`/`Camera`/`Hud`/`Menu`/`FileManager`/`Resources`/`SpecialEffects` and
 their ownership graph are compiled from the **same** `Classes/` sources the iOS app was. The small
-set replaced instead of compiled (moved to `archive/stock-unbuilt/` in G.1; their seams are in `port/src/seam` and `port/src/seam`) was, with the reason for each: the UIKit shell (`EAGLView.mm`, `EdenViewController.mm`,
+set replaced instead of compiled (moved to `archive/stock-unbuilt/` in G.1; their replacements are in `port/src/seam`) was, with the reason for each: the UIKit shell (`EAGLView.mm`, `EdenViewController.mm`,
 `EdenAppDelegate.mm`, `main.m`), `Texture2D.mm`, `FileArchive.mm`, `SimpleAudioEngine.mm`, the stock
 world-sharing client (`FileDownload.mm`/`FileUpload.mm`/`SharedList.mm`/`ShareUtil.mm`/`ShareMenu.mm`),
 `Alert.mm`, `Appirater.mm`, `md5.c`, `VKeyboard.mm` and `PVRTglesExt.cpp`. Everything else is the
@@ -26,22 +26,21 @@ engine (less the rest of the PowerVR SDK, which LG.7 replaced with `Classes/Crea
 | Lever | What it's for | Example |
 |---|---|---|
 | **Build flag** | Toggle behaviour already conditional in the code | `EDEN_PLATFORM_IOS`, `EDEN_GL_ES_DIALECT`, `EDEN_DIAGNOSTICS` |
-| **Seam** (`port/src/seam/*_web.*`, `port/src/seam/*_native.*`) | A whole engine file has no portable equivalent (UIKit shell, image decode, audio), or a port-owned C accessor surface | `Texture2D.cpp`, `Settings.cpp`, `EdenViewController_native.cpp`, `SimpleAudioEngine_native.cpp` |
-| **Shim** (`port/src/shim/*`, `port/src/shim/*`) | A whole missing platform layer with no 1:1 engine file | GL ES1 → ES3/desktop GL, the GL context/loader, the portable file/prefs/image helpers (the GNU ObjC runtime + Foundation subset until G.3) |
+| **Seam** (`port/src/seam/*`) | A whole engine file has no portable equivalent (UIKit shell, image decode, audio), or a port-owned C accessor surface | `Texture2D.cpp`, `Settings.cpp`, `App.cpp`, `SimpleAudioEngine_native.cpp` |
+| **Shim** (`port/src/shim/*`) | A whole missing platform layer with no 1:1 engine file | the portable file/prefs/image helpers (`foundation/`), vendored stb/zstd/Lua (`vendor/`) |
 | **Direct edit** (`Classes/`) | The change is to the *game/engine*, not the platform: perf, correctness, a feature | the mesher and draw path, `.emod` saves, the derived point space, the GL UI kit |
 
 The web build also used link-time `-Wl,--wrap=` on single engine functions; W.1 (2026-10-14) removed
 the last of that code. Reach for a direct edit when the same change would be wanted on every target.
-"Seam" files keep their `_web` suffix (port/CLAUDE.md); it now means "shared port seam".
 
 ## Layers not in the root ownership graph
 - `port/src/harness/` — replaces `main.m`: boot, the interactive SDL loop and every
   `--*` harness mode (docs/execution-flow.md "Native boot and loop").
 - `port/src/seam/App.cpp` — replaces the UIKit shell (app delegate, view controller, `EAGLView`; SM.9); SDL drives the frame loop, not CADisplayLink.
-- `port/src/seam/Input_native.cpp` → `port/src/seam/Input.cpp` — SDL events become the engine's
+- `port/src/seam/Input_native.cpp` and `Input.cpp` — SDL events become the engine's
   touch slots ([player-input-camera.md](player-input-camera.md)).
 - (`port/src/shim/objc/`, the hand-written ObjC runtime, was deleted in G.3; [objc-runtime.md](history/objc-runtime.md) is its history.)
-- `port/src/shim/gl/` + `port/src/shim/gl/` — GL ES 1.1 → ES 3.0/desktop GL ([gl-shim.md](history/gl-shim.md)).
+- `port/src/render/` — the renderer `R::` and its GL backend ([renderer.md](renderer.md)); the ES 1.1 shim that preceded it is history ([gl-shim.md](history/gl-shim.md)).
 - `port/src/shim/foundation/` — plain C++ on every target since G.3 (the Foundation subset, UIKit stubs
   and framework/ trampolines are gone): `eden_base.h`, `eden_fs`, `eden_prefs.h`, `eden_image.h`,
   `save_backup`, `platform_shims`, `md5.cpp`.

@@ -120,7 +120,9 @@ struct ModsImpl {
     GLW::ScrollView scroll;
     CGRect panel, list, detail;
     float pitch, btnH, titleY;
-    bool built, showTitle, tabsOn, shownTabsOn;
+    float footX, footRight, footY;    // UI.5: the status note's left edge, right edge and the footer row's y
+    float builtU;                     // UI.2: u() the labels were set at (0 = never)
+    bool showTitle, tabsOn, shownTabsOn;
     std::string shownStatus, shownToggle, shownInstall, detailKey, shownEmpty, detailPlain;   // detailPlain: every detail line as text (harness)
     int gen;                                  // bumps on every rescan / catalogue change (the detail's cache key)
     float clock;
@@ -136,7 +138,7 @@ struct ModsImpl {
     CGRect pageContent;
 
     ModsImpl() : open(false), tab(0), catLoaded(false), catJob(0), dlJob(0), dlFrac(0), pickWait(0), nLines(0),
-                 pitch(30), btnH(30), titleY(0), built(false), showTitle(true), tabsOn(false), shownTabsOn(false),
+                 pitch(30), btnH(30), titleY(0), footX(0), footRight(0), footY(0), builtU(0), showTitle(true), tabsOn(false), shownTabsOn(false),
                  gen(0), clock(0), listTouch(-1), barTouch(-1), downRow(-1), tabTouch(-1), page(false), pageTouch(-1) {
         pageContent = CGRectMake(0, 0, 0, 0);
         sel[0] = sel[1] = -1;
@@ -522,82 +524,100 @@ bool ModsMenu::back() {
     return true;
 }
 
-static const int usage_id = 20;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), ... ServerList (19)
+static const int usage_id = TOUCH_MODS;
 
 static void mm_layout(ModsImpl* d) {
     using namespace GLW;
-    if (!d->built) {
-        d->built = true;
-        d->title.set("Mods", du(28), UITextAlignmentCenter);
-        d->back.setLabel("Back", du(20));
-        d->up.setLabel("Up", du(18));
-        d->down.setLabel("Down", du(18));
-        d->remove.setLabel("Remove", du(18));
+    // UI.2 (S3): re-set when u() moves (a resize across the snap, a UI-scale change), like the
+    // other kit screens' m_builtU; a one-time `built` flag left these at the old size.
+    // UI.5: the tokens also change with the input profile, so the bar token is part of the key.
+    const float builtKey = u() * 1000.0f + tok(TOK_BAR);
+    if (d->builtU != builtKey) {
+        d->builtU = builtKey;
+        d->title.set("Mods", txt(TXT_TITLE), UITextAlignmentCenter);
+        d->back.setLabel("Back", txt(TXT_BTN)); d->back.sizeToFit();
+        d->up.setLabel("", txt(TXT_BTN)); d->up.setIcon(UIICON_ARROW_UP);       // H2: chevron-style icon buttons
+        d->down.setLabel("", txt(TXT_BTN)); d->down.setIcon(UIICON_ARROW_DOWN);
+        d->remove.setLabel("Remove", txt(TXT_BTN));
         d->remove.setTone(GLW::Button::TONE_DANGER);
-        d->file.setLabel("Install from file...", du(16));
-        d->refresh.setLabel("Refresh", du(18));
-        d->settings.setLabel("Settings", du(16));
-        d->tabs.setTabs(kTabNames, 2, du(18));
+        d->file.setLabel("Install from file...", txt(TXT_BTN)); d->file.sizeToFit();
+        d->refresh.setLabel("Refresh", txt(TXT_BTN)); d->refresh.sizeToFit();
+        d->settings.setLabel("Settings", txt(TXT_BTN)); d->settings.sizeToFit();
+        d->tabs.setTabs(kTabNames, 2, txt(TXT_TAB));
+        d->shownToggle.clear(); d->shownInstall.clear(); d->shownEmpty.clear(); d->shownStatus.clear();
+        d->shownPageTitle.clear(); d->detailKey.clear();
+        for (int r = 0; r < MM_MAX_ROWS; r++) d->rowBuilt[r] = false;
     }
     d->tabsOn = d->catalogueOn();
     if (!d->tabsOn && d->tab != ModsMenu::TAB_INSTALLED) d->tab = ModsMenu::TAB_INSTALLED;
-    d->pitch = controlH(28);
-    d->btnH = controlH(30);
-    const float m = du(12), pad = du(12), gap = du(8);
-    const CGRect safe = safeRect();
-    const float pw = std::min((float)safe.size.width - 2.0f * m, du(900));
-    const float ph = safe.size.height - 2.0f * m;
-    d->panel = CGRectMake(safe.origin.x + (safe.size.width - pw) * 0.5f, safe.origin.y + m, pw, ph);
-    const float left = d->panel.origin.x + pad, cw = pw - 2.0f * pad, right = left + cw;
-    const float top = d->panel.origin.y + ph - pad;
-    const float botY = d->panel.origin.y + pad;
-
-    // Bottom: row 2 = [Install from file...] + the footer/status line; row 1 = the selection's actions.
-    const float row2Y = botY, row1Y = botY + d->btnH + gap;
-    const float fixedRows = (d->tabsOn ? 4.0f : 3.0f) * d->btnH + 4.0f * gap;
-    d->showTitle = (ph - 2.0f * pad - fixedRows) >= 5.0f * d->pitch;
-    float y = top - d->btnH;
-    const float backW = du(90);
-    d->back.setRect(CGRectMake(left, y, backW, d->btnH));
-    if (d->showTitle) {
-        d->titleY = y + (d->btnH + d->title.height()) * 0.5f;
-        if (d->tabsOn) { y -= gap + d->btnH; d->tabs.setRect(CGRectMake(left, y, cw, d->btnH)); }
-    } else if (d->tabsOn) {
-        d->tabs.setRect(CGRectMake(left + backW + gap, y, cw - backW - gap, d->btnH));
+    d->pitch = tok(TOK_ROW);
+    d->btnH = tok(TOK_BTN);
+    const float gap = tok(TOK_GUTTER);
+    // UI.5 (H1, H2): the shared frame. Back at the left, the tabs (or the title) centred, and at the right
+    // the two things that used to sit in a footer row: Install from file... and Settings (Refresh on the
+    // Get Mods tab). One footer row is left: the selection's actions and the status note.
+    const MenuFrame f = menuFrame();
+    d->panel = f.panel;
+    const float left = f.body.origin.x, cw = f.body.size.width, right = left + cw;
+    const bool inst = d->tab == ModsMenu::TAB_INSTALLED;
+    const bool canPick = eden_pick_zip_available() != 0;
+    d->back.setRect(f.barButton(f.titlebar.origin.x));
+    titlebarHit(d->back);
+    const float barRight = f.titlebar.origin.x + f.titlebar.size.width;
+    float rx = barRight;
+    auto placeRight = [&](GLW::Button& b, bool on) {
+        if (!on) { b.setRect(CGRectMake(rx, f.titlebar.origin.y, 0, f.barBtnH)); return; }
+        rx -= b.fitWidth();
+        b.setRect(f.barButton(rx));
+        titlebarHit(b);
+        rx -= gap;
+    };
+    placeRight(d->settings, inst);
+    placeRight(d->file, inst && canPick);
+    placeRight(d->refresh, !inst);
+    d->showTitle = !d->tabsOn;
+    {
+        const float x0 = d->back.rect().origin.x + d->back.rect().size.width + gap;
+        const float cx = f.titlebar.origin.x + f.titlebar.size.width * 0.5f;
+        const float room = std::min(cx - x0, rx - cx);
+        d->titleY = f.titleY(d->title);
+        if (d->tabsOn) {
+            const float w = std::max(0.0f, std::min(du(300), room * 2.0f));
+            d->tabs.setRect(CGRectMake(cx - w * 0.5f, f.titlebar.origin.y + (f.titlebar.size.height - f.barBtnH) * 0.5f, w, f.barBtnH));
+        }
+        if (d->showTitle && d->title.width() * 0.5f > room) d->showTitle = false;
     }
     d->tabs.setSelected(d->tab);
 
-    const bool inst = d->tab == ModsMenu::TAB_INSTALLED;
-    // Row 1 buttons. Installed: Turn off | Up | Down | Remove. Get Mods: Refresh | Install.
-    const float w1 = std::max(du(60), (cw - 3.0f * gap) / 5.0f);
+    // The one footer row: Installed: Turn off | Up | Down | Remove. Get Mods: Install.
+    const float rowY = f.body.origin.y;
+    const float iconW = d->btnH * 1.3f;
     if (inst) {
-        const float tw = cw - 3.0f * w1 - 3.0f * gap;
-        d->toggle.setRect(CGRectMake(left, row1Y, tw, d->btnH));
-        d->up.setRect(CGRectMake(left + tw + gap, row1Y, w1, d->btnH));
-        d->down.setRect(CGRectMake(left + tw + gap + (w1 + gap), row1Y, w1, d->btnH));
-        d->remove.setRect(CGRectMake(left + tw + gap + 2.0f * (w1 + gap), row1Y, w1, d->btnH));
+        const float rw = std::max(du(86), std::min(du(110), cw * 0.16f));
+        const float tw = std::max(du(86), std::min(du(120), cw * 0.18f));
+        d->toggle.setRect(CGRectMake(left, rowY, tw, d->btnH));
+        d->up.setRect(CGRectMake(left + tw + gap, rowY, iconW, d->btnH));
+        d->down.setRect(CGRectMake(left + tw + gap + iconW + gap, rowY, iconW, d->btnH));
+        d->remove.setRect(CGRectMake(left + tw + gap + 2.0f * (iconW + gap), rowY, rw, d->btnH));
     } else {
-        d->refresh.setRect(CGRectMake(left, row1Y, du(120), d->btnH));
-        d->install.setRect(CGRectMake(right - du(180), row1Y, du(180), d->btnH));
+        d->install.setRect(CGRectMake(left, rowY, du(120), d->btnH));
     }
-    const bool canPick = eden_pick_zip_available() != 0;
-    const float fileW = canPick && inst ? std::min(du(210), cw * 0.5f) : 0.0f;
-    d->file.setRect(CGRectMake(left, row2Y, fileW, d->btnH));
-    // K.7-2b: Settings sits beside Install from file... (both on the bottom row, Installed tab only).
-    const float setW = inst ? std::min(du(120), std::max(du(80), cw * 0.3f)) : 0.0f;
-    d->settings.setRect(CGRectMake(left + (fileW > 0 ? fileW + gap : 0.0f), row2Y, setW, d->btnH));
+    { std::vector<GLW::Button*> hb; if (inst) { hb.push_back(&d->toggle); hb.push_back(&d->up); hb.push_back(&d->down); hb.push_back(&d->remove); } else hb.push_back(&d->install); spreadHits(hb); }
+    d->footX = (inst ? d->remove.rect().origin.x + d->remove.rect().size.width : d->install.rect().origin.x + d->install.rect().size.width) + gap * 1.5f;
+    d->footRight = right;
+    d->footY = rowY;
     d->settings.setEnabled(d->canSettings());
 
     // Toggle / Install labels flip on state (setLabel is a raster: only on change).
     const ContentPack::ModPack* sp = d->pack();
     const std::string tl = (sp && sp->state == ContentPack::PACK_DISABLED) ? "Turn on" : "Turn off";
-    if (tl != d->shownToggle) { d->shownToggle = tl; d->toggle.setLabel(tl.c_str(), du(18)); }
+    if (tl != d->shownToggle) { d->shownToggle = tl; d->toggle.setLabel(tl.c_str(), txt(TXT_BTN)); }
     d->toggle.setTone(tl == "Turn on" ? GLW::Button::TONE_POSITIVE : GLW::Button::TONE_DEFAULT);
     const bool busy = d->dlJob != 0;
     const std::string il = busy ? "Cancel" : "Install";
     if (il != d->shownInstall) {
         d->shownInstall = il;
-        d->install.setLabel(il.c_str(), du(20));
+        d->install.setLabel(il.c_str(), txt(TXT_BTN));
         d->install.setTone(busy ? GLW::Button::TONE_DANGER : GLW::Button::TONE_POSITIVE);
     }
     d->toggle.setEnabled(d->canToggle());
@@ -610,29 +630,29 @@ static void mm_layout(ModsImpl* d) {
 
     if (d->page) {   // K.7-2b: the pack's settings page replaces the list and the detail pane
         const float barW = du(20);
-        const float bodyTop2 = d->back.rect().origin.y - gap;
-        const float bodyBottom2 = row2Y + d->btnH + gap;
+        const float bodyTop2 = f.body.origin.y + f.body.size.height;
+        const float bodyBottom2 = f.body.origin.y + d->btnH + gap;
         d->pageContent = CGRectMake(left, bodyBottom2, cw - barW - du(6), std::max(d->pitch, bodyTop2 - bodyBottom2));
         d->rl.layout(d->pageContent, CGRectMake(left + cw - barW, bodyBottom2, barW, d->pageContent.size.height));
-        const std::string titleKey = d->pageTitleText + "|" + std::to_string((int)(du(22) * 10.0f)) + "|" + std::to_string((int)cw);
+        const std::string titleKey = d->pageTitleText + "|" + std::to_string((int)(textPt(22, FACE_DISPLAY) * 10.0f)) + "|" + std::to_string((int)cw);
         if (titleKey != d->shownPageTitle) {
             d->shownPageTitle = titleKey;
-            d->pageTitleL.set(d->pageTitleText.c_str(), du(22), UITextAlignmentCenter, std::max(du(60), cw - 2.0f * (backW + gap)), FACE_DISPLAY);
+            d->pageTitleL.set(d->pageTitleText.c_str(), textPt(22, FACE_DISPLAY), UITextAlignmentCenter, std::max(du(60), (float)(cw - 2.0f * (d->back.rect().size.width + gap))), FACE_DISPLAY);
         }
-        d->titleY = d->back.rect().origin.y + (d->btnH + d->pageTitleL.height()) * 0.5f;
+        d->titleY = f.titleY(d->pageTitleL);
         return;
     }
 
     // Body: list + scrollbar, detail beside (wide) or below (narrow).
     const bool narrow = cw < du(540);
-    const float bodyTop = (d->tabsOn && d->showTitle ? d->tabs.rect().origin.y : (d->tabsOn ? d->tabs.rect().origin.y : d->back.rect().origin.y)) - gap;
-    const float bodyBottom = row1Y + d->btnH + gap;
+    const float bodyTop = f.body.origin.y + f.body.size.height;
+    const float bodyBottom = rowY + d->btnH + tokGapBelow(d->btnH);
     const float bodyH = std::max(d->pitch, bodyTop - bodyBottom);
     const float barW = du(20);
     float listW, listAreaH;
     if (narrow) { listW = cw; listAreaH = std::floor(bodyH * 0.5f); }
-    else        { listW = std::floor(cw * 0.5f); listAreaH = bodyH; }
-    int vis = (int)std::floor(listAreaH / d->pitch);
+    else        { listW = std::floor(cw * 0.60f); listAreaH = bodyH; }   // H3: the list gets ~60 %
+    int vis = (int)std::floor((listAreaH + 0.5f) / d->pitch);
     if (vis < 1) vis = 1;
     if (vis > MM_MAX_ROWS) vis = MM_MAX_ROWS;
     const float listH = vis * d->pitch;
@@ -666,8 +686,8 @@ static void mm_layout(ModsImpl* d) {
         if (!d->rowBuilt[r] || key != d->rowText[r]) {
             d->rowBuilt[r] = true;
             d->rowText[r] = key;
-            d->rows[r].setTitle(t.c_str(), du(19));
-            d->rows[r].setDetail(dt.c_str(), du(14));
+            d->rows[r].setTitle(t.c_str(), txt(TXT_ROW));
+            d->rows[r].setDetail(dt.c_str(), txt(TXT_ROW_DETAIL));
         }
         d->rows[r].setSelected(v == d->sel[d->tab] && v < d->count());
     }
@@ -677,7 +697,7 @@ static void mm_layout(ModsImpl* d) {
     std::snprintf(key, sizeof(key), "%d:%d:%d:%.0f:%.0f:%d", d->tab, d->sel[d->tab], d->gen, d->detail.size.width, d->detail.size.height, d->dlJob != 0);
     if (key != d->detailKey) {
         d->detailKey = key;
-        const float dp = du(10), wrap = std::max(du(40), (float)d->detail.size.width - 2.0f * dp);
+        const float dp = tok(TOK_INSET), wrap = std::max(du(40), (float)d->detail.size.width - 2.0f * dp);
         for (int i = 0; i < MM_MAX_LINES; i++) d->lines[i].clear();
         d->nLines = 0;
         d->detailPlain.clear();
@@ -697,59 +717,59 @@ static void mm_layout(ModsImpl* d) {
         if (inst) {
             const ContentPack::ModPack* p = d->pack();
             if (p) {
-                add(packTitle(*p), du(21), kText, true);
+                add(packTitle(*p), textPt(21, FACE_DISPLAY), kText, true);
                 std::string idv = p->id.empty() ? "(no id)" : p->id;
                 if (!p->version.empty()) idv += "  v" + p->version;
-                add(idv, du(14), kTextSecondary, false);
-                add(p->fromExtraDir ? "From a --packs= folder: always on, can't be moved or removed." : "Folder: Packs/" + p->folder, du(14), kTextSecondary, false);
+                add(idv, textPt(14, FACE_BODY), kTextSecondary, false);
+                add(p->fromExtraDir ? "From a --packs= folder: always on, can't be moved or removed." : "Folder: Packs/" + p->folder, textPt(14, FACE_BODY), kTextSecondary, false);
                 char b[64];
                 std::snprintf(b, sizeof(b), "%d block%s", (int)p->blocksInFile, p->blocksInFile == 1 ? "" : "s");
-                add(std::string(stateWord(p->state)) + ", " + b, du(14), kText, false);
-                if (!p->why.empty()) add(p->why, du(14), kTextWarn, false);
+                add(b, textPt(14, FACE_BODY), kText, false);   // H3: the row already says the state
+                if (!p->why.empty()) add(p->why, textPt(14, FACE_BODY), kTextWarn, false);
                 // K.8-6 (C-12, C-9): a "Scripts" tag, and what the scripts did the last time a world ran them
                 if (!p->scripts.empty()) {
-                    add("Runs scripts (" + std::to_string(p->scripts.size()) + " file" + (p->scripts.size() == 1 ? "" : "s") + ")", du(14), kText, false);
+                    add("Runs scripts (" + std::to_string(p->scripts.size()) + " file" + (p->scripts.size() == 1 ? "" : "s") + ")", textPt(14, FACE_BODY), kText, false);
                     for (const ModScript::Info& si : ModScript::lastReport()) {
                         if (si.pack != p->id) continue;
-                        if (si.stopped) add("Scripts stopped: " + si.why, du(14), kTextError, false);
+                        if (si.stopped) add("Scripts stopped: " + si.why, textPt(14, FACE_BODY), kTextError, false);
                         else if (si.errors > 0) {
                             char eb[48];
                             std::snprintf(eb, sizeof(eb), "%d script error%s. Last:", si.errors, si.errors == 1 ? "" : "s");
-                            add(eb, du(14), kTextWarn, false);
-                            add(si.why, du(13), kTextError, false);
+                            add(eb, textPt(14, FACE_BODY), kTextWarn, false);
+                            add(si.why, textPt(13, FACE_BODY), kTextError, false);
                         }
                         break;
                     }
                 }
-                if (!p->needs.empty()) add("Requires: " + joinNeeds(p->needs), du(14), kTextSecondary, false);
-                if (!p->conflicts.empty()) add("Conflicts with: " + joinNeeds(p->conflicts), du(14), kTextSecondary, false);
+                if (!p->needs.empty()) add("Requires: " + joinNeeds(p->needs), textPt(14, FACE_BODY), kTextSecondary, false);
+                if (!p->conflicts.empty()) add("Conflicts with: " + joinNeeds(p->conflicts), textPt(14, FACE_BODY), kTextSecondary, false);
                 for (size_t i = 0; i < p->lines.size(); i++)
-                    add(p->lines[i], du(13), p->lines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError, false);
+                    add(p->lines[i], textPt(13, FACE_BODY), p->lines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError, false);
             } else {
-                add("No mods installed.", du(18), kText, true);
-                add("Put a pack folder in Packs/, or install a .zip.", du(14), kTextSecondary, false);
+                add("No mods installed.", textPt(18, FACE_DISPLAY), kText, true);
+                add("Put a pack folder in Packs/, or install a .zip.", textPt(14, FACE_BODY), kTextSecondary, false);
             }
         } else {
             const PackInstall::CatalogueEntry* e = d->entry();
             if (e) {
-                add(e->name.empty() ? e->id : e->name, du(21), kText, true);
+                add(e->name.empty() ? e->id : e->name, textPt(21, FACE_DISPLAY), kText, true);
                 std::string v = e->id + "  v" + e->version;
-                add(v, du(14), kTextSecondary, false);
-                if (!e->author.empty()) add("By " + e->author, du(14), kTextSecondary, false);
-                if (e->size >= 0) add(sizeText(e->size), du(14), kTextSecondary, false);
+                add(v, textPt(14, FACE_BODY), kTextSecondary, false);
+                if (!e->author.empty()) add("By " + e->author, textPt(14, FACE_BODY), kTextSecondary, false);
+                if (e->size >= 0) add(sizeText(e->size), textPt(14, FACE_BODY), kTextSecondary, false);
                 const char* iv = d->installed(e->id);
-                if (*iv) add(std::string("installed v") + iv, du(14), kText, false);
-                if (!e->needs.empty()) { std::string r; for (size_t i = 0; i < e->needs.size(); i++) r += (i ? ", " : "") + e->needs[i]; add("Requires: " + r, du(14), kTextSecondary, false); }
-                if (e->scripts) add("Runs scripts", du(14), kText, false);
-                add(e->description, du(14), kText, false);
+                if (*iv) add(std::string("installed v") + iv, textPt(14, FACE_BODY), kText, false);
+                if (!e->needs.empty()) { std::string r; for (size_t i = 0; i < e->needs.size(); i++) r += (i ? ", " : "") + e->needs[i]; add("Requires: " + r, textPt(14, FACE_BODY), kTextSecondary, false); }
+                if (e->scripts) add("Runs scripts", textPt(14, FACE_BODY), kText, false);
+                add(e->description, textPt(14, FACE_BODY), kText, false);
             }
         }
         for (size_t i = 0; i < d->installLines.size(); i++)
-            add(d->installLines[i], du(13), d->installLines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError, false);
+            add(d->installLines[i], textPt(13, FACE_BODY), d->installLines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError, false);
         if (more > 0 && d->nLines < MM_MAX_LINES) {
             char b[40];
             std::snprintf(b, sizeof(b), "(%d more line%s)", more, more == 1 ? "" : "s");
-            d->lines[d->nLines].set(b, du(13), UITextAlignmentLeft, wrap, FACE_BODY);
+            d->lines[d->nLines].set(b, textPt(13, FACE_BODY), UITextAlignmentLeft, wrap, FACE_BODY);
             d->lineColor[d->nLines++] = kTextSecondary;
         }
     }
@@ -906,14 +926,16 @@ void ModsMenu::render() {
         d->pageTitleL.drawCentered(d->panel.origin.x + d->panel.size.width * 0.5f, d->titleY, kText);
         d->rl.render();
         const std::string pst = d->status.empty() ? std::string("Saved as you change them. Apply when a world opens.") : d->status;
-        const float pw = d->panel.size.width - 2.0f * du(12);
-        if (pst != d->shownStatus) { d->shownStatus = pst; d->statusL.set(pst.c_str(), du(14), UITextAlignmentLeft, std::max(du(40), pw), FACE_BODY); }
-        d->statusL.draw(d->panel.origin.x + du(12), d->panel.origin.y + du(12) + (d->btnH + d->statusL.height()) * 0.5f, d->status.empty() ? kTextSecondary : kText);
+        const float pw = d->footRight - d->panel.origin.x - tok(TOK_INSET);
+        if (pst != d->shownStatus) { d->shownStatus = pst; d->statusL.set(pst.c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, std::max(du(40), pw), FACE_BODY); }
+        d->statusL.draw(d->panel.origin.x + tok(TOK_INSET), d->footY + (d->btnH + d->statusL.height()) * 0.5f, d->status.empty() ? kTextSecondary : kText);
         Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
         return;
     }
     if (d->showTitle) d->title.drawCentered(d->panel.origin.x + d->panel.size.width * 0.5f, d->titleY, kText);
     if (d->tabsOn) d->tabs.render();
+    if (d->tab == TAB_INSTALLED) { if (d->file.rect().size.width > 0) d->file.render(); d->settings.render(); }
+    else d->refresh.render();
 
     // The list, or what it is empty for.
     bevel(d->list, BEVEL_CONTENT);
@@ -929,9 +951,9 @@ void ModsMenu::render() {
         d->shownEmpty = emptyText;
         if (emptyText.empty()) { d->empty.clear(); d->emptyHint.clear(); }
         else {
-            d->empty.set(emptyText.c_str(), du(22), UITextAlignmentCenter);
+            d->empty.set(emptyText.c_str(), textPt(22, FACE_DISPLAY), UITextAlignmentCenter);
             const char* hint = inst ? "Put a pack folder in Packs/ or install a .zip." : (!d->catStatus.empty() ? d->catStatus.c_str() : "");
-            d->emptyHint.set(hint, du(14), UITextAlignmentCenter, d->list.size.width - du(20), FACE_BODY);
+            d->emptyHint.set(hint, textPt(14, FACE_BODY), UITextAlignmentCenter, d->list.size.width - du(20), FACE_BODY);
         }
     }
     if (!d->empty.empty()) {
@@ -947,7 +969,7 @@ void ModsMenu::render() {
 
     // The detail pane.
     bevel(d->detail, BEVEL_CONTENT);
-    const float dp = du(10);
+    const float dp = tok(TOK_INSET);
     float yTop = d->detail.origin.y + d->detail.size.height - dp;
     for (int i = 0; i < d->nLines; i++) {
         d->lines[i].draw(d->detail.origin.x + dp, yTop, d->lineColor[i]);
@@ -959,8 +981,8 @@ void ModsMenu::render() {
     }
 
     // Action rows.
-    if (inst) { d->toggle.render(); d->up.render(); d->down.render(); d->remove.render(); if (d->file.rect().size.width > 0) d->file.render(); d->settings.render(); }
-    else { d->refresh.render(); d->install.render(); }
+    if (inst) { d->toggle.render(); d->up.render(); d->down.render(); d->remove.render(); }
+    else d->install.render();
 
     // Footer: the outcome of the last action, else the standing note.
     // UX.11 (U9): a refused mod's reason on the footer too (phones have no room for the detail pane).
@@ -972,15 +994,13 @@ void ModsMenu::render() {
             st = d->packs[(size_t)si].why; refusedWhy = true;
         }
     }
-    const CGRect lastBtn = d->settings.rect().size.width > 0 ? d->settings.rect() : d->file.rect();
-    const float fx = lastBtn.size.width > 0 ? lastBtn.origin.x + lastBtn.size.width + du(12) : lastBtn.origin.x;
-    const float fw = d->panel.origin.x + d->panel.size.width - du(12) - fx;
+    const float fx = d->footX;
+    const float fw = d->footRight - fx;
     if (st != d->shownStatus) {
         d->shownStatus = st;
-        d->statusL.set(st.c_str(), du(14), UITextAlignmentLeft, std::max(du(40), fw), FACE_BODY);
+        d->statusL.set(st.c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, std::max(du(40), fw), FACE_BODY);
     }
-    const CGRect fr = d->file.rect();
-    d->statusL.draw(fx, fr.origin.y + (fr.size.height + d->statusL.height()) * 0.5f, refusedWhy ? kTextError : (d->status.empty() ? kTextSecondary : kText));
+    d->statusL.draw(fx, d->footY + (d->btnH + d->statusL.height()) * 0.5f, refusedWhy ? kTextError : (d->status.empty() ? kTextSecondary : kText));
     Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
 }
 

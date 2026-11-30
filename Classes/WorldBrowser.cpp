@@ -1,5 +1,5 @@
 //
-//  WorldBrowser.mm
+//  WorldBrowser.cpp
 //  Eden
 //
 //  See WorldBrowser.h for the sources, the protocol and the platform split. This file is four
@@ -386,7 +386,8 @@ struct BrowserImpl {
     GLW::ScrollView scroll;
     CGRect panel, list, detail, previewBox;
     float  pitch, btnH, titleY, fieldPt;
-    bool   built, showTitle, shownBusy;
+    float  builtU;                    // UI.2: u() the labels were set at (0 = never)
+    bool   showTitle, shownBusy;
 
     int listTouch, barTouch, downRow, tabTouch, modeTouch;
 
@@ -408,7 +409,7 @@ struct BrowserImpl {
     float dlFrac;
     float clock;
 
-    BrowserImpl() : open(false), src(WorldBrowser::SRC_ARCHIVE), pitch(30), btnH(30), titleY(0), fieldPt(0), built(false),
+    BrowserImpl() : open(false), src(WorldBrowser::SRC_ARCHIVE), pitch(30), btnH(30), titleY(0), fieldPt(0), builtU(0),
                     showTitle(true), shownBusy(false), listTouch(-1), barTouch(-1), downRow(-1), tabTouch(-1), modeTouch(-1),
                     previewJob(0), previewTex(NULL), previewAspect(0), previewDelay(0), previewMissing(false), previewTooBig(false),
                     dlJob(0), dlSrc(0), dl(DL_IDLE), dlFrac(0), clock(0) {
@@ -727,7 +728,6 @@ struct BrowserImpl {
         node->file_name = file;
         m->addWorld(node);
         m->selected_world = node;
-        m->fnbar->setStatus(node->display_name, 9999);
         m->sbar->setStatus(strf("Downloaded %s", node->display_name.c_str()), 4);
         dlStatus.clear();
         open = false;                        // back to the menu, the new world selected (the DOM does the same)
@@ -768,102 +768,108 @@ void WorldBrowser::close() {
     d->open = false;
 }
 
-static const int usage_id = 12;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), Keybinds (11)
+static const int usage_id = TOUCH_BROWSER;
 
 // Pure rect arithmetic from SCREEN_* plus the labels' one-time rasters; run every frame like
 // Menu::layoutKit(), so a display-profile switch re-flows on the next frame.
 static void wb_layout(BrowserImpl* d) {
     using namespace GLW;
-    if (!d->built) {
-        d->built = true;
+    // UI.2 (S3): re-set when u() moves (a resize across the snap, a UI-scale change), like the
+    // other kit screens' m_builtU; a one-time `built` flag left these at the old size.
+    // UI.5: the tokens also change with the input profile, so the bar token is part of the key.
+    const float builtKey = u() * 1000.0f + tok(TOK_BAR);
+    if (d->builtU != builtKey) {
+        d->builtU = builtKey;
         d->title.set("Get Worlds", du(28), UITextAlignmentCenter);
-        d->back.setLabel("Back", du(20));
-        d->go.setLabel("Search", du(20));
-        d->more.setLabel("More", du(20));
-        d->download.setLabel("Download", du(20));
+        d->back.setLabel("Back", txt(TXT_BTN)); d->back.sizeToFit();
+        d->go.setLabel("Search", txt(TXT_BTN));
+        d->more.setLabel("More", txt(TXT_BTN));
+        d->download.setLabel("Download", txt(TXT_BTN));
         d->download.setTone(GLW::Button::TONE_POSITIVE);
-        d->sources.setTabs(kSourceTabs, WorldBrowser::SRC_COUNT, du(18));
-        d->modes.setTabs(kModeTabs, 2, du(18));
+        d->sources.setTabs(kSourceTabs, WorldBrowser::SRC_COUNT, txt(TXT_TAB));
+        d->modes.setTabs(kModeTabs, 2, txt(TXT_TAB));
         d->search.setMaxBytes(48);
         d->search.setPlaceholder(d->official() ? "Search world names" : "Search names, authors, tags");
-        d->noPreview.set("No preview", du(16), UITextAlignmentCenter, 0, FACE_BODY);
+        d->noPreview.set("No preview", textPt(16, FACE_BODY), UITextAlignmentCenter, 0, FACE_BODY);
+        for (int r = 0; r < WB_MAX_ROWS; r++) d->rowBuilt[r] = false;
+        d->shownEmpty.clear(); d->shownStatus.clear(); d->shownProgress.clear(); d->detailKey.clear();
     }
-    d->pitch = controlH(28);
-    d->btnH = controlH(30);
-    const float m = du(12), pad = du(12), gap = du(8);
-    const CGRect safe = safeRect();   // I.2
-    float pw = std::min((float)safe.size.width - 2.0f * m, du(900));
-    const float ph = safe.size.height - 2.0f * m;
-    d->panel = CGRectMake(safe.origin.x + (safe.size.width - pw) * 0.5f, safe.origin.y + m, pw, ph);
-    const float left = d->panel.origin.x + pad, cw = pw - 2.0f * pad, right = left + cw;
-    const float top = d->panel.origin.y + ph - pad;
-    const float actY = d->panel.origin.y + pad;
-
-    // The titlebar carries the title only when the list still gets five rows without it — on a
-    // short (touch-profile) screen Back sits beside the source tabs instead.
-    const float fixedRows = 3.0f * d->btnH + 3.0f * gap;     // tabs, controls, action bar
-    d->showTitle = (ph - 2.0f * pad - fixedRows - d->btnH - gap) >= 5.0f * d->pitch;
-    float y = top - d->btnH;
-    const float backW = du(90);
-    d->back.setRect(CGRectMake(left, y, backW, d->btnH));
-    if (d->showTitle) {
-        d->titleY = y + (d->btnH + d->title.height()) * 0.5f;
-        y -= gap + d->btnH;
-        d->sources.setRect(CGRectMake(left, y, cw, d->btnH));
-    } else {
-        d->sources.setRect(CGRectMake(left + backW + gap, y, cw - backW - gap, d->btnH));
+    d->pitch = tok(TOK_ROW);
+    d->btnH = tok(TOK_BTN);
+    const float gap = tok(TOK_GUTTER), fieldH = tok(TOK_FIELD);
+    // UI.5 (H1): the shared frame. Back at the left, the source tabs centred in the titlebar; no title
+    // (the tabs say where you are), so the controls and the list get the height.
+    const MenuFrame f = menuFrame();
+    d->panel = f.panel;
+    d->showTitle = false;
+    const float left = f.body.origin.x, cw = f.body.size.width, right = left + cw;
+    d->back.setRect(f.barButton(left));
+    titlebarHit(d->back);
+    {
+        const float x0 = d->back.rect().origin.x + d->back.rect().size.width + gap;
+        const float w = std::min(du(460), (float)(f.titlebar.origin.x + f.titlebar.size.width - x0) * 2.0f);
+        const float cx = f.titlebar.origin.x + f.titlebar.size.width * 0.5f;
+        const float tx = std::max(x0, cx - w * 0.5f);
+        d->sources.setRect(CGRectMake(tx, f.titlebar.origin.y + (f.titlebar.size.height - f.barBtnH) * 0.5f,
+                                      std::min(w, (float)(f.titlebar.origin.x + f.titlebar.size.width) - tx), f.barBtnH));
     }
     d->sources.setSelected(d->src);
 
-    // Controls: [Featured|Recent] on a server tab, the search field, Search.
-    y -= gap + d->btnH;
+    // Controls: [Featured|Recent] on a server tab, the search field, Search. On touch the field's centre
+    // sits 44 pt under the bar's (the pitch rule), so its hit box clears the bar buttons'.
+    float y = f.titlebar.origin.y - gap - fieldH;
+    if (touchFloor() > 0.0f) y = std::min(y, (float)(f.titlebar.origin.y + f.titlebar.size.height * 0.5f - touchFloor() - fieldH * 0.5f));
     float fx = left;
     if (d->official()) {
         const float mw = std::min(du(230), cw * 0.38f);
-        d->modes.setRect(CGRectMake(left, y, mw, d->btnH));
+        d->modes.setRect(CGRectMake(left, y, mw, fieldH));
         SourceState& s = d->cur();
         d->modes.setSelected(s.mode == WorldBrowser::MODE_SEARCH ? -1 : s.mode);
         fx = left + mw + gap;
     }
     const float goW = d->official() ? du(100) : 0.0f;
-    d->search.setRect(CGRectMake(fx, y, right - fx - (goW > 0 ? goW + gap : 0.0f), d->btnH));
-    d->search.setKeepVisible(CGRectMake(left, y - du(150), right - left, d->btnH + du(150)));   // UX.11 (U8): the field and the list's first rows stay above the keyboard
-    if (d->fieldPt != du(17)) { d->fieldPt = du(17); d->search.setPointSize(d->fieldPt); }   // a raster
-    d->go.setRect(CGRectMake(right - goW, y, goW, d->btnH));
+    d->search.setRect(CGRectMake(fx, y, right - fx - (goW > 0 ? goW + gap : 0.0f), fieldH));
+    d->search.setKeepVisible(CGRectMake(left, y - du(150), right - left, fieldH + du(150)));   // UX.11 (U8): the field and the list's first rows stay above the keyboard
+    if (d->fieldPt != txt(TXT_FIELD)) { d->fieldPt = txt(TXT_FIELD); d->search.setPointSize(d->fieldPt); }   // a raster
+    d->go.setRect(CGRectMake(right - goW, y, goW, fieldH));
+    { std::vector<GLW::Button*> hb; if (d->official()) hb.push_back(&d->go); spreadHits(hb, &d->search); }
 
-    // Action bar.
-    d->more.setRect(CGRectMake(left, actY, du(100), d->btnH));
-    d->download.setRect(CGRectMake(right - du(150), actY, du(150), d->btnH));
-    const bool busy = d->dl != DL_IDLE;
-    if (busy != d->shownBusy) {               // setLabel is a raster: only on the flip
-        d->shownBusy = busy;
-        d->download.setLabel(busy ? "Cancel" : "Download", du(20));
-        d->download.setTone(busy ? GLW::Button::TONE_DANGER : GLW::Button::TONE_POSITIVE);
-    }
-    SourceState& s = d->cur();
-    d->download.setEnabled(busy || d->selectedEntry() != NULL);
-    d->more.setEnabled(d->official() && s.more && !s.listJob && !busy);
-
-    // Body: the list + scrollbar on the left, the detail pane on the right.
-    const float bodyTop = y - gap, bodyBottom = actY + d->btnH + gap;
+    // The detail pane's foot (H3): [More] [Download] at the pane's bottom, the status line above them.
+    const float bodyTop = y - tokGapBelow(fieldH), bodyBottom = f.body.origin.y;
     const float bodyH = std::max(d->pitch, bodyTop - bodyBottom);
-    int vis = (int)std::floor(bodyH / d->pitch);
+    SourceState& s = d->cur();
+    int vis = (int)std::floor((bodyH + 0.5f) / d->pitch);
     if (vis < 1) vis = 1;
     if (vis > WB_MAX_ROWS) vis = WB_MAX_ROWS;
     const float listH = vis * d->pitch, barW = du(20);
-    const float listW = std::floor(cw * 0.56f);
-    d->list = CGRectMake(left, bodyTop - listH, listW - barW - du(6), listH);
-    d->scroll.setBarRect(CGRectMake(left + listW - barW, bodyTop - listH, barW, listH));
+    const float listW = std::floor(cw * 0.60f);
+    const float listTop = bodyTop;
+    d->list = CGRectMake(left, listTop - listH, listW - barW - du(6), listH);
+    d->scroll.setBarRect(CGRectMake(left + listW - barW, listTop - listH, barW, listH));
     d->scroll.setPitch(d->pitch);
     d->scroll.setRows((int)s.view.size(), vis);
     d->scroll.setFirst(s.first);
     s.first = d->scroll.first();
     if (s.selected >= (int)s.view.size()) s.selected = -1;
-    d->detail = CGRectMake(left + listW + gap, bodyBottom, cw - listW - gap, bodyTop - bodyBottom);
-    const float dp = du(10);
+    d->detail = CGRectMake(left + listW + gap, listTop - listH, cw - listW - gap, listH);
+    const float dp = tok(TOK_INSET);
+    const float actY = d->detail.origin.y + dp;
+    const float dlW = std::min(du(130), (float)d->detail.size.width - 2.0f * dp);
+    d->download.setRect(CGRectMake(d->detail.origin.x + d->detail.size.width - dp - dlW, actY, dlW, d->btnH));
+    d->more.setRect(CGRectMake(d->detail.origin.x + dp, actY, du(80), d->btnH));
+    { std::vector<GLW::Button*> hb; hb.push_back(&d->more); hb.push_back(&d->download); spreadHits(hb); }
+    const bool busy = d->dl != DL_IDLE;
+    if (busy != d->shownBusy) {               // setLabel is a raster: only on the flip
+        d->shownBusy = busy;
+        d->download.setLabel(busy ? "Cancel" : "Download", txt(TXT_BTN));
+        d->download.setTone(busy ? GLW::Button::TONE_DANGER : GLW::Button::TONE_POSITIVE);
+    }
+    d->download.setEnabled(busy || d->selectedEntry() != NULL);
+    d->more.setEnabled(d->official() && s.more && !s.listJob && !busy);
     const float pwid = d->detail.size.width - 2.0f * dp;
-    const float phgt = std::min(pwid * 0.62f, (float)d->detail.size.height * 0.48f);
-    d->previewBox = CGRectMake(d->detail.origin.x + dp, d->detail.origin.y + d->detail.size.height - dp - phgt, pwid, phgt);
+    const float previewTop = d->detail.origin.y + d->detail.size.height - dp;
+    const float phgt = std::min(pwid * 0.56f, (float)d->detail.size.height * 0.30f);
+    d->previewBox = CGRectMake(d->detail.origin.x + dp, previewTop - phgt, pwid, phgt);
     for (int r = 0; r < WB_MAX_ROWS; r++) {
         d->rows[r].setRect(CGRectMake(d->list.origin.x, d->list.origin.y + listH - (r + 1) * d->pitch,
                                       d->list.size.width, d->pitch));
@@ -879,8 +885,8 @@ static void wb_layout(BrowserImpl* d) {
         if (!d->rowBuilt[r] || key != d->rowText[r]) {
             d->rowBuilt[r] = true;
             d->rowText[r] = key;
-            d->rows[r].setTitle(t.c_str(), du(19));
-            d->rows[r].setDetail(sub.c_str(), du(14));
+            d->rows[r].setTitle(t.c_str(), txt(TXT_ROW));
+            d->rows[r].setDetail(sub.c_str(), txt(TXT_ROW_DETAIL));
         }
         d->rows[r].setSelected(v == s.selected && v < (int)s.view.size());
     }
@@ -894,15 +900,14 @@ static void wb_layout(BrowserImpl* d) {
         d->name.clear();
         for (int k = 0; k < WB_META; k++) d->meta[k].clear();
         if (e) {
-            d->name.set(e->name.c_str(), du(21), UITextAlignmentLeft, pwid);
+            d->name.set(e->name.c_str(), textPt(21, FACE_DISPLAY), UITextAlignmentLeft, pwid);
             std::string lines[WB_META];
             int n = 0;
-            if (!e->date.empty())   lines[n++] = (d->official() ? "Shared " : "Published ") + e->date;
-            if (!e->author.empty()) lines[n++] = "By " + e->author;
+            // UI.5 (H3): the row already shows the date and the author; the pane adds what it does not.
             if (!e->size.empty())   lines[n++] = e->size;
             lines[n++] = "File: " + e->id + ".eden";
             if (!e->tags.empty())   lines[n++] = "Tags: " + e->tags;
-            for (int k = 0; k < n; k++) d->meta[k].set(lines[k].c_str(), du(14), UITextAlignmentLeft, pwid, FACE_BODY);
+            for (int k = 0; k < n; k++) d->meta[k].set(lines[k].c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, pwid, FACE_BODY);
         }
     }
 }
@@ -1049,7 +1054,6 @@ void WorldBrowser::render() {
     fill(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, kScrim);
     bevel(d->panel, BEVEL_WINDOW);
     d->back.render();
-    if (d->showTitle) d->title.drawCentered(d->panel.origin.x + d->panel.size.width * 0.5f, d->titleY, kText);
     d->sources.render();
     if (d->official()) { d->modes.render(); d->go.render(); }
     d->search.render();
@@ -1066,10 +1070,10 @@ void WorldBrowser::render() {
         d->shownEmpty = emptyText;
         if (emptyText.empty()) { d->empty.clear(); d->emptyHint.clear(); }
         else {
-            d->empty.set(emptyText.c_str(), du(22), UITextAlignmentCenter);
+            d->empty.set(emptyText.c_str(), textPt(22, FACE_DISPLAY), UITextAlignmentCenter);
             const char* hint = s.listJob ? "" : !s.status.empty() ? "Check the connection, or try another tab."
                                                                   : "Try a different search.";
-            d->emptyHint.set(hint, du(14), UITextAlignmentCenter, d->list.size.width - du(20), FACE_BODY);
+            d->emptyHint.set(hint, textPt(14, FACE_BODY), UITextAlignmentCenter, d->list.size.width - du(20), FACE_BODY);
         }
     }
     if (!d->empty.empty()) {
@@ -1086,8 +1090,8 @@ void WorldBrowser::render() {
     // The detail pane.
     bevel(d->detail, BEVEL_CONTENT);
     const Entry* e = d->selectedEntry();
-    const float dp = du(10);
-    float yTop = d->previewBox.origin.y - du(8);
+    const float dp = tok(TOK_INSET);
+    float yTop = d->previewBox.origin.y - du(6);
     if (e) {
         CGRect pb = d->previewBox;
         fill(pb, rgb(0x2c2b2b));
@@ -1109,7 +1113,7 @@ void WorldBrowser::render() {
         yTop -= d->name.height() + du(4);
         // UX.2 (B5): the meta lines stop above the action bar (the Download button, and More), dropping
         // lines from the end rather than running under it.
-        const float metaFloor = d->download.rect().origin.y + d->download.rect().size.height + du(4);
+        const float metaFloor = d->download.rect().origin.y + d->download.rect().size.height + du(8) + textPt(14, FACE_BODY) * 1.5f;
         for (int k = 0; k < WB_META; k++) {
             if (d->meta[k].empty()) continue;
             if (yTop - d->meta[k].height() < metaFloor) break;
@@ -1124,9 +1128,9 @@ void WorldBrowser::render() {
     if (prog != d->shownProgress) {
         d->shownProgress = prog;
         if (prog.empty()) d->progressText.clear();
-        else d->progressText.set(prog.c_str(), du(14), UITextAlignmentLeft, d->detail.size.width - 2.0f * dp, FACE_BODY);
+        else d->progressText.set(prog.c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, d->detail.size.width - 2.0f * dp, FACE_BODY);
     }
-    float foot = d->detail.origin.y + dp;
+    float foot = d->download.rect().origin.y + d->download.rect().size.height + du(6);
     if (d->dl != DL_IDLE) {
         progressBar(CGRectMake(d->detail.origin.x + dp, foot, d->detail.size.width - 2.0f * dp, du(18)),
                     d->dlFrac, d->clock * 0.8f);
@@ -1148,18 +1152,13 @@ void WorldBrowser::render() {
         else std::snprintf(buf, sizeof(buf), "%d worlds", (int)s.view.size());
         st = buf;
     }
-    if (st != d->shownStatus) {
+    if (prog.empty() && st != d->shownStatus) {
         d->shownStatus = st;
-        const float sx = (d->official() ? d->more.rect().origin.x + d->more.rect().size.width : d->more.rect().origin.x) + du(12);
-        const float sw = d->download.rect().origin.x - du(12) - sx;
         if (st.empty()) d->status.clear();
-        else d->status.set(st.c_str(), du(14), UITextAlignmentLeft, sw, FACE_BODY);
+        else d->status.set(st.c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, d->detail.size.width - 2.0f * dp, FACE_BODY);
     }
-    if (!d->status.empty()) {
-        const float sx = (d->official() ? d->more.rect().origin.x + d->more.rect().size.width : d->more.rect().origin.x) + du(12);
-        const CGRect a = d->download.rect();
-        d->status.draw(sx, a.origin.y + (a.size.height + d->status.height()) * 0.5f, kTextSecondary);
-    }
+    if (prog.empty() && !d->status.empty())
+        d->status.draw(d->detail.origin.x + dp, foot + d->status.height(), kTextSecondary);
     d->toast.render();
     Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
 }

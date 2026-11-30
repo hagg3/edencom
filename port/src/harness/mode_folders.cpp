@@ -343,6 +343,30 @@ int run_folders_selftest() {
     check(refused == (int)(sizeof bad / sizeof bad[0]) && eden_fs_exists(dd + "/Worlds/1316045874/world.emod") &&
           eden_fs_exists(dd + "/Exports") && eden_fs_exists(dd + "/Worlds/.1700000000-unkn.migrating/note.txt"),
           "removeWorldDir refuses every other path", d);
+    // FX-9: a committed `.creating` (the first save's rename failed) is adopted, loose or in a folder; one
+    // with no commit is deleted; a folder's is never moved over a world.
+    {
+        const std::string fdir = dd + "/Worlds/1700000200-crea", fc = fdir + "/world.emod.creating";
+        eden_fs_make_dirs(fdir);
+        bool ok = write_emod(fdir + "/world.emod", "creating folder", 1700000200, -1, "") &&
+                  eden_fs_move_new(fdir + "/world.emod", fc);
+        ok = write_emod(dd + "/loosec.emod", "creating loose", 1700000300, -1, "") &&
+             eden_fs_move_new(dd + "/loosec.emod", dd + "/loosec.emod.creating") && ok;
+        ok = put_file(dd + "/nocommit.emod.creating", "EMODfile header only, no commit") && ok;
+        const std::string tdir = dd + "/Worlds/1316045874", tc = tdir + "/world.emod.creating", tsha = sha_of(tdir + "/world.emod");
+        ok = write_emod(tc, "taken", 1, -1, "") && ok;   // write_emod stores at tc itself (renamed in place)
+        check(ok, "the .creating fixtures are written", "");
+        const std::string fsha = sha_of(fc);
+        fm->cleanConversionTemps();
+        fm->adoptLooseWorlds();
+        check(eden_fs_exists(fdir + "/world.emod") && !eden_fs_exists(fc) && sha_of(fdir + "/world.emod") == fsha &&
+              fm->getName("Worlds/1700000200-crea/world.emod") == "creating folder",
+              "a folder world's committed .creating is adopted", fdir.c_str());
+        check(!eden_fs_exists(dd + "/loosec.emod.creating") && FileManager::isFolderWorld(FileManager::adoptedKeyOf("loosec.emod")),
+              "a loose committed .creating is adopted (then into a folder)", FileManager::adoptedKeyOf("loosec.emod").c_str());
+        check(!eden_fs_exists(dd + "/nocommit.emod.creating"), "a .creating with no commit is deleted", "");
+        check(sha_of(tdir + "/world.emod") == tsha, "a .creating never replaces a world", "");
+    }
     // Delete removes exactly one folder.
     auto worlds = [&]() { std::vector<std::string> v = fm->folderWorldKeys(); return std::set<std::string>(v.begin(), v.end()); };
     std::set<std::string> w0 = worlds();

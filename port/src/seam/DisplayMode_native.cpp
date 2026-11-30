@@ -14,7 +14,7 @@
 // joystick that is "very slow and buggy", and mine mode doing nothing. One cause. eden-viewport.js
 // already had the sentence explaining it, about its own letterbox fit:
 //
-//     "…which is what keeps the picture undistorted, since findWorldCoords's raycast (Util.mm) and
+//     "…which is what keeps the picture undistorted, since findWorldCoords's raycast (Util.cpp) and
 //      gluPerspective(..., P_ASPECT_RATIO, ...) both assume the rendered box IS the engine's
 //      aspect. A distorted box stretches the scene AND misaims every click."
 //

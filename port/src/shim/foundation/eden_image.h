@@ -2,7 +2,7 @@
 // plain C/C++ header: one tightly-packed RGBA8 buffer, row 0 = TOP (the port's no-V-flip convention,
 // Texture2D.mm initFromImage), STRAIGHT alpha (stb_image never premultiplies). It was `struct
 // CGImage` in uikit_stubs.h (audit row 11 / A5), reached through UIImage wrappers; the engine now holds
-// `EdenImage*` directly (Resources.mm's stored* recolour sources) and frees it with eden_image_free.
+// `EdenImage*` directly (Resources.cpp's stored* recolour sources) and frees it with eden_image_free.
 // (uikit_stubs.h and its `CGImageRef` typedef went in G.3; the dead stock CG paths that named it,
 // Util.cpp's screenshot and FileManager::loadGenFromDisk, are preprocessed out.)
 #ifndef EDEN_IMAGE_H

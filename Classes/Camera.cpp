@@ -55,42 +55,6 @@ Camera::~Camera(){
 	destroyFrustum();
 	
 }
-bool Camera::update(float etime){
-	//FREE Movement/ NO COLLISION DETECTION/GRAVITY
-	/*Input* input=[Input getInput];
-	if(input.down){
-		if(input.taps>1)
-		speed=CAM_SPEED*etime;
-		if(input.taps>2)
-			speed*=-1;
-		int dx=input.mx-input.pmx;
-		int dy=input.my-input.pmy;
-		[input clearMove];
-		if(dy!=0){
-		 	yaw+=-dy*YAW_SPEED;
-		}
-		if(dx!=0){
-			pitch+=-dx*PITCH_SPEED;
-		}
-	}else{
-		speed=0;
-	}
-	if(yaw>=360)yaw-=360;
-	if(yaw<=-360)yaw+=360;
-	//if(pitch > 89) pitch=89;
-	//if(pitch < -89) pitch=-89;
-	
-	float cosYaw=cos(D2R(yaw));
-	float sinYaw=sin(D2R(yaw));
-	float sinPitch=2*sin(D2R(pitch));
-	
-	px+=cosYaw*speed;
-	pz+=sinYaw*speed;
-	py+=sinPitch*speed;
-	*/
-	return false;
-}
-
 void Camera::render2(){
 
     //NSLog(@"speed:%f",speed);
@@ -169,20 +133,10 @@ void Camera::render(){
 	
 	R::mv().pop();
 	
-	R::mv().push();
-	
-    // Reset and transform the matrix.
-    R::mv().loadIdentity();
-		
-	
-		gluLookAt(
-			 0,0,0,
-			  look.x-px,look.y-py,look.z-pz,
-			  0,1,0);
-	
-    Graphics::drawSkybox();
-	
-	R::mv().pop();
+	// The sky box draw is gone; its net pen state stays (white, depth test and culling on).
+	Pen::color(1.0, 1.0, 1.0, 1.0f);
+	Pen::depthTest(true);
+	Pen::cull(true);
 
 	if(mode!=0){
 		// H.12: stock's arm put the eye 6 units BELOW the player (py-6.0f), looking up at them.
@@ -230,7 +184,7 @@ void Camera::viewPoints(Vector* eye,Vector* at){
 	}
 }
 // Occlusion pull-in: march from the pivot toward where the eye wants to be; the first block a
-// camera cannot sit in caps dist. Passable is Player.mm's preview test (air, or shallow liquid);
+// camera cannot sit in caps dist. Passable is Player.cpp's preview test (air, or shallow liquid);
 // -1 (not loaded) counts as passable. Shrinks instantly, grows back at CAM_TP_GROW.
 void Camera::updateThirdPerson(float etime){
 	if(mode==0){

@@ -1,14 +1,12 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "ui".
-extern bool DEV_CONSOLE_ALLOWED;   // Hud.cpp
+extern bool DEV_TOOLS_ALLOWED;   // Hud.cpp
 #include "harness.h"
-#include "../../../Classes/SrclikeMove.h"   // SRC.8b
 #include "../../../Classes/Weather.h"       // SX.6
 #include "../../../Classes/DebugMenu.h"
 #include "../../../Classes/GLDialog.h"
 #include "../../../Classes/ContentPack.h"   // K.7-2b
 #include "eden_fs.h"
 #include "../shim/foundation/eden_prefs.h"
-extern "C" int eden_settings_set_by_key(const char* key, float v);   // SRC.8b
 
 using namespace harness;
 
@@ -907,21 +905,29 @@ int run_menu_selftest() {
         eden_menu_select(0);
         tick(2);
         // World Properties needs a readable world: its own leg below (props Escape) covers it.
-        struct Row { const char* name; bool Menu::*flag; void (Menu::*open)(); bool toHome; };
-        const Row rows[] = {
-            {"New World", &Menu::shownewworld, &Menu::openNewWorld, false},
-            {"Multiplayer", &Menu::showservers, &Menu::openServers, true},   // its list's Back is "home"
-            {"Mods", &Menu::showmods, &Menu::openMods, false},
+        struct Row { const char* name; bool Menu::*flag; void (*open)(Menu*); bool toHome; };
+        std::vector<Row> rows = {
+            {"New World", &Menu::shownewworld, [](Menu* x) { x->openNewWorld(); }, false},
+            {"Multiplayer", &Menu::showservers, [](Menu* x) { x->openServers(); }, true},   // its list's Back is "home"
+            {"Mods", &Menu::showmods, [](Menu* x) { x->openMods(); }, false},
+            {"About", &Menu::showabout, [](Menu* x) { x->showabout = true; }, false},   // FX-10
+        };
+        if (m->browserOffered()) rows.push_back({"Get Worlds", &Menu::showbrowser, [](Menu* x) { x->openBrowser(); }, false});   // FX-10
+        // every screen in Menu.cpp's kScreens table, the console (over a world) aside
+        auto open_count = [m] {
+            int n = 0;
+            for (int i = 0; i < Menu::screenCount(); ++i) n += (m->*Menu::screenFlag(i)) && Menu::screenFlag(i) != &Menu::showconsole;
+            return n;
         };
         for (const Row& r : rows) {
-            (m->*r.open)();
+            r.open(m);
             tick(3);
             const bool opened = m->*r.flag;
-            const bool others = (m->shownewworld + m->showprops + m->showservers + m->showmods + m->showsettings) == 1;
+            const bool others = open_count() == 1;
             const bool home0 = m->showhome;
             const int took = eden_menu_back();
             tick(2);
-            const bool left = (m->shownewworld + m->showprops + m->showservers + m->showmods + m->showsettings) == 0;
+            const bool left = open_count() == 0;
             std::snprintf(detail, sizeof(detail), "%s: opened %d only-one %d consumed %d closed %d home %d->%d", r.name,
                           opened, others, took, left, home0, m->showhome);
             check(opened && others && took == 1 && left && !(m->*r.flag) && m->showhome == (r.toHome ? true : home0),
@@ -1339,7 +1345,7 @@ int run_convert_prompt_selftest() {
 
 // Stage 5.7: the pickers kept stock's hit path; prove a tap on a cell still picks, through the
 // HUD's own rects, and that the current choice is what a build would use.
-extern "C" int hudBlocksMap[BLOCK_IDS];   // Classes/Hud.mm
+extern "C" int hudBlocksMap[BLOCK_IDS];   // Classes/Hud.cpp
 int run_picker_selftest() {
     char detail[200];
     Hud* hud = World::getWorld->hud;
@@ -1563,7 +1569,7 @@ int run_ui_selftest() {
     char detail[240];
     if (!mutation_known("eden-ui", "--ui-mutate", g_opt.uiMutate, {"menuback", "settingsinpack"})) return 2;
     ContentPack::testSettingsInPack = g_opt.uiMutate == "settingsinpack";
-    Menu::testBackSkip = g_opt.uiMutate == "menuback" ? 2 : -1;   // 2 = New World's row in kBackScreens
+    Menu::testBackSkip = g_opt.uiMutate == "menuback" ? 2 : -1;   // 2 = New World's row in kScreens
     tick(120);
     check(eden_settings_loaded() != 0, "the settings model loaded", "");
 
@@ -1683,45 +1689,14 @@ int run_ui_selftest() {
         // SX.6: on the title screen the This world rows (scope 1) are out, their placeholder heading (2) in
         for (int i = 0; i < eden_settings_count(); ++i) if (!eden_settings_native_hidden(i) && eden_settings_scope(i) != 1) shown++;
         std::snprintf(detail, sizeof(detail), "%d tabs, %d rows on them, %d rows shown", sm->tabCount(), rows, shown);
-        check(sm->tabCount() == 11 && sm->railTabCount() == 7 && rows == shown && sm->tabRowCount(3) == 0 &&
+        check(sm->tabCount() == 10 && sm->railTabCount() == 7 && rows == shown && sm->tabRowCount(3) == 0 &&
               sm->rowHint("world_time") == nullptr && sm->rowHint("heading_world_none") != nullptr,
-              "settings has 7 rail tabs + 4 sub-pages, every native row in scope on one (no world: This world placeholder)", detail);
-    }
-    {   // SRC.8b: Experiments > Movement tuning opens the slider panel; sliders <-> move.* cvars, reset, persist
-        CGRect openR, sliderR, resetR;
-        const bool haveOpen = sm->showRow("srclike_settings_open", &openR);
-        if (haveOpen) ui_tap_rect(openR);
-        tick(2);
-        const bool haveSl = sm->showRow("move_airaccelerate", &sliderR);
-        if (haveSl) ui_tap_rect(sliderR);   // centre of the track
-        tick(2);
-        SrclikeMove::Tunables& tn = SrclikeMove::tunables();
-        const float viaSlider = tn.airaccelerate;
-        eden_settings_set_by_key("move_friction", 9.0f);   // what the console's move.friction does (needs a world to run: mode_input gate 10)
-        const int fi = eden_settings_count();
-        float rowFriction = -1;
-        for (int i = 0; i < fi; ++i) if (!std::strcmp(eden_settings_key(i), "move_friction")) rowFriction = eden_settings_get(i);
-        const int stored = eden_prefs_get_int("move_airaccelerate", 0);
-        // SX.1: Reset is the page's titlebar Defaults action, not a row
-        const bool haveReset = sm->showRow("move_airaccelerate", nullptr) && sm->currentTab() >= sm->railTabCount();
-        resetR = sm->defaultsRect();
-        if (haveReset) ui_tap_rect(resetR);
-        tick(2);
-        const SrclikeMove::Tunables& d = SrclikeMove::kDefaults;
-        const bool reset = tn.airaccelerate == d.airaccelerate && tn.friction == d.friction &&
-                           eden_prefs_get_int("move_airaccelerate", 0) == (int)lroundf(d.airaccelerate * 1000.0f);
-        std::snprintf(detail, sizeof(detail), "open=%d slider=%d air=%.1f row.friction=%.1f stored=%d reset=%d",
-                      (int)haveOpen, (int)haveSl, viaSlider, rowFriction, stored, (int)reset);
-        check(haveOpen && haveSl && viaSlider > 300.0f && viaSlider < 700.0f && rowFriction == 9.0f &&
-              stored == (int)lroundf(viaSlider * 1000.0f) && haveReset && reset,
-              "Srclike settings: slider sets the move.* store, a by-key set (the console path) writes the slider row, persisted, Reset restores", detail);
-        sm->resetView();
-        tick(2);
+              "settings has 7 rail tabs + 3 sub-pages, every native row in scope on one (no world: This world placeholder)", detail);
     }
     {   // SX.1: a sub-page's titlebar Back and Escape go up to the parent tab; on a tab they close the screen
         const int rail = sm->railTabCount();
         CGRect openR;
-        bool ok = sm->showRow("srclike_settings_open", &openR);
+        bool ok = sm->showRow("online_sources_open", &openR);
         if (ok) ui_tap_rect(openR);
         tick(2);
         const int onPage = sm->currentTab();
@@ -1742,7 +1717,7 @@ int run_ui_selftest() {
         std::snprintf(detail, sizeof(detail), "page=%d back->%d open=%d page=%d esc->%d open=%d closed=%d",
                       onPage, afterBack, (int)openAfterBack, onPage2, afterEsc, (int)openAfterEsc, (int)closed);
         check(ok && onPage >= rail && afterBack == 5 && openAfterBack && onPage2 >= rail && afterEsc == 5 && openAfterEsc && closed,
-              "Srclike settings page: titlebar Back and Escape go up to Experiments, Escape on a tab closes", detail);
+              "Online sources page: titlebar Back and Escape go up to Experiments, Escape on a tab closes", detail);
         eden_settings_menu_open_now();
         tick(2);
     }
@@ -1811,10 +1786,11 @@ int run_ui_selftest() {
     const float mode0 = iMode >= 0 ? eden_settings_get(iMode) : 0.0f;
     CGRect r;
 
-    {   // B.8: presets drive view_distance and render_scale (iOS too since FT.16); a hand edit drops to Custom
-        const int iP = settings_index("graphics_preset"), iV = settings_index("view_distance"),
-                  iD = settings_index("render_radius"), iS = settings_index("render_scale");     // B.5b-2, X.17
-        const float p0 = iP >= 0 ? eden_settings_get(iP) : 0.0f, v0 = iV >= 0 ? eden_settings_get(iV) : 0.0f,
+    {   // B.8: presets drive render_radius, render_scale and atmosphere (iOS too since FT.16); a hand edit drops to
+        // Custom. SIM.T3: view_distance is gone (merged into render_radius); Low is radius 5 (index 1).
+        const int iP = settings_index("graphics_preset"), iD = settings_index("render_radius"),
+                  iS = settings_index("render_scale");                                          // B.5b-2, X.17
+        const float p0 = iP >= 0 ? eden_settings_get(iP) : 0.0f,
                     d0 = iD >= 0 ? eden_settings_get(iD) : 0.0f, s0 = iS >= 0 ? eden_settings_get(iS) : 0.0f;
 #if defined(EDEN_PLATFORM_IOS)
         const float highD = 6.0f;                              // radius 10 (P.4 decision 6)
@@ -1823,20 +1799,17 @@ int run_ui_selftest() {
         const float highD = 8.0f;                              // radius 16 (kRenderRadius[8])
         const float lowS = 1.0f;                               // 75%
 #endif
-        bool ok = iP >= 0 && iV >= 0 && iD >= 0 && iS >= 0;
+        bool ok = iP >= 0 && iD >= 0 && iS >= 0 && settings_index("view_distance") < 0;
         if (ok) {
             eden_settings_set(iP, 1.0f);                       // Low
-            ok = eden_settings_get(iV) == 1.0f && eden_settings_get(iD) == 5.0f && eden_settings_get(iS) == lowS &&
-                 eden_settings_get(iP) == 1.0f;
-            eden_settings_set(iP, 3.0f);                       // High: Auto view, the larger window
-            ok = ok && eden_settings_get(iV) == 0.0f && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f;
-            eden_settings_set(iV, 3.0f);                       // by hand
-            ok = ok && eden_settings_get(iP) == 0.0f;          // -> Custom
-            eden_settings_set(iP, 2.0f);                       // Default restores Auto and radius 9
-            ok = ok && eden_settings_get(iV) == 0.0f && eden_settings_get(iD) == 5.0f;
-            eden_settings_set(iD, 2.0f);                       // the radius by hand -> Custom too
+            ok = eden_settings_get(iD) == 1.0f && eden_settings_get(iS) == lowS && eden_settings_get(iP) == 1.0f;
+            eden_settings_set(iP, 3.0f);                       // High: the larger window
+            ok = ok && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f;
+            eden_settings_set(iP, 2.0f);                       // Default restores radius 9
+            ok = ok && eden_settings_get(iD) == 5.0f && eden_settings_get(iP) == 2.0f;
+            eden_settings_set(iD, 2.0f);                       // the radius by hand -> Custom
             ok = ok && eden_settings_get(iP) == 0.0f;
-            eden_settings_set(iV, v0); eden_settings_set(iD, d0); eden_settings_set(iS, s0); eden_settings_set(iP, p0);
+            eden_settings_set(iD, d0); eden_settings_set(iS, s0); eden_settings_set(iP, p0);
         }
         check(ok, "graphics presets set their knobs; a hand edit becomes Custom", "");
     }
@@ -2099,7 +2072,7 @@ int run_ui_selftest() {
         // --- the Debug menu (Classes/DebugMenu.h): Experiments > Debug menu adds the pause button -------
         {
             check(hud->rdebug.size.width <= 0, "the pause menu has no Debug button by default", "");
-            ::DEBUG_MENU_ALLOWED = true;
+            ::DEV_TOOLS_ALLOWED = true;
             tick(2);   // the pause column re-lays itself out every frame
             const Button rd = hud->rdebug;
             check(rd.size.width > 0, "Experiments > Debug menu adds Debug to the pause menu", "");
@@ -2120,7 +2093,7 @@ int run_ui_selftest() {
             if (fw > 0 && fh > 0)
                 check(!shot.empty() && eden_fs_size(shot) > 0 && shot.find("/Screenshots/") != std::string::npos,
                       "Shot now writes a PNG to Documents/Screenshots", detail);
-            ::DEBUG_MENU_ALLOWED = false;
+            ::DEV_TOOLS_ALLOWED = false;
             tap_hud(0);
             tick(10);
             check(eden_hud_in_menu() == 1 && hud->rdebug.size.width <= 0, "back in the pause menu, Debug gone with the toggle off", "");
@@ -2137,12 +2110,11 @@ int run_ui_selftest() {
             std::snprintf(detail, sizeof(detail), "screen %.0fx%.0f console button y=%.0f h=%.0f", SCREEN_WIDTH, SCREEN_HEIGHT,
                           hud->rcons.origin.y, hud->rcons.size.height);
             check(allIn, "the pause menu's six buttons all fit on the screen", detail);
-            check(hud->rconsole.size.width <= 0, "the pause menu no longer lists Console", "");
             {   // the HUD console button: resume play, enable the developer-console setting, tap it
                 const Button rr = hud->rresume;
                 ui_tap(rr.origin.x + rr.size.width * 0.5f, rr.origin.y + rr.size.height * 0.5f);
                 tick(3);
-                ::DEV_CONSOLE_ALLOWED = true;
+                ::DEV_TOOLS_ALLOWED = true;
             }
             const Button rc = hud->rcons;
             ui_tap(rc.origin.x + rc.size.width * 0.5f, rc.origin.y + rc.size.height * 0.5f);

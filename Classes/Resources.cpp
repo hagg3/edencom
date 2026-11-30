@@ -125,7 +125,7 @@ static int sfxNumVariations[NUM_SOUNDS]={
     [ S_BUILD_LAVA]=4,
     [ S_BUILD_GLASS]=4,
     [ S_BUILD_DIRT]=4,
-    [ S_BUILD_GENERIC]=4,
+    [ S_BUILD_GENERIC]=5,
     [ S_BREAK_GENERIC]=4,
     [ S_BREAK_WOOD]=7,
     [ S_BREAK_WATER]=4,
@@ -155,9 +155,9 @@ static int sfxNumVariations[NUM_SOUNDS]={
     [S_FIREWORK_LIFTOFF]=3,
     [S_TREASURE_PICKUP]=1,
     [S_TREASURE_PLACE]=1,
-    [S_DEATH_BY_CREATURE]=3,
-    [S_DEATH_BY_LAVA]=3,
-    [S_DEATH_BY_TNT]=3,
+    [S_DEATH_BY_CREATURE]=4,
+    [S_DEATH_BY_LAVA]=4,
+    [S_DEATH_BY_TNT]=4,
     [S_BUILD_METAL]=1,
     [S_BUILD_LIGHT]=1,
     [S_CHANGE_LIGHT]=1,
@@ -217,7 +217,7 @@ static const char* soundFiles[NUM_SOUNDS][MAX_VARIATIONS2]={
     [S_BUILD_LAVA]={"block_build_lava_1.caf","block_build_lava_2.caf","block_build_lava_3.caf","block_build_lava_4.caf"},
     [S_BUILD_GLASS]={"block_build_glass_1.caf","block_build_glass_2.caf","block_build_glass_3.caf","block_build_glass_4.caf"},
     [S_BUILD_DIRT]={"block_build_dirt_1.caf","block_build_dirt_2.caf","block_build_dirt_3.caf","block_build_dirt_4.caf"},
-    [S_BUILD_GENERIC]={"block_build_generic_1.caf","block_build_generic_2.caf","block_build_generic_3.caf","block_build_generic_4.caf"},
+    [S_BUILD_GENERIC]={"block_build_generic_1.caf","block_build_generic_2.caf","block_build_generic_3.caf","block_build_generic_4.caf","block_build_generic_5.caf"},
     [S_ATTEMPT_FIRE]={"matchlight.caf","attempt_fire.caf","attempt_fire_v2.caf"},
     [S_SPLASH_SMALL]={"water_splash_small_1.caf","water_splash_small_2.caf","water_splash_small_3.caf","water_splash_small_4.caf"},
     [S_SPLASH_BIG]={"water_splash_big_1.caf","water_splash_big_2.caf","water_splash_big_3.caf","water_splash_big_4.caf"},
@@ -239,9 +239,9 @@ static const char* soundFiles[NUM_SOUNDS][MAX_VARIATIONS2]={
     [S_FIREWORK_LIFTOFF]={"firework_liftoff.mp3","firework_liftoff_02.mp3","firework_liftoff_03.mp3"},
     [S_TREASURE_PICKUP]={"treasure_cube_pickup.mp3"},
     [S_TREASURE_PLACE]={"treasure_cube_place.mp3"},
-    [S_DEATH_BY_CREATURE]={"death_by_creature_01.mp3","death_by_creature_02.mp3","death_by_creature_03.mp3"},
-    [S_DEATH_BY_LAVA]={"death_by_lava_01.mp3","death_by_lava_02.mp3","death_by_lava_03.mp3"},
-    [S_DEATH_BY_TNT]={"death_by_tnt_01.mp3","death_by_tnt_02.mp3","death_by_tnt_03.mp3"},
+    [S_DEATH_BY_CREATURE]={"death_by_creature_01.mp3","death_by_creature_02.mp3","death_by_creature_03.mp3","death_by_creature.mp3"},
+    [S_DEATH_BY_LAVA]={"death_by_lava_01.mp3","death_by_lava_02.mp3","death_by_lava_03.mp3","death_by_lava.mp3"},
+    [S_DEATH_BY_TNT]={"death_by_tnt_01.mp3","death_by_tnt_02.mp3","death_by_tnt_03.mp3","death_by_tnt.mp3"},
     [S_BUILD_METAL]={"metal_block_place.mp3"},
     [S_BUILD_LIGHT]={"place_electric_light.mp3"},
     [S_CHANGE_LIGHT]={"change_electric_light_color.mp3"},
@@ -356,7 +356,7 @@ static const char* voFiles[NUM_CREATURES][NUM_VO_ACTIONS][MAX_VARIATIONS]={
    [M_STALKER][VO_RELIEVED]={"Moof_Relieved_1.caf","Moof_Relieved_2.caf","Moof_Relieved_3.caf","Moof_Relieved_4.caf","Moof_Relieved_5.caf"},
     [M_STALKER][VO_APPROACH]={"Moof_PlayerApproaches_1.caf","Moof_PlayerApproaches_2.caf","Moof_PlayerApproaches_3.caf","Moof_PlayerApproaches_4.caf","Moof_PlayerApproaches_5.caf"},
     [M_STALKER][VO_ONFIRE]={"creature_lit_on_fire_01.mp3","creature_lit_on_fire_02.mp3","creature_lit_on_fire_03.mp3"},
-    [M_STALKER][VO_IDLE]={"creature_idle_01.mp3","creature_idle_02.mp3","creature_idle_03.mp3"},
+    [M_STALKER][VO_IDLE]={"creature_idle_01.mp3","creature_idle_02.mp3","creature_idle_03.mp3","creature_idle.mp3"},
     [M_STALKER][VO_HIT]={"creature_angry_hit_01.mp3","creature_angry_hit_02.mp3","creature_angry_hit_03.mp3"},
     [M_STALKER][VO_EXCITED]={"creature_aggro_01.mp3","creature_aggro_02.mp3","creature_aggro_03.mp3"},
     [M_STALKER][VO_ANGRY]={"creature_angry_charge_01.mp3","creature_angry_charge_02.mp3","creature_angry_charge_03.mp3"},
@@ -368,7 +368,7 @@ static const char* voFiles[NUM_CREATURES][NUM_VO_ACTIONS][MAX_VARIATIONS]={
     [M_CHARGER][VO_RELIEVED]={"Moof_Relieved_1.caf","Moof_Relieved_2.caf","Moof_Relieved_3.caf","Moof_Relieved_4.caf","Moof_Relieved_5.caf"},
     [M_CHARGER][VO_APPROACH]={"Moof_PlayerApproaches_1.caf","Moof_PlayerApproaches_2.caf","Moof_PlayerApproaches_3.caf","Moof_PlayerApproaches_4.caf","Moof_PlayerApproaches_5.caf"},
     [M_CHARGER][VO_ONFIRE]={"creature_lit_on_fire_01.mp3","creature_lit_on_fire_02.mp3","creature_lit_on_fire_03.mp3"},
-    [M_CHARGER][VO_IDLE]={"creature_idle_01.mp3","creature_idle_02.mp3","creature_idle_03.mp3"},
+    [M_CHARGER][VO_IDLE]={"creature_idle_01.mp3","creature_idle_02.mp3","creature_idle_03.mp3","creature_idle.mp3"},
     [M_CHARGER][VO_HIT]={"creature_angry_hit_01.mp3","creature_angry_hit_02.mp3","creature_angry_hit_03.mp3"},
     [M_CHARGER][VO_EXCITED]={"creature_aggro_01.mp3","creature_aggro_02.mp3","creature_aggro_03.mp3"},
     [M_CHARGER][VO_ANGRY]={"creature_angry_charge_01.mp3","creature_angry_charge_02.mp3","creature_angry_charge_03.mp3"},
@@ -437,7 +437,7 @@ static int voNumVariations[NUM_CREATURES][NUM_VO_ACTIONS]={
     [M_CHARGER][VO_RELIEVED]=3,
     [M_CHARGER][VO_APPROACH]=3,
     [M_CHARGER][VO_ONFIRE]=3,
-    [M_CHARGER][VO_IDLE]=3,
+    [M_CHARGER][VO_IDLE]=4,
     [M_CHARGER][VO_HIT]=3,
     [M_CHARGER][VO_EXCITED]=3,
     [M_CHARGER][VO_ANGRY]=3,
@@ -448,7 +448,7 @@ static int voNumVariations[NUM_CREATURES][NUM_VO_ACTIONS]={
     [M_STALKER][VO_RELIEVED]=3,
     [M_STALKER][VO_APPROACH]=3,
     [M_STALKER][VO_ONFIRE]=3,
-    [M_STALKER][VO_IDLE]=3,
+    [M_STALKER][VO_IDLE]=4,
     [M_STALKER][VO_HIT]=3,
     [M_STALKER][VO_EXCITED]=3,
     [M_STALKER][VO_ANGRY]=3,
@@ -481,6 +481,37 @@ EdenImage* storedDoorico;
 EdenImage* storedDooricoMask;
 EdenImage* storedPortalico;
 EdenImage* storedPortalicoMask;
+
+// CX-12: which loaded PNG feeds which recolour source, by file name (Texture2D::initFromPath asks
+// eden_recolour_slot for every load). Skins are [model][state]: state 0 Default, 1 Blink (the Rage
+// skin is not recoloured); a mask is stored under the state it paints over, so getSkin reads
+// storedMasks[m][1-state]. Load order no longer matters.
+namespace {
+struct RecolourSource { const char* file; EdenImage** slot; };
+const RecolourSource kRecolourSources[] = {
+    {"Moof_Default.png",&storedSkins[0][0]},   {"Moof_Blink.png",&storedSkins[0][1]},
+    {"Batty_Default.png",&storedSkins[1][0]},  {"Batty_Blink.png",&storedSkins[1][1]},
+    {"Green_Default.png",&storedSkins[2][0]},  {"Green_Blink.png",&storedSkins[2][1]},
+    {"Nergle_Default.png",&storedSkins[3][0]}, {"Nergle_Blink.png",&storedSkins[3][1]},
+    {"Stumpy_Default.png",&storedSkins[4][0]}, {"Stumpy_Blink.png",&storedSkins[4][1]},
+    {"Moof_BlinkMASK.png",&storedMasks[0][0]},   {"Moof_DefaultMASK.png",&storedMasks[0][1]},
+    {"Batty_BlinkMASK.png",&storedMasks[1][0]},  {"Batty_DefaultMASK.png",&storedMasks[1][1]},
+    {"Green_BlinkMASK.png",&storedMasks[2][0]},  {"Green_DefaultMASK.png",&storedMasks[2][1]},
+    {"Nergle_BlinkMASK.png",&storedMasks[3][0]}, {"Nergle_DefaultMASK.png",&storedMasks[3][1]},
+    {"Stumpy_BlinkMASK.png",&storedMasks[4][0]}, {"Stumpy_DefaultMASK.png",&storedMasks[4][1]},
+    {"door.png",&storedDoor},                  {"door_mask.png",&storedDoorMask},
+    {"palette.png",&storedPaint},              {"paint_mask.png",&storedPaintMask},
+    {"goldcube_icon.png",&storedCube},         {"goldcube_icon_mask.png",&storedCubeMask},
+    {"flower_icon.png",&storedFlowerico},      {"flower_icon_mask.png",&storedFlowericoMask},
+    {"door_icon2.png",&storedDoorico},         {"door_icon2_mask.png",&storedDooricoMask},
+    {"portal_icon2.png",&storedPortalico},     {"portal_icon2_mask.png",&storedPortalicoMask},
+};
+}
+EdenImage** eden_recolour_slot(const std::string& file){
+    for(const RecolourSource& r:kRecolourSources) if(file==r.file) return r.slot;
+    return nullptr;
+}
+
 CocosDenshion::SimpleAudioEngine*  audio;
 
 #define SKIN_CACHE_SIZE 48   // P.15: was 200 (worst case 68 -> 16 MB); evicts least-recently-used
@@ -1366,11 +1397,6 @@ void Resources::loadGameTextures(){
     textures.push_back(temp);
     
     
-    extern int storedSkinCounter;
-    extern int realStoredSkinCounter;
-    realStoredSkinCounter=0;
-    storedSkinCounter=0;
-    
     temp=
           new Texture2D("Moof_Default.png",false);
     textures.push_back(temp);
@@ -1632,9 +1658,6 @@ void Resources::loadGameTextures(){
     new Texture2D("triangle_border_active.png",false);
     textures.push_back(temp);
     //////////MASKS
-    extern int storedMaskCounter;
-    storedMaskCounter=0;
-    
     temp=new Texture2D("Moof_BlinkMASK.png",false);
     textures.push_back(temp);
     temp=new Texture2D("Moof_DefaultMASK.png",false);

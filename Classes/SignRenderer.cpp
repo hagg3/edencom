@@ -1,5 +1,5 @@
 //
-//  SignRenderer.mm
+//  SignRenderer.cpp
 //  Eden — Stage D / D.3b. See SignRenderer.h for the look and the rules.
 //
 #include "SignRenderer.h"

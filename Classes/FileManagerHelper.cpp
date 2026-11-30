@@ -9,8 +9,8 @@
 #include "FileManagerHelper.h"
 #include "F3Timing.h"
 #include "FileManager.h"
-#include "FileArchive.h"
 #include "World.h"
+#include "TerrainGen2.h"   // GSIZE
 #include "hashmap.h"
 #include "zpipe.h"
 #include "EdenWorldStore.h"   // S.6: the bundled map is Eden.emod
@@ -22,30 +22,18 @@ FileManager* fm;
 
 //This helper opens up the default world gen and keeps it open, then loads data from it when default world gen chunks are needed.
 //All file handles refer to the default world gen, NOT the currently active world, even though the names are the same as FileManager
-static EdenFile* saveFile;
-// G.2b-4: the header is copied into storage of its own. It used to point into the autoreleased NSData
-// the read returned, which the next pool drain freed (harmless only because the bundle ships Eden.emod).
-static WorldFileHeader sfh_copy;
-static WorldFileHeader* sfh;
-static map_t indexes;
 // S.6: the bundled map is `Eden.emod` (docs/emod-file-format.md; baked by `emod.py bake-default`).
-// When it is present this store answers every column read and the RLE handle/directory above stay
-// empty; `Eden.eden` (the RLE source, "never regenerate" data) is only the fallback for a bundle
-// that has no Eden.emod, and the source `emod.py bake-default` reads.
+// This store answers every column read; `Eden.eden` (the RLE source, "never regenerate" data) is not
+// bundled and only `emod.py bake-default` reads it.
 static emod::EdenWorldStore* s_store=NULL;
 
-static void fmh_read_directory();
 void fmh_init(FileManager* t_fm){
-    if(JUST_TERRAIN_GEN)return;
-    
     fm=t_fm;
      //Terrain* ter=[World::getWorld->terrain];
     
      //Player* player=[World::getWorld->player];
     printg("fmh init...\n");
    
-    indexes=hashmap_new();
-     
  //  NSString* file_name=[NSString stringWithFormat:@"%@/Eden.eden",fm.documents];
 
     // S.6: Eden.eden.gz and its 52.5 MiB inflated Documents/Eden.eden.cache are gone (Stage 4.4 added
@@ -69,41 +57,9 @@ void fmh_init(FileManager* t_fm){
                    (int)st->columnCount(),st->bands(),st->openMs());
             return;
         }
-        printg("fmh init: Eden.emod refused (%s); trying Eden.eden\n",st->error().c_str());
+        printg("fmh init: Eden.emod refused (%s)\n",st->error().c_str());
         delete st;
     }
-    std::string file_name=eden_bundle_path("Eden.eden");
-
-     saveFile=file_name.empty()?NULL:EdenFile::openRead(file_name);
-     sfh=NULL;
-     if(saveFile&&saveFile->read(&sfh_copy,sizeof(WorldFileHeader))==sizeof(WorldFileHeader))sfh=&sfh_copy;
-    //[sfh retain];
-    
-   
-    
-    // G.2b-4: with neither bundled map there is no directory (stock dereferenced the nil header here).
-    if(sfh)fmh_read_directory();
-    
-    
-    
-}
-static void fmh_read_directory(){
-	
-	saveFile->seek(sfh->directory_offset);
-	while(true){
-		ColumnIndex* colIdx=(ColumnIndex*)malloc(sizeof(ColumnIndex));
-		if(saveFile->read(colIdx,sizeof(ColumnIndex))<sizeof(ColumnIndex)){free(colIdx);break;}
-		int n=twoToOne(colIdx->x, colIdx->z);
-		if(n!=0){
-            hashmap_put(indexes,n, (any_t)colIdx);
-            // printg("reading dir\n");
-        }else {
-			free(colIdx);
-		}
-        
-        
-		
-	}
 }
 // ---- B3 Stage 3: the column read, split into read / decode / publish -------------------------
 // Same work, same order, same bytes as the single function this replaced -- see
@@ -117,105 +73,28 @@ int fmh_defaultBandCount(){
     // regenerated for 256z: the offline TerrainGen2 bake would need ~4 GB and would produce a
     // differently-shaped world needing an art pass (see the 256z plan, Stage 2 item 6). A 256z
     // world seeded from the default map therefore gets those 4 bands and air above them.
-    if(s_store){
-        int b=s_store->bands();
-        if(b>CHUNKS_PER_COLUMN)b=CHUNKS_PER_COLUMN;
-        return b;
-    }
-    if(sfh==NULL)return 0;
-    int bands=(sfh->version>=FILE_VERSION_256Z)?CHUNKS_PER_COLUMN_MAX:4;
-    if(bands>CHUNKS_PER_COLUMN)bands=CHUNKS_PER_COLUMN;
-    return bands;
-}
-
-// B6 (ROADMAP Phase B): how many bytes to try to pull in the ONE read this function now does.
-// 4 KB, because that is what the bundled Eden.eden actually needs: measured over 576 columns
-// (tools/headless-column-read-bench.js reports both figures) a record averages ~1.2 KB, and the
-// handful that run past 4 KB just pay one top-up read. Deliberately NOT adaptive -- a hint that
-// grew to the worst record seen would make every one of the many small columns pull 9 KB to suit
-// the rare big one, which measured worse than the top-ups it avoids. Note this is always a 4-band
-// record whatever the world's height: Eden.eden is a 64z file (see fmh_defaultBandCount).
-#define FMH_RECORD_HINT 4096
-
-// Pull `want` more bytes of the current record onto the end of what we already have. Only runs
-// when the hint was too small, which on the bundled map is never after the first column.
-static void fmh_topUpRecord(std::vector<uint8_t>& have,int want){
-    std::vector<uint8_t> extra=saveFile->read((size_t)want);
-    have.insert(have.end(),extra.begin(),extra.end());
+    if(!s_store)return 0;
+    int b=s_store->bands();
+    if(b>CHUNKS_PER_COLUMN)b=CHUNKS_PER_COLUMN;
+    return b;
 }
 
 bool fmh_readColumnRawFromDefault(int cx,int cz,unsigned char* raw,int* lens){
-    ColumnIndex* colIndex=NULL;
     int n=twoToOne(cx,cz);
     if(n==0)return false;
-    if(s_store){
-        // S.6: the zstd decode happens HERE (main thread: the store is single-owner, like the file
-        // handle below); what reaches fmh_decodeColumnBands is already planar CC(x,z,y), flagged
-        // with FMH_LEN_PLANAR, so the worker's share is a copy instead of an RLE expansion + transpose.
-        if(!s_store->hasColumn(cx,cz))return false;
-        const int bands=fmh_defaultBandCount();
-        std::vector<unsigned char> col((size_t)s_store->bands()*emod::BAND);
-        emod::EdenWorldStore::ReadResult rr=s_store->readColumn(cx,cz,col.data());
-        if(rr==emod::EdenWorldStore::READ_ABSENT)return false;
-        if(rr!=emod::EdenWorldStore::READ_OK)printg("fmh: bundled column %d,%d damaged (%d)\n",cx,cz,(int)rr);
-        for(int cy=0;cy<bands;cy++){
-            memcpy(raw+(size_t)cy*FMH_BAND_RAW_MAX,col.data()+(size_t)cy*emod::BAND,emod::BAND);
-            lens[cy]=emod::BAND|FMH_LEN_PLANAR;
-        }
-        return true;
-    }
-    hashmap_get(indexes,n,(any_t*)&colIndex);
-    if(colIndex==NULL)return false;
-
-    saveFile->seek(colIndex->chunk_offset);
+    if(!s_store)return false;
+    // S.6: the zstd decode happens HERE (main thread: the store is single-owner); what reaches
+    // fmh_decodeColumnBands is already planar CC(x,z,y), flagged with FMH_LEN_PLANAR, so the worker's
+    // share is a copy.
+    if(!s_store->hasColumn(cx,cz))return false;
     const int bands=fmh_defaultBandCount();
-    // B6: this used to be EIGHT reads per column -- a 2-byte length prefix and a payload, per band
-    // -- and profiling the isolated read path (tools/headless-column-read-bench.js under
-    // --cpu-prof) put ~43% of its cost in the per-read trip through musl stdio into Emscripten's FS
-    // layer and another ~30% in the NSData object each read allocates, against a record that
-    // averages 1203 bytes in total. So: read the record ONCE and slice the bands out of memory.
-    // The bands are stored back to back from the column's directory offset, so a single read of
-    // the whole record is exactly the same bytes in the same order -- and reading PAST the record
-    // is harmless, because the next column re-seeks from the directory rather than continuing.
-    // (The over-read is bounded on purpose: in a browser this file is the lazy Eden.eden node,
-    // which services reads out of 32 KB blocks fetched over synchronous XHR, so read-ahead is only
-    // free while it stays near what the caller wanted. A fixed 16 KB read-ahead in the shim was
-    // measured as a 60% REGRESSION on this path for exactly that reason.)
-    const int recordMax=bands*FMH_BAND_RAW_MAX;
-    int want=FMH_RECORD_HINT; if(want>recordMax)want=recordMax;
-    std::vector<uint8_t> rec=saveFile->read((size_t)want);
-    const unsigned char* p=rec.data();
-    int avail=(int)rec.size();
-    int off=0;
+    std::vector<unsigned char> col((size_t)s_store->bands()*emod::BAND);
+    emod::EdenWorldStore::ReadResult rr=s_store->readColumn(cx,cz,col.data());
+    if(rr==emod::EdenWorldStore::READ_ABSENT)return false;
+    if(rr!=emod::EdenWorldStore::READ_OK)printg("fmh: bundled column %d,%d damaged (%d)\n",cx,cz,(int)rr);
     for(int cy=0;cy<bands;cy++){
-        unsigned char* dst=raw+(size_t)cy*FMH_BAND_RAW_MAX;
-        if(off+2>avail){
-            fmh_topUpRecord(rec,recordMax-avail>0?recordMax-avail:2);
-            p=rec.data(); avail=(int)rec.size();
-            if(off+2>avail){lens[cy]=0;continue;}
-        }
-        color8 buft[2]={p[off],p[off+1]};
-        off+=2;
-        int chunk_data_length= buft[0]*256+buft[1]-2;
-        // Clamp, which the original did not: the 2-byte prefix can encode up to 65533 and the
-        // destination is FMH_BAND_RAW_MAX (12290), so a malformed record smashed the stack buffer
-        // it was read into. Unreachable with a well-formed Eden.eden, hence never seen -- but the
-        // read is of file bytes, so it is worth not trusting them.
-        if(chunk_data_length<0)chunk_data_length=0;
-        if(chunk_data_length>FMH_BAND_RAW_MAX)chunk_data_length=FMH_BAND_RAW_MAX;
-        if(off+chunk_data_length>avail){
-            fmh_topUpRecord(rec,off+chunk_data_length-avail);
-            p=rec.data(); avail=(int)rec.size();
-        }
-        int got=chunk_data_length;
-        if(off+got>avail)got=avail-off;
-        if(got<0)got=0;
-        if(got<chunk_data_length){
-            printg("not enough file left, only read %d bytes\n",got);
-        }
-        if(got)memcpy(dst,p+off,got);
-        off+=got;
-        lens[cy]=got;
+        memcpy(raw+(size_t)cy*FMH_BAND_RAW_MAX,col.data()+(size_t)cy*emod::BAND,emod::BAND);
+        lens[cy]=emod::BAND|FMH_LEN_PLANAR;
     }
     return true;
 }
@@ -231,49 +110,7 @@ void fmh_decodeColumnBands(const unsigned char* raw,const int* lens,int bands,
             status[cy]=1;
             continue;
         }
-        const int n=lens[cy];
-        block8 tblocks[CHUNK_SIZE3];
-        color8 tcolors[CHUNK_SIZE3];
-
-        int idx=0;
-        int idx2=0;
-        while(idx<n){
-            int marker=(block8)buf[idx++];
-            int marker_color=(color8)buf[idx++];
-            int count=(color8)buf[idx++];
-            // printg("count: %d\n",count);
-            if(count<0||count>127)printg("strange count %d\n ",count);
-            for(int i=0;i<count;i++){
-                if(idx2>CHUNK_SIZE3){
-                    // printg("data overflow1 %d  n:%d\n",idx2,n);
-                    break;
-                }
-                tblocks[idx2]=marker;
-                tcolors[idx2]=marker_color;
-                idx2++;
-
-
-            }
-            if(idx2>=CHUNK_SIZE3){
-
-                break;
-
-            }
-        }
-        // The original signalled a short/long record with a bare putchar and then simply did not
-        // write the chunk, leaving whatever was in it. Same outcome, reported to the caller
-        // instead of printed from here, so this stays callable off the main thread.
-        status[cy]=(idx2==CHUNK_SIZE3)?1:((idx2>CHUNK_SIZE3)?2:0);
-        if(status[cy]!=1)continue;
-
-        block8* ob=outBlocks+(size_t)cy*CHUNK_SIZE3;
-        color8* oc=outColors+(size_t)cy*CHUNK_SIZE3;
-        for(int z=0;z<CHUNK_SIZE;z++)
-            for(int x=0;x<CHUNK_SIZE;x++)
-                for(int y=0;y<CHUNK_SIZE;y++){
-                    ob[CC(x,z,y)]=tblocks[CC(y,z,x)];
-                    oc[CC(x,z,y)]=tcolors[CC(y,z,x)];
-                }
+        status[cy]=0;   // not a planar band: nothing to decode (the RLE bands went with Eden.eden's reader)
     }
 }
 
@@ -358,16 +195,13 @@ static color8 fmh_colors[(size_t)CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE3];
 
 void fmh_readColumnFromDefault(int cx,int cz){
     Terrain* ter=World::getWorld->terrain;
-    ColumnIndex* colIndex=NULL;
 	int n= twoToOne(cx,cz);
 	if(n==0){
 		printg("mm\n");
 		return;
 	}
 
-	hashmap_get(indexes,n, (any_t*)&colIndex);
-
-	if(colIndex==NULL&&!(s_store&&s_store->hasColumn(cx,cz))){
+	if(!(s_store&&s_store->hasColumn(cx,cz))){
         { F3Scope _f3(&g_f3.gen_ms); g_f3.cols_empty++;
         ter->tgen->generateEmptyColumn(cx,cz); }
         return;
@@ -390,54 +224,25 @@ void fmh_readColumnFromDefault(int cx,int cz){
 }
 
 // ---- S.6 gate -----------------------------------------------------------------------------------
-// Both backends through the engine's own read + decode steps, column by column. The statics above are
-// swapped (and restored) rather than duplicated, so what is compared is exactly the code the game runs.
-int fmh_selftestCompare(const char* edenPath,const char* emodPath,int* compared){
+// The baked map through the store's own read, column by column: the whole (GSIZE/CHUNK_SIZE)^2 square must be
+// present and every record must decode intact. (The RLE `Eden.eden` side-by-side compare went with the RLE
+// reader; `emod.py verify-default` still checks the bake against `Eden.eden`.) Returns the number of bad
+// columns, -1 if the file will not open, and puts the column count in *compared.
+int fmh_selftestReadAll(const char* emodPath,int* compared){
     if(compared)*compared=0;
     emod::EdenWorldStore st;
     if(!st.open(emodPath,false)){printg("selftest: %s: %s\n",emodPath,st.error().c_str());return -1;}
-    EdenFile* rleFile=EdenFile::openRead(edenPath);
-    if(rleFile==NULL){printg("selftest: cannot open %s\n",edenPath);return -1;}
-
-    EdenFile* o_file=saveFile; WorldFileHeader* o_sfh=sfh; map_t o_idx=indexes; emod::EdenWorldStore* o_store=s_store;
-    saveFile=rleFile;
-    WorldFileHeader hdrKeep;
-    memset(&hdrKeep,0,sizeof(hdrKeep));
-    saveFile->read(&hdrKeep,sizeof(WorldFileHeader));
-    sfh=&hdrKeep;
-    indexes=hashmap_new();
-    fmh_read_directory();
-
-    int rleCols=hashmap_length(indexes);
-    int bad=0,n=0;
-    if(rleCols!=(int)st.columnCount()){printg("selftest: %d RLE columns vs %d in the .emod\n",rleCols,(int)st.columnCount());bad++;}
-    static unsigned char raw[(size_t)CHUNKS_PER_COLUMN_MAX*FMH_BAND_RAW_MAX];
-    static block8 bA[(size_t)CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE3],bB[(size_t)CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE3];
-    static color8 cA[(size_t)CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE3],cB[(size_t)CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE3];
+    int bad=0;
+    const int want=(GSIZE/CHUNK_SIZE)*(GSIZE/CHUNK_SIZE);
+    if((int)st.columnCount()!=want){printg("selftest: %d columns, expected %d\n",(int)st.columnCount(),want);bad++;}
+    std::vector<unsigned char> col((size_t)st.bands()*emod::BAND);
     std::vector<std::pair<int32_t,int32_t> > keys=st.columnKeys();
     for(size_t i=0;i<keys.size();i++){
-        const int cx=keys[i].first,cz=keys[i].second;
-        int lensA[CHUNKS_PER_COLUMN_MAX],lensB[CHUNKS_PER_COLUMN_MAX],stA[CHUNKS_PER_COLUMN_MAX],stB[CHUNKS_PER_COLUMN_MAX];
-        for(int k=0;k<CHUNKS_PER_COLUMN_MAX;k++){lensA[k]=lensB[k]=0;stA[k]=stB[k]=0;}
-        s_store=NULL;
-        const int bandsA=fmh_defaultBandCount();
-        bool okA=fmh_readColumnRawFromDefault(cx,cz,raw,lensA);
-        if(okA)fmh_decodeColumnBands(raw,lensA,bandsA,bA,cA,stA);
-        s_store=&st;
-        const int bandsB=fmh_defaultBandCount();
-        bool okB=fmh_readColumnRawFromDefault(cx,cz,raw,lensB);
-        if(okB)fmh_decodeColumnBands(raw,lensB,bandsB,bB,cB,stB);
-        n++;
-        bool same=okA&&okB&&bandsA==bandsB;
-        for(int cy=0;same&&cy<bandsA;cy++){
-            if(stA[cy]!=1||stB[cy]!=1||
-               memcmp(bA+(size_t)cy*CHUNK_SIZE3,bB+(size_t)cy*CHUNK_SIZE3,CHUNK_SIZE3*sizeof(block8))||
-               memcmp(cA+(size_t)cy*CHUNK_SIZE3,cB+(size_t)cy*CHUNK_SIZE3,CHUNK_SIZE3*sizeof(color8)))same=false;
+        if(st.readColumn(keys[i].first,keys[i].second,col.data())!=emod::EdenWorldStore::READ_OK){
+            if(bad<10)printg("selftest: column %d,%d is damaged\n",(int)keys[i].first,(int)keys[i].second);
+            bad++;
         }
-        if(!same){if(bad<10)printg("selftest: column %d,%d differs (ok %d/%d)\n",cx,cz,(int)okA,(int)okB);bad++;}
     }
-    saveFile=o_file; sfh=o_sfh; indexes=o_idx; s_store=o_store;   // (the RLE directory leaks: a one-shot gate)
-    delete rleFile;
-    if(compared)*compared=n;
+    if(compared)*compared=(int)keys.size();
     return bad;
 }

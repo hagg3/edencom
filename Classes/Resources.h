@@ -199,13 +199,13 @@ enum SOUND_TYPES{
     S_SWITCH_TOGGLE_OFF=63,
     // Wired up from previously-unused media/sound/game + media/new_sound files (see
     // docs/resources-and-audio.md). S_ICE_LOOP_* are picked by Player::move based on the player's
-    // current ice-sliding speed (see the [S_ICE_LOOP_SLOW..FAST] comment in Resources.mm); S_ICE_TURN
+    // current ice-sliding speed (see the [S_ICE_LOOP_SLOW..FAST] comment in Resources.cpp); S_ICE_TURN
     // fires on the existing 45-degree auto-turn detection at ice wedges/ramps.
     S_ICE_LOOP_SLOW=64,
     S_ICE_LOOP_MEDIUM=65,
     S_ICE_LOOP_FAST=66,
     S_ICE_TURN=67,
-    // Touch-only on-screen controls (Joystick.mm / Hud.mm's jump button) — no equivalent for
+    // Touch-only on-screen controls (Joystick.cpp / Hud.cpp's jump button) — no equivalent for
     // keyboard/gamepad input, which never had press/release sounds to begin with.
     S_JOYSTICK_BEGIN=68,
     S_JOYSTICK_RELEASE=69,

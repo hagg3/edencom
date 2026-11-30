@@ -11,7 +11,7 @@ import os, re, sys
 root = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", ".."))
 
-PRIVATE_DIRS = ("WORKING", "TESTERS", "archive", ".claude")
+PRIVATE_DIRS = ("WORKING", "TESTERS", "archive", ".claude", "shelved")
 PRIVATE_FILES = {"CLAUDE.md", "native/README.md"}   # CLAUDE.md at any depth is private
 
 

@@ -10,6 +10,10 @@
 #include "Camera.h"
 #include "Renderer.h"
 #include "Weather.h"
+#include "Terrain.h"
+#include "Player.h"
+#include "Resources.h"
+#include "TerrainGen2.h"   // GSIZE, COLOR_*
 
 extern float eden_fov_degrees;
 
@@ -216,3 +220,99 @@ void drawSky(float w, float h, float zfar) {
 }
 
 }  // namespace SkyLook
+
+// ---- Region sky colours (moved here from TerrainGen2.cpp when the offline generator went) ----
+extern Vector colorTable[256];
+int lrx=-1;
+int lrz=-1;
+bool loaded_new_terrain=false;
+extern int regionSkyColors[4][4];
+void updateSkyColor1(Player* player,bool force){
+    updateSkyColor2(player,force,0);
+}
+//static float timeSinceLastChange=0;
+void updateSkyColor2(Player* player,bool force,float etime){
+    extern int g_offcx;
+    if(force){
+        lrx=lrz=-1;
+        loaded_new_terrain=true;
+    }
+   
+    if(!loaded_new_terrain)return;
+     loaded_new_terrain=false;
+    //if(World::getWorld->terrain.tgen.LEVEL_SEED==DEFAULT_LEVEL_SEED){
+       
+        int ppx=player->pos.x-4096*CHUNK_SIZE+GSIZE/2;
+        int ppz=player->pos.z-4096*CHUNK_SIZE+GSIZE/2;
+        ppx=ppx/(GSIZE/4);
+        ppz=ppz/(GSIZE/4);
+        if(ppx>3)ppx=3;
+        if(ppz>3)ppz=3;
+        if(ppx<0)ppx=0;
+        if(ppz<0)ppz=0;
+                   
+        
+        //printg("region: %d,%d\n",(int)ppx,(int)ppz);
+        
+        if(lrx!=ppx||lrz!=ppz){
+            if(lrx==-1||regionSkyColors[ppz][ppx]!=regionSkyColors[lrz][lrx]){
+                
+                //timeSinceLastChange=0;
+                int rct=regionSkyColors[(int)(ppz+64)%4][(int)(ppx+64)%4];
+                // DN.5: the painted bit; while the day/night cycle is on it owns the night (and its re-mesh).
+                if(!SkyCycle::enabled()&&((sky_paintedNight()&&rct!=54)||
+                   (!sky_paintedNight()&&rct==54)))
+                    sky_requestNightRemesh();
+                World::getWorld->terrain->final_skycolor=colorTable[rct];
+                if(force){
+                    World::getWorld->terrain->skycolor=MakeVector(World::getWorld->terrain->final_skycolor.x,World::getWorld->terrain->final_skycolor.y,World::getWorld->terrain->final_skycolor.z+.03f);
+                    
+                }
+                
+                
+            }
+            lrx=ppx;
+            lrz=ppz;
+        }
+        
+    //}
+
+
+
+    
+    
+}
+void paintSky(int color){
+    if( v_equals(World::getWorld->terrain->final_skycolor,colorTable[color]))return;
+   // timeSinceLastChange=0;
+    {
+        bool wasNight=sky_paintedNight();
+        bool willBeNight=(color==54);
+        if(wasNight&&!willBeNight)
+            Resources::getResources->playSound(S_SKY_CHANGE_DARK_TO_LIGHT);
+        else if(!wasNight&&willBeNight)
+            Resources::getResources->playSound(S_SKY_CHANGE_LIGHT_TO_DARK);
+        else
+            Resources::getResources->playSound(S_SKY_PAINTING);
+    }
+    if(!SkyCycle::enabled()&&((sky_paintedNight()&&color!=54)||   // DN.5: as the region walk above
+        (!sky_paintedNight()&&color==54)))
+        sky_requestNightRemesh();
+    World::getWorld->terrain->final_skycolor=colorTable[color];
+    
+    int ppx=World::getWorld->player->pos.x-4096*CHUNK_SIZE+GSIZE/2;
+    int ppz=World::getWorld->player->pos.z-4096*CHUNK_SIZE+GSIZE/2;
+    ppx=ppx/(GSIZE/4);
+    ppz=ppz/(GSIZE/4);
+    if(ppx>3)ppx=3;
+    if(ppz>3)ppz=3;
+    if(ppx<0)ppx=0;
+    if(ppz<0)ppz=0;
+   
+    lrx=ppx;
+    lrz=ppz;
+    regionSkyColors[lrz][lrx]=color;
+    
+    
+    
+}

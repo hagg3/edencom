@@ -19,13 +19,12 @@
 //  Stepper (which is also the Cycler) and TextField, and since Stage 5.6 ListRow and a
 //  row-snapped ScrollView, and since Stage 5.9 a horizontal TabRail and progressBar() (the world
 //  browser's). A new control lands HERE, not in a screen. Stage U.1 (WORKING/ui-rework-plan-
-//  2026-10-11.md) added the vertical IconRail, tinted atlas icons (icon()), the 104x34u Toggle with
-//  a muted state, Button::sizeToFit + a leading icon, variable row heights in ScrollView, and
+//  2026-10-11.md) added the vertical IconRail, tinted atlas icons (icon()), the Toggle's muted state, Button::sizeToFit + a leading icon, variable row heights in ScrollView, and
 //  TwoLineRow; `--shot`'s `kit` page draws every one of them in every state.
 //
 //  COORDINATE SPACE. Everything below is in POINT space with y UP, the space Button/CGRect and
 //  Input's touch coordinates already use. GLW::fill()/bevel() apply the SCALE_* multiply that
-//  Graphics::drawRect needs internally, exactly as SettingsMenu's sm_fill and GLDialog's
+//  Graphics::fillRect needs internally, exactly as SettingsMenu's sm_fill and GLDialog's
 //  gldialog_fill did (this file replaces both idioms). Callers never scale.
 //
 #ifndef Eden_GLWidgets_h
@@ -122,12 +121,16 @@ public:
     void set(const char* text, float pt, UITextAlignment align, float maxWidth = 0.0f,
              Face face = FACE_DISPLAY, int keepLastLines = 0);
     void clear();
+    // UI.3: > 0 makes a one-line label (maxWidth 0) end in "..." when wider than this, in points;
+    // 0 (default) never cuts. Sticky across set(); re-lays out the current text when it changes.
+    void setClip(float maxW);
 
     bool  empty()  const { return m_lines.empty(); }
     float height() const;                     // total laid-out height, points
     // N.5.11: the widest line's real advance, points — measured by the raster seam
     // (eden_text_raster_measure), or the kAvgGlyph estimate where it has no font (headless web).
-    float width()  const { return m_width; }
+    // UI.2: width() and the draws re-raster first when the raster density moved since set().
+    float width()  const { refresh(); return m_width; }
     float lineHeight() const;
     // FT.10: line pitch in ems (default 1.28). Set before set(); a text field's Rubik is tighter.
     void setLead(float em) { m_lead = em; }
@@ -144,8 +147,17 @@ private:
     Label(const Label&);
     Label& operator=(const Label&);
     void blit(Texture2D* t, float x, float yTop) const;
+    // UI.2: a raster built at an older eden_ui_raster_generation() (the window changed monitor, the
+    // drawable's density moved) is rebuilt from the kept arguments, once, before it is used.
+    void refresh() const;
+    static std::string ellipsize(const char* text, float pt, Face face, float maxW);
 
     std::vector<Texture2D*> m_lines;
+    float m_clip = 0.0f;                      // UI.3: setClip()
+    std::string m_text;                       // UI.2: set()'s arguments, for refresh()
+    int   m_keep;
+    unsigned m_gen;                           // raster generation the lines were built at
+    float m_density;                          // eden_ui_raster_density() they were built at
     float m_pt;
     int   m_texW, m_texH;                     // POT texture dims the lines were built at
     UITextAlignment m_align;
@@ -228,6 +240,8 @@ public:
     bool enabled() const     { return m_enabled; }
     // SX.2: display-only greying (label in kTextMuted, chrome unchanged); a muted button still hits.
     void setMuted(bool m)    { m_muted = m; }
+    // A tall tile (the home screen's My Worlds / Get Worlds) is as tall as its art needs: exempt from the chrome token cap.
+    void setTile(bool t)     { m_tile = t; }
     bool hit(float x, float y) const;
     // An optional larger box for hit(), so the art can stay compact while a touch target meets
     // touchFloor(). Zero-sized (the default) means "the drawn rect".
@@ -245,7 +259,7 @@ private:
     std::string m_text;
     CGRect      m_rect, m_hit;
     float       m_pt;
-    bool        m_pressed, m_enabled, m_muted;
+    bool        m_tile, m_pressed, m_enabled, m_muted;
     Tone        m_tone;
     int         m_icon;
     float       m_fitPad;                     // < 0: fixed width (the default); else sizeToFit's padX
@@ -259,9 +273,18 @@ private:
 // allows. kTouchFloor is the 44 itself, for a caller that needs the number regardless of profile.
 extern const float kTouchFloor;
 float touchFloor();
-// I.3: the one height token for a button, list row or toolbar: the screen's design height (du units)
-// on a pointer, raised to touchFloor() on touch. Every screen used to spell this inline.
-float controlH(float designU);
+
+// --- UI.4b: size tokens (menus only; the HUD keeps its sizes) -------------------------------------
+// On touch every token is a fixed number of OS points on every device (iPad = phone); on a pointer it
+// is a design-unit size. Values and the reasoning: docs/ui.md "Density".
+enum Tok { TOK_BAR, TOK_BAR_BTN, TOK_BTN, TOK_FIELD, TOK_ROW, TOK_ROW2, TOK_GUTTER, TOK_MARGIN, TOK_INSET };
+enum Txt { TXT_BTN, TXT_TAB, TXT_TITLE, TXT_ROW, TXT_ROW_DETAIL, TXT_FIELD };
+float osPt(float pt);                  // OS points -> engine points (k > 1 ? pt / k : pt), as touchFloor()
+float tok(Tok t);                      // a control's drawn size, engine points
+float txt(Txt t);                      // a control label's size, engine points
+float textPt(float designU, int face); // free text: du(designU), floored at 12 (body) / 15 (display) OS pt
+CGRect hitFor(CGRect art);             // art grown, centred, to touchFloor() in both axes; art itself on a pointer
+void splitHits(CGRect* hits, int n);   // hit rects that overlap meet at the middle of the overlap
 
 // I.2: the rect UI may anchor to (point space, y up): the screen less the safe-area insets (the
 // Dynamic Island, rounded corners, the home bar), the whole screen where there are none. The
@@ -273,9 +296,25 @@ CGRect safeRect();
 // rects not inside `sr` (a rect equal to one in `excused` is skipped), names up to six in `buf`, and
 // reports how many were logged in `total`.
 void debugRecordControls(bool on);
+void debugDropRecorded();   // a modal scrim covers everything drawn so far: forget its controls and text
 int  debugControlsOutside(CGRect sr, char* buf, int cap, int* total, const std::vector<CGRect>& excused);
 // UX.2: the number of leaf-control pairs (button/toggle/slider/stepper/field) that overlap each other.
 int  debugControlsOverlap(char* buf, int cap, const std::vector<CGRect>& excused);
+// UI.4b: the density gates. While debugRecordControls is on, every Label::draw records face + asked
+// size, and every tappable control its art and hit rect.
+// Text lines asked below the floor (12 body / 15 display OS pt); `total` = lines recorded.
+int  debugTextUnderFloor(char* buf, int cap, int* total);
+// Tappables whose hit is under touchFloor() on an axis or outside `safe`, or overlapping another hit
+// by more than 1 pt (one inside the other excused). Touch only (0 on a pointer).
+int  debugHitsBad(CGRect safe, char* buf, int cap, int* total, const std::vector<CGRect>& excused);
+// Buttons / tabs / fields drawn taller than tok(TOK_BTN / TOK_FIELD) + 1 pt. Touch only.
+int  debugChromeOverToken(char* buf, int cap, int* total);
+// UI.2: --fit-selftest's density leg. Labels re-rastered for a stale generation, and line blits drawn
+// at a density other than the live one (must stay 0), since the last reset. debugNoReraster(true) is
+// the gate's mutant: stale labels keep their old raster.
+void debugRasterStats(int* rerasters, int* staleBlits, bool reset);
+void debugNoReraster(bool on);
+bool debugRerasterOff();   // statusbar honours the mutant too
 
 // --- Focus + hover (UX.7) -------------------------------------------------------------------
 // KEYBOARD FOCUS. One focused control per screen, with no per-screen list to maintain: every kit
@@ -326,15 +365,12 @@ namespace Focus {
 }
 
 // --- Toggle (Stage 5.4, U.1) ---------------------------------------------------------------
-// `.eden-toggle`: a SUNKEN split pill, no sliding knob. The left half is lime when on, the right
-// half dark grey when off; the other half is the white content face. Holds a value, so it is SUNKEN
-// (design-system.md, "New control that holds a value? It is SUNKEN."). Same input contract as
-// Button: the screen claims the touch and calls hit(); the toggle never reads Input itself.
-//
-// U.1: the reference's 104x34u with its heavy 2u keyline (designW()/designH() are those sizes in
-// points, for a screen that lays one out), and a MUTED state for a dependent row whose parent is
-// off: lighter fills and keyline, still opaque (design-system.md: a translucent ghost reads as a
-// rendering bug). Muting is display-only — a muted toggle still holds and reports its value, and
+// The stock on/off art (media/menu_text/ipad~menu_on.png, ipad~menu_off.png): a split pill, lime
+// left half when on, grey right half when off. Same input contract as Button: the screen claims the
+// touch and calls hit(); the toggle never reads Input itself. designW()/designH() are its size in
+// points (115x34u, the PNG's aspect), for a screen that lays one out. MUTED is for a dependent row
+// whose parent is off: the pill is washed toward white, still opaque (a translucent ghost reads as
+// a rendering bug). Muting is display-only: a muted toggle still holds and reports its value, and
 // whether it still hits is the screen's call.
 class Toggle {
 public:
@@ -627,12 +663,38 @@ struct RailFrame {
     CGRect panel;
     CGRect titlebar;     // the 29u strip: Back at its left, actions at its right
     CGRect rail, content, bar;
+    float  barBtnH;                            // a titlebar button's art height
+    CGRect barButton(float x, float w = 0.0f) const;   // a titlebar button's art rect at x (w 0 = fit its label), centred on the bar
     float  titleY(const Label& title) const;   // the yTop that centres `title` on the titlebar
 };
 RailFrame railFrame();
 // A titlebar button's touch target: on touch the hit box grows to the 44pt floor around the art
 // (design-system.md, "Touch floor"), on a pointer it is the art.
 void titlebarHit(Button& b);
+
+// --- MenuFrame (UI.5) ----------------------------------------------------------------------
+// The one panel frame Mods, Get Worlds and Multiplayer share (audit H1): the safe rect less
+// TOK_MARGIN, at most 900u wide; a TOK_BAR titlebar at the top (Back at its left, tabs or title
+// centred, actions at its right: bar buttons are TOK_BAR_BTN tall, centred on the bar); the body
+// below it to the panel's inset. On touch the vertical inset is 4 pt, not 8, so Get Worlds fits
+// six 44 pt rows on an iPhone SE. Pure arithmetic: call it from a per-frame layout.
+struct MenuFrame {
+    CGRect panel, titlebar, body;
+    float  barBtnH;
+    CGRect barButton(float x, float w = 0.0f) const;   // a bar button's art rect at x (w 0 = fit its label)
+    float  titleY(const Label& title) const;
+};
+MenuFrame menuFrame();
+// The space to leave under a control of art height `artH` before the next one: TOK_GUTTER, or on touch
+// what keeps its 44 pt hit box off the next control's (the pitch rule).
+float tokGapBelow(float artH);
+// The same between two stacked controls that both grow a hit box: TOK_GUTTER, or on touch `touchFloor() - artH`
+// (their centres a full floor apart, so neither hit box shrinks).
+float tokGapBetween(float artH);
+// UI.5: one row of tappables (and optionally a text field beside them): each hit box grown to the touch
+// floor, neighbours' overlaps split at the middle (splitHits), then set. No-op on a pointer.
+class TextField;
+void spreadHits(const std::vector<Button*>& bs, TextField* field = NULL);
 
 // --- TwoLineRow (U.1) ----------------------------------------------------------------------
 // The reference's settings row on the one white CONTENT surface: a display-face title over a
@@ -649,9 +711,9 @@ class TwoLineRow {
 public:
     TwoLineRow();
 
-    // Points throughout. `width` is the row's full width (the content rect's); `controlH` floors
+    // Points throughout. `width` is the row's full width (the content rect's); `ctlH` floors
     // the height so the control fits inside the row's 4u padding. titlePt/hintPt 0 = 32u / 15u.
-    void build(const char* title, const char* hint, float width, float controlW, float controlH,
+    void build(const char* title, const char* hint, float width, float controlW, float ctlH,
                float indent = 0.0f, float titlePt = 0.0f, float hintPt = 0.0f);
     float height() const     { return m_height; }
 
@@ -675,49 +737,63 @@ private:
 
     Label       m_title, m_hint;
     std::string m_titleText, m_hintText;
-    float       m_width, m_controlW, m_controlH, m_indent, m_titlePt, m_hintPt;
+    float       m_width, m_controlW, m_ctlH, m_indent, m_titlePt, m_hintPt;
     float       m_height, m_x, m_yTop;
     bool        m_muted, m_last;
     Color       m_hintColor;
 };
 
-// --- RowList (K.7-2b) ----------------------------------------------------------------------
-// A data-driven settings page: a scrolling list of TwoLineRows, each with the kit control its Kind needs
-// (Toggle, Slider + readout, a < value > Stepper, a text Button), inside a content rect with a ScrollView
-// bar. The rows are the owner's data (setRows); the list owns widgets, layout, scrolling and touches, and
-// reports what the player changed through takeChange() (the Row already holds the new value). SettingsMenu
-// keeps its own table-keyed copy of this arithmetic (its rows are bound to the settings table and fixed
-// arrays); K.7-3a's script menus reuse this one.
+// --- RowList (K.7-2b, UI.7) ----------------------------------------------------------------
+// A data-driven page of rows: a scrolling list of TwoLineRows, each with the kit control its Kind needs,
+// inside a content rect with a ScrollView bar. The rows are the owner's data (setRows); the list owns
+// widgets, layout, scrolling and touches, and reports what the player changed through takeChange() (the
+// Row already holds the new value). Settings (and its sub-pages), the Keys tab, New World, World Properties
+// and a script's menus all stand on it, so a token (row padding, hit rect, text floor) lands once.
 //
 // Touch protocol, from the screen's own touch loop (it owns usage ids): touchDown on the down edge (true =
 // the list took the touch), touchHeld every frame it is down, touchUp on release (a tap acts there, a drag
 // that scrolled or moved a slider does not). Tap = the row's control: toggle flips, the stepper's halves step
-// (wrapping), the text button reports EV_TEXT (the owner opens its prompt).
+// (wrapping), a segment picks its option, the text button reports EV_TEXT (the owner opens its prompt), a
+// tap on a field row focuses it (on touch anywhere on the row) and any other release blurs the fields.
 //
-// K.7-3a (script menus) added three kinds: PARAGRAPH (the hint alone, a wrapped body-face paragraph; no
-// control), ITEM (a tappable row: an optional leading icon, the title, a right-aligned body-face `detail`; the
-// whole row is the control and reports EV_ACTIVATE) and BUTTON (title + hint with a Button labelled `text`,
-// TONE_DANGER when `danger`; EV_ACTIVATE). `enabled` = false greys a row's control and it never hits. An ITEM
-// row is its own Tab stop (a button, not a list row), so Tab walks the rows in order.
+// Kinds. HEADING: the title muted. SECTION: a compact group heading (the Keys tab's). PARAGRAPH: the hint
+// alone. TOGGLE, SLIDER (+ readout), CHOICE (a < value > stepper), SEGMENT (one button per option, the
+// chosen one pressed), TEXT (a button labelled `text`, EV_TEXT), BUTTON (EV_ACTIVATE; TONE_DANGER when
+// `danger`), ITEM (the whole row is the control: an optional leading icon, a right-aligned `detail`;
+// EV_ACTIVATE), VALUE (read-only `value`, right-aligned, wrapped inside 45 % of the width), FIELD (a
+// TextField holding `text`; `detail` non-empty adds a button beside it, EV_ACTIVATE; Return is EV_COMMIT),
+// CUSTOM (a reserved box `boxW` x `boxH` u that the owner draws over, through controlRect, after render()).
+// `fixedH` > 0 makes the row exactly that tall (u), with no title, hint or hairline: the owner draws it.
+// `enabled` = false greys the control and it never hits; `muted` only draws it muted (it still works);
+// `child` indents; `hidden` takes the row out of the layout without losing its widget state.
 class RowList {
 public:
-    enum Kind { HEADING, TOGGLE, SLIDER, CHOICE, TEXT, PARAGRAPH, ITEM, BUTTON };
+    enum Kind { HEADING, TOGGLE, SLIDER, CHOICE, TEXT, PARAGRAPH, ITEM, BUTTON, SECTION, VALUE, FIELD, SEGMENT, CUSTOM };
     struct Row {
         Kind kind;
         std::string title, hint;
         bool on;                                // TOGGLE
         float min, max, step, value;            // SLIDER (value snapped to step)
         std::string readout;                    // SLIDER: the text beside the track
-        std::vector<std::string> options;       // CHOICE
+        std::vector<std::string> options;       // CHOICE, SEGMENT
         int choice;
-        std::string text;                       // TEXT, BUTTON: the button's label
-        std::string detail;                     // ITEM
+        std::string text;                       // TEXT, BUTTON: the button's label; FIELD: the contents
+        std::string detail;                     // ITEM: the right-hand text; FIELD: a trailing button's label
+        std::string value_text;                 // VALUE
+        std::string placeholder;                // FIELD
         int icon;                               // ITEM: a UIIcons.h id, -1 = none
         bool danger;                            // BUTTON
-        bool enabled;
-        Row() : kind(HEADING), on(false), min(0), max(1), step(1), value(0), choice(0), icon(-1), danger(false), enabled(true) {}
+        bool enabled, muted, child, hidden, noRule;
+        bool worldName;                         // FIELD: the world-name character rule
+        int maxBytes;                           // FIELD
+        float trackW, readoutW;                 // SLIDER: u (200, 48)
+        float boxW, boxH, fixedH;               // TEXT/BUTTON/CUSTOM width, CUSTOM height, fixedH: u (0 = the default)
+        float labelPt;                          // TEXT/BUTTON label size, u (18)
+        Row() : kind(HEADING), on(false), min(0), max(1), step(1), value(0), choice(0), icon(-1), danger(false),
+                enabled(true), muted(false), child(false), hidden(false), noRule(false), worldName(false),
+                maxBytes(0), trackW(200), readoutW(48), boxW(0), boxH(0), fixedH(0), labelPt(18) {}
     };
-    enum Event { EV_NONE, EV_TOGGLE, EV_SLIDER, EV_CHOICE, EV_TEXT, EV_ACTIVATE };
+    enum Event { EV_NONE, EV_TOGGLE, EV_SLIDER, EV_CHOICE, EV_TEXT, EV_ACTIVATE, EV_COMMIT };
 
     RowList();
     ~RowList();
@@ -730,23 +806,44 @@ public:
     // K.7-3a: replaces row i in place (same kind): its texts, value and enabled; the scroll position stays.
     // A slider's readout is the caller's (setSliderReadout after).
     void setRow(int i, const Row& r);
+    // Cheap per-frame syncs from the owner's model (each does nothing when the value is the same, and a slider
+    // being dragged keeps its thumb).
+    void setOn(int i, bool on);
+    void setValue(int i, float v);
+    void setChoice(int i, int c);
+    void setMuted(int i, bool m);
+    void setHint(int i, const std::string& s);
+    void setHidden(int i, bool h);
+    void setText(int i, const std::string& s);            // a FIELD's contents
+    void setKeepVisible(CGRect r) { m_keep = r; }         // FIELD: what an on-screen keyboard must not cover
+    TextField* field(int i);                              // FIELD rows, else NULL
+    const TextField* field(int i) const;
+    int  indexOf(const TextField* f) const;
+    void blurFields();
+    bool fieldFocused() const;
 
     // Per frame, cheap when nothing changed. `content` is the white surface (its rows fill it), `bar` the
     // scrollbar's rect; draws nothing.
     void layout(CGRect content, CGRect bar);
     void render();
+    void update();                                        // FIELD rows: type, report Return as EV_COMMIT (every frame)
 
     bool touchDown(int touch, float x, float y);
     void touchHeld(int touch, float x, float y);
     void touchUp(int touch, float x, float y);
+    bool owns(int touch) const { return touch == m_scrollTouch || touch == m_dragTouch; }   // a touch this list took
+    void cancelTouches();                                  // forget every touch and press (a screen reset)
     bool scrollBy(int rows) { return m_scroll.scrollBy(rows); }
+    void setFirst(int k)    { m_scroll.setFirst(k); }
     // The next change the player made since the last call (false = none).
     bool takeChange(int* row, Event* ev);
 
     // Harness: where row i's control (or its row, for a heading) is; false = not on screen.
     bool controlRect(int i, CGRect* r) const;
+    bool optionRect(int i, int opt, CGRect* r) const;     // SEGMENT: option opt's button
+    bool buttonRect(int i, CGRect* r) const;              // FIELD: the trailing button
     bool rowRect(int i, CGRect* r) const;
-    void showRow(int i) { m_scroll.ensureVisible(i); }
+    void showRow(int i);                                  // scrolls row i into view (a hidden row does nothing)
     int  firstRow() const { return m_scroll.first(); }
     int  visibleRows() const { return m_scroll.visible(); }
 
@@ -754,16 +851,19 @@ private:
     RowList(const RowList&);
     RowList& operator=(const RowList&);
     struct Item;
-    bool shown(int k) const;
+    bool shown(int i) const;                              // item i is inside the scroll window this frame
+    int  ord(int i) const { return i >= 0 && i < (int)m_ord.size() ? m_ord[(size_t)i] : -1; }
     void cancelPress();
     void step(int k, int dir);
     void applyState(Item* it);
+    void labelButtons(Item* it);
 
     std::vector<Item*> m_items;
+    std::vector<int>   m_vis, m_ord;                      // visible item indexes in order; item -> ordinal or -1
     ScrollView m_scroll;
-    CGRect     m_content;
+    CGRect     m_content, m_keep;
     float      m_builtU, m_builtW;
-    int        m_dragSlot, m_dragTouch, m_scrollTouch;
+    int        m_dragSlot, m_dragTouch, m_scrollTouch, m_heldRow, m_heldOpt;
     bool       m_barDrag;
     std::vector<std::pair<int, int> > m_changes;
 };
@@ -796,6 +896,8 @@ public:
 
     void setRect(CGRect r);
     CGRect rect() const      { return m_rect; }
+    // UI.4b: as Button::setHitRect: the art stays token-sized, the hit reaches touchFloor().
+    void setHitRect(CGRect r) { m_hit = r; }
     // What an on-screen keyboard must not cover while this field is focused, the field included —
     // a dialog passes its whole panel so its buttons stay reachable (T.B1, 2026-10-08). Zero-size
     // (the default) means just the field.
@@ -853,7 +955,7 @@ private:
     void announce() const;
     bool applyInput(const char* bytes, int n, Event* ev);
 
-    CGRect      m_rect, m_keep;
+    CGRect      m_rect, m_keep, m_hit;
     float       m_pt;
     int         m_maxBytes;
     bool        m_nameOnly = false;
@@ -865,6 +967,7 @@ private:
     bool        m_secure;
     int         m_kind;
     std::string m_shown;
+    std::string m_pend;          // the head of a UTF-8 character cut by the take buffer; completed by the next take
     std::string m_keys;          // code mode: this frame's Tab / Up / Down bytes, oldest first
 };
 

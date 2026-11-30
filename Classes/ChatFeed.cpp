@@ -1,5 +1,5 @@
 //
-//  ChatFeed.mm
+//  ChatFeed.cpp
 //  Eden
 //
 //  MP.7: see ChatFeed.h. A line costs one Label, built the first frame the HUD feed shows it and kept

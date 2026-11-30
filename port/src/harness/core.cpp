@@ -361,7 +361,7 @@ std::string default_bundle(const char* argv0) {
     // it is Contents/Resources). The walk below would in fact find them anyway, because an iOS
     // .app is flat and the executable sits in the same directory as Eden.eden — but "anyway" is
     // not a contract, and this is the call the engine itself makes for every model and texture
-    // (Classes/World.mm LoadModels()). Ask the same source it asks.
+    // (Classes/World.cpp LoadModels()). Ask the same source it asks.
     (void)argv0;
     // G.2b-5: SDL_GetBasePath() is that same NSBundle resourcePath on iOS (with a trailing '/').
     if (const char* base = SDL_GetBasePath()) {
@@ -384,10 +384,13 @@ std::string default_bundle(const char* argv0) {
 #endif
     std::string dir = (slash == std::string::npos) ? std::string(".") : p.substr(0, slash);
     // Walk up looking for the marker file rather than counting directories, so the binary still
-    // finds its assets when it is run from a different build tree or a symlink.
+    // finds its assets when it is run from a different build tree or a symlink. A release package
+    // keeps the assets in `data/` beside the executable, so the top of the folder a player unzips
+    // shows the executable rather than ~880 asset files.
     for (int up = 0; up < 6; ++up) {
         struct stat st;
         if (stat((dir + "/Eden.emod").c_str(), &st) == 0) return dir;
+        if (stat((dir + "/data/Eden.emod").c_str(), &st) == 0) return dir + "/data";
         dir += "/..";
     }
     return ".";
@@ -443,7 +446,7 @@ std::string default_docs() {
 // One-time move of saves an earlier native build wrote before Stage 2 chose a save directory.
 //
 // TWO SOURCES, and the second one is the reason this is not a two-line function. Until this
-// session Classes/FileManager.mm asked real Foundation for NSDocumentDirectory, which for this
+// session Classes/FileManager.cpp asked real Foundation for NSDocumentDirectory, which for this
 // binary is ~/Documents — except macOS does not actually let an unsigned command-line tool write
 // there. It REDIRECTS the writes into a per-binary sandbox container,
 // ~/Library/Containers/<UUID>/Data/Documents, silently and with no error at any layer. So the

@@ -14,19 +14,6 @@
 #include "Globals.h"
 
 
-typedef struct wnode{
-	int x,y,z;
-    
-    int spread;
-	int feeders;	
-	int flowType;
-    block8 blockType;
-    color8 color;
-    int max;
-    int flow;
-    int heights[4];	
-}WetNode;
-
 typedef struct _pnode{
 	int x,y,z;
    
@@ -47,7 +34,6 @@ class Liquids{
 public:
     Liquids();
     bool update(float etime);
-    void render();
     void clearLiquids();
     void addSource(int x,int z,int y);
     void removeSource(int x,int z,int y,int type);

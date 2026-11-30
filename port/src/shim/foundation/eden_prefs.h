@@ -17,7 +17,6 @@ void eden_prefs_set_int(const char* key, int value);
 // Returns a pointer valid until the next set/path change, or NULL if absent / not a string.
 const char* eden_prefs_get_str(const char* key);
 void eden_prefs_set_str(const char* key, const char* value);
-void eden_prefs_sync(void);                 // every set already writes through; kept for callers' symmetry
 // Call before the first access: nothing is read from or written to disk (X.21: selftests).
 void eden_prefs_set_ephemeral(int on);
 // Tests: drop all state and use `path` (NULL = back to the platform path).

@@ -10,7 +10,7 @@
 // (Classes/md5.h, the stock header, is left untouched and no longer compiled.)
 //
 // The MD5 itself is a real implementation (RFC 1321), not a stub — the one caller,
-// Util.mm's screenshot path, feeds the digest to FileManager::setImageHash, which the world-
+// Util.cpp's screenshot path, feeds the digest to FileManager::setImageHash, which the world-
 // sharing upload uses to tell whether a preview image changed. A fake or empty digest there
 // would look like it worked and quietly break dedupe at Stage P6.
 //
@@ -20,6 +20,8 @@
 // previews already uploaded by the shipped iOS app.
 // G.3: Classes/md5.h (the stock CFString signature) is no longer included; Util.h declares
 // eden_file_md5_hex, this file's one export.
+
+#include "eden_fs.h"   // eden_fs_fopen: a UTF-8 path on every target (CX-10)
 
 #include <stdio.h>
 #include <string>
@@ -142,7 +144,7 @@ void md5Final(MD5Context *ctx, unsigned char digest[16]) {
 
 // G.2b-3: the hashing itself, plain C++ so Util.cpp needs no CFString. "" on a missing file.
 std::string eden_file_md5_hex(const std::string& path) {
-  FILE *file = fopen(path.c_str(), "rb");
+  FILE *file = eden_fs_fopen(path, "rb");
   if (!file) return std::string();
 
   MD5Context ctx;

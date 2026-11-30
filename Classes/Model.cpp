@@ -30,34 +30,6 @@
 int compare_creatures2 (const void *a, const void *b);
 #define START_LIFE 5
 #define C_PI 3.14159f
-const char moofFile[]	= "Moof.edm";
-const char battyFile[]	= "Batty.edm";
-const char greenFile[]	= "Green.edm";
-const char nergleFile[]	= "Nergle.edm";
-const char stumpyFile[]	= "Stumpy.edm";
-const char chargerFile[]= "Charger.edm";
-const char stalkerFile[]= "Stalker.edm";
-
-/*const static int n_states[NUM_CREATURES]={
-    [M_GREEN]=6,
-    [M_MOOF]=6,
-    [M_NERGLE]=6,
-    [M_BATTY]=6,
-    [M_STUMPY]=6,
-    [M_CHARGER]=6,
-    [M_STALKER]=6,
-};*/
-const static float shadow_size[NUM_CREATURES]={
-    [M_GREEN]=.8f,
-    [M_MOOF]=1.0f,
-    [M_NERGLE]=.8f,
-    [M_BATTY]=.64f,
-    [M_STUMPY]=.64f,
-    [M_CHARGER]=.9f,
-    [M_STALKER]=.7f,
-    
-};
-
 #define DEFAULT_DAMAGE 5
 #define DEFAULT_IDLE_START 3
 #define DEFAULT_WALK 1
@@ -190,25 +162,19 @@ static int batty_states[6][2]={
     
     [BATTY_DAMAGE]={40,59},
 };
+const CreatureDef kCreatureDefs[NUM_CREATURES]={
+    [M_MOOF]   ={"moof",    "Moof.edm",    1.0f,  { 70, 70,255}, moof_states},
+    [M_BATTY]  ={"batty",   "Batty.edm",   .64f,  {255, 70,255}, batty_states},
+    [M_GREEN]  ={"green",   "Green.edm",   .8f,   {115,206, 74}, green_states},
+    [M_NERGLE] ={"nergle",  "Nergle.edm",  .8f,   {255, 70,255}, nergle_states},
+    [M_STUMPY] ={"stumpy",  "Stumpy.edm",  .64f,  {255,165,  0}, stumpy_states},
+    [M_CHARGER]={"charger", "Charger.edm", .9f,   {235, 20,  0}, charger_states},
+    [M_STALKER]={"stalker", "Stalker.edm", .7f,   {235, 20,  0}, stalker_states},
+};
 static int getFrame(int type,int state, int idx){
-    if(type==M_GREEN){
-        return green_states[state][idx];
-    }else if(type==M_BATTY){
-        return batty_states[state][idx];
-    }else if(type==M_MOOF){
-        return moof_states[state][idx];
-    }else if(type==M_NERGLE){
-        return nergle_states[state][idx];
-    }else if(type==M_STUMPY){
-        return stumpy_states[state][idx];
-    }else if(type==M_CHARGER){
-        return charger_states[state][idx];
-    }else if(type==M_STALKER){
-        return stalker_states[state][idx];
-    }
-    return 0;
+    if(type<0||type>=NUM_CREATURES)return 0;
+    return kCreatureDefs[type].frames[state][idx];
 }
-    
     /*
      JUMP:  1-40
      IDLE BREATHE:  41-121
@@ -677,6 +643,7 @@ int CountActiveCreatures(){
     return n;
 }
 void addMoreCreaturesIfNeeded(){
+    if(MpWorld::active())return;   // FIX.8: a session has no creatures (MP.13): none at load, none as it streams
     int totalactive=0;
     int gc=0;
     int nTouched=0;
@@ -1015,42 +982,21 @@ float wrapz(float z){
     return z;
 }
 int PointTestModels(float x,float y,float z){
-    
-   // printg("point testing models: %f,%f   %f,%f  global_offs: %d,%d\n" ,x,z,wrapx(x),wrapz(z),g_offcx,g_offcz);
+    if(!CREATURES_ON)return -1;   // FIX.8: creatures off (always so in a session) are never drawn, so never picked
     for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
         Entity* e=&guys[i];
-        
-     /*   int ggx=((int)x+g_offcx)%T_SIZE;
-        int ggz=((int)z+g_offcz)%T_SIZE;
-      
-        float xx=(x-(int)x)+ggx;
-        float zz=(z-(int)z)+ggz;*/
-       // printg("creature: %f, %f\n", e->pos.x,e->pos.y);
         float ax=e->pos.x-wrapx(x);
         float az=e->pos.z-wrapz(z);
-        
         float bot=e->pos.y+dmin[e->model_type].y;
         float top=e->pos.y+dmax[e->model_type].y;
-        
-        if(ax*ax+az*az<=mradius[e->model_type]*mradius[e->model_type]&&y>=bot&&y<=top){
+        if(ax*ax+az*az<=mradius[e->model_type]*mradius[e->model_type]&&y>=bot&&y<=top)
             return i;
-        }else{
-           // if(ax*ax+az*az<=mradius[e->model_type]*mradius[e->model_type])
-           //     printg("missed y?\n");
-           // printg("distance from hit: %f,%f, 2(%f,%f)\n",ax,az,e->pos.x,x);
-        }
-
     }
     return -1;
 }
 void MMM::ExplodeModels(Vector p,int color){
-  
-
-    //printf("define hit: %d, %d\n",(int)sizeof(BOOL), (int)sizeof(bool));
-
-    
-    
+    if(!CREATURES_ON)return;   // FIX.8: as PointTestModels, a blast never reaches a creature nobody sees
     for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
         Entity* e=&guys[i];
@@ -1822,15 +1768,8 @@ bool LoadModels(const char* pszReadPath)
 {
 
 	// G.5b-5: the GL_OES_matrix_palette gate is gone; every target skins in R::drawSkinned.
-    const char* file;
     for(int i=0;i<NUM_CREATURES;i++){
-        if(i==M_MOOF)file=moofFile;
-        if(i==M_BATTY)file=battyFile;
-        if(i==M_GREEN)file=greenFile;
-         if(i==M_NERGLE)file=nergleFile;
-        if(i==M_STUMPY)file=stumpyFile;
-        if(i==M_CHARGER)file=chargerFile;
-        if(i==M_STALKER)file=stalkerFile;
+        const char* file=kCreatureDefs[i].file;
         if(!models[i].ReadFromFile((std::string(pszReadPath)+file).c_str()))
         {
           //  printg("failed to load model:%s!!\n",file);
@@ -2408,8 +2347,8 @@ void DrawShadows(){
             1,			0
         };
         //printg("(%f,%f,%f)",point.x,point.y,point.z);
-        float				width = dist*shadow_size[guys[i].model_type],
-        height = dist*shadow_size[guys[i].model_type];
+        float				width = dist*kCreatureDefs[guys[i].model_type].shadow,
+        height = dist*kCreatureDefs[guys[i].model_type].shadow;
         float				vertices[] = {
             -width / 2 + point.x,	point.y,	-height / 2 + point.z,		
            	
@@ -2572,7 +2511,7 @@ bool RenderModels()
     model_render_count=0;
     int debug_count1=0;
     
-    const int creature_slots=MpWorld::active()?0:nguys;   // MP.13: creatures never update in a session, so never draw the ones LoadModels2 placed
+    const int creature_slots=MpWorld::active()?0:nguys;   // MP.13: a session has no creatures (LoadModels2 places none)
     for(int i=0;i<creature_slots;i++){
         if(!guys[i].alive)continue;
         if(!guys[i].update){

@@ -52,7 +52,7 @@ extern "C" void eden_platform_set_roots(const char* documents, const char* bundl
 
 namespace {
 
-// xoshiro128** — small, fast, and good enough that `arc4random() % 200 - 100` (BlockBreak.mm's
+// xoshiro128** — small, fast, and good enough that `arc4random() % 200 - 100` (BlockBreak.cpp's
 // particle scatter) looks right. NOT cryptographic, unlike the real arc4random; that difference
 // is safe here because every call site in this tree is gameplay dice. If a later stage ever needs
 // randomness for something security-relevant, use crypto.getRandomValues via EM_ASM instead of

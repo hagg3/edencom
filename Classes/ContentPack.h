@@ -11,8 +11,8 @@
 //  mode dispatch; until then the tables are zero (rows 128..255 are the missing block's, Globals.cpp).
 //  A missing or invalid `eden` pack is fatal (D5): the host shows the error and exits 1.
 //
-//  Every refusal is one line `<pack>@<byte offset>: <message>`, the same line port/tools/pack.py prints
-//  (the parity gate: `pack.py fixtures` and `--pack-selftest` read one fixture set). Mod packs (K.2-4)
+//  Every refusal is one line `<pack>@<byte offset>: <message>`.
+//  (`--pack-selftest` and `--check-pack` print them). Mod packs (K.2-4)
 //  load at world entry through their own validator (compileMod, below), same line format.
 //
 #ifndef EDEN_CONTENT_PACK_H
@@ -52,7 +52,7 @@ bool readPackFile(const std::string& path, std::string* out);
 // (placed in the free atlas tiles: atlas.png 66..127, atlas2.png 32..127 in 8-slot strips) or `eden:` tiles, an `eden:` sound
 // set and a placeable stock fallback. Its blocks become BlockRegistry definitions named `<id>:<block id>`.
 // Lines are `<folder>@<offset>: <message>`; `warning:` lines (an unknown key) refuse nothing, an error in a
-// block skips that block, an error at the top level skips the pack. port/tools/pack.py prints the same lines.
+// block skips that block, an error at the top level skips the pack.
 // Every atlas2 tile is an 8-frame strip: Terrain::render2 shifts the transparent pass's V by frame/16 (0..7
 // tiles; water and lava animate, glass and weave repeat one image 8 times). So a transparent mod tile takes 8
 // slots (its image 8 times): 12 of them fit in 32..127.

@@ -1,7 +1,7 @@
 //
 //  CmdScript.h
 //  Eden — Stage D / D.4c: the command-block interpreter (the language of
-//  https://db.edengame.net/cmd.html; a copy is in TESTERS/d4c/cmd.txt).
+//  https://db.edengame.net/cmd.html).
 //
 //  A script is one line of statements separated by ';'. An optional trigger header comes first:
 //  @touch (the default: a build tap on any face of the block), @step (a player stands on it),

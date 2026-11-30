@@ -26,7 +26,18 @@
 // ---- the few primitives everything below is built from ------------------------------------
 #if defined(_WIN32)
 namespace fs = std::filesystem;
-static fs::path P(const std::string& s) { return fs::u8path(s); }
+// FX-3: every path the engine holds is UTF-8. fs::u8path throws on bytes that are not (a path built from
+// an ANSI getenv/argv on a pre-1903 Windows, or a hostile name), and an exception escaping a file call is
+// std::terminate. An unconvertible path is an empty fs::path instead: every call below then fails the way
+// a missing file does.
+static fs::path P(const std::string& s) {
+    try { return fs::u8path(s); }
+    catch (...) {
+        static bool said = false;
+        if (!said) { said = true; fprintf(stderr, "eden_fs: a path is not valid UTF-8; treated as missing\n"); }
+        return fs::path();
+    }
+}
 
 static bool x_exists(const std::string& p) { std::error_code ec; return fs::exists(P(p), ec); }
 static bool x_is_dir(const std::string& p) { std::error_code ec; return fs::is_directory(P(p), ec); }
@@ -43,7 +54,8 @@ static std::vector<std::string> x_list(const std::string& dir) {
     std::vector<std::string> out;
     std::error_code ec;
     for (fs::directory_iterator it(P(dir), ec), end; !ec && it != end; it.increment(ec))
-        { auto u = it->path().filename().u8string(); out.emplace_back(u.begin(), u.end()); }   // C++20: u8string() is std::u8string
+        try { auto u = it->path().filename().u8string(); out.emplace_back(u.begin(), u.end()); }   // C++20: u8string() is std::u8string
+        catch (...) {}   // FX-3: a name with no UTF-8 form (an unpaired surrogate) is skipped, never std::terminate
     return out;
 }
 #else
@@ -85,13 +97,7 @@ static std::vector<std::string> x_list(const std::string& dir) {
 
 static FILE* open_existing(const std::string& path, const char* mode) {
     if (!x_exists(path) || x_is_dir(path)) return nullptr;   // fopen "r+b" on a dir can succeed on POSIX
-#if defined(_WIN32)
-    std::wstring wmode;
-    for (const char* m = mode; *m; ++m) wmode.push_back((wchar_t)*m);
-    return _wfopen(P(path).c_str(), wmode.c_str());
-#else
-    return fopen(path.c_str(), mode);
-#endif
+    return eden_fs_fopen(path, mode);
 }
 
 EdenFile* EdenFile::openRead(const std::string& path) {
@@ -147,26 +153,39 @@ bool eden_fs_move(const std::string& from, const std::string& to) {
     x_remove(from);
     return true;
 }
+#if defined(_WIN32)
+// Declared by hand: windows.h stays out of this TU (BOOL clash with eden_base.h). Same types as winbase.h.
+extern "C" __declspec(dllimport) int __stdcall MoveFileExW(const wchar_t*, const wchar_t*, unsigned long);
+#else
+static void sync_parent(const std::string& path) {
+    size_t s = path.find_last_of('/');
+    (void)eden_fs_sync_dir(s == std::string::npos ? "." : s == 0 ? "/" : path.substr(0, s));
+}
+#endif
+// CX-10: also the .emod store's first-commit rename (FX-3), so every branch is an atomic no-replace and a
+// moved file's directory entry is fsynced.
 bool eden_fs_move_new(const std::string& from, const std::string& to) {
     if (x_exists(to)) return false;
 #if defined(_WIN32)
-    return x_rename(from, to);                          // `to` was just checked absent (windows.h stays out: BOOL clash)
-#elif defined(__APPLE__)
-    return renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0;
-#elif defined(__linux__) && defined(SYS_renameat2)
-    if (syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), 1u /*RENAME_NOREPLACE*/) == 0) return true;
-    if (errno != ENOSYS && errno != EINVAL) return false;           // a real failure
+    return MoveFileExW(P(from).c_str(), P(to).c_str(), 0x8 /*WRITE_THROUGH*/) != 0;   // no REPLACE_EXISTING
+#else
+    bool ok;
+#  if defined(__APPLE__)
+    ok = renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0;
+#  else
+    ok = false;
+#    if defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), 1u /*RENAME_NOREPLACE*/) == 0) ok = true;
+    else if (errno != ENOSYS && errno != EINVAL) return false;      // EEXIST or a real failure
+    else
+#    endif
     // The filesystem lacks RENAME_NOREPLACE: link+unlink for a file; check-then-rename for a directory
     // (only ever our own fresh dot-name, so there is no race).
-    if (x_is_dir(from)) return rename(from.c_str(), to.c_str()) == 0;
-    if (link(from.c_str(), to.c_str()) != 0) return false;
-    unlink(from.c_str());
-    return true;
-#else
-    if (x_is_dir(from)) return rename(from.c_str(), to.c_str()) == 0;
-    if (link(from.c_str(), to.c_str()) != 0) return false;
-    unlink(from.c_str());
-    return true;
+    if (x_is_dir(from)) ok = rename(from.c_str(), to.c_str()) == 0;
+    else if (link(from.c_str(), to.c_str()) == 0) { unlink(from.c_str()); ok = true; }
+#  endif
+    if (ok) sync_parent(to);
+    return ok;
 #endif
 }
 bool eden_fs_make_dirs(const std::string& path) {
@@ -215,10 +234,6 @@ bool eden_fs_sync_dir(const std::string& dir) {
 #endif
 }
 // ---- QA.17: small-file durability (eden_fs.h) -----------------------------------------------
-#if defined(_WIN32)
-// Declared by hand: windows.h stays out of this TU (BOOL clash with eden_base.h). Same types as winbase.h.
-extern "C" __declspec(dllimport) int __stdcall MoveFileExW(const wchar_t*, const wchar_t*, unsigned long);
-#endif
 bool eden_fs_sync_file(FILE* f) {
     if (!f || fflush(f) != 0) return false;
 #if defined(_WIN32)
@@ -232,19 +247,13 @@ bool eden_fs_replace_atomic(const std::string& from, const std::string& to) {
     return MoveFileExW(P(from).c_str(), P(to).c_str(), 0x1 /*REPLACE_EXISTING*/ | 0x8 /*WRITE_THROUGH*/) != 0;
 #else
     if (rename(from.c_str(), to.c_str()) != 0) return false;
-    size_t s = to.find_last_of('/');
-    (void)eden_fs_sync_dir(s == std::string::npos ? "." : s == 0 ? "/" : to.substr(0, s));
+    sync_parent(to);
     return true;
 #endif
 }
 bool eden_fs_write_atomic(const std::string& path, const void* data, size_t n) {
     const std::string tmp = path + ".tmp";
-    FILE* fp;
-#if defined(_WIN32)
-    fp = _wfopen(P(tmp).c_str(), L"wb");
-#else
-    fp = fopen(tmp.c_str(), "wb");
-#endif
+    FILE* fp = eden_fs_fopen(tmp, "wb");
     if (!fp) return false;
     bool ok = n == 0 || fwrite(data, 1, n, fp) == n;
     ok = eden_fs_sync_file(fp) && ok;
@@ -254,14 +263,19 @@ bool eden_fs_write_atomic(const std::string& path, const void* data, size_t n) {
     return false;
 }
 
+FILE* eden_fs_fopen(const std::string& path, const char* mode) {
+#if defined(_WIN32)
+    std::wstring wmode;
+    for (const char* m = mode; *m; ++m) wmode.push_back((wchar_t)*m);
+    const fs::path w = P(path);
+    return w.empty() ? nullptr : _wfopen(w.c_str(), wmode.c_str());
+#else
+    return fopen(path.c_str(), mode);
+#endif
+}
 bool eden_fs_copy(const std::string& from, const std::string& to) { return x_copy(from, to); }
 bool eden_fs_create_empty(const std::string& path) {
-    FILE* fp;
-#if defined(_WIN32)
-    fp = _wfopen(P(path).c_str(), L"wb");
-#else
-    fp = fopen(path.c_str(), "wb");
-#endif
+    FILE* fp = eden_fs_fopen(path, "wb");
     if (!fp) return false;
     fclose(fp);
     return true;

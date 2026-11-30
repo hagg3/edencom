@@ -87,10 +87,14 @@ struct ExportReport {
     uint32_t paletteColumns;
     uint64_t paletteById[128];              // per id 128..255
     char paletteNames[128][64];             // "" = unassigned
+    // MB.2 (D2, D3): small-block hosts written as air (every target). Counted from the live SMALL_BLOCKS records, so
+    // the pre-flight decodes no column for it; a stray type byte 80 in an unflagged world is air too, uncounted.
+    uint64_t smallBlocks;
     bool lossy() const;
     std::string json() const;
     std::string paletteJson() const;
     std::string summary() const;            // one or two plain sentences for a dialog body
+    std::string smallBlocksSentence() const; // "N small blocks won't be included: Eden can't show them." ("" if none)
 };
 
 class EdenExporter {
@@ -189,6 +193,13 @@ private:
     uint64_t written_, nextCheck_;
 };
 
+// MB.2 (D2): every `.eden` output writes air (type 0, paint 0) at each type byte 80 and changes nothing else.
+// --export-mutate=keep80 puts the old verbatim copy back (the --smallblocks-selftest gate must go red).
+extern bool test_keep80;
+// MB.2 (D3): the small-block hosts in an `.emod`'s live records (0 for a `.eden`, an unflagged world or a
+// missing file; -1 if a record does not decode). The world copy's warning and the Convert-to-64z refusal ask it.
+int64_t world_small_blocks(const std::string& srcPath);
+
 // Exports `srcPath` to `outPath` (`.eden`, or gzip when `gzip`): `outPath`.exporting, fsync,
 // atomic rename. Refuses before writing when the volume has too little room (raw: the exact size
 // + 1% + 16 MB; gzip: 2x the source file + 1/500 of the raw size + 16 MB, rechecked while
@@ -218,7 +229,6 @@ enum UploadServer { UPLOAD_CURRENT = 0, UPLOAD_LEGACY = 1 };
 extern const char* const UPLOAD_BOUNDARY;
 std::string upload_url(int server, const std::string& uuid);
 std::string upload_content_type();
-std::string md5_file_hex(const std::string& path);   // "" if unreadable
 // Writes the request body to `bodyPath` (a temp the caller deletes). The Legacy server takes
 // Legacy64z only: `opt.target` is forced to it. The preview's MD5 overrides the header hash.
 // The same as a time-sliced ExportFileJob (the menu's upload): false + err when it cannot start.

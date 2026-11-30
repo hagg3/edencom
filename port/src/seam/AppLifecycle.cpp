@@ -2,7 +2,7 @@
 //
 // THE GAP THIS CLOSES. Stock Eden saves on streaming boundaries, warps, the Save button and exit —
 // never when the app goes away (root CLAUDE.md says so in as many words, and the Phase N Stage 3+
-// plan re-measured it: `Classes/Terrain.mm:454,468,2116,2343` and `Classes/FileManager.mm:2449`
+// plan re-measured it: `Classes/Terrain.cpp,468,2116,2343` and `Classes/FileManager.cpp`
 // are the whole list). On the ORIGINAL iOS target that was survivable, because iOS 4-era
 // backgrounding kept the process alive. On the two targets that exist today it is a live
 // correctness bug: a browser tab can be discarded at any moment (and IS, under memory pressure —
@@ -11,18 +11,14 @@
 // flush the STORAGE MIRROR (FS.syncfs), i.e. they persist whatever the engine already wrote. If
 // the engine never wrote, there is nothing to mirror.
 //
-// WHY THIS FILE IS `_web` BUT PORTABLE. Same rule as Settings/Menu/Storage (see
-// native/CMakeLists.txt's EDEN_SHARED_SEAM list): a "_web" seam file is one the WEB build owns and
-// the native build compiles unmodified when it is genuinely platform-free. This one is — it names
-// no DOM, no Emscripten, no SDL. The whole point is that the policy below ("when is it safe to
-// save?") has exactly one implementation, so web's `pagehide`, native's SDL_EVENT_QUIT and iOS's
-// SDL_EVENT_WILL_ENTER_BACKGROUND cannot drift apart. Landing on web first, alone, is the plan's
-// own instruction: web's headless suite is the cheapest possible proof that it works.
+// WHY THIS FILE IS PLATFORM-FREE. It names no SDL and no OS API. The policy below ("when is it safe
+// to save?") has exactly one implementation, so native's SDL_EVENT_QUIT and iOS's
+// SDL_EVENT_WILL_ENTER_BACKGROUND cannot drift apart.
 //
 // SIDE EFFECT, DELIBERATELY ACCEPTED: FileManager::saveWorld() opens with
 // `terrain->endDynamics(TRUE)`, which clears liquids, the burn list and all particle effects. So
 // backgrounding stops flowing water and puts out fires, exactly as pressing the in-game Save
-// button already does (Classes/Hud.mm:1019 — the same call, followed by the same no-op
+// button already does (Classes/Hud.cpp — the same call, followed by the same no-op
 // startDynamics()). Preserving dynamics across a save is a change to saveWorld's own contract and
 // belongs nowhere near this file.
 #include "../../../Classes/World.h"
@@ -73,8 +69,8 @@ static int save_open_world(bool quitting) {
     // the common case for a tab that gets hidden on the main menu.
     //
     // THIS TEST MUST COME BEFORE ANY READ OF target_game_mode. `World::World()` sets game_mode
-    // (World.mm:198) and never touches target_game_mode -- its only four assignments are in
-    // World::update's doneLoading==2 branch and World::exitToMenu (World.mm:427-428, 475-476) --
+    // (World.cpp) and never touches target_game_mode -- its only four assignments are in
+    // World::update's doneLoading==2 branch and World::exitToMenu (World.cpp, 475-476) --
     // so the field is INDETERMINATE until the first world is loaded or exited. Reading it earlier
     // is reading uninitialised memory, and it happens to be reachable here because this function
     // can be called at any moment from a host lifecycle event, including before the player has
@@ -83,7 +79,7 @@ static int save_open_world(bool quitting) {
         return (g_last_status = EDEN_BG_NO_WORLD);
     }
     // In a world but not settled in it. GAME_MODE_PLAY is only reached through GAME_MODE_WAIT
-    // (World.mm:606, in render()); `terrain->loaded` is the terrain's own answer to the same
+    // (World.cpp, in render()); `terrain->loaded` is the terrain's own answer to the same
     // question. Saving out of either writes a header for a world that is not fully in memory.
     if (w->target_game_mode != GAME_MODE_PLAY || w->menu->loading || !w->terrain->loaded) {
         return (g_last_status = EDEN_BG_BUSY);

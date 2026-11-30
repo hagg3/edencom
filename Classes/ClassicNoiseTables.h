@@ -2,7 +2,7 @@
 //  ClassicNoiseTables.h
 //  Emod (Stage H / H.4): the Perlin tables of the 1.x terrain generator, baked.
 //
-//  TerrainGenerator.mm's init() used to fill p/g1/g2/g3 from unseeded random(). On iOS, macOS
+//  TerrainGenerator.cpp's init() used to fill p/g1/g2/g3 from unseeded random(). On iOS, macOS
 //  and glibc that sequence is 1804289383, 846930886, ... so 1.x worlds regenerate bit for bit
 //  from these tables; the Windows shim's random() is arc4random-based and any earlier random()
 //  caller shifts them, so they are constants now (generator-plan.md §1.7, decision 3).

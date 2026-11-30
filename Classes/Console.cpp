@@ -1,5 +1,5 @@
 //
-//  Console.mm
+//  Console.cpp
 //  Eden -- Stage C / C.2: the console's registry, cvars, verbs, history and completion.
 //  See Console.h and docs/console.md.
 //
@@ -18,7 +18,6 @@
 #include "WorldTrailer.h"
 #include "SkyCycle.h"   // DN.2: world.time
 #include "Weather.h"    // AT.1c: weather / weatherlock; SX.6: weather.now, weather.lock
-#include "SrclikeMove.h"   // SRC.2: the move.* tunables
 #include "MpWorld.h"   // MP.3a: world.* writes are refused in a session
 #include "eden_prefs.h"   // G.2b-1: console.history
 #include "ContentPack.h"   // K.2-4: packs
@@ -36,7 +35,6 @@
 #include <deque>
 #include <unordered_map>
 
-#include "SunShadow.h"        // SH.3: shadow.*
 #include "eden_settings.h"   // QA.19: the port's Settings / keybind tables (port/src/seam/Settings.cpp)
 
 extern int fwc_result;
@@ -75,16 +73,6 @@ std::string join(const std::vector<std::string>& w, size_t from = 0) {
     for (size_t i = from; i < w.size(); ++i) r += (i > from ? " " : "") + w[i];
     return r;
 }
-std::vector<std::string> splitCommas(const char* s) {
-    std::vector<std::string> r;
-    if (!s || !*s) return r;
-    std::string cur;
-    for (const char* p = s; *p; ++p) {
-        if (*p == ',') { r.push_back(cur); cur.clear(); } else cur += *p;
-    }
-    r.push_back(cur);
-    return r;
-}
 std::string num(double v) {
     char b[48];
     std::snprintf(b, sizeof(b), "%g", v);
@@ -117,8 +105,6 @@ std::deque<CvarRec> g_cvars;   // a deque: Cvar::name etc. point into the record
 std::unordered_map<std::string, int> g_index;   // lower-case name -> Ext index
 bool g_inited = false;
 enum { CVAR_BASE = 4096 };
-
-const bool kDiag = true;
 
 // ---- scrollback, history, anchor ------------------------------------------------------------------
 std::vector<Line> g_scroll;
@@ -292,7 +278,7 @@ void bridgeSettings() {
     for (int i = 0; i < n; ++i) {
         if (eden_settings_kind(i) >= 4) continue;   // MP.8: KIND_TEXT rows (Matchmakers) are not cvars; SX.1: nor KIND_PAGE/KIND_HEADING; SX.6: KIND_CVAR shows one
         Cvar c = {};
-        const std::string name = eden_settings_cvar(i);   // lower(group).key; SX.6: "Movement tuning" rows are move.*
+        const std::string name = eden_settings_cvar(i);   // lower(group).key
         c.name = name.c_str();
         c.label = eden_settings_label(i);
         c.help = eden_settings_hint(i)[0] ? eden_settings_hint(i) : NULL;
@@ -407,9 +393,6 @@ const char* genText(int tag) {
     }
 }
 
-// SRC.2 (plan D7): the Srclike movement tunables, `move.*`. SX.6: they are the Settings rows of group
-// "Movement tuning" (Settings.cpp's one range table), bridged by bridgeSettings under move.<name>.
-
 // SX.6: the open world's lock of the clock and the weather "now", for the Settings > World > This world rows
 // (KIND_CVAR). Saved with the world at its next commit (SKY_CLOCK flag, WEATHER record), as World Properties'
 // locks are; in a multiplayer session they change only this device's view (the panel badges them, U3).
@@ -481,38 +464,6 @@ void bridgeWorld() {
         Cvar c = {};
         c.name = gen[i]; c.label = genLabel[i]; c.help = genLabel[i];
         c.kind = KIND_TEXT; c.apply = APPLY_READONLY; c.tag = i; c.getText = genText;
-        addCvar(c);
-    }
-}
-
-// ---- shadow.* (SH.3) ---------------------------------------------------------------------------------------
-// The sun shadows' tuning (Classes/SunShadow.h): session values, not stored, `reset` puts the default back. Each
-// change re-renders the map.
-float* shadowTunable(int tag) {
-    SunShadow::Tunables& t = SunShadow::tunables();
-    float* f[] = {&t.distance, &t.strength, &t.reachFull, &t.reachEnd, &t.sunStep, &t.snap};
-    return tag >= 0 && tag < 6 ? f[tag] : nullptr;
-}
-float shadowGet(int tag) { const float* f = shadowTunable(tag); return f ? *f : 0.0f; }
-void shadowSet(int tag, float v) { if (float* f = shadowTunable(tag)) { *f = v; SunShadow::tunablesChanged(); } }
-struct ShadowCvar { const char* name; const char* label; const char* help; float min, max, step, def; };
-const ShadowCvar kShadowCvars[] = {
-    {"shadow.distance", "Sun shadow distance", "Blocks from you that sun shadows reach (the map limits it: about 120 on desktop, 56 on iOS).", 16, 256, 1, 128},
-    {"shadow.strength", "Sun shadow strength", "How dark a sun shadow is (0 none, 1 black).", 0, 1, 0.05f, 0.35f},
-    {"shadow.reach_full", "Sun shadow full reach", "Blocks behind the first sunlit surface, along the sun, that are fully shaded.", 1, 128, 1, 24},
-    {"shadow.reach_end", "Sun shadow reach", "Blocks behind it where shading ends: deeper caves keep their own light.", 1, 256, 1, 48},
-    {"shadow.sun_step", "Sun shadow step", "Degrees the sun moves between shadow updates. Lower is smoother and costs more.", 0.05f, 5, 0.05f, 0.5f},
-    {"shadow.snap", "Sun shadow snap", "Blocks you move between shadow updates.", 1, 16, 1, 4},
-};
-void shadowReset(int tag) { shadowSet(tag, kShadowCvars[tag].def); }
-void bridgeShadow() {
-    for (int i = 0; i < 6; ++i) {
-        const ShadowCvar& s = kShadowCvars[i];
-        Cvar c = {};
-        c.name = s.name; c.label = s.label; c.help = s.help;
-        c.kind = KIND_RANGE; c.min = s.min; c.max = s.max; c.step = s.step; c.def = s.def;
-        c.apply = APPLY_LIVE; c.tag = i;
-        c.get = shadowGet; c.set = shadowSet; c.reset = shadowReset;
         addCvar(c);
     }
 }
@@ -929,7 +880,6 @@ void Ctx::error(const char* fmt, ...) {
 // ---- registration ---------------------------------------------------------------------------------------------------
 void addCommand(const char* name, const char* usage, const char* help, int flags,
                 std::initializer_list<int> argKinds, CommandFn fn) {
-    if ((flags & CF_DIAG) && !kDiag) return;   // absent, not refused
     const std::string ln = lower(name ? name : "");
     if (ln.empty() || ln.find('.') != std::string::npos || CmdScript::findVerb(ln.c_str()) || g_index.count(ln)) {
         std::fprintf(stderr, "[eden-console] verb '%s' is empty, dotted, a block verb or already registered: dropped\n", name ? name : "");
@@ -940,7 +890,6 @@ void addCommand(const char* name, const char* usage, const char* help, int flags
 }
 
 void addCvar(const Cvar& c) {
-    if ((c.flags & CF_DIAG) && !kDiag) return;
     const std::string ln = lower(c.name ? c.name : "");
     if (ln.find('.') == std::string::npos || ln.find(' ') != std::string::npos || g_index.count(ln)) {
         std::fprintf(stderr, "[eden-console] cvar '%s' has no group, a space or is already registered: dropped\n", c.name ? c.name : "");
@@ -955,7 +904,7 @@ void addCvar(const Cvar& c) {
     r.label = c.label ? c.label : "";
     r.help = c.help ? c.help : "";
     r.options = c.options ? c.options : "";
-    r.opts = splitCommas(r.options.c_str());
+    r.opts = optionList(r.options.c_str());
     r.c.name = r.name.c_str(); r.c.label = r.label.c_str(); r.c.help = r.help.c_str(); r.c.options = r.options.c_str();
 }
 
@@ -986,7 +935,6 @@ void init() {
     addCommand("stats", "", "The command interpreter's counters.", CF_DIAG, {}, cmdStats);
     if (!testNoBridge) bridgeSettings();
     bridgeWorld();
-    bridgeShadow();   // SH.3
     historyLoad();
 }
 
@@ -1022,7 +970,6 @@ void historySave() {
     std::string all;
     for (size_t i = 0; i < g_history.size(); ++i) all += (i ? "\x1f" : "") + g_history[i];
     eden_prefs_set_str("console.history", all.c_str());
-    eden_prefs_sync();
 }
 void historyLoad() {
     g_history.clear();

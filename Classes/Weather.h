@@ -15,7 +15,7 @@ bool eden_default_region(float x, float z, int* px, int* pz);
 
 // AT.1a: the Atmosphere element switches (the argument of eden_atmo_element(), the index of the seam's
 // kAtmoKey[] / kAtmoTier[] in port/src/seam/Settings.cpp). Insert only at the end, before AT_COUNT.
-enum { AT_PRECIP, AT_SPLASH, AT_CLOUDS, AT_CLOUD_SHADOWS, AT_HEIGHT_FOG, AT_AMBIENT, AT_WATER_TINT, AT_GLINT, AT_HALOS, AT_COUNT };
+enum { AT_PRECIP, AT_SPLASH, AT_CLOUDS, AT_HEIGHT_FOG, AT_AMBIENT, AT_WATER_TINT, AT_HALOS, AT_COUNT };
 
 namespace Weather {
     // A spell's kind (the record's byte 0). Snow and dry are where, not what (plan A5): precipAt().

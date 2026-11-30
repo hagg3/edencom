@@ -35,6 +35,11 @@ public:
     // Nearest portal to `pos` (block centers), for the proximity-ambience distance fade -- returns
     // FALSE (leaving *outPos untouched) when the world has no portals at all.
     bool nearestPortal(Vector pos,Vector* outPos);
+    // FIX.1: is a portal registered at (x,y,z) (its top cell)? Selftests only.
+    bool hasPortalAt(int x,int y,int z) const{
+        for(int i=0;i<n_portal;i++)if(portals[i].x==x&&portals[i].y==y&&portals[i].z==z)return true;
+        return false;
+    }
 private:
    int n_portal;
    sportal portals[MAX_PORTAL];

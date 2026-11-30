@@ -14,19 +14,15 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstring>
+#include <set>
+
+#include "eden_fs.h"          // CX-10: the one file-I/O layer (UTF-8 paths, fsync, atomic renames)
+#include "platform_shims.h"   // eden_fseek64 / eden_ftell64
 
 #if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#  include <io.h>
+#  include <io.h>             // _chsize_s, _fileno
 #else
-#  include <fcntl.h>
-#  include <unistd.h>
+#  include <unistd.h>         // ftruncate
 #endif
 
 namespace emod {
@@ -65,33 +61,16 @@ std::string fmt(const char* f, ...) {
     return b;
 }
 
-FILE* fopen_utf8(const char* path, const char* mode) {
-#if defined(_WIN32)
-    wchar_t wp[1024], wm[16];
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, 1024)) return nullptr;
-    if (!MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, 16)) return nullptr;
-    return _wfopen(wp, wm);
-#else
-    return std::fopen(path, mode);
-#endif
-}
+// CX-10: thin forwards to eden_fs (port/src/shim/foundation), so the store, the exporter, prefs and
+// downloads share one set of UTF-8-path, fsync and rename rules.
+FILE* fopen_utf8(const char* path, const char* mode) { return eden_fs_fopen(path, mode); }
 
-bool seek_to(FILE* f, uint64_t off) {
-#if defined(_WIN32)
-    return _fseeki64(f, (long long)off, SEEK_SET) == 0;
-#else
-    return fseeko(f, (off_t)off, SEEK_SET) == 0;
-#endif
-}
+bool seek_to(FILE* f, uint64_t off) { return eden_fseek64(f, off, SEEK_SET) == 0; }
 
 uint64_t file_size(FILE* f) {
-#if defined(_WIN32)
-    if (_fseeki64(f, 0, SEEK_END) != 0) return 0;
-    return (uint64_t)_ftelli64(f);
-#else
-    if (fseeko(f, 0, SEEK_END) != 0) return 0;
-    return (uint64_t)ftello(f);
-#endif
+    if (eden_fseek64(f, 0, SEEK_END) != 0) return 0;
+    const long long n = eden_ftell64(f);
+    return n < 0 ? 0 : (uint64_t)n;
 }
 
 bool truncate_file(FILE* f, uint64_t n) {
@@ -103,51 +82,20 @@ bool truncate_file(FILE* f, uint64_t n) {
 #endif
 }
 
-// The spec's fsync: plain fsync (FlushFileBuffers on Windows). On web this is MEMFS's no-op; the
-// ordered OPFS mirror is the durability there (plan §1).
-bool sync_file(FILE* f) {
-    if (std::fflush(f) != 0) return false;
-#if defined(_WIN32)
-    return _commit(_fileno(f)) == 0;
-#else
-    return fsync(fileno(f)) == 0;
-#endif
-}
+// The spec's fsync: fflush + fsync (_commit on Windows).
+bool sync_file(FILE* f) { return eden_fs_sync_file(f); }
 
-void sync_parent_dir(const std::string& path) {
-#if !defined(_WIN32)
-    std::string d = path;
-    size_t s = d.find_last_of('/');
-    d = (s == std::string::npos) ? "." : (s == 0 ? "/" : d.substr(0, s));
-    int fd = ::open(d.c_str(), O_RDONLY);
-    if (fd >= 0) { (void)fsync(fd); ::close(fd); }
-#else
-    (void)path;
-#endif
-}
+// Atomic replace: POSIX rename + parent-dir fsync; Windows MoveFileExW REPLACE_EXISTING | WRITE_THROUGH.
+bool replace_file(const std::string& from, const std::string& to) { return eden_fs_replace_atomic(from, to); }
 
-// Atomic replace. POSIX rename(2) replaces; Windows' does not, so MoveFileEx.
-bool replace_file(const std::string& from, const std::string& to) {
-#if defined(_WIN32)
-    wchar_t wf[1024], wt[1024];
-    if (!MultiByteToWideChar(CP_UTF8, 0, from.c_str(), -1, wf, 1024)) return false;
-    if (!MultiByteToWideChar(CP_UTF8, 0, to.c_str(), -1, wt, 1024)) return false;
-    return MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    if (std::rename(from.c_str(), to.c_str()) != 0) return false;
-    sync_parent_dir(to);
-    return true;
-#endif
-}
+// FX-3: the first commit's rename, which must NEVER replace: a new world that finds a file at its final
+// name is a caller that failed to see an existing world, and replacing would destroy that world.
+// eden_fs_move_new: Windows MoveFileExW without REPLACE_EXISTING, Apple RENAME_EXCL, Linux
+// RENAME_NOREPLACE (link + unlink where the filesystem lacks it), then the parent-dir fsync. False (and
+// nothing moved) if `to` exists.
+bool rename_new(const std::string& from, const std::string& to) { return eden_fs_move_new(from, to); }
 
-void remove_file(const std::string& p) {
-#if defined(_WIN32)
-    wchar_t w[1024];
-    if (MultiByteToWideChar(CP_UTF8, 0, p.c_str(), -1, w, 1024)) DeleteFileW(w);
-#else
-    std::remove(p.c_str());
-#endif
-}
+void remove_file(const std::string& p) { (void)eden_fs_remove(p); }
 
 // Appends one record (header + payload + zero padding) to `out`; returns its crc32.
 uint32_t append_record(std::vector<uint8_t>& out, uint8_t type, uint8_t codec, uint16_t mask, int32_t x,
@@ -483,6 +431,93 @@ void mod_data_build(std::vector<ModDataEntry> entries, std::vector<uint8_t>& out
 }
 
 // =============================================================================================
+// SMALL_BLOCKS (MB.1; emod.py parse_small_blocks / small_blocks_payload / small_cells_problem, the same messages)
+// =============================================================================================
+bool small_blocks_parse(const uint8_t* p, size_t n, int bands, std::vector<SmallBlockEntry>* out, std::string* why) {
+    if (out) out->clear();
+    auto bad = [&](const std::string& w) { if (why) *why = w; if (out) out->clear(); return false; };
+    if (n < SMALL_HEAD) return bad(fmt("SMALL_BLOCKS is %zu B, shorter than its 4-byte head", n));
+    if (rd16(p) != SMALL_VERSION) return bad(fmt("SMALL_BLOCKS version %u (this reader knows %u)", rd16(p), (unsigned)SMALL_VERSION));
+    const unsigned count = rd16(p + 2);
+    if (count > SMALL_MAX_HOSTS) return bad(fmt("SMALL_BLOCKS count %u > %u", count, (unsigned)SMALL_MAX_HOSTS));
+    unsigned perChunk[16] = {0};
+    size_t o = SMALL_HEAD;
+    unsigned last = 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (n - o < 4) return bad(fmt("SMALL_BLOCKS entry %u: the record ends inside its head", i));
+        const unsigned pos = rd16(p + o), k = p[o + 2], fl = p[o + 3];
+        if (i && pos <= last) return bad(fmt("SMALL_BLOCKS entry %u: pos %u not after %u (ascending, distinct)", i, pos, last));
+        if (k != 2 && k != 4) return bad(fmt("SMALL_BLOCKS entry %u: n %u is neither 2 nor 4", i, k));
+        if (fl) return bad(fmt("SMALL_BLOCKS entry %u: flags %u (must be 0)", i, fl));
+        if ((int)(pos & 255) >= bands * 16) return bad(fmt("SMALL_BLOCKS entry %u: y %u is above a %d-band world", i, pos & 255, bands));
+        if (++perChunk[(pos & 255) >> 4] > SMALL_MAX_PER_CHUNK)
+            return bad(fmt("SMALL_BLOCKS entry %u: over %u hosts in the chunk at y %u", i, (unsigned)SMALL_MAX_PER_CHUNK, (pos & 255) & ~15u));
+        const size_t cells = 2 * (size_t)k * k * k;
+        if (n - o - 4 < cells) return bad(fmt("SMALL_BLOCKS entry %u: its cells run past the record", i));
+        if (out) {
+            SmallBlockEntry e;
+            e.pos = (uint16_t)pos;
+            e.n = (uint8_t)k;
+            e.cells.assign(p + o + 4, p + o + 4 + cells);
+            out->push_back(std::move(e));
+        }
+        o += 4 + cells;
+        last = pos;
+    }
+    if (o != n) return bad(fmt("SMALL_BLOCKS has %zu trailing byte(s) after entry %u", n - o, count));
+    return true;
+}
+
+void small_blocks_build(std::vector<SmallBlockEntry> entries, std::vector<uint8_t>& out) {
+    std::sort(entries.begin(), entries.end(), [](const SmallBlockEntry& a, const SmallBlockEntry& b) { return a.pos < b.pos; });
+    out.clear();
+    uint8_t h[SMALL_HEAD];
+    wr16(h, SMALL_VERSION);
+    wr16(h + 2, (uint16_t)entries.size());
+    out.insert(out.end(), h, h + SMALL_HEAD);
+    for (const SmallBlockEntry& e : entries) {
+        uint8_t eh[4];
+        wr16(eh, e.pos);
+        eh[2] = e.n;
+        eh[3] = 0;
+        out.insert(out.end(), eh, eh + 4);
+        out.insert(out.end(), e.cells.begin(), e.cells.end());
+    }
+}
+
+bool small_cell_type_ok(int t) {
+    return (t >= 1 && t <= 8) || (t >= 10 && t <= 19) || t == 21 || (t >= 56 && t <= 58) || t == 74 || (t >= 112 && t <= 126);
+}
+
+std::string small_cells_problem(const SmallBlockEntry& e, std::string* warn) {
+    if (warn) warn->clear();
+    const size_t m = (size_t)e.n * e.n * e.n;
+    if (e.cells.size() != 2 * m) return fmt("%zu cell bytes, not %zu", e.cells.size(), 2 * m);
+    const uint8_t* ty = e.cells.data();
+    const uint8_t* pa = ty + m;
+    bool any = false, same = true;
+    for (size_t i = 0; i < m; i++) {
+        if (ty[i] && ty[i] < 128 && !small_cell_type_ok(ty[i])) return fmt("cell %zu has type %u, which a small block cannot hold", i, ty[i]);
+        if (pa[i] > PALETTE_PAINT_MAX) return fmt("cell %zu has paint %u (over %u)", i, pa[i], (unsigned)PALETTE_PAINT_MAX);
+        any = any || ty[i];
+        same = same && ty[i] == ty[0] && pa[i] == pa[0];
+    }
+    if (!any) return "every cell is air";
+    if (!warn) return "";
+    if (same) { *warn = "every cell is the same (a full block, not a host)"; return ""; }
+    if (e.n == 4) {
+        bool half = true;
+        for (int c = 0; c < 64 && half; c++) {
+            const int cx = c >> 4, cz = (c >> 2) & 3, cy = c & 3;
+            const int base = ((cx & ~1) * 4 + (cz & ~1)) * 4 + (cy & ~1);
+            half = ty[c] == ty[base] && pa[c] == pa[base];
+        }
+        if (half) *warn = "a 1/4 host that could be stored as 1/2";
+    }
+    return "";
+}
+
+// =============================================================================================
 // BLOCK_PALETTE (K.1-2; emod.py parse_palette / palette_payload / palette_superset_errors)
 // =============================================================================================
 bool palette_name_ok(const std::string& n) {
@@ -695,9 +730,17 @@ void mark_high_types(const std::vector<uint8_t>& payload, bool seen[256]) {
 // for a pre-K.1 build.
 bool EdenWorldStore::acceptPaletteFlag = true;
 bool EdenWorldStore::testDropUnknown = false;
+bool EdenWorldStore::testCreateOver = false;
+bool EdenWorldStore::testNoRenameRetry = false;
+// MB.2: ON. The engine loads and saves hosts (FileManager::readColumn, saveEmodWorld) and every `.eden` output
+// writes them as air. The --emod-selftest old-reader case turns it off to stand in for a pre-MB build.
+bool EdenWorldStore::acceptSmallFlag = true;
+bool EdenWorldStore::testSmallNewest = false;
+bool EdenWorldStore::testSmallNoFlag = false;
 
 EdenWorldStore::EdenWorldStore()
     : testCrashAfter((size_t)-1), testCrashZeroFill(false), testUncheckedPut(false), testCompactCrashAfter((size_t)-1),
+      testRenameFails(0),
       f_(nullptr), writable_(false), checkCrc_(true), headerOnly_(false),
       creating_(false), bands_(0), fileFlags_(0), created_(0), size_(0) {
     close();
@@ -711,7 +754,7 @@ void EdenWorldStore::close() {
     path_.clear(); finalPath_.clear();
     writable_ = false; creating_ = false;
     bands_ = 0; fileFlags_ = 0; created_ = 0; size_ = 0;
-    recs_.clear(); spans_.clear(); entries_.clear(); colIndex_.clear();
+    recs_.clear(); spans_.clear(); entries_.clear(); colIndex_.clear(); smallIndex_.clear();
     for (int i = 0; i < 256; i++) latestT_[i] = -1;
     damage_.clear(); warnings_.clear(); errors_.clear();
     torn_ = false;
@@ -753,9 +796,11 @@ bool EdenWorldStore::open(const char* path, bool writable, bool checkCrc, bool h
     bands_ = rd16(h + 10);
     if (bands_ != 4 && bands_ != 16) { close(); return fail(fmt("bands %d is neither 4 nor 16", bands_)); }
     // K.1-2: bit 0 (a block palette) is known, but only accepted where acceptPaletteFlag says this
-    // build can honour it; otherwise the refusal is word for word a pre-K.1 build's (D3).
+    // build can honour it; otherwise the refusal is word for word a pre-K.1 build's (D3). MB.1: bit 1 (small
+    // blocks) the same, behind acceptSmallFlag.
     const uint32_t fl = rd32(h + 12);
-    if ((fl & ~(uint32_t)FH_FLAG_BLOCK_PALETTE) || (fl && !acceptPaletteFlag) || !all_zero(h + 24, 36)) {
+    if ((fl & ~(uint32_t)(FH_FLAG_BLOCK_PALETTE | FH_FLAG_SMALL_BLOCKS)) || ((fl & FH_FLAG_BLOCK_PALETTE) && !acceptPaletteFlag) ||
+        ((fl & FH_FLAG_SMALL_BLOCKS) && !acceptSmallFlag) || !all_zero(h + 24, 36)) {
         close(); return fail("non-zero flags/reserved in the file header (written by a newer build)");
     }
     fileFlags_ = fl;
@@ -779,6 +824,9 @@ bool EdenWorldStore::create(const char* path, int bands, uint64_t createdUnix) {
     close();
     error_.clear();
     if (bands != 4 && bands != 16) return fail("bands must be 4 or 16");
+    // FX-3: never create over an existing world. The first commit's rename refuses too (rename_new);
+    // this check is the early, clear error.
+    if (FILE* e = testCreateOver ? nullptr : fopen_utf8(path, "rb")) { std::fclose(e); return fail(fmt("%s already exists: not creating over it", path)); }
     finalPath_ = path;
     path_ = std::string(path) + ".creating";
     f_ = fopen_utf8(path_.c_str(), "w+b");
@@ -971,15 +1019,16 @@ void EdenWorldStore::apply(const Rec& r) {
     e.off = r.off; e.aux = r.aux; e.plen = r.plen; e.x = r.x; e.z = r.z; e.prev = -1;
     e.mask = r.mask; e.type = r.type; e.codec = r.codec;
     int32_t idx = (int32_t)entries_.size();
-    if (r.type == T_COLUMN) {
+    if (r.type == T_COLUMN || r.type == T_SMALL_BLOCKS) {   // MB.1: SMALL_BLOCKS is keyed like COLUMN
+        std::unordered_map<uint64_t, int32_t>& index = r.type == T_COLUMN ? colIndex_ : smallIndex_;
         uint64_t k = colKey(r.x, r.z);
-        auto it = colIndex_.find(k);
-        if (it != colIndex_.end()) {
+        auto it = index.find(k);
+        if (it != index.end()) {
             e.prev = it->second;
             liveRecordBytes_ -= recSize(entries_[it->second].plen);
             it->second = idx;
         } else {
-            colIndex_[k] = idx;
+            index[k] = idx;
         }
     } else {
         e.prev = latestT_[r.type];
@@ -1085,6 +1134,58 @@ EdenWorldStore::ReadResult EdenWorldStore::readRecord(int type, std::vector<uint
     return READ_OK;
 }
 
+// MB.1: like decodeNewest, but a version must also small_blocks_parse() to count as decoding.
+int EdenWorldStore::decodeSmall(int32_t idx, std::vector<uint8_t>& raw, std::vector<SmallBlockEntry>* out, int* back) {
+    int n = 0;
+    for (int32_t i = idx; i >= 0; i = entries_[i].prev, n++) {
+        if (decodeEntry(entries_[i], raw) && small_blocks_parse(raw.data(), raw.size(), bands_, out, nullptr)) { *back = n; return i; }
+    }
+    *back = n;
+    if (out) out->clear();
+    return -1;
+}
+
+EdenWorldStore::ReadResult EdenWorldStore::readSmallBlocks(int32_t x, int32_t z, std::vector<SmallBlockEntry>& out) {
+    out.clear();
+    auto it = smallIndex_.find(colKey(x, z));
+    if (!smallFlag() || it == smallIndex_.end()) return READ_ABSENT;
+    std::vector<uint8_t> raw;
+    int back = 0;
+    if (decodeSmall(it->second, raw, &out, &back) < 0) {
+        damage_.push_back(fmt("SMALL_BLOCKS (%d,%d) does not decode in any version: no hosts", x, z));
+        return READ_AIR_DAMAGED;
+    }
+    if (back) {
+        damage_.push_back(fmt("SMALL_BLOCKS (%d,%d) newest version does not decode; used the one %d back", x, z, back));
+        return READ_FALLBACK;
+    }
+    return READ_OK;
+}
+
+std::vector<std::pair<int32_t, int32_t> > EdenWorldStore::smallBlockKeys() const {
+    std::vector<std::pair<int32_t, int32_t> > out;
+    if (!smallFlag()) return out;
+    for (const auto& kv : smallIndex_) out.push_back(std::make_pair(entries_[kv.second].x, entries_[kv.second].z));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool EdenWorldStore::hasSmallHosts(int32_t x, int32_t z) const {
+    if (!smallFlag()) return false;
+    auto it = smallIndex_.find(colKey(x, z));
+    return it != smallIndex_.end() && entries_[it->second].aux > SMALL_HEAD;
+}
+
+int64_t EdenWorldStore::smallHostCount() {
+    int64_t n = 0;
+    std::vector<SmallBlockEntry> e;
+    for (const auto& k : smallBlockKeys()) {
+        if (readSmallBlocks(k.first, k.second, e) == READ_AIR_DAMAGED) return -1;
+        n += (int64_t)e.size();
+    }
+    return n;
+}
+
 EdenWorldStore::Summary EdenWorldStore::summary() const {
     Summary s = {0, 0, 0};
     bool any = false;
@@ -1157,8 +1258,8 @@ bool EdenWorldStore::putColumn(int32_t x, int32_t z, const uint8_t* column) {
 bool EdenWorldStore::putRecord(int type, const void* data, size_t len) {
     error_.clear();
     if (!f_ || !writable_) return fail("store is not open for writing");
-    if (type <= 0 || type > 255 || type == T_COLUMN || type == T_COMMIT || type == T_SUMMARY)
-        return fail("putRecord: COLUMN/COMMIT/SUMMARY are written by putColumn/commitBatch");
+    if (type <= 0 || type > 255 || type == T_COLUMN || type == T_COMMIT || type == T_SUMMARY || type == T_SMALL_BLOCKS)
+        return fail("putRecord: COLUMN/SMALL_BLOCKS/COMMIT/SUMMARY are written by putColumn/putSmallBlocks/commitBatch");
     if (!testUncheckedPut) {
         if (type == T_WORLD_HEADER && len != EDEN_HEADER) return fail("WORLD_HEADER must be 192 bytes");
         if (type == T_CREATURES && (len % EDEN_ENT || len / EDEN_ENT > EDEN_MAX_SLOTS)) return fail("CREATURES must be 0-400 x 60 bytes");
@@ -1193,13 +1294,33 @@ bool EdenWorldStore::putRecord(int type, const void* data, size_t len) {
     return true;
 }
 
+bool EdenWorldStore::putSmallBlocks(int32_t x, int32_t z, const std::vector<SmallBlockEntry>& entries) {
+    error_.clear();
+    if (!f_ || !writable_) return fail("store is not open for writing");
+    // like BLOCK_PALETTE (D14): the flag compaction comes first, so an older reader refuses the file instead of
+    // keeping the 80s and losing their cells
+    if (!smallFlag() && !testSmallNoFlag) return fail("SMALL_BLOCKS needs FileHeader flags bit 1: compact(..., setSmallFlag) first");
+    if (!addressable(x, z)) return fail(fmt("SMALL_BLOCKS key (%d,%d) is not addressable", x, z));
+    std::vector<uint8_t> raw;
+    small_blocks_build(entries, raw);
+    std::string why;
+    if (!testUncheckedPut && !small_blocks_parse(raw.data(), raw.size(), bands_, nullptr, &why)) return fail(why);
+    for (const SmallBlockEntry& e : entries)
+        if (e.cells.size() != 2u * e.n * e.n * e.n) return fail(fmt("SMALL_BLOCKS entry at pos %u: %zu cell bytes for n %u", e.pos, e.cells.size(), e.n));
+    uint8_t codec;
+    std::vector<uint8_t>& enc = scratch_;
+    if (!codecs_.encode(codec_, raw.data(), raw.size(), raw.size() > SMALL_RAW_MAX, &codec, enc)) return fail("encode failed");
+    addRecord(T_SMALL_BLOCKS, codec, 0, x, z, (uint32_t)raw.size(), enc.data(), enc.size());
+    return true;
+}
+
 bool EdenWorldStore::truncateTo(uint64_t n) { return truncate_file(f_, n); }
 bool EdenWorldStore::fsyncFile() { return sync_file(f_); }
 
 bool EdenWorldStore::commitBatch() {
     error_.clear();
     if (!f_ || !writable_) return fail("store is not open for writing");
-    if (creating_) {
+    if (creating_ && lastSeq_ == 0) {   // FX-9: a retry of the first rename carries what that save carries
         bool wh = false, cr = false;
         for (const Pending& p : batchRecs_) { wh |= p.type == T_WORLD_HEADER; cr |= p.type == T_CREATURES; }
         if (!wh || !cr) return fail("a world's first batch must carry WORLD_HEADER and CREATURES");
@@ -1278,7 +1399,18 @@ bool EdenWorldStore::commitBatch() {
     if (creating_) {
         std::fclose(f_);
         f_ = nullptr;
-        if (!replace_file(path_, finalPath_)) return fail("cannot rename the new world into place");
+        bool moved;
+        if (testRenameFails) { testRenameFails--; moved = false; }
+        else moved = testCreateOver ? replace_file(path_, finalPath_) : rename_new(path_, finalPath_);
+        if (!moved) {
+            // FX-9: the batch is durable in `.creating` (a Windows virus scanner or indexer holding the
+            // target is the usual cause). Keep it open and creating_, so the next commit appends to it and
+            // retries the rename; a session that ends first leaves a committed `.creating`, which
+            // FileManager::cleanConversionTemps adopts at the next start instead of deleting.
+            if (!testNoRenameRetry) f_ = fopen_utf8(path_.c_str(), "r+b");
+            return fail(f_ ? "cannot rename the new world into place yet (a file is already there, or it is locked); the next save retries"
+                           : "cannot rename the new world into place, nor reopen it");
+        }
         path_ = finalPath_;
         finalPath_.clear();
         creating_ = false;
@@ -1291,7 +1423,7 @@ bool EdenWorldStore::commitBatch() {
 // =============================================================================================
 // compaction (docs/emod-file-format.md "Batches and commits — writing")
 // =============================================================================================
-bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* palette) {
+bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* palette, bool setSmallFlag) {
     error_.clear();
     latent_.clear();
     if (!f_ || !writable_ || creating_) return fail("compaction needs a committed store open for writing");
@@ -1318,7 +1450,11 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
     std::vector<uint8_t> out, data, enc;
     std::vector<uint32_t> crcs;
     uint8_t fh[FILE_HEADER];
-    file_header(fh, bands_, created_, (flagged || flagNow) ? (uint32_t)FH_FLAG_BLOCK_PALETTE : 0u);
+    // MB.1: bit 1 is kept, or set by the small-blocks flag compaction (smallnoflag: the bug of skipping it)
+    const bool small = smallFlag();
+    const uint32_t newFlags = ((flagged || flagNow) ? (uint32_t)FH_FLAG_BLOCK_PALETTE : 0u) |
+                              ((small || (setSmallFlag && !testSmallNoFlag)) ? (uint32_t)FH_FLAG_SMALL_BLOCKS : 0u);
+    file_header(fh, bands_, created_, newFlags);
     out.insert(out.end(), fh, fh + FILE_HEADER);
     bool ok = true, crashed = false;
     uint64_t written = 0;
@@ -1366,9 +1502,15 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
     // (a future singleton) through this one's compaction. Up to 0.5 they were dropped. K.6-5: MOD_DATA (13)
     // takes the first of these slots and the same verbatim copy (a malformed one included: the game ignores
     // it and never rewrites it), so compaction output is what K.6-5a's reserved pass wrote for type 13.
+    // MB.1: SMALL_BLOCKS is keyed, so latestT_[16] is never set and this pass skips it. `smallnewest` puts back the
+    // bug of treating it as one more reserved type: only the newest type-16 record of the file survives.
+    int32_t newestSmall = -1;
+    if (testSmallNewest && small)
+        for (const auto& kv : smallIndex_) if (newestSmall < 0 || entries_[kv.second].off > entries_[newestSmall].off) newestSmall = kv.second;
     for (int t = T_MOD_DATA; ok && t < 256 && !testDropUnknown; t++) {
-        if (latestT_[t] < 0 || (t == T_MOD_DATA && dropModData_)) continue;
-        const Entry& e = entries_[latestT_[t]];
+        const int32_t li = t == T_SMALL_BLOCKS ? newestSmall : latestT_[t];
+        if (li < 0 || (t == T_MOD_DATA && dropModData_)) continue;
+        const Entry& e = entries_[li];
         if (!decodeEntry(e, data)) {
             damage_.push_back(fmt("compaction: live record @%llu does not decode", (unsigned long long)e.off));
             ok = false;
@@ -1394,6 +1536,32 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
     for (size_t i = 0; ok && i < cols.size(); i++) {
         ok = copy(entries_[cols[i].second], false);
         if (ok && flagNow) mark_high_types(data, seen);
+    }
+    // MB.1: each column's live SMALL_BLOCKS in the columns' order; count 0 (no hosts now) and a key without a live
+    // COLUMN are dropped, and so is every type-16 record of a file without bit 1 (the reader ignores them).
+    for (size_t i = 0; ok && small && !testSmallNewest && i < cols.size(); i++) {
+        const Entry& ce = entries_[cols[i].second];
+        auto it = smallIndex_.find(colKey(ce.x, ce.z));
+        if (it == smallIndex_.end()) continue;
+        const Entry& e = entries_[it->second];
+        std::string why;
+        if (!decodeEntry(e, data) || !small_blocks_parse(data.data(), data.size(), bands_, nullptr, &why)) {
+            damage_.push_back(fmt("compaction: live SMALL_BLOCKS @%llu does not decode%s%s", (unsigned long long)e.off,
+                                  why.empty() ? "" : ": ", why.c_str()));
+            ok = false;
+            break;
+        }
+        if (rd16(&data[2]) == 0) continue;
+        uint8_t codec = e.codec;
+        if (e.codec == C_ZSTD) {
+            enc.resize(e.plen);
+            ok = readAt(e.off + REC_HEADER, enc.data(), e.plen);
+        } else {
+            ok = codecs_.encode(codec_, data.data(), data.size(), data.size() > SMALL_RAW_MAX, &codec, enc);
+        }
+        if (!ok) break;
+        crcs.push_back(append_record(out, e.type, codec, e.mask, e.x, e.z, e.aux, 1, enc.data(), enc.size()));
+        flush(false);
     }
     if (ok && flagNow) {
         std::vector<int> clash;
@@ -1552,6 +1720,37 @@ std::vector<std::string> EdenWorldStore::verify() {
             if (!okp || o != d.size()) errs.push_back("PROVENANCE does not parse");
         }
     }
+    // MB.1: SMALL_BLOCKS. S1: none in a file without bit 1. Then per live key (ascending): S3 (it decodes and
+    // parses; band_mask 0), S2 (hosts need a live COLUMN), S5 (cells), and the entries S4 pairs with the column below.
+    std::unordered_map<uint64_t, std::vector<SmallBlockEntry> > hosts;
+    {
+        std::vector<std::pair<std::pair<int32_t, int32_t>, int32_t> > keys;
+        for (const auto& kv : smallIndex_) keys.push_back(std::make_pair(std::make_pair(entries_[kv.second].x, entries_[kv.second].z), kv.second));
+        std::sort(keys.begin(), keys.end());
+        for (const auto& k : keys) {
+            const Entry& e = entries_[k.second];
+            const int32_t x = k.first.first, z = k.first.second;
+            if (!smallFlag()) {
+                errs.push_back(fmt("SMALL_BLOCKS (%d,%d) @%llu in a file without FileHeader flags bit 1", x, z, (unsigned long long)e.off));
+                continue;
+            }
+            if (e.mask) errs.push_back(fmt("SMALL_BLOCKS (%d,%d): band_mask must be 0", x, z));
+            std::string why;
+            if (!decodeEntry(e, d)) why = "does not decode";
+            else if (!small_blocks_parse(d.data(), d.size(), bands_, nullptr, &why)) why = "does not parse: " + why;
+            std::vector<SmallBlockEntry> es;
+            int got = decodeSmall(k.second, d, &es, &back);
+            if (got < 0) { errs.push_back(fmt("SMALL_BLOCKS (%d,%d) %s and has no earlier version", x, z, why.c_str())); damage_.push_back(errs.back()); }
+            else if (back) { errs.push_back(fmt("SMALL_BLOCKS (%d,%d) %s; fell back %d version(s)", x, z, why.c_str(), back)); damage_.push_back(errs.back()); }
+            if (!es.empty() && !colIndex_.count(colKey(x, z))) errs.push_back(fmt("SMALL_BLOCKS (%d,%d) has hosts but no live COLUMN", x, z));
+            for (const SmallBlockEntry& h : es) {
+                std::string w, prob = small_cells_problem(h, &w);
+                if (!prob.empty()) errs.push_back(fmt("SMALL_BLOCKS (%d,%d) host (%d,%d,%d): %s", x, z, h.lx(), h.lz(), h.y(), prob.c_str()));
+                else if (!w.empty()) warnings_.push_back(fmt("SMALL_BLOCKS (%d,%d) host (%d,%d,%d): %s (non-canonical)", x, z, h.lx(), h.lz(), h.y(), w.c_str()));
+            }
+            hosts[colKey(x, z)].swap(es);
+        }
+    }
     std::unordered_map<uint32_t, uint64_t> ords;
     uint16_t bandOr = 0;
     bool any = false;
@@ -1578,6 +1777,34 @@ std::vector<std::string> EdenWorldStore::verify() {
                 bi++;
             }
             mark_high_types(d, high);
+            if (smallFlag()) {
+                // S4: every entry's voxel is 80 paint 0, and every 80 has an entry
+                static const std::vector<SmallBlockEntry> none;
+                auto hi = hosts.find(kv.first);
+                const std::vector<SmallBlockEntry>& hs = hi == hosts.end() ? none : hi->second;
+                std::vector<int> slot(bands_ * 16, -1);
+                for (int b = 0, k = 0; b < bands_; b++) if (e.mask >> b & 1) slot[b] = k++;
+                std::set<uint16_t> at;
+                for (const SmallBlockEntry& h : hs) {
+                    at.insert(h.pos);
+                    const int sb = slot[h.y() >> 4];
+                    const size_t i = (size_t)h.lx() * 256 + h.lz() * 16 + (h.y() & 15);
+                    const int t = sb < 0 ? 0 : d[(size_t)sb * BAND + i], pt = sb < 0 ? 0 : d[(size_t)sb * BAND + 4096 + i];
+                    if (t != SMALL_HOST_TYPE || pt)
+                        errs.push_back(fmt("SMALL_BLOCKS (%d,%d) host (%d,%d,%d): its voxel is type %d paint %d, not 80 paint 0",
+                                           e.x, e.z, h.lx(), h.lz(), h.y(), t, pt));
+                }
+                for (int b = 0; b < bands_; b++) {
+                    if (slot[b] < 0) continue;
+                    const uint8_t* tp = d.data() + (size_t)slot[b] * BAND;
+                    for (int i = 0; i < 4096; i++) {
+                        if (tp[i] != SMALL_HOST_TYPE) continue;
+                        const int lx = i >> 8, lz = (i >> 4) & 15, y = b * 16 + (i & 15);
+                        if (!at.count((uint16_t)(lx << 12 | lz << 8 | y)))
+                            errs.push_back(fmt("COLUMN (%d,%d): type 80 at (%d,%d,%d) has no SMALL_BLOCKS entry", e.x, e.z, lx, lz, y));
+                    }
+                }
+            }
         }
     }
     // K.1-2: placeholders are legal (a mod that is not installed), so these are warnings, not damage
@@ -1638,6 +1865,26 @@ std::string EdenWorldStore::stateDigest() {
         if (!decodeEntry(entries_[latestT_[T_BLOCK_PALETTE]], d)) return "undecodable";
         h.update("BPL", 3);
         if (!d.empty()) h.update(d.data(), d.size());
+    }
+    // MB.1: what compaction keeps of SMALL_BLOCKS (bit 1 set, a live COLUMN, count not 0), ascending (x, z), each as
+    // u32 x, u32 z, u32 length, the decoded bytes; none -> nothing, so older digests hold
+    if (smallFlag()) {
+        std::vector<std::pair<std::pair<int32_t, int32_t>, int32_t> > keys;
+        for (const auto& kv : smallIndex_)
+            if (colIndex_.count(kv.first)) keys.push_back(std::make_pair(std::make_pair(entries_[kv.second].x, entries_[kv.second].z), kv.second));
+        std::sort(keys.begin(), keys.end());
+        bool head = false;
+        for (const auto& k : keys) {
+            if (!decodeEntry(entries_[k.second], d)) return "undecodable";
+            if (d.size() >= SMALL_HEAD && rd16(&d[2]) == 0) continue;
+            if (!head) { h.update("SBK", 3); head = true; }
+            uint8_t kb[12];
+            wr32(kb, (uint32_t)k.first.first);
+            wr32(kb + 4, (uint32_t)k.first.second);
+            wr32(kb + 8, (uint32_t)d.size());
+            h.update(kb, 12);
+            h.update(d.data(), d.size());
+        }
     }
     uint8_t out[32];
     h.final(out);

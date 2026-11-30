@@ -3,7 +3,7 @@
 // Until G.5b-7 these were the context group of the ES 1.1 shim's header (gl_es1_shim.h, deleted with
 // the shim; its history is in git and port/docs/history/gl-shim.md). Defined in gl_context_native.cpp (context,
 // drawable, pick viewport, scene pass), gl_state.cpp (the counters) and render_core.cpp (the trace).
-// Main thread only (root CLAUDE.md rule 8).
+// Main thread only (all GL on the main thread).
 #ifndef EDEN_RENDER_GL_CONTEXT_H
 #define EDEN_RENDER_GL_CONTEXT_H
 

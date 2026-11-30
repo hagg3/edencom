@@ -15,6 +15,7 @@
 #include "Texture2D.h"
 #include "Graphics.h"
 #include "TerrainChunk.h"
+#include "SmallHost.h"   // MB.2: the host API
 #include "Player.h"
 #include "Util.h"
 #include "TerrainGenerator.h"
@@ -75,7 +76,7 @@ public:
     bool setColor(int x,int z,int y, color8 color);
     void buildBlock(int x,int z,int y);
     void paintBlock(int x,int z,int y, int color);
-    void destroyBlock(int x,int z,int y);
+    void destroyBlock(int x,int z,int y,bool blast=false);   // blast: an explosion's removal
     void burnBlock(int x,int z,int y, bool causedByExplosion);
     void updateChunks(int x,int z,int y,int type);
     // MP.3b: one cell to (type, color) with no refusals and no effects -- liquid source out/in,
@@ -89,10 +90,28 @@ public:
     bool warpToPoint(float x,float z,float y);   // QA.5: false = the save failed, nothing moved
     void blocktntexplode(int x,int z,int y,int type);
     void addToUpdateList(int cx,int cy,int cz);
-    void addToUpdateList2(int cx,int cy,int cz);
-    void updateAllImportantChunks();
     void prepareAndLoadGeometry();
     void addChunk(TerrainChunk* chunk,int cx,int cy,int cz, bool rebuild);
+    // ---- MB.2: small-block hosts (SmallHost.h; docs/world-and-terrain.md "Small blocks") ----
+    // The host at a voxel, or null (not a host, not resident).
+    const SmallHost* hostAt(int x,int z,int y);
+    // One cell of size 1/m (m 2 or 4) at (cx,cz,cy) in that size's grid of voxel (x,z,y) becomes (type, paint);
+    // type 0 removes it. A plain voxel (air or an allowed block) becomes a host of its own type first; a 1/4 cell
+    // upgrades a 1/2 host; the result is stored canonical (D7: a uniform host collapses to its block or to air, a
+    // 1/4 host that fits 1/2 becomes 1/2). Refused (false, *why) in a multiplayer session, for a type that cannot be
+    // small, a block that cannot be split, a column not resident, the 257th host in a chunk, and when the world
+    // file cannot take small blocks (FileManager::prepareSmallBlocks). Marks the chunk modified and re-meshes it.
+    bool setCell(int x,int z,int y,int m,int cx,int cz,int cy,int type,int paint,std::string* why);
+    // The host at (x,z,y) becomes air (a size-1 mine). False if it is not a host.
+    bool clearHost(int x,int z,int y);
+    // MB.4: can a 1/m cell (m 2 or 4) go at (cx,cz,cy) of voxel (x,z,y)? An air voxel yes; a host yes when every cell the
+    // new one covers is air; anything else (a block, a liquid, an unloaded column) no.
+    bool smallCellFree(int x,int z,int y,int m,int cx,int cz,int cy);
+    // MB.4: every non-air cell of the host at (x,z,y) takes `paint` (a size-1 paint); stored canonical like setCell.
+    bool paintHost(int x,int z,int y,int paint);
+    // addChunk's first step: drop entries whose voxel is not 80, and set each 80 without an entry (an orphan: an
+    // unflagged world, a damaged record) to (0, 0) WITHOUT marking the chunk modified, counted in g_orphan80.
+    void resolveHosts(TerrainChunk* chunk);
     void render();
     void render2();
     void unloadTerrain(bool exitToMenu);
@@ -106,6 +125,10 @@ public:
     // keyed by its absolute coordinates outlives it to simulate against the column that lands in
     // its slot. Returns the number of nodes dropped. dynamicsOutsideWindow() is the probe (must be 0).
     int dropDynamicsInColumn(int cx,int cz);
+    // FX-8: the one way a column lands in its slot, for the ring and the bulk reload alike: drop the
+    // occupant's dynamics, evict-save it if it holds edits, then readColumn. false = the occupant kept
+    // its slot because the save failed (saveFailed latches it for the rest of this frame's landings).
+    bool landColumn(int cx,int cz,bool& saveFailed);
     int dynamicsOutsideWindow();
     // --evict-selftest's bug-put-back switches (gate 6): skip the evict-save / the node dropping.
     static bool testNoEvictSave, testNoDropDynamics;
@@ -113,8 +136,6 @@ public:
     static bool testUnbudgetedRemesh;
     static int meshPassWorst;            // most budget-counted chunks one mesh pass took (the harness zeroes it)
     static const int meshChunkBudget;    // BULK_RELOAD_CHUNK_BUDGET
-    void startDynamics();
-    void explodeBlock(int x,int z,int y);
     void allocateMemory();
     void deallocateMemory();
     void shootFirework(int x,int z,int y);
@@ -123,19 +144,19 @@ public:
 private:
     int tntSoundForBlast(int x,int z,int y);
     void explode(int x,int z,int y);
-    void reloadIfNeeded();
 };
 
-float getShadow(int x,int z,int y);
 float calcLight(int x,int z,int y,float shadow,int coord);
 void calcLight3(int x,int z,int y,float shadow,float out[3]);   // Q.1 F26: one light fetch, three channels
  int getLandc(int x,int z,int y);
  int getLandc2(int x,int z,int y);
 // B.5b-1b: does the window's slot for block column (x,z) hold that column right now?
 bool isColumnResident(int x,int z);
+// MB.2: host voxels loaded as air since the last loadTerrain (Terrain::resolveHosts); the first one is logged.
+extern int g_orphan80;
 int getColorc(int x,int z,int y);
 bool isOnFire(int x ,int z, int y);
-int getRampType(int x,int z,int y, int t);
+int getRampType(int x,int z,int y, int t, bool fullWhenEnclosed=false);
 
 //int getCustomc(int x,int z,int y);
 /*

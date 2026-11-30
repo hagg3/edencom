@@ -20,14 +20,11 @@ float noise3(float vec[3]);
 float noise2(float vec[2]);
 static void init(void);
 static void init_from_random(void);
-static float noiseFast(float x, float y, float z);
 static Terrain* ter;
 extern block8* blockarray;
 static const int TREE_SPACING=50;
 int boundx;
 int boundz;
-block8 tblocks[(CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE*2)*(CHUNK_SIZE*2)*(CHUNK_SIZE*2)];  //max-sized; indexing uses the runtime CHUNKS_PER_COLUMN
-sbyte tcolors[(CHUNKS_PER_COLUMN_MAX*CHUNK_SIZE*2)*(CHUNK_SIZE*2)*(CHUNK_SIZE*2)];  //max-sized; indexing uses the runtime CHUNKS_PER_COLUMN
 TerrainGenerator::TerrainGenerator(Terrain* parent){
     init();
 	ter=parent;
@@ -44,22 +41,6 @@ void tgenInit(){
 }
 static TerrainChunk* column[CHUNKS_PER_COLUMN_MAX];  //max-sized, only CHUNKS_PER_COLUMN used
 
-inline static int getCustomct(int x,int z,int y){
-     return  tcolors[x*CHUNKS_PER_COLUMN*CHUNK_SIZE*CHUNK_SIZE*2*2+z*CHUNKS_PER_COLUMN*CHUNK_SIZE*2+y];
-    
-}
-inline static int getCustomt(int x,int z,int y){  
-    return  tblocks[x*CHUNKS_PER_COLUMN*CHUNK_SIZE*CHUNK_SIZE*2*2+z*CHUNKS_PER_COLUMN*CHUNK_SIZE*2+y];
-    
-  
-	
-}
-inline static void setCustomt(int x,int z,int y,int type,int color){  
-    
-    tblocks[x*CHUNKS_PER_COLUMN*CHUNK_SIZE*CHUNK_SIZE*2*2+z*CHUNKS_PER_COLUMN*CHUNK_SIZE*2+y]=type;
-    tcolors[x*CHUNKS_PER_COLUMN*CHUNK_SIZE*CHUNK_SIZE*2*2+z*CHUNKS_PER_COLUMN*CHUNK_SIZE*2+y]=color;         
-    
-}
 
 inline static int getLandt(int x,int z,int y){  
  
@@ -88,8 +69,6 @@ void TerrainGenerator::generateEmptyColumn(int cx,int cz){
 	int ocz=cz;
     boundx=ocx*CHUNK_SIZE;
     boundz=ocz*CHUNK_SIZE;
-    //memset(tblocks,0,sizeof(block8)*(CHUNKS_PER_COLUMN*CHUNK_SIZE*2)*(CHUNK_SIZE*2)*(CHUNK_SIZE*2));
-   // memset(tcolors,0,sizeof(block8)*(CHUNKS_PER_COLUMN*CHUNK_SIZE*2)*(CHUNK_SIZE*2)*(CHUNK_SIZE*2));
 	for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
 		int bounds[6];
 		bounds[0]=ocx*CHUNK_SIZE;
@@ -148,10 +127,6 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
 	int ocz=cz;
     boundx=ocx*CHUNK_SIZE;
     boundz=ocz*CHUNK_SIZE;
-    // H.4: these two cleared ~1 MB a column (at 256z) for the half-block experiment below, which
-    // is commented out; nothing reads tblocks/tcolors any more (generator-plan.md §2.4).
-    //memset(tblocks,0,sizeof(block8)*(CHUNKS_PER_COLUMN*CHUNK_SIZE*2)*(CHUNK_SIZE*2)*(CHUNK_SIZE*2));
-    //memset(tcolors,0,sizeof(block8)*(CHUNKS_PER_COLUMN*CHUNK_SIZE*2)*(CHUNK_SIZE*2)*(CHUNK_SIZE*2));
     // H.4: a world whose GENERATOR record this build does not know gets void (never saved,
     // because generated columns are not `modified`); a Classic "2880 square" world gets void
     // outside the bundled map's square, behind Player::update's X.6 wall.
@@ -191,40 +166,6 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
         }else*/
 		//[ter addChunk:chunk:ocx:cy:ocz:TRUE];		
 	}
-    extern block8* blockz;
-    extern color8* colorz;
-   
-   	if(false&&LEVEL_SEED!=0){
-        
-        for(int x=0;x<CHUNK_SIZE;x++){
-            for(int z=0;z<CHUNK_SIZE;z++){
-                for(int y=0;y<T_HEIGHT;y++){
-                    setLandt(x,z,y,BLOCK(((x+boundx+g_offcx)%T_SIZE),((g_offcz+z+boundz)%T_SIZE),y));
-                    setColort(x,z,y,COLOR(((x+boundx+g_offcx)%T_SIZE),((g_offcz+z+boundz)%T_SIZE),y));
-                }
-              
-                
-            }
-        }
-        
-        for(int x=0;x<CHUNK_SIZE;x++){
-            for(int z=0;z<CHUNK_SIZE;z++){
-                for(int y=0;y<T_HEIGHT;y++){
-                    GBLOCK(x+boundx,z+boundz,y)=column[(int)y/CHUNK_SIZE]->pblocks[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+(y-((int)y/CHUNK_SIZE)*CHUNK_SIZE)];
-                    
-                    
-                }
-            }
-        }
-        
-        for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-            
-            
-            ter->addChunk(column[cy],ocx,cy,ocz,true);
-        }
-        return;
-        
-    }else
     if(/*TRUE||*/LEVEL_SEED==0){   // H.4: only the flat world now; any other seed is Classic (below)
        for(int x=0;x<CHUNK_SIZE;x++){
             for(int z=0;z<CHUNK_SIZE;z++){
@@ -393,188 +334,6 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
         }
         return;
     }
-#if 0   // H.4: the surviving 1.x body, superseded by classic_generate_window() (archaeology, rule 9)
-    float var=3;  //how much variance in heightmap?
-    //LEVEL_SEED=0;
-	
-	
-	const int offsety=T_HEIGHT/2;
-		for(int x=0;x<CHUNK_SIZE;x++){ //Heightmap
-		for(int z=0;z<CHUNK_SIZE;z++){
-            int h;
-            
-            float n=offsety;
-            float FREQ=2.0f;
-            float AMPLITUDE=4.0f;			
-            for(int i=0;i<10;i++){
-                float vec[2]={(float)FREQ*(x+cx*CHUNK_SIZE+LEVEL_SEED)/NOISE_CONSTANT,
-                    (float)FREQ*(z+cz*CHUNK_SIZE+LEVEL_SEED)/NOISE_CONSTANT};
-                n+=noise2(vec)*(AMPLITUDE)*var;
-                FREQ*=2;
-                AMPLITUDE/=2;
-            }		
-            h=(int)roundf(n);
-            if(h-1>=T_HEIGHT){
-                printg(@"NONONO9");
-            }
-            
-			int FORMATION_HEIGHT=h-6;//how deep should the 3D noise apply
-									//The deeper the 3D noise and the more variance in heightmap,
-									//The more intense the terrain is
-			
-			for(int y=0;y<h;y++){	
-				if(y<FORMATION_HEIGHT){
-					if(y>(h%2+1)&&y<FORMATION_HEIGHT-16){
-                        if(!genCaves){
-                            setLandt(x ,z ,y ,TYPE_STONE);
-                            continue;
-                        }
-						float n3=0;
-						float FREQ3=4.0f;
-						float AMPLITUDE3=0.25f;			
-						for(int i=0;i<3;i++){
-							float vec[3]={(float)FREQ3*(x+cx*CHUNK_SIZE+LEVEL_SEED)/NOISE_CONSTANT
-								,(float)FREQ3*(z+cz*CHUNK_SIZE+LEVEL_SEED)/NOISE_CONSTANT,
-								(float)FREQ3*(y+LEVEL_SEED)/NOISE_CONSTANT};
-							n3+=noise3(vec)*(AMPLITUDE3);
-							FREQ3*=2;
-							AMPLITUDE3/=2;
-						}	
-						
-						if(n3>0){		
-							if(n3<=0.01f)
-								setLandt(x ,z ,y ,TYPE_DARK_STONE);
-							else
-								setLandt(x ,z ,y ,TYPE_STONE);
-							
-						}else {
-                            
-							setLandt(x ,z ,y ,TYPE_NONE);
-						}
-						
-											
-					}else{
-						setLandt(x ,z ,y ,TYPE_STONE);
-					}
-				}else{
-                    float n3=0;
-                   
-					
-					float FREQ3=3.0f;
-					float AMPLITUDE3=0.5f;			
-					for(int i=0;i<3;i++){
-						float vec[3]={(float)FREQ3*(x+cx*CHUNK_SIZE+LEVEL_SEED)/NOISE_CONSTANT
-							,(float)FREQ3*(z+cz*CHUNK_SIZE+LEVEL_SEED)/NOISE_CONSTANT,
-							(float)FREQ3*(y+LEVEL_SEED)/NOISE_CONSTANT};
-						n3+=noise3(vec)*(AMPLITUDE3);
-						FREQ3*=2;
-						AMPLITUDE3/=2;
-					
-                    }
-					if(n3<0.07f){				
-						setLandt(x ,z ,y ,TYPE_DIRT);				
-					}
-				}
-					
-			//	setLandt(x :z :y :TYPE_DIRT];	
-				
-				
-			}
-			
-			//if(self getLandc(<#int x#>, <#int z#>, <#int y#>)
-			//setLandt(x :z :h-1 :TYPE_GRASS];		
-						
-		}
-		
-	}
-	
-	
-	/*
-	for(int x=0;x<ter.width;x++){
-		for(int z=0;z<ter.depth;z++){
-			for(int y=0;y<ter.height;y++){
-				float n=0;
-				float FREQ=4.0f;
-				float AMPLITUDE=0.5f;			
-				for(int i=0;i<3;i++){
-					float vec[3]={(float)FREQ*x/(ter.width),(float)FREQ*z/(ter.depth),(float)FREQ*y/(ter.height)};
-					n+=noise3(vec)*(AMPLITUDE);
-					FREQ*=2;
-					AMPLITUDE/=2;
-				}			
-				if(n<0.0f){				
-				e	[ter setLand:x :z :y :TYPE_DIRT];				
-				}			
-			}		
-		}	
-	}*/
-	
-	for(int x=0;x<CHUNK_SIZE;x++){
-		for(int z=0;z<CHUNK_SIZE;z++){
-						 setLandt(x ,z ,0,TYPE_BEDROCK);
-			
-			for(int y=0;y<T_HEIGHT;y++){
-				if(getLandt(x ,z ,y)==TYPE_NONE){
-					if(getLandt(x ,z ,y-1)==TYPE_DIRT){	
-                        if(arc4random()%2==0&&(x+x%10)%20<4&&(z+z%10)%20<4){
-							setLandt(x ,z ,y ,TYPE_FLOWER);	
-							setLandt(x ,z ,y-1 ,TYPE_GRASS);	
-						}else if(arc4random()%2==0){
-							setLandt(x ,z ,y-1 ,TYPE_GRASS);	
-						}else{							
-							setLandt(x ,z ,y-1 ,TYPE_GRASS2);							
-						}
-                         //setColort(x ,z ,y-1 ,22+18);
-                        //setLandt(x ,z ,y-1 ,TYPE_GRASS);	
-					}
-				}else{
-					
-					
-					
-				}
-				
-			}
-			
-		}
-	}
-    
-    	for(int x=2;x<CHUNK_SIZE-2;x++){ //Trees
-		for(int z=2;z<CHUNK_SIZE-2;z++){
-			for(int y=1;y<T_HEIGHT-1;y++){
-				if(getLandt(x ,z ,y)==TYPE_GRASS||getLandt(x ,z ,y)==TYPE_GRASS2){
-					this->placeTree(x ,z ,y+1);
-				}
-			}
-		}
-	}
-    int cloud=arc4random()%5;
-   
-    if(cloud==0){
-        this->generateCloud();
-    }
-	for(int cy=CHUNKS_PER_COLUMN-1;cy>=0 ;cy--){
-       
-        //[column[cy] setShadow];
-    }
-   
-       
-        for(int x=0;x<CHUNK_SIZE;x++){
-            for(int z=0;z<CHUNK_SIZE;z++){
-                for(int y=0;y<T_HEIGHT;y++){
-                 GBLOCK(x+boundx,z+boundz,y)=column[(int)y/CHUNK_SIZE]->pblocks[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+(y-((int)y/CHUNK_SIZE)*CHUNK_SIZE)];
-                               
-          
-                }
-            }
-        }
-  
-    for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-        
-        
-              ter->addChunk(column[cy],ocx,cy,ocz,TRUE);
-    }
-
-#endif
 }
 void TerrainGenerator::generateCloud(){
     int num=arc4random()%4+4;
@@ -686,12 +445,6 @@ void TerrainGenerator::placeTree(int x,int z,int y){
 #define lerp(q, w, y) ( w + q * (y - w) )
 
 
-static inline float grad(int hash, float x, float y, float z) {
-    int h = hash & 15;                      // CONVERT LO 4 BITS OF HASH CODE
-    float u = h<8 ? x : y,                 // INTO 12 GRADIENT DIRECTIONS.
-    v = h<4 ? y : h==12||h==14 ? x : z;
-    return ((h&1) == 0 ? u : -u) + ((h&2) == 0 ? v : -v);
-}
 #define fade(t) (t * t * t * (t * (t * 6 - 15) + 10))
 
 
@@ -714,34 +467,6 @@ static const int permutation[] = { 151,160,137,91,90,15,
 };
 
 
-static inline float noiseFast(float x, float y, float z) {
-    
-        int X = (int)floorf(x) & 255,                  // FIND UNIT CUBE THAT
-        Y = (int)floorf(y) & 255,                  // CONTAINS POINT.
-        Z = (int)floorf(z) & 255;
-        x -= floorf(x);                                // FIND RELATIVE X,Y,Z
-        y -= floorf(y);                                // OF POINT IN CUBE.
-        z -= floorf(z);
-        float u = fade(x),                                // COMPUTE FADE CURVES
-        v = fade(y),                                // FOR EACH OF X,Y,Z.
-        w = fade(z);
-    int A = pp[X  ]+Y;
-    int AA = pp[A]+Z;
-    int AB = pp[A+1]+Z;      // HASH COORDINATES OF
-    int BVAR = pp[X+1]+Y;
-    int BA = pp[BVAR]+Z;
-    int BB = pp[BVAR+1]+Z;      // THE 8 CUBE CORNERS,
-        
-        return lerp(w, lerp(v, lerp(u, grad(pp[AA  ], x  , y  , z   ),  // AND ADD
-                                    grad(pp[BA  ], x-1, y  , z   )), // BLENDED
-                            lerp(u, grad(pp[AB  ], x  , y-1, z   ),  // RESULTS
-                                 grad(pp[BB  ], x-1, y-1, z   ))),// FROM  8
-                    lerp(v, lerp(u, grad(pp[AA+1], x  , y  , z-1 ),  // CORNERS
-                                 grad(pp[BA+1], x-1, y  , z-1 )), // OF CUBE
-                         lerp(u, grad(pp[AB+1], x  , y-1, z-1 ),
-                              grad(pp[BB+1], x-1, y-1, z-1 ))));
-    
-}
 
 
 #define B 0x100
@@ -909,7 +634,7 @@ static void init(void)
     }
 }
 
-// The original init(), kept as archaeology and for --classic-selftest's first mutation (tables
+// The original init(), used by `--classic-mutate=tables` (tables
 // from a reseeded random(), i.e. what the Windows shim's arc4random-based random() produced).
 static void init_from_random(void)
 {
@@ -952,7 +677,7 @@ static void init_from_random(void)
 // H.4: the Classic generator (WORKING/feature-archaeology-2026-10-13/generator-plan.md §3).
 //
 // At scale 1x, Classic hilliness and caves off, the terrain below is the 1.x generateColumn
-// (the #if 0 body above) bit for bit, which is what lets a 1.x random-seed world's unexplored
+// (stock 2.1.1, tag `pristine-engine`) bit for bit, which is what lets a 1.x random-seed world's unexplored
 // columns regenerate exactly beside its saved ones (§1.2). Keep the float expressions in the
 // 1.x order -- `(float)FREQ*(coord+seed)/NOISE_CONSTANT`, `noise*AMPLITUDE*var`, roundf -- and
 // this translation unit compiled with -ffp-contract=off (native/CMakeLists.txt): one fused

@@ -34,19 +34,6 @@ typedef struct _worldnode{
 	struct _worldnode* next;
 	struct _worldnode* prev;
 }WorldNode;
-typedef struct lnode{
-	struct lnode* next;
-	void* data;
-	bool dead;
-}ListNode;
-typedef struct tnode{
-	ListNode* dataList;
-	int bounds[6];
-	float rbounds[6];
-	struct tnode* parent;
-	bool hasChildren;
-	struct tnode* children[8];
-}TreeNode;
     
 
 enum FC_MODES {
@@ -94,6 +81,11 @@ Vector MakeVector(float x,float y,float z);
 Polyhedra makeBox(float left,float right,float back,float front,float bot,float top);
 bool TestPoint(Polyhedra* A,float x,float y,float z);
 Point3D findWorldCoords(int mx,int my,int mode);
+// MB.4: when the build size is under 1, findWorldCoords also names the 1/m cell of the returned voxel it picked: for
+// FC_PLACE the cell a new block goes in (the voxel is the one the face points into), for FC_DESTROY the cell hit.
+// m == 0: a whole-voxel pick. Reset by every call.
+struct FwcCell{int m,cx,cz,cy;};
+extern FwcCell fwc_cell;
 Polyhedra makeRamp(float left,float right,float back,float front,float bot,float top,int type);
 Polyhedra makeSide(float left,float right,float back,float front,float bot,float top,int type);
 bool collidePolyhedra(Polyhedra A,Polyhedra B);

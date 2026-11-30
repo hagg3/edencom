@@ -7,9 +7,8 @@
 //
 // Runs `<eden_native> --convert64-selftest --docs=<dir>`, which authors a 256z world with known
 // content above y=63 (bricks, three orphaned door pairs, three creatures), exports it to a
-// NewDawn256z `.eden`, converts it with the engine twice (the `.emod`, and a copy of the `.eden`)
-// and prints each report plus the path of an untouched reference copy. This converts that copy with
-// eden-convert.js and asserts every counter agrees across all three. Exit 0 = all agree.
+// NewDawn256z `.eden`, converts the `.emod` with the engine and prints the report plus the path of an
+// untouched reference copy. This converts that copy with eden-convert.js and asserts every counter agrees. Exit 0 = all agree.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -37,7 +36,6 @@ const grab = (re) => { const m = run.stdout.match(re); return m ? m[1] : null; }
 const ref = grab(/^\[eden-convert64\] ref (.+)$/m);
 const engine = {
     emod: JSON.parse(grab(/^\[eden-convert64\] engine-emod (\{.*\})$/m) || '{}'),
-    eden: JSON.parse(grab(/^\[eden-convert64\] engine-eden (\{.*\})$/m) || '{}'),
 };
 check('the run left a reference .eden', !!ref && fs.existsSync(ref), ref || '(no ref line)');
 if (!ref || !fs.existsSync(ref)) process.exit(1);
@@ -63,7 +61,7 @@ console.log('[convert64-xcheck] eden-convert.js --to-64', JSON.stringify(cliRepo
 check('the CLI saw real content above y=63', cliReport.blocksDiscarded > 0 && cliReport.creaturesDropped > 0,
       `${cliReport.blocksDiscarded} blocks, ${cliReport.creaturesDropped} creatures`);
 
-for (const leg of ['emod', 'eden']) {
+for (const leg of ['emod']) {
     const e = engine[leg];
     check(`engine (${leg}) reported ok`, e.ok === true, JSON.stringify(e));
     for (const k of Object.keys(cliReport)) {

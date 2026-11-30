@@ -1,7 +1,7 @@
 // F3Timing.h -- Stage F / F.3 timing hooks, merged as OPT-IN diagnostics (ROADMAP X.1).
 // Compiled in only with -DEDEN_F3_HOOKS=ON (native/CMakeLists.txt); otherwise every hook below is
 // an inline no-op (f3_now() is a constant 0, so there are no clock reads either) and the driver in
-// World.mm is #if'd out. Spec: WORKING/emod-format-phase0-f2-plan-2026-10-03.md §4; usage:
+// World.cpp is #if'd out. Spec: WORKING/emod-format-phase0-f2-plan-2026-10-03.md §4; usage:
 // native/README.md "Timing hooks".
 // One "[F3] ..." line per event goes to stderr, which eden_main_native dup2's onto
 // emod-last-run.log on iOS. Header-only (C++17 inline variable) so no build-list change is needed.

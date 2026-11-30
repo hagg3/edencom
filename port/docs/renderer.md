@@ -2,7 +2,7 @@
 
 G.5b-0 (2026-10-25) landed the foundation with **no look change**: the interface, the renderer-owned
 matrix stacks the GL shim forwards into, the shared GL state cache with the lazy-apply bridge, the five
-programs, and the instruments. G.5b-1 (2026-10-27) moved the 2D screen brackets (`Graphics::prepareMenu/endMenu/beginHud/endHud`, `GLW::begin2D/end2D`) and `GLW::fill` (`Graphics::fillRect` → `R::draw2D`) onto `R::`; G.5b-2 (2026-10-27) moved the HUD's and menu's untextured draws (crosshair, liquid/flash/fade overlays via `Graphics::fillScreen`) and the last hand-copied 2D brackets (Hud fly button, ChatFeed) onto `R::`; the Hud's textured atlas quads (picker faces) stayed on the shim; G.5b-3 (2026-10-27) moved `Texture2D` (every upload is `R::texCreate`/`texDestroy`, every text/icon/sky quad one `R::draw2D` / `R::drawWorld`) and the readbacks (`takeScreenshot` → `R::readPixels`; picking, `Camera`'s frustum and `DebugState`'s probe → `R::mv()/proj()/pickViewport()`). G.5b-4 (2026-10-27) moved the effects pass (`SpecialEffects`, `Fire`, `BlockBreak`, `Firework`, `Player`'s cubes via `Graphics::startPreview/drawFirework/drawCube`, `World`'s effects bracket), the signs pass (`SignRenderer`: textures, buffer, draws) and `MpWorld`'s name-tag bracket, and turned on program 5 behind Settings › Video › *Original lighting* (debris and the firework cube; see below). G.5b-5 (2026-10-28) moved the creatures (`Model.cpp`: `DrawModel` → `R::drawSkinned` per bone batch, mesh buffers `R::Buf`, shadows and debug boxes `R::drawWorld`; no GL call left) and deleted the shim's `GL_OES_matrix_palette` emulation (palette state, entry points, skinning program, the `GL_EXTENSIONS` answer, `glLightfv` tracking); the world fog they need comes through the transitional `R::legacyFog()` until Terrain/Graphics move. G.5b-6 (2026-10-28) moved the terrain passes: chunk buffers are `R::Buf` (`chunkUploadArray`, the per-frame index upload, `bufDestroy`), pass 1 one `R::drawWorld` per chunk over its vertex + index buffers and pass 2 one per visible face run (`kFmtTerrain`, atlas / atlas2), the object batches `R::Buf` + `R::drawWorld` (portals, swirls, flowers) or `R::drawLit` (doors, golden cubes: *Original lighting* now covers them), the sky's ortho bracket and per-layer state (`Texture2D::drawSky` takes its tint), the atlas scale and liquid row shift on `R::uv()`, and `Graphics::beginTerrain/endTerrain/prepareScene` (gluPerspective's matrix straight onto `R::proj()`) plus the world fog (`Graphics::setFogColor/applyWorldFog`). Terrain.cpp and TerrainChunk.cpp keep only small exit hand-offs of ES 1.1 state (below). **G.5b-7 (2026-10-28) moved the rest and deleted the shim** (`gl_fixed_function.cpp`, `gl_es1_shim.h`, `gl_shim_internal.h`): the HUD's own quads (`Pen::strip`), the 2D kit state, the Texture2D callers, `initGraphics`' initial state, `drawRect`/`drawSkybox`, the terrain exit hand-offs and every clear (`R::setClearColor`/`R::clear`) are on `R::` or the pen (below); `RenderModels` uses `Graphics::applyWorldFog()`; `project.c`'s glu matrix calls reach the stacks through `eden_glu_*` hooks (`Graphics.cpp`); the context and loader moved to `port/src/render/gl/`. No engine or host file calls GL: the engine has no GL header (SM.7, 2026-10-28: `<OpenGLES/ES1/gl.h>` deleted, engine types are `<stdint.h>`; `glu.h` keeps its own typedefs and error enums; `static_assert`s on the vertex structs pin the `R::kFmt*` strides), and `port/tools/gl-call-gate.py` (CI, linux) fails any live `gl[A-Z]` call outside `port/src/render/`.
+programs, and the instruments. G.5b-1 (2026-10-27) moved the 2D screen brackets (`Graphics::prepareMenu/endMenu/beginHud/endHud`, `GLW::begin2D/end2D`) and `GLW::fill` (`Graphics::fillRect` → `R::draw2D`) onto `R::`; G.5b-2 (2026-10-27) moved the HUD's and menu's untextured draws (crosshair, liquid/flash/fade overlays via `Graphics::fillScreen`) and the last hand-copied 2D brackets (Hud fly button, ChatFeed) onto `R::`; the Hud's textured atlas quads (picker faces) stayed on the shim; G.5b-3 (2026-10-27) moved `Texture2D` (every upload is `R::texCreate`/`texDestroy`, every text/icon/sky quad one `R::draw2D` / `R::drawWorld`) and the readbacks (`takeScreenshot` → `R::readPixels`; picking, `Camera`'s frustum and `probes.cpp`'s probe → `R::mv()/proj()/pickViewport()`). G.5b-4 (2026-10-27) moved the effects pass (`SpecialEffects`, `Fire`, `BlockBreak`, `Firework`, `Player`'s cubes via `Graphics::startPreview/drawFirework/drawCube`, `World`'s effects bracket), the signs pass (`SignRenderer`: textures, buffer, draws) and `MpWorld`'s name-tag bracket, and turned on program 5 behind Settings › Video › *Original lighting* (debris and the firework cube; see below). G.5b-5 (2026-10-28) moved the creatures (`Model.cpp`: `DrawModel` → `R::drawSkinned` per bone batch, mesh buffers `R::Buf`, shadows and debug boxes `R::drawWorld`; no GL call left) and deleted the shim's `GL_OES_matrix_palette` emulation (palette state, entry points, skinning program, the `GL_EXTENSIONS` answer, `glLightfv` tracking); the world fog they need comes through the transitional `R::legacyFog()` until Terrain/Graphics move. G.5b-6 (2026-10-28) moved the terrain passes: chunk buffers are `R::Buf` (`chunkUploadArray`, the per-frame index upload, `bufDestroy`), pass 1 one `R::drawWorld` per chunk over its vertex + index buffers and pass 2 one per visible face run (`kFmtTerrain`, atlas / atlas2), the object batches `R::Buf` + `R::drawWorld` (portals, swirls, flowers) or `R::drawLit` (doors, golden cubes: *Original lighting* now covers them), the sky's ortho bracket and per-layer state (`Texture2D::drawSky` takes its tint), the atlas scale and liquid row shift on `R::uv()`, and `Graphics::beginTerrain/endTerrain/prepareScene` (gluPerspective's matrix straight onto `R::proj()`) plus the world fog (`Graphics::setFogColor/applyWorldFog`). TerrainRender.cpp and TerrainChunk.cpp keep only small exit hand-offs of ES 1.1 state (below). **G.5b-7 (2026-10-28) moved the rest and deleted the shim** (`gl_fixed_function.cpp`, `gl_es1_shim.h`, `gl_shim_internal.h`): the HUD's own quads (`Pen::strip`), the 2D kit state, the Texture2D callers, `initGraphics`' initial state, `drawRect`/`drawSkybox`, the terrain exit hand-offs and every clear (`R::setClearColor`/`R::clear`) are on `R::` or the pen (below); `RenderModels` uses `Graphics::applyWorldFog()`; `project.c`'s glu matrix calls reach the stacks through `eden_glu_*` hooks (`Graphics.cpp`); the context and loader moved to `port/src/render/gl/`. No engine or host file calls GL: the engine has no GL header (SM.7, 2026-10-28: `<OpenGLES/ES1/gl.h>` deleted, engine types are `<stdint.h>`; `glu.h` keeps its own typedefs and error enums; `static_assert`s on the vertex structs pin the `R::kFmt*` strides), and `port/tools/gl-call-gate.py` (CI, linux) fails any live `gl[A-Z]` call outside `port/src/render/`.
 everything else.
 
 ## Files
@@ -15,10 +15,10 @@ everything else.
 | `port/src/render/render_internal.h` | What the core and the two backends share (`rcore::`, `rgl::`, `rnull::`). |
 | `port/src/render/gl/gl_state.{h,cpp}` | The GL state cache: program, texture unit, attributes (+ constant attributes), buffer bindings and `glDeleteBuffers`' rule, M0 buffer bytes, draw counters (`eden_gl_stat*`), and ACTUAL (what GL holds; the shim's LOGICAL half went in G.5b-7). |
 | `port/src/render/gl/gl_context.h`, `gl_context_native.cpp` | The context, window, drawable, letterbox, pick viewport and the scene pass at render scale (N.4.11); plain-C header, the host's only view of GL (moved from `port/src/shim/gl/` in G.5b-7). |
-| `port/src/render/gl/gl_loader_native.{h,cpp}` | Linux/Windows entry-point table (72 since SH.2: `glDrawBuffers`, `glReadBuffer`). |
+| `port/src/render/gl/gl_loader_native.{h,cpp}` | Linux/Windows entry-point table (70). |
 | `port/src/render/gl/framework/` | `<GLES/gl.h>`/`<GLES2/gl2.h>`: the platform's real GL, for the backend only. The engine-facing `<OpenGLES/ES1/*.h>` pair is gone (SM.7). |
 | `port/src/render/gl/gl_stream.{h,cpp}` | Q.5's two streaming rings. |
-| `port/src/render/gl/gl_textures.{h,cpp}` | Texture uploads (`texCreate`, `texSampling`) with every shim rule (deferred `GL_GENERATE_MIPMAP`, Q.4 swizzle, N.4.9 flush, accounting, probe, `--tex-exp=`). |
+| `port/src/render/gl/gl_textures.{h,cpp}` | Texture uploads (`texCreate`, `texSampling`) with every shim rule (deferred `GL_GENERATE_MIPMAP`, Q.4 swizzle, N.4.9 flush, accounting, probe). |
 | `port/src/render/gl/gl_programs.{h,cpp}` | Dialect preamble + compile/link and the five programs (+ `lit-flat`, G.5b-4) with per-program uniform caches. |
 | `port/src/render/gl/gl_renderer.cpp` | The GL backend: draws, textures, buffers, readback. |
 | `port/src/render/gl/gl_selftest.cpp` | `--render-selftest-gl`'s unit checks; `--lit-oracle`'s scenes, core draws and comparison. |
@@ -49,7 +49,7 @@ face sampled the next tile's first row: a 1 px strip of another block (iPhone 16
 not show it). Measured on the CPU: 0.78 % / 1.56 % / 3.12 % of a tile's fragments land outside it in
 fp16, 0 % in fp32. The fix is `in highp vec2 v_texcoord` in the world/lit, ui and skinned fragment
 stages (ES 3.0 guarantees fragment `highp`; desktop GLSL ignores precision: `--scene-shot` byte-identical,
-66/66). `--tex-exp=fp16uv` puts the fp16 rounding back (`EDEN_UV_FP16`, `kUvFS`) to show the old look on the Mac.
+66/66). The Mac repro of the old look (`--tex-exp=fp16uv`) is shelved: `shelved/tex-exp`.
 
 ## The five programs (plan §6)
 1 **world** (terrain, objects, sky, signs): pos, colour, uv × `u_uvso` (scale.xy, offset.xy: the
@@ -92,66 +92,21 @@ use; `compileAll` checks 12/12, and `--render-selftest-gl` checks a half-fog pix
 plain. `--state-trace` world lines gain `hfog=(top,1/thick,1/dist,strength)` only when selected. Engine side:
 `docs/lighting-liquids-effects.md` "Weather" › Mist.
 
-**AT.6: `clouds` (program 13) and the cloud-shadow twins (14–17).** `R::drawClouds(g, CloudParams)` draws the
+**AT.6: `clouds` (program 13).** `R::drawClouds(g, CloudParams)` draws the
 cloud layer as one viewport quad (`kFmtClouds`: two floats, the NDC corner; `gl_Position = (corner, u_cray0.w, 1)`,
 no matrices). The vertex stage interpolates the view ray `u_cray0 + x·u_cray1 + y·u_cray2` (exact: the ray is
 affine in NDC); the fragment stage (`precision highp`) intersects it with the plane `u_cpos.z` above the eye and
 samples the `TF_L8` map on unit 0 (`textureLod`, nearest, repeat) at `(u_cpos.xy + hit) · u_cpos.w`; `u_cparam`
-is threshold + fade, `u_ccolor`/`u_cshade` the colours. No discard, no fog. `world-cs`, `world-opaque-cs`,
-`world-hfog-cs`, `world-opaque-hfog-cs` are the four world programs with `#define EDEN_CLOUD_SHADOW`, a
-vertex-stage term only: `v_color.rgb *= 1 − u_cshadow.y · step(u_cshadow.x, textureLod(u_cloudTex, uv))` with
-`uv = (u_csU · eye + u_csU.w, u_csV · eye + u_csV.w)`. `R::setCloudShadow(tex, u, v, params)` /
-`R::cloudShadowOff()` (DrawState `csOn`/`csTex`, cleared by `beginFrame`); `drawWorld` picks the twin
-(`rgl::cloudShadowVariant`, after `heightFogVariant`) only while it is on. The map goes on **texture unit 1**
-through `rgl::bindTexture1` (gl_state's one second-unit binding: it caches unit 1, then makes unit 0 active again
-so every other bind stays a unit-0 bind; `forgetTexture` and `invalidate` clear it). No new GL entry point.
+is threshold + fade, `u_ccolor`/`u_cshade` the colours. No discard, no fog.
 
-**AT.8: the water-tint twins (18-21).** `world-opaque-wt`, `-hfog-wt`, `-cs-wt`, `-hfog-cs-wt` are the four discard-free world programs with `#define EDEN_WATER_TINT`: in the vertex stage, where `abs(a_color.a - 0.5686) < 0.004` the colour mixes toward `u_wtint.rgb` by `u_wtint.w`, then (until AT.11, see below) added `u_wsun.w * (reflect(normalize(eye), u_wup) . u_wsun)^32`. `R::setWaterTint(tint, sun, up)` / `R::waterTintOff()` (DrawState `wtOn`, cleared by `beginFrame`); `drawWorld` picks `rgl::waterTintVariant` only for `alphaRef < 0` draws while it is on. `--render-selftest-gl` checks alpha 145 tinted, other alphas and off untouched.
+**AT.8: the water-tint twins (18-21).** `world-opaque-wt` and `-hfog-wt` are the two discard-free world programs with `#define EDEN_WATER_TINT`: in the vertex stage, where `abs(a_color.a - 0.5686) < 0.004` the colour mixes toward `u_wtint.rgb` by `u_wtint.w`. `R::setWaterTint(tint)` / `R::waterTintOff()` (DrawState `wtOn`, cleared by `beginFrame`); `drawWorld` picks `rgl::waterTintVariant` only for `alphaRef < 0` draws while it is on. `--render-selftest-gl` checks alpha 145 tinted, other alphas and off untouched.
 
-**AT.11: the glint twins (22-25), and the tint twins lose the glint.** The per-vertex glint moved out of `EDEN_WATER_TINT` (which is now the tint alone: Low draws only that) into `#define EDEN_WATER_GLINT`: `world-opaque-wg`, `-hfog-wg`, `-cs-wg`, `-hfog-cs-wg` add, in the vertex stage, `v_sp = a_position.xz * 4` (1/16-block cells) and `v_glint = (r . sun)^16` on water (0 elsewhere) plus a faint `0.3 * u_wsun.w * (r . sun)^32` sheen, and in the fragment stage a hash of `floor(v_sp)` that lights the cell near white when it is in the top `0.1 * v_glint` and its twinkle phase `fract(h * 13.7 + u_wup.w)` is < 0.3 (`u_wup.w` is the clock). `drawWorld` picks `rgl::waterGlintVariant` on top of the tint twin only while `wtSun[3] > 0` (High, by day, clear sky). 25 programs; `--render-selftest-gl` adds "no glint away from the mirror direction = the tint alone" (sun below the surface) and that the glint twin was the one drawn. Ambient's glows (AT.11) are plain `drawWorld` with `B_ADD`, a 16 × 16 L8 texture and `fogOff()` (they fade on the CPU by `Graphics::worldFogRange`).
-**SH.1: program 1 is a feature key, not a list.** The 16 world ids and the `alphaVariant`/`heightFogVariant`/`cloudShadowVariant`/`waterTintVariant`/`waterGlintVariant` switches became one lazily built table: `rgl::worldProg(key)` with `key` = `WF_NO_DISCARD | WF_HEIGHT_FOG | WF_CLOUD_SHADOW | WF_WATER_TINT | WF_WATER_GLINT` (bit order = `#define` order, so each key's source string is the one the hand-listed twin had; names unchanged, `world[-opaque][-hfog][-cs][-wt|-wg]`). `worldKeyValid` rejects tint without no-discard and glint without tint; `drawWorld` builds the key from the draw state. `alphaVariant` stays for the lit programs; `noDiscard(alphaRef)` is the same test for program 1. The other programs keep fixed ids. A new world feature is one bit and one `#define`. `compileAll` links `programCount()` (25: 16 valid world keys + 9 others).
-`compileAll` checks 25/25; `--state-trace` world lines gain `cshadow=(threshold,strength)` only when selected.
+**AT.11 glint twins: shelved (SIM.2).** The `EDEN_WATER_GLINT` programs (bit 16 of the world key, now never valid), `u_wsun`/`u_wup` and `setWaterTint`'s sun/up arguments are gone; the tint twins are the tint alone. Ambient's glows (AT.11) are plain `drawWorld` with `B_ADD`, a 16 × 16 L8 texture and `fogOff()` (they fade on the CPU by `Graphics::worldFogRange`).
+**SH.2 sun shadows: shelved (SIM.3).** The depth pass (`R::beginDepthPass`/`endDepthPass`/`drawDepth`, `TF_DEPTH16`, the `depth`/`depth-alpha` programs, draw category `shadow`), the `WF_SUN_SHADOW` key (`-ss`), `R::setSunShadow` and texture unit 2 are gone: `WF_KEYS` was 16 (12 valid world keys; 6 of 8 after SIM.4), `R::Counts` has 10 categories, and the loader table is back to 70 entries (`glDrawBuffers`, `glReadBuffer` dropped).
+**SH.1: program 1 is a feature key, not a list.** The 16 world ids and the `alphaVariant`/`heightFogVariant`/`cloudShadowVariant`/`waterTintVariant`/`waterGlintVariant` switches became one lazily built table: `rgl::worldProg(key)` with `key` = `WF_NO_DISCARD | WF_HEIGHT_FOG | WF_WATER_TINT` (bit order = `#define` order; names `world[-opaque][-hfog][-wt]`). `worldKeyValid` rejects tint without no-discard and glint without tint; `drawWorld` builds the key from the draw state. `alphaVariant` stays for the lit programs; `noDiscard(alphaRef)` is the same test for program 1. The other programs keep fixed ids. A new world feature is one bit and one `#define`. `compileAll` links `programCount()` (15: 6 valid world keys + 9 others; AT.6's cloud-shadow bit went in SIM.4).
+`compileAll` checks 15/15.
 Engine side: `docs/lighting-liquids-effects.md` "Weather" › Clouds.
 
-**SH.2: sun shadows (the depth target, `depth`/`depth-alpha`, the `WF_SUN_SHADOW` key).** Renderer half only; nothing
-in the engine calls it yet, so every frame is unchanged.
-- **Depth target.** `R::TF_DEPTH16` is a depth texture (`DEPTH_COMPONENT16` + `UNSIGNED_SHORT`, no data, nearest, clamp;
-  sampled as a plain `sampler2D`, compare mode off; core in ES 3.0 and GL 3.3, no extension; 2 bytes a texel in the
-  upload accounting; `texUpdate` ignores it). `R::beginDepthPass(tex, size)` binds the backend's one depth-only
-  framebuffer (created on the first pass; `glDrawBuffers(GL_NONE)` + `glReadBuffer(GL_NONE)`, framebuffer state set
-  once, both in **both** lists of `gl_loader_native.h`, now 72), re-attaches when the texture changes, sets the viewport
-  and clears depth (the mask through `depthWriteNow`); `endDepthPass` puts back the framebuffer and viewport it read with
-  `glGetIntegerv` (the window's framebuffer is not 0 on iOS). The map is unbound from unit 2 first (no feedback loop).
-  An incomplete framebuffer prints `[eden-gl] sun-shadow depth framebuffer … incomplete` once and every later
-  `beginDepthPass` answers false: the feature is unavailable, never a crash. The framebuffer belongs to its texture:
-  `texDestroy` of it frees the framebuffer (`R::depthTargetLive()`), so a caller that frees the map leaves nothing behind.
-- **Rules** (core, both backends; counted in `rcore::inv().depthPassMisuse` and asserted by `--render-selftest`): no
-  depth pass inside `beginScene`/`endScene` (a framebuffer switch mid-scene costs iOS a tile flush) or inside another,
-  no `drawDepth` outside one, none left open at `endFrame` (closed there). The null backend answers true.
-- **`R::drawDepth(g, alphaTex, alphaRef)`**: `depth` (position × `u_mvp`, no discard) when `alphaTex` is 0, else
-  `depth-alpha` (`EDEN_DEPTH_ALPHA`: discard where the texture's alpha through `R::uv()` is ≤ `alphaRef`; a vertex with
-  colour alpha 145/255, the mesher's water mark, goes to `(0, 0, −2, 1)`, outside the clip volume, so water casts
-  nothing). The caller's `setState` applies (depth test/write, cull, polygon offset as the slope bias). Always counted in
-  category `EDEN_RC_SHADOW` (bit 10, `R::Counts` arrays grew to 11; `--scene-shot`'s mask can drop it) and
-  `Counts::depthPasses`; `--state-trace` names it `depth`/`depth-alpha`.
-- **The lookup** (`R::setSunShadow(map, ssMat, params, fade)` / `sunShadowOff()`, DrawState `ssOn`, cleared by
-  `beginFrame`): `drawWorld` adds `WF_SUN_SHADOW` (`#define EDEN_SUN_SHADOW`, name suffix `-ss`; 32 valid world keys, 43
-  programs) while it is on. Vertex: `v_sc = (u_ssMat · eye).xyz` (highp; an ortho light is affine, so exact per
-  fragment). Fragment, after the alpha test and before fog: one `texture(u_ssMap, v_sc.xy).r` (unit 2, `highp
-  sampler2D`), `gap = (v_sc.z − occluder) · params[1]` (blocks along the ray), amount = inside the [0,1]³ box ·
-  `step(params[2], gap)` · reach (1 up to `fade[0]` blocks of gap, 0 from `fade[1]`) · distance (1 up to `v_eyedist`
-  `fade[2]`, 0 from `fade[3]`), colour × `1 − params[0] · amount`. With cloud shadows on as well, the vertex stage also
-  writes `v_cs` (1 under a casting cloud texel at nonzero strength) and the sun term is × `1 − v_cs`: no stacking.
-  `--state-trace` world lines gain `sshadow=(strength,bias,reach_full..reach_end)` only when selected; the texture
-  ledger checks the map like the cloud map. `gl_state`'s `bindTextureUnit(unit, t)` caches units 1 and 2.
-- **Gates.** `--render-selftest` (null): a pass binds, two `drawDepth` count as shadow, the target lives as long as its
-  texture; five misuses refused and counted. `--render-selftest-gl`: before `compileAll`, nothing built for it while
-  unused (no depth program, no `-ss` key, no framebuffer); on a 32 × 32 map under the 64 × 64 check framebuffer (light =
-  camera, so texels line up): the framebuffer completes; `endDepthPass` rebinds the framebuffer it found; a draw after
-  the pass is byte-identical to one without it (a viewport left at 32 × 32 fails this: checked by mutation); under the
-  caster ×0.5 exactly, beside it unchanged; gap past `reach_end`, past the distance fade, outside the box: unchanged;
-  an alpha-checker caster shades only its opaque texels; a water-alpha caster casts nothing; freeing the map frees the
-  framebuffer; no GL error; ledger clean.
 
 
 
@@ -198,7 +153,7 @@ buffer) at `P_R_SIGNS` begin and end. Since G.5b-7 the signs contract only count
   `--gl-selftest` (W.2) is an alias since G.5b-7: its no-context check is the null-backend one here.
 - **The texture ledger** (X.32, `render_core.cpp`, always on): every live `R::Tex` with the label and call site
   that created it, and the last owner of each destroyed name. A `texDestroy` of a name that is not live (a double
-  destroy, or a name kept past its owner), a draw or the cloud-shadow unit naming one, and a `texCreate`/`texDestroy`
+  destroy, or a name kept past its owner), a draw naming one, and a `texCreate`/`texDestroy`
   off the main thread print `[texledger] STALE …` / `OFF-THREAD …` lines on stderr (`EDEN_LOG=` puts them in a file)
   and count (`R::texStaleDestroys()`, `texStaleUses()`, `texOffThread()`; `texLive`/`texOwner` query a name). The
   null backend never reuses a name, so a headless run catches every stale destroy on any driver. Why it matters:

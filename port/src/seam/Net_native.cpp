@@ -246,11 +246,12 @@ int eden_net_fetch(const char* url, const char* destPath, long long maxBytes) {
     auto j = std::make_shared<Job>();
     j->url = url;
     j->maxBytes = maxBytes;
-    if (destPath && *destPath) { j->dest = destPath; j->part = j->dest + ".part"; }
+    if (destPath && *destPath) { j->dest = destPath; }
     int id;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         id = g_next++;
+        if (!j->dest.empty()) j->part = j->dest + ".part" + std::to_string(id);   // FX-11: per job, so a cancelled worker can't touch the retry's file
         g_jobs[id] = j;
     }
     std::thread(run, j, fixture_root()).detach();

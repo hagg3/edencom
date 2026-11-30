@@ -257,18 +257,11 @@ void setFrustum(const float *viewproj)
 	//This is correct for OpenGL, but not for Direct3D. For Direct3D the code
 	//becomes (eliminate the use of the 4th column):
 	
-#if 0 // this version for OpenGL
-	m_frustumPlanes[4].N[0] = -(vp->mElement[0][3] + vp->mElement[0][2]);
-	m_frustumPlanes[4].N[1] = -(vp->mElement[1][3] + vp->mElement[1][2]);
-	m_frustumPlanes[4].N[2] = -(vp->mElement[2][3] + vp->mElement[2][2]);
-	m_frustumPlanes[4].D = -(vp->mElement[3][3] + vp->mElement[3][2]);
-#else
 	m_frustumPlanes[4].N[0] = -vp->mElement[0][2];
 	m_frustumPlanes[4].N[1] = -vp->mElement[1][2];
 	m_frustumPlanes[4].N[2] = -vp->mElement[2][2];
 	m_frustumPlanes[4].D   =  -vp->mElement[3][2];
 	ComputeIndex(&m_frustumPlanes[4]);
-#endif
 	//  Far clipping plane
 	m_frustumPlanes[5].N[0] = -(vp->mElement[0][3] - vp->mElement[0][2]);
 	m_frustumPlanes[5].N[1] = -(vp->mElement[1][3] - vp->mElement[1][2]);

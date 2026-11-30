@@ -242,7 +242,7 @@ static int eden_resolved_layout(void) {
 }
 
 // Rounds to an EVEN integer: every 2D pass projects through `glOrthof(0, SCREEN_WIDTH*2, ...)`
-// (Graphics.mm's IS_IPAD && IS_RETINA branch), and an odd point dimension there puts the ortho
+// (Graphics.cpp's IS_IPAD && IS_RETINA branch), and an odd point dimension there puts the ortho
 // edge on a half-pixel of the retina-doubled space for no benefit.
 static int eden_round_even(float v) {
     int n = (int)(v / 2.0f + 0.5f) * 2;
@@ -327,7 +327,7 @@ static void eden_display_apply(void) {
     // The density floor above says "one point is never smaller than one CSS pixel" — never DENSER
     // than the device the art was drawn on. This is its sibling in the other axis: the point space
     // is never NARROWER than that device either. Every HUD and menu rect in Classes/ is an
-    // absolute number of points laid out against a 568-point width (Hud.mm's mode buttons, the
+    // absolute number of points laid out against a 568-point width (Hud.cpp's mode buttons, the
     // block picker grid, the joystick pad at x=20 w=88), so a space narrower than 568 does not
     // scale the UI down, it runs it off the right edge — and `IS_WIDESCREEN` (10 branches in
     // Classes/) flips below 480 as well.
@@ -350,9 +350,8 @@ static void eden_display_apply(void) {
     // point count is a whole number of ortho units, and exactness to the pixel is the point.
     const int snap = eden_display_snap(aspect, targetH, maxPointsForBox, &w, &h);
 
-    // Retina/UI-scale flags. Unchanged from what EAGLView_web.mm pinned — see CLAUDE.md #3
-    // ("IS_IPAD == true also on retina iPhones", i.e. it means '2x UI scale') and this port's own
-    // note that SCALE_WIDTH/SCALE_HEIGHT are DIVISORS in layout math and must never be 0. These are
+    // Retina/UI-scale flags. Always true on every port target (IS_IPAD means '2x UI scale', also on
+    // phones); note that SCALE_WIDTH/SCALE_HEIGHT are DIVISORS in layout math and must never be 0. These are
     // NOT what D1 unpins: they select the @2x asset set and the point->ortho factor, both of which
     // stay correct at any point-space size. `ui_scale` moves the point space, not these.
     IS_IPAD         = true;
@@ -372,7 +371,7 @@ static void eden_display_apply(void) {
     // produce, which is correct: kMinPointW is already above 480 at the smallest UI scale.
     IS_WIDESCREEN = (SCREEN_WIDTH > (float)IPHONE_WIDTH);
 
-    // Util.mm's findWorldCoords unprojects a POINT-space tap against whatever GL_VIEWPORT reports,
+    // Util.cpp's findWorldCoords unprojects a POINT-space tap against whatever GL_VIEWPORT reports,
     // after scaling it by SCALE_*. Keep the shim's answer in step or every click lands off-target.
     eden_gl_set_pick_viewport((int)(SCREEN_WIDTH * SCALE_WIDTH),
                               (int)(SCREEN_HEIGHT * SCALE_HEIGHT));
@@ -518,6 +517,26 @@ float eden_ui_raster_density(void) {
     if (k < 0.5f) k = 0.5f;
     if (k > 4.0f) k = 4.0f;
     return k;
+}
+
+// UI.2: the raster generation. Derived lazily from the live density rather than bumped inside
+// eden_display_apply(): the drawable a density is read from is set by the host AFTER apply runs
+// (eden_native_apply_display_mode re-fits the box), and a monitor move with an unchanged point space
+// returns from apply early, so a bump there would see the old drawable or none at all. Comparing
+// here sees every path. Cheap: the drawable size is two cached ints.
+static float    g_rasterDensity = 0.0f;
+static unsigned g_rasterGen = 1;
+unsigned eden_ui_raster_generation(void) {
+    const float k = eden_ui_raster_density();
+    if (k != g_rasterDensity) {
+        if (g_rasterDensity > 0.0f) {
+            g_rasterGen++;
+            std::fprintf(stderr, "[eden-display] raster density %.3f -> %.3f: text re-rasters (gen %u)\n",
+                         (double)g_rasterDensity, (double)k, g_rasterGen);
+        }
+        g_rasterDensity = k;
+    }
+    return g_rasterGen;
 }
 
 // Does the active profile want the on-screen joystick / jump / crouch chrome? Read by

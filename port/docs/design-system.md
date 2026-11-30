@@ -62,7 +62,7 @@ the scale unit — CSS `calc(N * var(--u))`, GL `du(N)` / `N * GLW::u()`. `u = m
 CSS took W,H in viewport pixels (clamped 1–2.4), the GL kit takes them in **point space** (clamped
 0.7–2.4; see the GL twin table). **Write new layout as `du(N)`, never bare points**, or it will not
 scale with the rest of the system. The GL Settings and New World screens use one **fixed panel**
-(the 783×587u frame less a 12u margin, `GLW::railFrame()`); dialogs shrink-wrap.
+(the 783×587u frame less a `TOK_MARGIN`, `GLW::railFrame()`; its titlebar, bar buttons and inset are `TOK_BAR`, `TOK_BAR_BTN`, `TOK_INSET`, so a phone gets the 8 pt margin and 32 pt bar); dialogs shrink-wrap.
 
 ## Type and icons
 

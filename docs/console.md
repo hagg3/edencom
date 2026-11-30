@@ -153,7 +153,7 @@ and the line takes their common prefix.
 
 ## The screen (`Classes/ConsoleMenu.{h,mm}`, C.3)
 
-The player's way in. **Open**: the singleplayer HUD console button beside the settings gear (only with Settings › Experiments › *Allow developer console*, default off; never in multiplayer, where the chat button opens the same screen; the chat key, T by default, does the same), or the
+The player's way in. **Open**: the singleplayer HUD console button beside the settings gear (only with Settings › Experiments › *Developer tools*, default off; never in multiplayer, where the chat button opens the same screen; the chat key, T by default, does the same), or the
 `console` keybind (default `` ` ``, native only, a `keys.console` cvar; opens from play, and closes
 while the field is **not** focused, because a focused field owns every key, backquote included).
 **Close**: Back, the key, or Escape twice (the first blurs the field, the TextField rule). Closing
@@ -162,7 +162,7 @@ mode leaves PLAY. State lives on `Menu` (`menu->console`, `menu->showconsole`), 
 
 **The world keeps running** (unlike `showsettings`, which freezes it). `World::update` calls
 `console->update(etime)` first in the play step (a submitted line executes there, in the input phase,
-like a build tap), then runs the whole play step. The screen claims every touch (`usage_id` 17), so
+like a build tap), then runs the whole play step. The screen claims every touch (`TOUCH_CONSOLE`, `Input.h` `TouchOwner`), so
 the HUD, joystick and player see none and every `hud->` flag re-derives to false. `eden_ui_wants_cursor`
 is 1 while it is open (the mouse is released), and `eden_ui_captures_keys()` (Menu.cpp) makes
 `Input_native.cpp` drop every action key except `menu` and `console`, so a blurred field can never walk

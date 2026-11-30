@@ -6,7 +6,7 @@
 // touch handler performs, so the DOM screens can drive the real thing instead of reimplementing it.
 //
 // WHY NOT --wrap Menu::update/render, the way Settings.cpp wraps SettingsMenu?
-// Because the WORLD-LOAD STATE MACHINE LIVES INSIDE Menu::render() (Classes/Menu.mm:778-847), not
+// Because the WORLD-LOAD STATE MACHINE LIVES INSIDE Menu::render() (Classes/Menu.cpp), not
 // in update(): `loading` walks 1 -> 2 -> (worldExists? 4 : showAlertWorldType + 3 -> 4) -> and only
 // at 4 does it call World::loadWorld(). Wrapping render() away would silently break loading a
 // world, and duplicating that ladder here would mean two copies of the port's single most
@@ -74,7 +74,7 @@ extern "C" {
 
 
 /** 0-100 load progress, so the DOM menu can show a real bar instead of an indefinite spinner.
- *  Same expression World::loadWorld uses for its own status line (Classes/World.mm:354) — the
+ *  Same expression World::loadWorld uses for its own status line (Classes/World.cpp) — the
  *  terrain streamer counts up to 324 columns — kept in step by deriving it from the same field
  *  rather than inventing a second notion of "done". */
 
@@ -112,14 +112,13 @@ int eden_menu_selected_index(void) {
 }
 
 /** Select a world. Mirrors the GL menu's own "tapped a world block that wasn't selected" branch
- *  (Classes/Menu.mm:519-520), including the filename status bar it sets — that bar still renders
+ *  (Classes/Menu.cpp), including the filename status bar it sets — that bar still renders
  *  underneath and would otherwise name the previously selected world. */
 void eden_menu_select(int index) {
     Menu* m = menu_ptr();
     WorldNode* n = node_at(index);
     if (!m || !n) return;
     m->selected_world = n;
-    m->refreshfn();
 }
 
 // -----------------------------------------------------------------------------------------------
@@ -127,7 +126,7 @@ void eden_menu_select(int index) {
 // -----------------------------------------------------------------------------------------------
 
 /** Play the selected world. `loading = 1` is exactly what the GL menu's tap handler sets
- *  (Classes/Menu.mm:513-516); Menu::render's ladder takes it from there. Guarded against
+ *  (Classes/Menu.cpp); Menu::render's ladder takes it from there. Guarded against
  *  re-entry the same way the original is. */
 int eden_menu_play(void) {
     Menu* m = menu_ptr();
@@ -147,7 +146,7 @@ char* eden_menu_name_buffer(void) {
 }
 
 /** Create a world and select it — a transcription of the GL menu's rect_create branch
- *  (Classes/Menu.mm:537-550), differing only in where the name comes from: the buffer above if JS
+ *  (Classes/Menu.cpp), differing only in where the name comes from: the buffer above if JS
  *  filled it, otherwise SettingsMenu::getNewWorldName() exactly as before, so an empty name field
  *  still produces the engine's own auto-generated name rather than a blank entry.
  *
@@ -173,7 +172,6 @@ int eden_menu_create_world(void) {
     nw->file_name = FileManager::newWorldFileName();   // always .emod (Stage S / S.8)
     m->addWorld(nw);
     m->selected_world = nw;
-    m->refreshfn();
     g_name_buf[0] = 0;
     Resources::getResources->playSound(S_MODE_SELECTION);
     return eden_menu_selected_index();
@@ -237,8 +235,8 @@ int eden_chat_open(int slash) {
     Menu* m = menu_ptr();
     if (!m || !m->console || !World::getWorld || World::getWorld->game_mode != GAME_MODE_PLAY) return 0;
     if (!MpWorld::active()) {   // singleplayer: the chat key opens the plain Console, if the developer console is allowed
-        extern bool DEV_CONSOLE_ALLOWED;
-        if (slash || !DEV_CONSOLE_ALLOWED || m->console->isOpen()) return 0;
+        extern bool DEV_TOOLS_ALLOWED;
+        if (slash || !DEV_TOOLS_ALLOWED || m->console->isOpen()) return 0;
         if (m->showsettings || GLDialog::active() || eden_hud_in_menu()) return 0;
         m->showconsole = true;
         m->console->open();

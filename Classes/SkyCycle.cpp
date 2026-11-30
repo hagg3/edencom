@@ -28,7 +28,7 @@ bool sky_isNight(){
 
 void sky_requestNightRemesh(){
     if(LOW_MEM_DEVICE)return;
-    // QA.9: marks the whole window dirty and budgets the mesh pass until it has drained (Terrain.cpp).
+    // QA.9: marks the whole window dirty and budgets the mesh pass until it has drained (TerrainStream.cpp).
     terrain_requestWindowRemesh();
 }
 
@@ -173,25 +173,6 @@ static Vector sunDirAt(double t){
     return v;
 }
 Vector sunDir(){return sunDirAt(g_t);}
-
-void shadowSun(Vector* dir,float* day,float quantDeg){
-    // SH.3: factored out of Clouds::applyShadow (same arithmetic, so its pixels are unchanged).
-    if(g_enabled){
-        const float e=elevationDeg();
-        float t=(e-2.0f)/13.0f;
-        t=t<0?0:t>1?1:t;
-        *day=t*t*(3-2*t);
-        double tq=g_t;
-        if(quantDeg>0){
-            const double steps=360.0/quantDeg;   // one step of arc = 1/steps of the day
-            tq=floor(g_t*steps+0.5)/steps;
-        }
-        *dir=sunDirAt(tq);
-    }else{
-        *day=sky_isNight()?0.0f:1.0f;
-        *dir=MakeVector(0.28f,0.94f,0.18f);
-    }
-}
 
 }
 

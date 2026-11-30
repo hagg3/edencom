@@ -1,6 +1,10 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "mp".
 #include "harness.h"
 #include "../../../Classes/Renderer.h"   // FT.11: leg 7 projects through R::mv/proj
+extern bool g_test_no_cell_pair;   // Classes/TerrainOps.cpp (FIX.1 --mp-mutate=nopair)
+extern bool g_test_count80;        // Classes/TerrainChunk.cpp (FIX.1 --mp-mutate=count80)
+extern bool g_test_lone_portal;    // Classes/TerrainChunk.cpp (FIX.1 --mp-mutate=loneportal)
+extern int g_mesh_fill_mismatch;   // Classes/TerrainChunk.cpp: meshes the post-fill invariant dropped
 // FT.11: project.c's GLU (C linkage; the GL types are double/int), building onto R::'s stacks.
 extern "C" void gluLookAt(double, double, double, double, double, double, double, double, double);
 extern "C" void gluPerspective(double, double, double, double);
@@ -29,7 +33,6 @@ struct MpReplayData {
     int lines = 0;
 };
 static_assert(sizeof(MpRec) == sizeof(eden_net::SnapzRec), "MpRec is SnapzRec's layout");
-extern "C" void eden_set_fire_melts_ice(int on);   // Classes/Terrain.mm (H.8)
 
 bool mp_replay_load(const std::string& path, MpReplayData& r) {
     FILE* f = std::fopen(path.c_str(), "rb");
@@ -141,11 +144,15 @@ std::set<std::string> mp_docs_listing() {
 
 int run_mp_replay() {
     g_selftestTag = "eden-mp-replay";
-    if (!mutation_known("eden-mp-replay", "--mp-mutate", g_opt.mpMutate, {"noevictcommit", "nolandhook", "noreconcile", "echo"})) return 2;
+    if (!mutation_known("eden-mp-replay", "--mp-mutate", g_opt.mpMutate, {"noevictcommit", "nolandhook", "noreconcile", "echo", "allow80", "nopair", "count80", "loneportal"})) return 2;
     MpWorld::testNoEvictCommit = g_opt.mpMutate == "noevictcommit";
     MpWorld::testNoLandHook = g_opt.mpMutate == "nolandhook";
     MpWorld::testNoReconcile = g_opt.mpMutate == "noreconcile";
     MpWorld::testEcho = g_opt.mpMutate == "echo";   // MP.4: fails leg 6
+    MpWorld::testAllow80 = g_opt.mpMutate == "allow80";   // FIX.1: fails leg 6h
+    ::g_test_no_cell_pair = g_opt.mpMutate == "nopair";      // FIX.1: fails leg 6h
+    ::g_test_count80 = g_opt.mpMutate == "count80";          // FIX.1: fails leg 6h (the fill guard keeps the heap)
+    ::g_test_lone_portal = g_opt.mpMutate == "loneportal";   // FIX.1: fails leg 6h
     if (g_opt.mpOverlayMb > 0) MpWorld::overlayCapBytes = (size_t)g_opt.mpOverlayMb << 20;
     MpReplayData rep;
     if (!mp_replay_load(g_opt.mpReplay, rep)) return 1;
@@ -208,14 +215,16 @@ int run_mp_replay() {
                       t->level_seed, (int)CREATURES_ON, World::getWorld->hud->goldencubes, t->world_name.c_str());
         check(MpWorld::active() && T_HEIGHT == 256 && T_RADIUS <= 9 && t->level_seed == 0 && !CREATURES_ON &&
               World::getWorld->hud->goldencubes == 0, "gates: 256z, radius <= 9, seed 0, no creatures, no gold", d);
+        // FIX.8: no creature slot is alive in a session (they are never drawn), and a pick can't land on one.
+        const Vector pp = World::getWorld->player->pos;
+        int picked = -1;
+        for (int y = 0; y < T_HEIGHT && picked == -1; ++y) picked = PointTestModels(pp.x, (float)y, pp.z);
+        std::snprintf(d, sizeof d, "alive creatures %d, pick at the player's column -> %d", CountActiveCreatures(), picked);
+        check(CountActiveCreatures() == 0 && picked == -1, "gates: no hidden creature is alive or pickable", d);
         const int rc = CmdScript::runLine("set 0 0 0 stone", 0, 40, 0, CmdScript::SRC_HARNESS, nullptr, nullptr);
         const int rc2 = CmdScript::runLine("tp 0 5 0", 0, 40, 0, CmdScript::SRC_HARNESS, nullptr, nullptr);
         std::snprintf(d, sizeof d, "set -> %d, tp -> %d", rc, rc2);
         check(rc == CmdScript::RUN_BAD && rc2 == CmdScript::RUN_BAD, "gates: console world commands are refused", d);
-        eden_set_fire_melts_ice(1);
-        const bool iceBurns = (blockinfo[TYPE_ICE] & IS_FLAMMABLE) != 0;
-        eden_set_fire_melts_ice(0);
-        check(!iceBurns, "gates: H.8 fire-melts-ice stays off in a session", "");
         World::getWorld->fm->saveWorld();   // the pause menu's Save, the bulk reload's, a warp's: to RAM only
     }
 
@@ -262,6 +271,9 @@ int run_mp_replay() {
         check(gone && g_ring_columns_landed > ring0 && g_bulk_reloads == bulk0, "leg 2: the walk streams the edited columns out", d);
         check(w2b.hash == w2a.hash && w2b.cells == w2a.cells && w2b.missing == 0 && w2b.gblockMismatch == 0,
               "leg 2: walking out and back keeps every cell (evict-commit to RAM)", d);
+        std::snprintf(d, sizeof d, "alive creatures %d after the ring landed %d columns", CountActiveCreatures(),
+                      g_ring_columns_landed - ring0);
+        check(CountActiveCreatures() == 0, "leg 2: streaming spawns no hidden creature (FIX.8)", d);
     }
 
     // ---- leg 3 (MP.3b): the live world -- step 5c, reconcile, the pacer ---------------------------
@@ -515,6 +527,60 @@ int run_mp_replay() {
         check(topPaint == 21 && doorAfter == TYPE_NONE && peerFire && t->getLand(px + 3, pz, by) == TYPE_NONE,
               "leg 6: a peer's paint, mine and burn apply as the game's (door pairs, the fire runs locally)", d);
         check(got.empty(), "leg 6: applying a peer's edits sends nothing (no echo)", d);
+
+        // 6h (FIX.1): what a peer or the server sends never reaches the mesher as bad bytes. A type-80
+        // build is dropped (the mesher counts none of its faces: a heap overrun before FX-1); a server
+        // mine of a portal's bottom (setCellState) takes the top and its portal with it; a lone portal
+        // top registers no portal (dir would be -75, then enterPortal reads dx[-2]).
+        {
+            auto portalAt = [&](int x, int y, int z) { return t->portals->hasPortalAt(x, y, z); };
+            const int cx = bx + 6, qx = bx + 9, lx = bx + 12, hz = bz + 10;
+            const int dr0 = MpWorld::droppedRecords();
+            MpWorld::enqueueAction("peer", cx, by, hz, 0, TYPE_CUSTOM);
+            MpWorld::enqueueAction("server", cx, by + 1, hz, 0, TYPE_CUSTOM);
+            tick(2);
+            const int c80a = t->getLand(cx, hz, by), c80b = t->getLand(cx, hz, by + 1);
+            const int dropped80 = MpWorld::droppedRecords() - dr0;
+            std::snprintf(d, sizeof d, "peer cell %d, server cell %d, dropped %d", c80a, c80b, dropped80);
+            check(c80a == TYPE_NONE && c80b == TYPE_NONE && dropped80 == 2, "leg 6h: a peer's or server's type 80 is dropped", d);
+            if (c80a != TYPE_NONE) MpWorld::enqueueAction("server", cx, by, hz, 1, -1);
+            if (c80b != TYPE_NONE) MpWorld::enqueueAction("server", cx, by + 1, hz, 1, -1);
+            // The same bytes from a world file reach the mesher (setCellState, as a load would leave them),
+            // beside a brick so its layer is scanned: the count and fill passes must agree.
+            const int mm0 = g_mesh_fill_mismatch;
+            t->setCellState(cx, hz + 2, by, TYPE_BRICK, 0);
+            t->setCellState(cx + 1, hz + 2, by, TYPE_CUSTOM, 0);
+            tick(2);
+            const int mm = g_mesh_fill_mismatch - mm0;
+            std::snprintf(d, sizeof d, "cell %d, meshes dropped %d", t->getLand(cx + 1, hz + 2, by), mm);
+            check(t->getLand(cx + 1, hz + 2, by) == TYPE_CUSTOM && mm == 0, "leg 6h: a type-80 cell meshes with count and fill agreeing", d);
+            t->setCellState(cx, hz + 2, by, TYPE_NONE, -1);
+            t->setCellState(cx + 1, hz + 2, by, TYPE_NONE, -1);
+
+            MpWorld::enqueueAction("server", qx, by - 1, hz, 0, TYPE_PORTAL1);
+            MpWorld::enqueueAction("server", qx, by, hz, 0, TYPE_PORTAL_TOP);
+            tick(2);
+            const bool built = t->getLand(qx, hz, by) == TYPE_PORTAL_TOP && portalAt(qx, by, hz);
+            MpWorld::enqueueAction("server", qx, by - 1, hz, 1, -1);   // a restore: writeResident -> setCellState
+            tick(2);
+            const int topAfter = t->getLand(qx, hz, by);
+            const bool portalAfter = portalAt(qx, by, hz);
+            std::snprintf(d, sizeof d, "built %d, top after %d, portal after %d", (int)built, topAfter, (int)portalAfter);
+            check(built && topAfter == TYPE_NONE && !portalAfter, "leg 6h: a server mine of a portal bottom takes the top and its portal", d);
+            if (topAfter != TYPE_NONE) MpWorld::enqueueAction("server", qx, by, hz, 1, -1);
+
+            MpWorld::enqueueAction("server", lx, by, hz, 0, TYPE_PORTAL_TOP);   // air below
+            tick(2);
+            const bool lone = t->getLand(lx, hz, by) == TYPE_PORTAL_TOP && !portalAt(lx, by, hz);
+            std::snprintf(d, sizeof d, "cell %d, portal %d", t->getLand(lx, hz, by), (int)portalAt(lx, by, hz));
+            check(lone, "leg 6h: a portal top with no bottom registers no portal", d);
+            MpWorld::enqueueAction("server", lx, by, hz, 1, -1);
+            tick(2);
+            for (int x = cx; x <= lx; ++x)
+                for (int y = by - 1; y <= by + 1; ++y)
+                    if (t->getLand(x, hz, y) != TYPE_NONE) MpWorld::enqueueAction("server", x, y, hz, 1, -1);
+            tick(2);
+        }
         const MpWorld::Stats s6 = MpWorld::stats();
         std::printf("[eden-mp-replay] mp.edits actions=%d signs=%d peer_applied=%d\n", s6.actionsSent, s6.signsSent, s6.peerApplied);
         MpWorld::dropLink();

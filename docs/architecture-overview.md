@@ -66,8 +66,8 @@ plus C-style globals for hot data: `blockarray` (block cache), `lightarray`,
 |---|---|---|
 | App shell / main loop | stock: `main.m`, `EdenAppDelegate`, `EdenViewController`, `EAGLView`; port: `port/src/harness/`, `port/src/seam/` | Frame loop, GL context, input entry (stock: CADisplayLink + UIKit touches; port: SDL) ([execution-flow.md](execution-flow.md)) |
 | World hub | `World.cpp` | Game-mode state machine, per-frame update/render dispatch |
-| Terrain | `Terrain.cpp`, `TerrainChunk.cpp` | Voxel storage, block edit ops, fire/TNT dynamics, chunk meshing, terrain rendering ([world-and-terrain.md](world-and-terrain.md), [rendering.md](rendering.md)) |
-| Terrain generation | `TerrainGenerator.cpp`, `TerrainGen2.cpp`, `FileManagerHelper.cpp` | Flat-world runtime gen; offline generator for the shipped default world `Eden.eden` ([terrain-generation.md](terrain-generation.md)) |
+| Terrain | `TerrainOps.cpp`, `TerrainStream.cpp`, `TerrainRender.cpp`, `TerrainChunk.cpp` | Voxel storage, block edit ops, fire/TNT dynamics, chunk meshing, terrain rendering ([world-and-terrain.md](world-and-terrain.md), [rendering.md](rendering.md)) |
+| Terrain generation | `TerrainGenerator.cpp`, `FileManagerHelper.cpp` | Flat-world and Classic runtime gen; the shipped default world is streamed from the baked `Eden.emod` (the offline generator is only in git history, tag `pristine-engine`) ([terrain-generation.md](terrain-generation.md)) |
 | Save/load | `FileManager.cpp`, `EdenWorldStore`, `EdenWorldSource`, `EdenWorldExport`, `WorldTrailer` | `.emod` world files (the only played format), column streaming, `.eden` import/convert/export ([save-load.md](save-load.md), [emod-file-format.md](emod-file-format.md), [eden-file-format.md](eden-file-format.md)) |
 | Player/physics | `Player.cpp`, `Camera.cpp`, `Input.cpp`, `Util.cpp` | Touch processing, SAT polyhedra collision, movement, block pick raycast ([player-input-camera.md](player-input-camera.md)) |
 | Creatures | `Model.cpp` | Up to 300 animated creatures (`CreatureModel`, `.edm` converted from the `.pod` art), AI, save/restore ([entities-and-creatures.md](entities-and-creatures.md)) |
@@ -94,7 +94,7 @@ sequenceDiagram
     W->>T: prepareAndLoadGeometry
     T->>FM: readColumn(...) if player crossed a streaming boundary
     T->>T: rebuild2() every chunk marked dirty (CPU meshing)
-    W->>T: updateAllImportantChunks — prepareVBO() uploads to GL
+    T->>T: prepareVBO() uploads each re-meshed chunk to GL (same pass, right after its rebuild2)
     DL->>W: render()
     W->>T: render (opaque pass + doors/cubes/portals + sky)
     W->>W: RenderModels (creatures)
@@ -121,8 +121,8 @@ sequenceDiagram
    [emod-file-format.md](emod-file-format.md).)*
 
 3. **The shipped default world is itself a giant `.eden` file.**
-   `TerrainGen2.cpp` is an *offline* generator (run via the `JUST_TERRAIN_GEN` build
-   flag) that produced the 2880×2880-block `Eden.eden` bundled with the app. At
+   Stock's offline generator (`TerrainGen2.cpp`, run via a `JUST_TERRAIN_GEN` build
+   flag; removed from this tree, still at tag `pristine-engine`) produced the 2880×2880-block `Eden.eden` bundled with the app. At
    runtime, "generation" for the default world is mostly *streaming decompression*
    from that bundle. See [terrain-generation.md](terrain-generation.md). *(Port: the shipped bundle is
    `Eden.emod`, baked from the repo-root `Eden.eden` by `port/tools/emod.py bake-default`.)*
@@ -139,8 +139,8 @@ Player/Hud/Model/Menu. A concrete separation roadmap is in
 
 Touch (port: an SDL mouse/finger event turned into a synthetic touch) → `Hud::update` (consumes UI
 touches) → `Player::processInput` → `findWorldCoords` raycast → `Terrain::buildBlock`/`destroyBlock`/… →
-`updateChunks` (dirty lists) → next frame `prepareAndLoadGeometry` (mesh, `rebuild2`) →
-`updateAllImportantChunks` (VBO upload).
+`updateChunks` (dirty lists) → next frame `prepareAndLoadGeometry` (mesh, `rebuild2`, then
+`prepareVBO` upload per chunk).
 
 ## Reading order for new contributors
 

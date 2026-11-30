@@ -367,7 +367,6 @@ int eden_mp_profile_character(void) {
 void eden_mp_profile_set(const char* name, int character) {
     eden_prefs_set_str("mp_name", name ? name : "");
     eden_prefs_set_int("mp_character", character < 0 ? 0 : (character > 6 ? 6 : character));
-    eden_prefs_sync();
 }
 
 // ---- matchmakers (MP.8) ----

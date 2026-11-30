@@ -1208,7 +1208,7 @@ int run_console_selftest() {
             int rows = 0, present = 0;
             for (int i = 0; i < eden_settings_count(); ++i) {
                 if (eden_settings_kind(i) >= 4) continue;   // MP.8: KIND_TEXT rows are not cvars; SX.1: nor pages/headings; SX.6: KIND_CVAR shows one
-                const std::string name = eden_settings_cvar(i);   // group.key; SX.6: Movement tuning rows are move.*
+                const std::string name = eden_settings_cvar(i);   // group.key
                 const int ci = cvarIndex(name.c_str());
                 const bool expect = diag || !eden_settings_native_hidden(i);
                 ++rows;

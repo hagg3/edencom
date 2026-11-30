@@ -66,10 +66,10 @@ everything below it are shared.
    - `world = new World()`.
 4. `World::World()`:
    - `new Resources()` (loads menu textures, audio engine; since Q.3 not the game textures),
-   - `tc_initGeometry()` (fills the shared `allIndices` index buffer),
+   - `tc_initGeometry()` (fills the geometry tables),
    - `new Terrain()` (which creates TerrainGenerator/Liquids/Portal/Firework —
      but **does not allocate the block arrays yet**),
-   - `Graphics::initGraphics()`, `alert_init()`, `vkeyboard_init()`,
+   - `Graphics::initGraphics()`,
    - `new Camera/Player/Hud/FileManager/SpecialEffects/Menu`,
    - starts the menu music. Game starts in `GAME_MODE_MENU`.
    - `FileManager::FileManager()` also calls `fmh_init()` which opens the **bundled**
@@ -77,9 +77,8 @@ everything below it are shared.
      and its directory hashmap).
 5. `viewWillAppear` → `startAnimation` → CADisplayLink at 60 Hz calling `drawFrame`.
 
-There is a compile-time alternate mode: `#define JUST_TERRAIN_GEN 1` (`World.h`)
-turns the app into the offline default-world generator (see
-[terrain-generation.md](terrain-generation.md)).
+(Stock had a compile-time `JUST_TERRAIN_GEN` mode that turned the app into the offline default-world
+generator; it was deleted, see [terrain-generation.md](terrain-generation.md).)
 
 ## Frame loop (stock iOS)
 
@@ -154,7 +153,8 @@ session both are no-ops ([networking.md](networking.md) "The live world").
    [world-and-terrain.md](world-and-terrain.md) "Streaming". The save that opens a reload is
    still synchronous and still strictly before the first overwrite; with edits resident the reload
    starts only if it committed (QA.5, docs/save-load.md "When a save fails").
-7. `terrain->updateAllImportantChunks()` — VBO uploads (GL, main thread only).
+   Each chunk it re-meshes is uploaded (`prepareVBO`, GL, main thread only) right after its own
+   `rebuild2()`, so a chunk never waits between mesh and upload (pass timer `u_upload`, nested in `u_mesh`).
 
 ### render() in PLAY mode (`World::renderFrame`)
 1. `Graphics::prepareScene` (clear, perspective).
@@ -271,10 +271,9 @@ There is no meshing or column-decode worker: the dormant `MeshPool` was deleted 
 (docs/rendering.md "Off-thread meshing").
 
 Historically there was a chunk-building background thread and a column-streaming
-thread — both are commented out in `Terrain.cpp` and `World.cpp`, with the author's own
-race-condition annotations left in place (the `//issue #1..#3` comments in
-`Terrain.cpp`). The `chunksToUpdateImmediatley` list is surviving scaffolding from that design
-(the `rt*` double-buffered chunk fields went in SM.8).
+thread — the chunk-building thread is gone (CUT.13) and the streaming one is commented out in
+`World.cpp`, with the author's own race-condition annotations left in place. The `rt*` double-buffered chunk fields went in SM.8, and the `chunksToUpdateImmediatley` upload list
+(a second window scan) went later.
 **Caution:** the load pthread *does* touch the same chunk table the render thread reads
 (`doneLoading` handshake is the only synchronization; there are no locks). Don't add
 work to the loading thread without understanding this. The rule for anything a load must do: if the

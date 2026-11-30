@@ -97,11 +97,12 @@ private:
     void addRow(int tab, int kind, const char* key, const char* title, const char* hint,
                 const char* value = "", const NWOption* opts = NULL, int nOpts = 0);
     void buildRows();
+    void buildList();                           // m_rows + the world's values -> the RowList's rows
     void buildLabels();
     void layout();
-    void controlSize(int r, float* w, float* h) const;
-    bool rowShown(int k) const;
     int  rowOf(const char* key) const;          // m_rows index, or -1
+    int  choiceOf(int r) const;                 // a CHOICE row's selected option / a SLIDER row's detent
+    const GLW::TextField* nameField() const;    // the name row's field, NULL when it is read-only
     bool reveal(int r);
     void selectTab(int t);
     void loadPhoto();
@@ -118,10 +119,6 @@ private:
 
     Row  m_rows[WP_MAX_ROWS];
     int  m_nAll;                                // rows built for this world (both tabs)
-    int  m_choice[WP_MAX_ROWS];
-    int  m_heldRow, m_heldOpt;
-    int  m_nRows;                               // rows shown for this tab
-    int  m_rowIdx[WP_MAX_ROWS];
     bool m_labelsBuilt;
     float m_builtU;
     int  m_builtTab;
@@ -129,14 +126,7 @@ private:
     GLW::Label      m_title;
     GLW::Button     m_back, m_save;
     GLW::IconRail   m_rail;
-    GLW::ScrollView m_scroll;
-    GLW::TwoLineRow m_row[WP_MAX_ROWS];
-    GLW::Button     m_opt[WP_MAX_ROWS][WP_MAX_OPTS];
-    GLW::Label      m_value[WP_MAX_ROWS];
-    GLW::Toggle     m_toggle[WP_MAX_ROWS];
-    GLW::Slider     m_slider[WP_MAX_ROWS];
-    GLW::TextField  m_name;
-    int  m_sliderRow, m_sliderTouch;
+    GLW::RowList    m_rl;                       // UI.7: one row per m_rows entry (same index); the other tab's are hidden
 
     // The photo row (World tab, first): the picture or its placeholder, and four lines beside it.
     Texture2D* m_photo;
@@ -147,8 +137,7 @@ private:
 
     CGRect m_panel, m_content;
     float  m_titleY;
-    int    m_scrollTouch, m_railTouch;
-    bool   m_barDrag;
+    int    m_railTouch;
 };
 
 #endif

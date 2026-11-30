@@ -344,7 +344,7 @@ void synthetic() {
 
 }  // namespace trailer_test
 
-// --photo-selftest (H.16): round-trips a gradient through Util.mm's PNG encoder and a zlib decode.
+// --photo-selftest (H.16): round-trips a gradient through Util.cpp's PNG encoder and a zlib decode.
 int run_photo_selftest() {
     const int w = 301, h = 200;
     std::vector<unsigned char> rgb((size_t)w * h * 3);

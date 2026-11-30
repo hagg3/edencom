@@ -13,17 +13,13 @@
 #include "SettingsMenu.h"
 #include "NewWorldMenu.h"
 #include "Input.h"
-#include "ShareUtil.h"
 #include "statusbar.h"
-#include "SharedList.h"
-#include "ShareMenu.h"
 #include "Util.h"
 #include "Menu_background.h"
 #include "GLWidgets.h"
 #include "WorldBrowser.h"
 
 
-class ShareMenu;
 // H.15: not imported here -- WorldPropertiesMenu.h carries a ClassicGen (TerrainGenerator.h), and
 // Terrain.h reaches this file through Player.h/World.h before Terrain is declared.
 class WorldPropertiesMenu;
@@ -42,50 +38,22 @@ public:
 	WorldNode* world_list;
 	WorldNode* world_list_end;
 	WorldNode* selected_world;
-	bool activeLeftArrow;
-	bool activeRightArrow;
-	
-	
 	CGRect rect_loading;
-	Button rect_options;
-	
-	Button rect_share;
-	
-	Button rect_loadshared;
-		ShareUtil* shareutil;
-	Button rect_delete;
-	
-	Button rect_create;
-	
-	Button left_arrow;
-	Button right_arrow;
-    
-	
 	statusbar* sbar;
-	statusbar* fnbar;
 	SettingsMenu* settings;
-	SharedList* shared_list;
-	ShareMenu* share_menu;
 	Menu_background* menu_back;
 	
 	int loading;
-	int loading_world_list;
     // MP.3a: a multiplayer session's "mp:<host>:<port>" while it loads (MpWorld::openSession); "" otherwise.
     // The loading branch below plays it instead of selected_world.
     std::string session_world_name;
-	bool delete_mode;
-	int is_sharing;
-	bool share_mode;
 	bool showsettings;
-	bool showlistscreen;
-    bool loadShared(SharedListNode* sharedNode);
     // Recomputes every screen-space rect from the CURRENT SCREEN_WIDTH/SCREEN_HEIGHT. Split out of
     // the constructor so the point space can change after construction; see Hud::layoutForScreen.
     void layoutForScreen();
     void update(float etime);
     void loadWorlds();
     void render();
-    void refreshfn();
     void addWorld(WorldNode* node);
     void removeWorld(WorldNode* node);
     
@@ -102,14 +70,13 @@ public:
     void beginRename();
     bool renameSelected(const char* utf8);
     // Stage S / S.5: "Share" beside Rename — Export / Upload / Remove original (Classes/WorldShare.h).
-    GLW::Button kit_share;      // (stock's rect_share is the old carousel's share corner, unused)
+    GLW::Button kit_share;      // (the stock carousel's share corner is gone)
     bool shareShown();
 
     // Stage 5.6: the main menu on the GL widget kit — a WINDOW under the logo holding a titlebar
     // (Settings · Worlds · New; since I.7 Back · My Worlds · New, and no logo), the world list (GLW::ListRow in a row-snapped GLW::ScrollView)
     // and an action bar (Delete · Rename · Play), with the status line under it. The stock
-    // carousel's rects above (rect_options, rect_create, the arrows, ...) are still computed by
-    // layoutForScreen() but no longer drawn or hit-tested. The kit's state lives in Menu.mm.
+    // carousel's rects (options, create, the arrows, ...) are deleted. The kit's state lives in Menu.cpp.
     struct MenuKit* kit;
     void layoutKit();
     void renderKit();
@@ -138,10 +105,12 @@ public:
     void renderHome();
     void updateHome(float etime);
     void showHome(bool home);
-    // QA.22: Escape / the "menu" key over any menu screen, in ONE place (Menu.cpp's kBackScreens
-    // table, in priority order). Closes the topmost screen exactly as its Back does; falls through to
-    // "My Worlds -> home" last. 1 = consumed; 0 = nothing to close (home, loading, a dialog, play).
-    // A new screen adds one row there. testBackSkip (>= 0) leaves that row out: --ui-mutate=menuback.
+    // QA.22: Escape / the "menu" key over any menu screen, in ONE place: Menu.cpp's kScreens table (priority
+    // order; Menu::update and Menu::render walk it too). Closes the topmost screen exactly as its Back does;
+    // falls through to "My Worlds -> home" last. 1 = consumed; 0 = nothing to close (home, loading, a dialog,
+    // play). A new screen adds one row there. testBackSkip (>= 0) leaves that row out: --ui-mutate=menuback.
+    static int screenCount();
+    static bool Menu::* screenFlag(int i);   // the table's i-th `show…` flag (--ui-selftest)
     bool back();
     static int testBackSkip;
     int    firstVisibleRow();
@@ -199,12 +168,11 @@ public:
 	//CGRect rcam
 };
 /*
-@property(nonatomic,assign) int loading, is_sharing;
-@property(nonatomic,assign) BOOL showsettings,showlistscreen;
+@property(nonatomic,assign) int loading;
+@property(nonatomic,assign) BOOL showsettings;
 @property(nonatomic,readonly) statusbar* sbar;
 @property(nonatomic,readonly) WorldNode* selected_world;
-@property(nonatomic,readonly) SharedList* shared_list;
-@property(nonatomic,readonly) ShareUtil* shareutil;*/
+*/
 
 #endif
 

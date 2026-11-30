@@ -20,7 +20,8 @@ extern "C" void eden_gl_trace_begin(FILE* f);   // render_core.cpp
 extern "C" void eden_gl_trace_end(void);
 extern "C" int eden_atmo_tier(void);            // Settings.cpp (AT.1a)
 extern "C" void eden_gl_stats_frame_boundary(void);
-extern "C" const char* eden_debug_model_state(void);   // port/src/seam/DebugState.cpp
+extern bool g_test_idx_cap;   // Classes/TerrainChunk.cpp (FIX.2 --render-mutate=u16cap)
+extern "C" const char* eden_debug_model_state(void);   // port/src/seam/probes.cpp
 
 using namespace harness;
 
@@ -71,7 +72,7 @@ struct Site { int x0, z0, g; };
 void place(int x, int z, int y, int type) { eden_console_setblock(x, z, y, type); }
 void build(int x, int z, int y, int type) { eden_debug_build_block(x, z, y, type); }
 
-// The static scene. Terrain argument order (x, z, y) throughout (root CLAUDE.md rule 1).
+// The static scene. Terrain argument order (x, z, y) throughout (terrain APIs take (x, z, y)).
 Site build_site(const PlayerState& ps) {
     Site s;
     s.x0 = (int)std::floor(ps.x) + 4;
@@ -348,7 +349,7 @@ int run_sky_shot() {
 // AT.11: --atmo-shot. The scene-shot site plus an annex east of it (an 8x8 pool 4 deep, a grass strip with
 // flowers under a leaf canopy, three lamps), then one frame per atmosphere effect: clouds and their shadows
 // over the day, overcast, rain (High, Low, a splash close-up), storm, snow, dawn mist and valley fog, water
-// tint and glint toward a low sun, under water, ambient particles (leaves, motes, embers, fireflies, bubbles)
+// tint toward a low sun, under water, ambient particles (leaves, motes, embers, fireflies, bubbles)
 // and lamp halos near and far. Each frame forces its own weather kind (--weather= values) and tier, so the
 // command line needs neither; a weather-off / atmosphere-off baseline of the site and the pool comes first.
 // The clock is held (SkyCycle locked), etime fixed, the RNG pinned: a frame is a pure function of the build.
@@ -533,14 +534,13 @@ void invariants_clean(const char* phase) {
     const rcore::Invariants& v = rcore::inv();
     char d[400];
     std::snprintf(d, sizeof d, "frames %ld draws %ld outside %ld nested %ld unmatched %ld stacks %ld 2d %ld scene %ld "
-                  "passes %ld contracts %ld/%ld depth %ld%s%s", v.frames, v.draws, v.drawsOutsideFrame, v.nestedFrames,
+                  "passes %ld contracts %ld/%ld%s%s", v.frames, v.draws, v.drawsOutsideFrame, v.nestedFrames,
                   v.endWithoutBegin, v.stackUnbalancedFrames, v.unbalanced2D, v.unbalancedScene, v.passUnbalancedFrames,
-                  v.contractFails, v.contractChecks, v.depthPassMisuse, v.firstFailure.empty() ? "" : "; first: ",
+                  v.contractFails, v.contractChecks, v.firstFailure.empty() ? "" : "; first: ",
                   v.firstFailure.c_str());
     const bool ok = v.frames > 0 && v.draws > 0 && v.drawsOutsideFrame == 0 && v.nestedFrames == 0 &&
                     v.endWithoutBegin == 0 && v.stackUnbalancedFrames == 0 && v.unbalanced2D == 0 &&
-                    v.unbalancedScene == 0 && v.passUnbalancedFrames == 0 && v.contractFails == 0 &&
-                    v.depthPassMisuse == 0;
+                    v.unbalancedScene == 0 && v.passUnbalancedFrames == 0 && v.contractFails == 0;
     char what[80];
     std::snprintf(what, sizeof what, "invariants hold: %s", phase);
     check(ok, what, d);
@@ -550,6 +550,8 @@ void invariants_clean(const char* phase) {
 // --render-selftest (headless, CI) / --render-selftest-gl (a window: also the GL unit checks).
 int run_render_selftest() {
     g_selftestTag = "eden-render";
+    if (!mutation_known("eden-render", "--render-mutate", g_opt.renderMutate, {"u16cap"})) return 2;
+    ::g_test_idx_cap = g_opt.renderMutate == "u16cap";
     const bool gl = eden_gl_have_context() != 0;
     char d[200];
 
@@ -598,41 +600,6 @@ int run_render_selftest() {
               "R::counts: draws, vertices, creates and uploads are counted", d);
         R::texDestroy(ct); R::bufDestroy(cb);
 
-        // SH.2: the depth pass on the null backend. A pass binds, drawDepth counts as category "shadow" (index 10)
-        // whatever pass is open, the target lives exactly as long as its texture; then each misuse is counted.
-        R::resetCounts();
-        rcore::inv() = rcore::Invariants();
-        const R::TexDesc dd = {16, 16, R::TF_DEPTH16, false, false, true, true, "selftest-depth"};
-        const R::Tex dt = R::texCreate(dd, nullptr), at = R::texCreate(td, nullptr);
-        R::beginFrame();
-        const bool began = R::beginDepthPass(dt, 16);
-        R::drawDepth(g, 0, -1.0f);
-        R::drawDepth(g, at, 0.5f);
-        R::endDepthPass();
-        R::endFrame();
-        const bool tgtLive = R::depthTargetLive();
-        R::texDestroy(dt);
-        std::snprintf(d, sizeof d, "began %d passes %ld draws(shadow) %ld verts %ld live %d -> %d misuse %ld", began,
-                      cn.depthPasses, cn.draws[10], cn.verts[10], tgtLive, R::depthTargetLive(), rcore::inv().depthPassMisuse);
-        check(began && cn.depthPasses == 1 && cn.draws[10] == 2 && cn.verts[10] == 6 && cn.draws[9] == 0 && tgtLive &&
-              !R::depthTargetLive() && rcore::inv().depthPassMisuse == 0,
-              "SH.2 depth pass (null): binds, counts as shadow, its target lives as long as its texture", d);
-        const R::Tex dt2 = R::texCreate(dd, nullptr);
-        R::beginFrame();
-        R::beginScene();
-        const bool inScene = R::beginDepthPass(dt2, 16);   // refused: inside the scene pass
-        R::endScene();
-        R::drawDepth(g, 0, -1.0f);                          // outside a pass
-        R::endDepthPass();                                  // without a begin
-        R::beginDepthPass(dt2, 16);
-        const bool nested = R::beginDepthPass(dt2, 16);     // refused: nested
-        R::endFrame();                                      // left open (closed by endFrame)
-        const long misuse = rcore::inv().depthPassMisuse;
-        R::texDestroy(dt2); R::texDestroy(at);
-        std::snprintf(d, sizeof d, "in scene %d nested %d misuse %ld (want 5) draws(shadow) %ld", inScene, nested, misuse,
-                      cn.draws[10]);
-        check(!inScene && !nested && misuse == 5 && cn.draws[10] == 2 && !R::depthTargetLive(),
-              "SH.2 depth pass misuse is refused and counted (in scene, outside, unmatched end, nested, left open)", d);
         rcore::inv() = rcore::Invariants();
     }
 
@@ -670,6 +637,31 @@ int run_render_selftest() {
     const long checks = rcore::inv().contractChecks;
     std::snprintf(d, sizeof d, "%ld checks", checks);
     check(checks > 0, "the signs pass contract was checked in play", d);
+
+    // FIX.2 (FX-2): a chunk with more opaque vertices than u16 indices address. The chunk holding the
+    // eye becomes a 3-D checkerboard (2,048 cubes: up to 73,728 vertices, fewer where terrain hides an edge), is re-meshed
+    // and drawn by the engine's own frame; render() must cover every visible face (stock read past a
+    // 32,768-entry identity array and dropped the faces past it).
+    {
+        Terrain* t = World::getWorld->terrain;
+        const Vector p = World::getWorld->player->pos;
+        const int cx = (int)std::floor(p.x) / CHUNK_SIZE, cz = (int)std::floor(p.z) / CHUNK_SIZE;
+        const int cy = std::max(0, std::min(CHUNKS_PER_COLUMN - 1, (int)std::floor(p.y) / CHUNK_SIZE));
+        TerrainChunk* c = t->chunkTable[threeToOne(cx, cy, cz)];
+        for (int x = 0; x < CHUNK_SIZE; ++x)
+            for (int z = 0; z < CHUNK_SIZE; ++z)
+                for (int y = 0; y < CHUNK_SIZE; ++y)
+                    c->setLand(x, z, y, ((x + y + z) & 1) ? TYPE_NONE : TYPE_DIRT);   // chunk + world array (neighbour tests)
+        c->rebuild2();
+        c->prepareVBO();
+        tick(2);
+        int want = 0;
+        for (int i = 0; i < 7; ++i) if (c->visibleFaces[i]) want += c->num_vertices[i];
+        std::snprintf(d, sizeof d, "chunk %d,%d,%d: %d vertices, %d visible, %d drawn, %s indices", cx, cy, cz,
+                      c->n_vertices, want, c->vis_vertices, c->idx32 ? "u32" : "u16");
+        check(c->n_vertices > 65536 && want > 32768 && c->vis_vertices == want && c->idx32,
+              "FIX.2: a chunk past 65,536 vertices draws every face", d);
+    }
     ensure_hud_menu_open();
     tick(20);
     eden_console_menu_open();

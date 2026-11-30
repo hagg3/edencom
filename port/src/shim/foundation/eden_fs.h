@@ -42,7 +42,9 @@ bool eden_fs_is_dir(const std::string& path);
 bool eden_fs_remove(const std::string& path);                       // file or empty directory
 bool eden_fs_move(const std::string& from, const std::string& to);  // replaces an existing target
 // K.0w-1 (world-folders-plan §5.1). Moves a file or directory and NEVER replaces: false if `to` exists,
-// and no copy fallback (a world moves by one rename on one volume or not at all).
+// and no copy fallback (a world moves by one rename on one volume or not at all). Atomic no-replace on
+// every target (MoveFileExW without REPLACE_EXISTING, RENAME_EXCL, RENAME_NOREPLACE or link+unlink) and
+// the parent directory is fsynced: the .emod store's first commit (FX-3) is this call.
 bool eden_fs_move_new(const std::string& from, const std::string& to);
 bool eden_fs_make_dirs(const std::string& path);                    // mkdir -p; true if it now is a directory
 bool eden_fs_remove_tree(const std::string& path);                  // rm -rf (callers guard the path: FileManager::removeWorldDir)
@@ -53,12 +55,15 @@ bool eden_fs_sync_dir(const std::string& dir);                      // fsync the
 //   eden_fs_sync_file      fflush + fsync (_commit on Windows); false on either failing.
 //   eden_fs_replace_atomic renames `from` over `to` in one step (POSIX rename + parent-dir fsync;
 //                          Windows MoveFileExW REPLACE_EXISTING | WRITE_THROUGH: no remove-first gap).
-//                          The body of emod::io::replace_file (EdenWorldStore.cpp), which stays the store's own.
+//                          emod::io::replace_file (EdenWorldStore.cpp) forwards here (CX-10).
 //   eden_fs_write_atomic   writes `<path>.tmp`, checks every write + fsync + close, then replaces. On any
 //                          failure the tmp is removed and `path` is left exactly as it was.
 bool eden_fs_sync_file(FILE* f);
 bool eden_fs_replace_atomic(const std::string& from, const std::string& to);
 bool eden_fs_write_atomic(const std::string& path, const void* data, size_t n);
+// FX-3: fopen with a UTF-8 path on every target (_wfopen on Windows, so it never depends on the ANSI code
+// page); emod::io::fopen_utf8 forwards here (CX-10). Unlike EdenFile's opens it CREATES with "w"/"a" modes, as fopen does. Null on failure.
+FILE* eden_fs_fopen(const std::string& path, const char* mode);
 bool eden_fs_copy(const std::string& from, const std::string& to);
 bool eden_fs_create_empty(const std::string& path);                 // truncates an existing file
 bool eden_fs_make_dir(const std::string& path);                     // one level; true if it now exists

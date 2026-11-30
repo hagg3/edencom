@@ -66,7 +66,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   moves any sound). The ladder/vine climbing sound and `S_BOUNCE` are still per-site.
 - H.6/H.9 (2026-10-14): `S_JUMP` (73, `player_jump_1/2`, on grounded jumps), `S_TNT_DIRT/STONE/MIX/MIX_GLASS`
   (74–77, picked by `Terrain::tntSoundForBlast` from the blast sphere's majority material; painted TNT
-  keeps `S_GOOP_EXPLODE`) `S_THUNDER` (79, AT.4: `thunder_01..03.mp3`, played by `Resources::playThunder(variation)` from `Weather`, bypassing `playSound`'s repeat filter and random variation) and `S_RESPAWN` (78, `pendingRespawnSound` set in `Hud::update`'s death warp,
+  keeps `S_GOOP_EXPLODE`) `S_THUNDER` (79, AT.4: `thunder_01..03.mp3`, played by `Resources::playThunder(variation)` from `Weather`, bypassing `playSound`'s repeat filter and random variation) and `S_RESPAWN` (78, `pendingRespawnSound` set in `Hud::updateTimers`' death warp,
   played in `Terrain::render` right after `firstframe` clears). `Player::takeDamage(damage, cause)` picks the
   death sound by `DEATH_*` cause, not the damage float. Break tables use the shipped variations 5–7/`_v2`
   (wood/leaves/glass 7, stone/dirt 8; `MAX_VARIATIONS2` 8). Nergle's `VO_STRETCHING` is `Nergle_Stretch_1/2`.
@@ -82,7 +82,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   but were never referenced from any call site — call sites: `Hud.cpp`'s HUD
   menu-icon press/release (`rcam`/`rhome`/`rsave`/`rexit`/`rmenu`), its
   `handlePickMenu` Save button and `delayedaction` 5/6 (exit-to-menu / warp-home)
-  branches, `asetHome()`, and `TerrainGen2.cpp`'s `paintSky()` (direction inferred
+  branches, `asetHome()`, and `SkyLook.cpp`'s `paintSky()` (direction inferred
   from whether `final_skycolor` was/becomes `colorTable[54]`, the night/black
   entry). `S_SWITCH_TOGGLE_ON`/`_OFF` (62-63, single-variation each) were added
   later, sourced from `menu_button_press_01.mp3`/`menu_button_release_01.mp3` —
@@ -131,7 +131,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   frame — and `Resources::playSound`'s `!firstframe` guard silently drops everything
   while it's set, so the sound never played; fixed by playing it first (`Hud.cpp`).
   `S_DOOR_CLOSED` (`door_close.mp3`, already mapped) had its call site commented out in
-  `Terrain.cpp`'s door-animation code, symmetric with the (working) `S_DOOR_OPEN` call
+  `TerrainRender.cpp`'s door-animation code, symmetric with the (working) `S_DOOR_OPEN` call
   right above it — uncommented. `S_EXPLODE` and `S_ATTEMPT_FIRE` both had more files
   listed in `soundFiles[]` than `sfxNumVariations[]` allowed (1 each), so only their
   first variation ever played despite the others already existing on disk —
@@ -163,8 +163,8 @@ the entire audio layer (sound effects, ambience, music, creature voices).
     removeAllPortals()` unconditionally, but `Portal::addPortal` only runs from a mesh
     rebuild (`TerrainChunk.cpp`), which most portals never get again unless their chunk
     is dirtied or streams back in fresh. Moved the registry wipe (and the fireworks
-    one alongside it) to only happen when `exitToMenu==TRUE`, i.e. when the mesh cache
-    itself (`troot`) is also being discarded — see `docs/world-and-terrain.md`.
+    one alongside it) to only happen when `exitToMenu==TRUE`, i.e. when the world
+    is actually being left — see `docs/world-and-terrain.md`.
   - The touch-only sounds below additionally needed a settings toggle and a real
     touch-vs-synthetic check — see the touch-controls paragraph.
 - Burn loop management: `startedBurn(length)/endBurnId/endBurn` reference-count the

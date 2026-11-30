@@ -20,15 +20,13 @@ GLuint linkProgram(GLuint vs, GLuint fs, const char* name, std::string* log = nu
 // colours it), for the lit draws 2.1.1 made under glShadeModel(GL_FLAT) (block-break debris; G.5b-4).
 // SH.1: program 1 (world) is one program per feature key, built lazily; the other programs keep fixed ids.
 // The bits are in the order their #defines are emitted, so a key's source string is the one the hand-listed
-// twins used (NO_DISCARD = PW.3 no `discard`, HEIGHT_FOG = AT.5, CLOUD_SHADOW = AT.6, WATER_TINT = AT.8,
-// WATER_GLINT = AT.11, SUN_SHADOW = SH.2). WATER_TINT needs NO_DISCARD and WATER_GLINT needs WATER_TINT (worldKeyValid).
-enum WorldFeat { WF_NO_DISCARD = 1, WF_HEIGHT_FOG = 2, WF_CLOUD_SHADOW = 4, WF_WATER_TINT = 8, WF_WATER_GLINT = 16,
-                 WF_SUN_SHADOW = 32, WF_KEYS = 64 };
+// twins used (NO_DISCARD = PW.3 no `discard`, HEIGHT_FOG = AT.5, WATER_TINT = AT.8).
+// WATER_TINT needs NO_DISCARD (worldKeyValid).
+enum WorldFeat { WF_NO_DISCARD = 1, WF_HEIGHT_FOG = 2, WF_WATER_TINT = 4, WF_KEYS = 8 };
 enum ProgId { P_UI = 0, P_SPRITE, P_SKINNED, P_LIT, P_LIT_FLAT,
               P_LIT_OPAQUE, P_LIT_FLAT_OPAQUE,   // PW.3: no `discard` (alphaRef < 0 draws)
               P_PRECIP,   // AT.2b: rain streaks (R::drawPrecip), built on first use: never while precipitation is off
               P_CLOUDS,   // AT.6: the cloud layer (R::drawClouds), built on first use
-              P_DEPTH, P_DEPTH_ALPHA,   // SH.2: the sun-shadow depth pass (R::drawDepth), built on first use
               P_WORLD_BASE,   // P_WORLD_BASE + key: the world programs (worldProg)
               P_PROG_COUNT = P_WORLD_BASE + WF_KEYS };
 inline ProgId worldProg(unsigned key) { return (ProgId)(P_WORLD_BASE + key); }
@@ -46,9 +44,7 @@ enum Uni {
     U_PBOX0, U_PBOX1, U_PMOVE, U_PSLANT, U_PCOLOR, U_PTOPS,   // AT.2b: P_PRECIP only
     U_HFOGPLANE, U_HFOG,                                      // AT.5: the *_HFOG twins only
     U_CRAY0, U_CRAY1, U_CRAY2, U_CPOS, U_CPARAM, U_CCOLOR, U_CSHADE,   // AT.6: P_CLOUDS only
-    U_CSU, U_CSV, U_CSHADOW, U_CLOUDTEX,                               // AT.6: the *_CS twins only
-    U_WTINT, U_WSUN, U_WUP,                                            // AT.8: the *_WT twins (AT.11: WSUN/WUP the *_WG twins only)
-    U_SSMAT, U_SSPARAM, U_SSFADE, U_SSMAP,                             // SH.2: the SUN_SHADOW keys only
+    U_WTINT,                                                          // AT.8: the *_WT twins
     U_COUNT
 };
 

@@ -6,7 +6,7 @@
 // code's LOGICAL state through the same shadow (the R3 bridge); the engine's 2D state is the pen now
 // (Classes/Graphics.h), which pen draws pass as their R::State.
 //
-// Main thread only, like all GL (root CLAUDE.md rule 8). Every file including this one sees real GL.
+// Main thread only, like all GL (all GL and engine state on the main thread). Every file including this one sees real GL.
 #ifndef EDEN_RENDER_GL_STATE_H
 #define EDEN_RENDER_GL_STATE_H
 
@@ -52,12 +52,6 @@ void attribConstant(int slot, float x, float y, float z, float w);
 // ---- programs, texture unit ------------------------------------------------------------------------
 void useProgram(GLuint prog);
 void activeTexture0();
-// AT.6: the one second-unit binding (the cloud map for EDEN_CLOUD_SHADOW): binds on unit 1, then unit 0 is
-// active again, so every other bind stays a unit-0 bind.
-void bindTexture1(GLuint t);
-// SH.2: the same for any extra unit (1 the cloud map, 2 the sun-shadow map).
-void bindTextureUnit(int unit, GLuint t);
-
 // ---- buffer bindings ---------------------------------------------------------------------------------
 // The binding every draw hands back (restoreBindings). Until G.5b-7 these mirrored the engine's own
 // glBindBuffer calls; no engine code binds a buffer since, so they are 0 unless a buffer is deleted.

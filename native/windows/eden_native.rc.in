@@ -1,0 +1,4 @@
+// FX-3: embeds eden_native.manifest (the UTF-8 code page) as the executable's application manifest.
+// 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, 24 = RT_MANIFEST (numbers, so no Windows header is needed).
+// native/CMakeLists.txt configures this with the manifest's absolute path.
+1 24 "@EDEN_WIN_MANIFEST@"

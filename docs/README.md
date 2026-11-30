@@ -7,19 +7,18 @@ reverse-engineering: start with the overview, then jump to your subsystem.
 > `WORKING/…` paths are private design notes that are not in this repository. The facts stated
 > here stand without them.
 
-> ⚠️ **This doc set describes the original iOS/Xcode target**, which is no longer
-> built or tested. The live project is the native port ([`../native/`](../native/)
-> over the shared seam/shim layer in [`../port/`](../port/)); the port's reference docs are
-> [`../port/docs/`](../port/docs/README.md), organized to mirror this set so each file there reads
-> as a delta against the file here. Mentions of "web" or "the web port" in these files describe the
-> Emscripten build that pioneered the port and was retired on 2026-10-13
-> ([web-port-archive.md](web-port-archive.md)).
+> **Scope of the iOS framing.** The live project is the native port ([`../native/`](../native/) over the shared
+> seam/shim layer in [`../port/`](../port/)); the port's reference docs are [`../port/docs/`](../port/docs/README.md),
+> organized to mirror this set so each file there reads as a delta against the file here. Mentions of "web" or
+> "the web port" describe the Emscripten build retired on 2026-10-13 ([web-port-archive.md](web-port-archive.md)).
+> Only six pages still carry iOS-era framing (UIKit, CADisplayLink, a real ES 1.1 context, touch-only input):
+> `engine-vs-game`, `third-party`, `architecture-overview`, `conventions-and-pitfalls`, `execution-flow` and
+> `networking`. The other topic pages are current as written.
 >
 > These files remain the authority on **engine internals** — voxel storage, the
 > `.eden` format, meshing, worldgen, the coordinate conventions — and the port docs
-> cross-reference them directly. Read them as iOS-era in *framing* only: build
-> instructions, platform assumptions (UIKit, CADisplayLink, a real ES 1.1 context, touch-only
-> input) and anything implying `Classes/` is pristine are stale. Where a file matters, it says what
+> cross-reference them directly. Where a page carries iOS-era framing, build
+> instructions, platform assumptions and anything implying `Classes/` is pristine are stale. Where a file matters, it says what
 > the port does instead ("*Port:*" notes).
 >
 > **What is compiled now** is `port/tools/engine-sources.txt` (every engine file the build uses, stock and

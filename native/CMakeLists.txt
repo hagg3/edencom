@@ -152,7 +152,6 @@ list(TRANSFORM EDEN_SHARED_FOUNDATION PREPEND "${EDEN_PORT_DIR}/src/shim/foundat
 #   Settings        the kSettings[] table — the single source of truth for all 22 settings,
 #                       and what Stage 2.5's GL settings screen is built on.
 #   Movement        the move/look input exports (frame-rate-independent walk speed).
-#   MeshTiming      the timing accumulators behind the eden_debug_mesh_timing() export.
 #   LoadFailure     the corrupt/truncated-save signal and .bak restore. Real file I/O only.
 #   AppLifecycle    Stage 4.2's eden_app_will_background(): the "is it safe to save right now?"
 #                       policy for save-on-background. Portable by construction -- it names no DOM,
@@ -171,7 +170,6 @@ set(EDEN_SHARED_SEAM
   DisplayProfile.cpp
   Settings.cpp
   Movement.cpp
-  MeshTiming.cpp
   LoadFailure.cpp
   AppLifecycle.cpp
   Menu.cpp
@@ -206,7 +204,7 @@ set(EDEN_SHARED_OTHER
 # ---------------------------------------------------------------------------------------------
 # G.4: the --*-selftest harness, one file per mode group (port/src/harness/harness.h)
 set(EDEN_HARNESS_SOURCES main core mode_boot mode_shots mode_world mode_props mode_cmds mode_light mode_mp
-  mode_look power mode_display mode_input mode_ui mode_browser mode_session mode_render mode_folders mode_registry mode_content mode_packs mode_mods mode_hotbar mode_tutorial mode_lua mode_weather)
+  mode_look power mode_display mode_input mode_ui mode_browser mode_session mode_render mode_folders mode_registry mode_content mode_packs mode_mods mode_hotbar mode_lua mode_weather mode_smallblocks EdenWorldStoreSelftest CreatureModelSelftest)
 list(TRANSFORM EDEN_HARNESS_SOURCES PREPEND "${EDEN_PORT_DIR}/src/harness/")
 list(TRANSFORM EDEN_HARNESS_SOURCES APPEND ".cpp")
 set(EDEN_NATIVE_SOURCES
@@ -216,11 +214,9 @@ set(EDEN_NATIVE_SOURCES
   ${EDEN_PORT_DIR}/src/seam/WindowState_native.cpp
   ${EDEN_PORT_DIR}/src/seam/Input_native.cpp
   ${EDEN_PORT_DIR}/src/seam/HeapProbe_native.cpp
-  ${EDEN_PORT_DIR}/src/seam/seam_link_stubs_native.cpp
+  ${EDEN_PORT_DIR}/src/seam/AlertDialogs_native.cpp
   ${EDEN_PORT_DIR}/src/seam/SimpleAudioEngine_native.cpp
   ${EDEN_PORT_DIR}/src/seam/TextRaster_native.cpp
-  # Stage S / S.2: --codec-bench (zstd vs zlib per-column timing; no engine dependency).
-  ${EDEN_PORT_DIR}/src/seam/CodecBench_native.cpp
   ${EDEN_PORT_DIR}/src/seam/WorldTools_native.cpp
   # G.2b-0: the de-ObjC replacement layer's flat prefs store (all targets) and its --base-selftest.
   ${EDEN_PORT_DIR}/src/seam/Prefs_native.cpp
@@ -255,7 +251,7 @@ endif()
 
 if(EDEN_DIAGNOSTICS)
   list(APPEND EDEN_SHARED_SEAM
-    "${EDEN_PORT_DIR}/src/seam/DebugState.cpp"
+    "${EDEN_PORT_DIR}/src/harness/probes.cpp"
     "${EDEN_PORT_DIR}/src/seam/DevConsole.cpp")
   # --live-cmds=<file>: DevConsole's commands for an interactive native session, fed from a file.
   list(APPEND EDEN_NATIVE_SOURCES ${EDEN_PORT_DIR}/src/seam/LiveCommands_native.cpp)
@@ -429,10 +425,11 @@ set(EDEN_PREFIX_SOURCES ${EDEN_ENGINE_SOURCES} ${EDEN_SHARED_SEAM} ${EDEN_HARNES
 list(REMOVE_DUPLICATES EDEN_PREFIX_SOURCES)
 list(FILTER EDEN_PREFIX_SOURCES INCLUDE REGEX "\\.cpp$")
 list(FILTER EDEN_PREFIX_SOURCES INCLUDE REGEX "/(Classes|src/seam|src/harness|src/shim/foundation)/|/Lighting\\.cpp$")
-# Engine plain C++ (CreatureModel, EdenWorld*, WorldTrailer, StrUtil, ColorUtil, VectorUtil) and the seams/
+# Engine plain C++ (CreatureModel, EdenWorld*, WorldTrailer, StrUtil, ColorUtil, VectorUtil, ZipReader) and the seams/
 # natives that wrap a platform API or stand alone (no engine headers).
-list(FILTER EDEN_PREFIX_SOURCES EXCLUDE REGEX "/Classes/(CreatureModel|EdenWorld|WorldTrailer|StrUtil|ColorUtil|VectorUtil)")
-list(FILTER EDEN_PREFIX_SOURCES EXCLUDE REGEX "/src/seam/(DisplayMode|Input|HeapProbe|TextRaster|CodecBench|WorldTools|Prefs|BaseSelftest|PlayerReadme|Net|PortableAudio|AutoreleasePool)_native\\.cpp$")
+list(FILTER EDEN_PREFIX_SOURCES EXCLUDE REGEX "/Classes/(CreatureModel|EdenWorld|WorldTrailer|StrUtil|ColorUtil|VectorUtil|ZipReader)")
+list(FILTER EDEN_PREFIX_SOURCES EXCLUDE REGEX "/src/harness/(CreatureModelSelftest|EdenWorldStoreSelftest)\\.cpp$")   # the two selftests moved out of Classes/ (CUT.5): plain C++, as they were there
+list(FILTER EDEN_PREFIX_SOURCES EXCLUDE REGEX "/src/seam/(DisplayMode|Input|HeapProbe|TextRaster|WorldTools|Prefs|BaseSelftest|PlayerReadme|Net|PortableAudio|AutoreleasePool)_native\\.cpp$")
 list(APPEND EDEN_PREFIX_SOURCES "${EDEN_PORT_DIR}/src/render/render_formats.cpp")   # R::kFmt* from the engine's vertex structs
 if(MSVC)
   set(EDEN_PREFIX_INCLUDE "/FI${EDEN_PORT_DIR}/src/shim/foundation/eden_prefix.h")   # clang-cl / cl spelling
@@ -487,28 +484,28 @@ if(IOS)
 endif()
 
 if(WIN32)
-  # IGNORE_EXPORT — Classes/Export.h's own switch, and the one this build wants.
-  #
-  # That file is vendored cocos2d-x (docs/third-party.md), and on _WIN32 it defaults EXPORT_DLL to
-  # `__declspec(dllimport)`: the header assumes anyone compiling for Windows is CONSUMING cocos2d
-  # as a DLL. Classes/SimpleAudioEngine.h wears it, so every use of the class asked the linker for
-  # an imported vtable that does not exist -- `undefined symbol: __declspec(dllimport) vtable for
-  # CocosDenshion::SimpleAudioEngine`, which was the whole Windows link, and only Windows sees it
-  # because every other arm of that header expands EXPORT_DLL to nothing.
-  #
-  # This port compiles SimpleAudioEngine INTO the executable, so neither import nor export is
-  # right; Export.h spells that third case IGNORE_EXPORT. Defining it here rather than editing the
-  # vendored header keeps `git diff pristine-engine` honest.
-  target_compile_definitions(eden_native PRIVATE IGNORE_EXPORT)
+  # FX-3: an application manifest that sets the process code page to UTF-8 (native/windows/), so the
+  # narrow getenv/argv/fopen/stat calls agree with the engine's UTF-8 paths. --base-selftest checks it
+  # (GetACP() == 65001). A custom command, not enable_language(RC): the target's compile options below
+  # (-Wall, -fno-strict-aliasing, ...) carry no language guard and would be handed to windres.
+  find_program(EDEN_WINDRES NAMES windres llvm-windres x86_64-w64-mingw32-windres REQUIRED)
+  set(EDEN_WIN_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/windows/eden_native.manifest")
+  configure_file(windows/eden_native.rc.in "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" @ONLY)
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/eden_native_rc.o"
+    COMMAND "${EDEN_WINDRES}" -O coff -i "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" -o "${CMAKE_CURRENT_BINARY_DIR}/eden_native_rc.o"
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" "${EDEN_WIN_MANIFEST}"
+    COMMENT "Embedding the Windows application manifest (UTF-8 code page)")
+  target_sources(eden_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/eden_native_rc.o")   # an external object: linked as is
 
-  # BUILD_GLU32 — the same shape of problem in the other vendored header, Classes/glu.h (Mesa).
+  # BUILD_GLU32 — a vendored header's dllimport default, Classes/glu.h (Mesa). (Its cocos2d twin,
+  # Classes/Export.h and IGNORE_EXPORT, went in CX-10: SimpleAudioEngine no longer wears EXPORT_DLL.)
   # Its Windows branch is `(_MSC_VER || __MINGW32__) && _DLL -> __declspec(dllimport)`, and `_DLL`
   # is defined by any toolchain linking the CRT as a DLL, which MSYS2 CLANG64 does. So every
   # gluLookAt/gluPerspective/gluUnProject/gluErrorString call site declared an import while
   # Classes/project.c and Classes/error.c DEFINED the same symbol locally: 30-odd
   # -Winconsistent-dllimport warnings and an LNK4217 import-thunk fixup per call.
   #
-  # It links either way -- this is the warning half of the IGNORE_EXPORT error above -- but the
+  # It links either way (Export.h's dllimport vtable was a link error; this is only warnings), but the
   # noise sits in the only build this port has for Windows, and buried diagnostics are how the
   # real one gets missed. glu.h offers no "neither" switch (the plain-`extern` branch is
   # unreachable once `_DLL` is set, because the dllimport arm #undefs GLAPI first), so this takes
@@ -695,10 +692,12 @@ file(GLOB _f "${EDEN_PARENT_DIR}/media/sound/*.caf" "${EDEN_PARENT_DIR}/media/so
              "${EDEN_PARENT_DIR}/media/new_sound/*.mp3"
              "${EDEN_PARENT_DIR}/media/music/*.mp3")
 list(APPEND EDEN_ASSET_GLOBS ${_f} "${EDEN_PARENT_DIR}/report_flag.png")
-# The design system's display face (Jersey 10, SIL OFL — OFL.txt beside it; the web UI self-hosted
-# the same file until the web build was retired). TextRaster_native.cpp loads it by bare name from
-# the bundle root for GL-kit chrome.
-list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/Jersey10-Regular.ttf")
+# The design system's display face (Jersey 10/15/20/25, SIL OFL — OFL.txt beside them; the web UI
+# self-hosted Jersey 10 until the web build was retired). TextRaster_native.cpp loads them by bare name
+# from the bundle root for GL-kit chrome and picks the grid that lands on whole pixels.
+foreach(_n 10 15 20 25)
+    list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/Jersey${_n}-Regular.ttf")
+endforeach()
 # Rubik Regular (SIL OFL, OFL-Rubik.txt beside it): the body face for all non-Jersey text.
 list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/Rubik-Regular.ttf")
 
@@ -707,9 +706,6 @@ list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/Rubik-Regular.ttf")
 # iOS no longer gzips it (Stage 4.4's Eden.eden.gz, 8.4 MB) nor inflates a 52.5 MiB Documents cache
 # from it; a desktop bundle links it like every other asset.
 list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/Eden.emod")
-# UX.10-1: the tutorial world (6 KB; only the columns it changes, the rest streams from Eden.emod), built by
-# port/tools/tutorial.py and checked byte for byte against a rebuild in CI.
-list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/Tutorial.emod")
 list(REMOVE_DUPLICATES EDEN_ASSET_GLOBS)
 list(LENGTH EDEN_ASSET_GLOBS EDEN_ASSET_COUNT)
 

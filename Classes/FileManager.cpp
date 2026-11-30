@@ -13,7 +13,6 @@
 #include "Terrain.h"
 #include "Model.h"
 #include "TerrainGen2.h"
-#include "FileArchive.h"
 #include "FileManagerHelper.h"
 #include "World.h"
 #include <cstddef>   // offsetof, renameWorld
@@ -34,7 +33,6 @@
 #include "Weather.h"                                  // AT.1b: the WEATHER record
 #include "Lighting.h"                                  // LM.2: the LIGHTING record, the lamp light profile
 #include "Hotbar.h"                                   // UX.8-3: the hotbar.json sidecar
-#include "Tutorial.h"                                 // UX.10-3: tutorial.json, the in-world hints
 #include "BlockRegistry.h"                            // K.1-3: the BLOCK_PALETTE record
 #include "ModScript.h"                                // K.6-5: the MOD_DATA record (eden.store)
 
@@ -63,14 +61,7 @@ static std::string fm_ns(const std::string& s){
 }
 // The NSFileHandle calls the `.eden` paths below made were messages, so a nil handle was a silent no-op
 // (reads nothing, writes nothing, offsets 0). These keep that for the static handle and the locals.
-static void fh_seek(EdenFile* f,unsigned long long off){if(f)f->seek((long long)off);}
 static unsigned long long fh_seekEnd(EdenFile* f){long long e=f?f->seekEnd():0;return e<0?0:(unsigned long long)e;}
-static unsigned long long fh_tell(EdenFile* f){long long t=f?f->tell():0;return t<0?0:(unsigned long long)t;}
-static size_t fh_read(EdenFile* f,void* dst,size_t n){return f?f->read(dst,n):0;}
-static std::vector<uint8_t> fh_read(EdenFile* f,size_t n){return f?f->read(n):std::vector<uint8_t>();}
-static void fh_write(EdenFile* f,const void* src,size_t n){if(f)f->write(src,n);}
-static void fh_truncate(EdenFile* f,unsigned long long len){if(f)f->truncate((long long)len);}
-static void fh_close(EdenFile*& f){delete f;f=NULL;}   // closeFile: nothing uses a handle after it
 
 // Web port hook (port/src/seam/LoadFailure.cpp): reports a corrupt/truncated save to the
 // browser so it can offer a recovery dialog instead of silently reading garbage (perf-audit C4's
@@ -106,7 +97,6 @@ static unsigned long long cur_dir_offset;
 static map_t indexes_hmm;
 static FileManager* single;
 static std::string docs;
-static EdenFile* saveFile;   // G.2b-4: was NSFileHandle*; only the dead `.eden` writer paths use it since S.8
 static WorldFileHeader* sfh;
 static bool writeDirectory;
 static std::string imgHash;   // G.2b-4: "" is the old NULL (a retained NSString*)
@@ -114,7 +104,7 @@ static int file_version;
 
 // ---- Stage S / S.4: the open `.emod` world ----------------------------------------------------
 // One store at a time, owned like every other file-scope static here: the world-load pthread while
-// the loading screen shows, the main thread after (plan §1; World.mm has no other thread that
+// the loading screen shows, the main thread after (plan §1; World.cpp has no other thread that
 // reads columns -- its background loader is commented out). NULL whenever the open world is a
 // `.eden` (or none), and every `.eden` code path below is reached only when it is.
 static emod::EdenWorldStore* emodStore=NULL;
@@ -126,6 +116,8 @@ static WorldFileHeader* emodHeader=NULL;
 // S.4: World::loadWorld's doneLoading>=1 branch touches only fm->convertingWorld), so one buffer
 // replaces a 128 KB allocate-and-zero per column read.
 static uint8_t emodColBuf[CHUNKS_PER_COLUMN_MAX*emod::BAND];
+// MB.2: the column's SMALL_BLOCKS entries, the same way (one reader at a time).
+static std::vector<emod::SmallBlockEntry> emodSmallBuf;
 // A finished conversion's source `.eden`, waiting for the player's answer (nil once resolved).
 static std::string pendingOriginalPath;   // K.0w-3: where the kept original sits now (Documents-relative)
 static std::string pendingOriginalName;   // G.2b-2: "" once resolved (was a retained NSString*)
@@ -141,7 +133,7 @@ static bool peekArchiveHeader(const std::string& path,WorldFileHeader* out){
 }
 // Stage S / S.4: rename an `.emod` world on disk -- its display name lives in the WORLD_HEADER
 // record, which is never rewritten in place, so a new one is appended in its own committed batch.
-// Shared by renameWorld (the world list) and setName (the share screen). If that world is the one
+// Used by renameWorld (the world list). If that world is the one
 // open, its store is used, so the two handles never disagree about the file's end.
 static bool emodSetHeaderName(const std::string& path,const std::string& displayName){
     emod::EdenWorldStore own;
@@ -157,36 +149,6 @@ static bool emodSetHeaderName(const std::string& path,const std::string& display
     st->putRecord(emod::T_WORLD_HEADER,&h,sizeof(h));
     return st->commitBatch()?true:false;
 }
-// S.3b: whether the open file already has its creature block between the last column and the
-// directory. Stock code asked `version>=3` (a v1/v2 file had none until its first save appended
-// one and stamped 4) -- but the 2026 game writes version 2 on 256z worlds WITH a 400-slot block,
-// which that test would append a second block after. Set by deriveColumnSpans() from the file.
-static bool creature_block_on_disk;
-
-// ---- the post-directory sign trailer (`NewFormat256z` worlds) --------------------------------
-// A 2026-08 game update appends in-game SIGN records inside the chunk-directory region, after the
-// real ColumnIndex entries and before EOF, every row tagged x = 0xffffffff so twoToOne() maps it
-// to its "invalid, skip" value 0. readDirectory() below has always dropped those rows on read, by
-// construction -- but fwriteDirectory() rebuilds the directory from the `indexes` hashmap alone,
-// which those rows were never put into, so any save that rewrote the directory silently destroyed
-// every sign in the world. (Pre-existing bug, independent of B5; see
-// WORKING/newformat256z-sign-trailer-2026-08-24.md for the trace and the byte layout.)
-// Fix: capture the CONTIGUOUS RUN of gate-failing rows at the END of the directory verbatim and
-// re-emit it after the real entries on every rewrite. Rows that fail the gate *interior* to the
-// real entries are still dropped, exactly as before -- those are corruption, not a trailer.
-// These bytes are the file's copy. The game's copy is `worldTrailer` below (Stage D / D.3a), parsed
-// from them at load; saveWorld() swaps the model's bytes in only when the model is dirty, so an
-// untouched trailer is still re-emitted exactly as read (sign records hold world block coordinates,
-// never file offsets, so relocating columns during a rewrite cannot invalidate them).
-static unsigned char* dir_trailer=NULL;
-static unsigned long long dir_trailer_len=0;
-// Cap so a wholly-corrupt directory (every row failing the gate) can't be buffered in full. 1 MiB
-// is a multiple of sizeof(ColumnIndex), so it can never split a row, and holds ~6,550 signs (a
-// 120-byte record is 10 rows: 12 payload bytes a row). The sibling world editor caps its
-// equivalent at 64 KiB; ours being larger only means we preserve more, never less. WorldTrailer::
-// MAX_BYTES and the `.emod` SIGN_TRAILER limit are the same number.
-#define DIR_TRAILER_MAX (1024*1024)
-static_assert(DIR_TRAILER_MAX==WorldTrailer::MAX_BYTES,"one trailer cap on both containers");
 // Stage D / D.3a: the open world's trailer as a model (signs, command blocks). See WorldTrailer.h and
 // FileManager::trailer(). Loaded by loadWorld()/loadEmodWorld(), written by saveWorld() when dirty.
 static WorldTrailer worldTrailer;
@@ -213,7 +175,7 @@ int regionSkyColors[4][4]={
     {COLOR_PURPLE1,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_RED5}};
 
 // Sized for the maximum (400 slots, the measured New Dawn creature block); the live count is
-// the runtime MAX_CREATURES_SAVED, derived per file. Model.mm externs this array.
+// the runtime MAX_CREATURES_SAVED, derived per file. Model.cpp externs this array.
 EntityData creatureData[MAX_CREATURES_SAVED_MAX];
 FileManager::FileManager(){
 	single=this;
@@ -229,7 +191,6 @@ FileManager::FileManager(){
 	oldOffsetX=oldOffsetZ=chunkOffsetX=chunkOffsetZ=-1;
 	indexes=hashmap_new();
     indexes_hmm=indexes;
-    shortSpans=hashmap_new();
 
     fmh_init(this);
 	
@@ -241,15 +202,10 @@ bool FileManager::worldExists(std::string na,bool appendArchive){
     
     std::string file_name=docs + "/" +na;
     
-    FILE* f;
-    // "rb", not "r" — Phase N Stage 3. Existence is all this asks, so the mode is cosmetic here,
-    // but every fopen in this file names a .eden save and the Windows CRT's text mode is not a
-    // no-op on one (see getName below, where it was not cosmetic at all).
-    if((f=fopen(file_name.c_str(),"rb"))){
-        fclose(f);
-        return true;
-    }
-    return false;
+    // FX-3: eden_fs, not a narrow fopen. On Windows the narrow CRT reads the path in the ANSI code page
+    // while the store opens it as UTF-8 (_wfopen); a non-ASCII Documents path then missed an existing
+    // world here and the new-world branch of saveEmodWorld created over it. One file layer, one answer.
+    return eden_fs_exists(file_name);
 
 	//NSFileManager* fm=[NSFileManager defaultManager];
 	//if(![fm fileExistsAtPath:file_name]){
@@ -260,7 +216,6 @@ bool FileManager::worldExists(std::string na,bool appendArchive){
 	//	return TRUE;
 	//}
 }
-static int count=0;
 
 bool FileManager::deleteWorld(const std::string& nameIn){
     const std::string& name=nameIn;
@@ -305,210 +260,6 @@ bool FileManager::saveWorld(){
     
     
 }
-void FileManager::compressLastPlayed(){
-  //  NSString* name=World::getWorld->terrain.world_name;
-	//NSString* file_name=[NSString stringWithFormat:@"%@/%@",documents,name];
-   // CompressWorld([name cStringUsingEncoding:NSUTF8StringEncoding]);
-    
-}
-void FileManager::loadGenFromDisk(){
-#if 0   // G.2b-4: dead (only World's JUST_TERRAIN_GEN, which is 0, calls it); the stock UIImage/CoreGraphics body is kept as archaeology
-    NSString *path =@"test.png";
-    
-   
-    
-    if (path != nil)
-    {
-        //UIImage *image = [UIImage imageNamed:path];
-        
-        if(![path isAbsolutePath])
-            path = [[NSBundle mainBundle] pathForResource:path ofType:nil];
-       
-        UIImage *image = [UIImage imageWithContentsOfFile:path];
-       
-        if(image != NULL)printg("loaded image\n");
-        
-       
-        
-        // First get the image into your data buffer
-        CGImageRef imageRef = [image CGImage];
-        NSUInteger width = CGImageGetWidth(imageRef);
-        NSUInteger height = CGImageGetHeight(imageRef);
-        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-        unsigned char *rawData = (unsigned char*) calloc(height * width * 4, sizeof(unsigned char));
-        NSUInteger bytesPerPixel = 4;
-        NSUInteger bytesPerRow = bytesPerPixel * width;
-        NSUInteger bitsPerComponent = 8;
-        CGContextRef context = CGBitmapContextCreate(rawData, width, height,
-                                                     bitsPerComponent, bytesPerRow, colorSpace,
-                                                     kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-        CGColorSpaceRelease(colorSpace);
-        
-        CGContextDrawImage(context, CGRectMake(0, 0, width, height), imageRef);
-        CGContextRelease(context);
-       
-        extern sbyte* biomez;
-        biomez=(sbyte*)malloc(height*width*sizeof(sbyte));
-        memset(biomez,0,height*width*sizeof(sbyte));
-        /*
-        int xx=0;
-        int yy=0;
-        int count=width*height;
-        
-        // Now your rawData contains the image data in the RGBA8888 pixel format.
-        int x=0;
-        int y=0;
-        int byteIndex = (bytesPerRow * yy) + xx * bytesPerPixel;
-        //BOOL onetime=false;
-        //int waterc=0;
-        //int landc=0;
-
-    int marker_colors[NUM_TERRAIN_MARKERS][3]={
-            [TM_WATER]={0,0,255},
-            [TM_GRASS]={0,255,0},
-            [TM_BEACH]={255,255,0},
-            [TM_MOUNTAINS]={255,255,255},
-            [TM_MARS]={255,0,0},
-            [TM_RIVERS]={0,255,255},
-            [TM_UNICORN]={255,0,255}
-            
-        };
-        for (int ii = 0 ; ii < count ; ++ii)
-        {
-            int red   = (rawData[byteIndex]     * 1.0);
-            int green = (rawData[byteIndex + 1] * 1.0);
-            int blue  = (rawData[byteIndex + 2] * 1.0);
-           // int alpha = (rawData[byteIndex + 3] * 1.0);
-            byteIndex += 4;
-            x++;
-            if(x==width){
-                x=0;
-                y++;
-            }
-            for(int i=0;i<NUM_TERRAIN_MARKERS;i++){
-                if(red==marker_colors[i][0]&&green==marker_colors[i][1]&&blue==marker_colors[i][2]){
-                    TM(x,y)=i;
-                    break;
-                }
-            }
-            
-        }*/
-        //printg("landc:%d waterc:%d total:%d\n",landc,waterc, count);
-        free(rawData);
-        
-       
-    
-    }
-#endif
-    
-    
-}
-void FileManager::writeGenToDisk(){
-    printg("writing gen to disk\n");
-    std::string name="Eden.eden";
-	std::string file_name=documents+"/"+name;
-    
-    sfh=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
-    // Zero it: see saveWorld's copy of this note. Only some of the 192 bytes are assigned below,
-    // and the rest go to disk as-is.
-    memset(sfh,0,sizeof(WorldFileHeader));
-    
-	if(eden_fs_exists(file_name)){
-       
-
-        bool success = eden_fs_remove(file_name);
-        if(success){
-            printg("removed existing world file\n");
-        }else
-            printg("error removing world file\n");
-		
-        
-	}
-	sfh->directory_offset=sizeof(WorldFileHeader)+sizeof(EntityData)*MAX_CREATURES_SAVED;;
-    
-	sfh->level_seed=0;
-    
-    int centerChunk=4096;
-    int r=GSIZE/CHUNK_SIZE/2;
-    Vector temp;
-    temp.x=centerChunk*CHUNK_SIZE+CHUNK_SIZE/2;
-    temp.z=centerChunk*CHUNK_SIZE+CHUNK_SIZE/2;
-    temp.y=T_HEIGHT-10;
-    sfh->home=temp;
-    Vector temp2;
-    temp2.x=BLOCK_SIZE*(sfh->home.x+.5f);
-    temp2.y=BLOCK_SIZE*(sfh->home.y+1);
-    temp2.z=BLOCK_SIZE*(sfh->home.z+.5f);
-    sfh->pos=temp2;
-    
-    
-	//sfh->home=MakeVector(5000,50,5000);
-	//sfh->pos=MakeVector(5000,50,5000);
-    
-	sfh->yaw=90;
-    sfh->version=FILE_VERSION;
-    
-    for(int i=0;i<4;i++){
-        for(int j=0;j<4;j++){
-            regionSkyColors[i][j]=defaultRegionSkyColors[i][j];
-        }
-    }
-    
-    for(int i=0;i<4;i++){
-        for(int j=0;j<4;j++){
-            sfh->skycolors[i*4+j]=regionSkyColors[i][j];
-        }
-    }
-    
-   
-	strcpy(sfh->name,"Eden");
-    
-    // G.2b-4: createFileAtPath:contents: (a file holding just the header), then a handle for updating.
-    fh_close(saveFile);
-    eden_fs_create_empty(file_name);
-    saveFile=EdenFile::openUpdate(file_name);
-    fh_write(saveFile,sfh,sizeof(WorldFileHeader));
-    
-    
-	//////////////////////////
-	count=0;
-	this->readDirectory();
-	
-    
-    
-    
- 
-    
- 
-    if(!NOBLOCKGEN)
-    for(int x=0;x<GEN_CWIDTH;x++){
-        for(int z=0;z<GEN_CDEPTH;z++){
-            this->saveGenColumn(x+centerChunk-r,z+centerChunk-r,centerChunk-r);
-        }
-    }
-    
-    
-	
-	//[self saveCreatures];
-    
-   
-	fh_seek(saveFile,0);
-    fh_write(saveFile,sfh,sizeof(WorldFileHeader));
-	if(writeDirectory){
-		
-		
-		count=0;
-		this->fwriteDirectory();
-		
-	}
-	
-	this->readDirectory();
-	free(sfh);
-	fh_close(saveFile);
-    printg("finished writing gen to disk\n");
-
-}
-
 // (Stage S / S.8, 2026-10-11: the B5 rollback journal, the whole-file scratch copy and every other `.eden` save
 // path are gone -- an `.emod` save is an append + commit record, see saveEmodWorld.)
 bool FileManager::saveWorld(Vector warp){
@@ -591,9 +342,6 @@ bool FileManager::saveWorldKeepDynamics(){
 	}
 	return this->saveFailed(name+" is not an .emod");
 }
-// Rows actually WRITTEN by the pass below -- `count` is incremented for every row considered,
-// including the ones the offset check rejects, so it cannot be used to find the directory's end.
-static int dir_rows_written=0;
 // X.6: the bundled map is the square of chunk columns [4096-GSIZE/CHUNK_SIZE/2, 4096+GSIZE/CHUNK_SIZE/2)
 // (blocks [4096*CHUNK_SIZE-GSIZE/2, +GSIZE)). A world holding a column, `pos` or `home` outside it was
 // made by a post-2.1 client that has no edge wall, so Player::update's clamp must not apply to it.
@@ -604,11 +352,6 @@ static bool fm_columnOutsideSquare(int cx,int cz){
 static bool fm_blockOutsideSquare(float x,float z){
 	float lo=4096*CHUNK_SIZE-GSIZE/2,hi=4096*CHUNK_SIZE+GSIZE/2;
 	return x<lo||x>hi||z<lo||z>hi;
-}
-static int fm_scanOutside(any_t passedIn,any_t col){
-	ColumnIndex* ci=(ColumnIndex*)col;
-	if(ci&&fm_columnOutsideSquare(ci->x,ci->z))*(bool*)passedIn=true;
-	return MAP_OK;
 }
 // QA.2 (A3-02): a header's floats come from a file anyone can hand us (a corrupt legacy save, a crafted
 // `.eden`, a hand-edited `.emod`). A NaN or huge position reaches `(int)floorf` (UB) and a window origin
@@ -636,186 +379,6 @@ static bool fm_headerOutside(WorldFileHeader* h){
 	return fm_blockOutsideSquare(h->pos.x,h->pos.z)||fm_blockOutsideSquare(h->home.x,h->home.z);
 }
 
-int saveColIdx(any_t passedIn,any_t colToSave){
-	count++;
-	ColumnIndex* colIndex=(ColumnIndex*)colToSave;
-	if(colIndex&&colIndex->chunk_offset<sfh->directory_offset){
-		int n=twoToOne(colIndex->x, colIndex->z);
-		if(n==0){
-		//	NSLog(@"corrupted col:%d",colIndex->chunk_offset);
-		}
-		
-	fh_write(saveFile,colIndex,sizeof(ColumnIndex));
-	dir_rows_written++;
-	}else{
-		printg("WTF MATE\n");
-	}
-	return MAP_OK;
-}
-void FileManager::fwriteDirectory(){
-	fh_seek(saveFile,sfh->directory_offset);
-	dir_rows_written=0;
-	hashmap_iterate(indexes, saveColIdx, NULL);
-	// Re-emit whatever readDirectory captured past the real entries (sign records on a
-	// NewFormat256z world; nothing at all on every other world) -- see dir_trailer's comment.
-	if(dir_trailer&&dir_trailer_len){
-		fh_write(saveFile,dir_trailer,(size_t)dir_trailer_len);
-		printg("directory: re-emitted %llu B sign trailer after %d column rows\n",
-			dir_trailer_len,dir_rows_written);
-	}
-	// The directory is read TO EOF, so any byte left past what we just wrote is parsed as another
-	// directory row next time. Nothing shrinks the directory today, but the in-place save path
-	// (B5) writes into the real file rather than into a fresh scratch copy, where a stale tail is
-	// no longer impossible -- make the file end exactly where the directory does.
-	fh_truncate(saveFile,sfh->directory_offset
-		+(unsigned long long)dir_rows_written*sizeof(ColumnIndex)+dir_trailer_len);
-}
-void FileManager::readDirectory(){
-	this->clearDirectory();
-	if(dir_trailer){free(dir_trailer);dir_trailer=NULL;}
-	dir_trailer_len=0;
-	// The run of gate-failing rows seen since the last row that PASSED the gate. It only becomes
-	// the trailer if the file ends while it is still open; a later valid row proves it was
-	// interior garbage and resets it (dropped, as before).
-	unsigned char* pending=NULL;
-	unsigned long long pending_len=0;
-	bool pending_over=false;
-	fh_seek(saveFile,sfh->directory_offset);
-	while(true){
-		ColumnIndex* colIdx=(ColumnIndex*)malloc(sizeof(ColumnIndex));
-		if(fh_read(saveFile,colIdx,sizeof(ColumnIndex))<sizeof(ColumnIndex)){free(colIdx);break;}
-		count++;
-		int n=twoToOne(colIdx->x, colIdx->z);
-		if(n!=0){
-		pending_len=0; pending_over=false;
-		hashmap_put(indexes,n, (any_t)colIdx);
-           // printg("reading dir\n");
-        }else {
-			if(!pending_over){
-				if(pending_len+sizeof(ColumnIndex)<=DIR_TRAILER_MAX){
-					if(!pending)pending=(unsigned char*)malloc(DIR_TRAILER_MAX);
-					if(pending){
-						memcpy(pending+pending_len,colIdx,sizeof(ColumnIndex));
-						pending_len+=sizeof(ColumnIndex);
-					}else pending_over=true;
-				}else pending_over=true;
-			}
-			free(colIdx);
-		}
-
-
-
-	}
-	if(pending_over){
-		printg("directory: trailing unaddressable rows exceed %d B -- NOT preserving them\n",DIR_TRAILER_MAX);
-	}else if(pending_len){
-		dir_trailer=(unsigned char*)malloc((size_t)pending_len);
-		if(dir_trailer){
-			memcpy(dir_trailer,pending,(size_t)pending_len);
-			dir_trailer_len=pending_len;
-			printg("directory: captured a %llu B post-directory trailer (signs) to re-emit on rewrite\n",dir_trailer_len);
-		}
-	}
-	if(pending)free(pending);
-    this->deriveColumnSpans();
-}
-
-// ---- 256z support: derive the creature-block size and the per-column spans FROM THE FILE ----
-// Two facts about a .eden that the header does not state and that this engine used to take as
-// compile-time constants:
-//
-//  * how many creature slots sit between the last column and the directory. The version implies
-//    200 (v>=3) or 400 (the one measured New Dawn world), but the sibling world editor's own
-//    worldgen writes v5 files with NO creature block at all, so the version is not trustworthy.
-//    The gap is computable: directory_offset - (highest chunk_offset + one column record).
-//  * how long each column record actually is. Normally SIZEOF_COLUMN, but the measured New Dawn
-//    specimen contains one column of 107,072 B (= 131,072 - 24,000, i.e. one creature block short,
-//    consistent with its writer appending a column one creature-block too early). Reading that
-//    column at full stride silently pulls in the next column's bytes, so spans are derived from
-//    the gap to the next-highest offset and short ones are recorded here.
-//
-// Both derivations are pure arithmetic over the directory we just read -- no extra file I/O.
-static int cmp_offsets(const void* a,const void* b){
-    unsigned long long x=*(const unsigned long long*)a, y=*(const unsigned long long*)b;
-    return x<y?-1:(x>y?1:0);
-}
-struct SpanCollect{ unsigned long long* offsets; int n; };
-static int collectOffset(any_t passedIn,any_t item){
-    SpanCollect* sc=(SpanCollect*)passedIn;
-    ColumnIndex* ci=(ColumnIndex*)item;
-    sc->offsets[sc->n++]=ci->chunk_offset;
-    return MAP_OK;
-}
-struct SpanAssign{ unsigned long long* offsets; int n; unsigned long long dirEnd; map_t out; };
-static int assignSpan(any_t passedIn,any_t item){
-    SpanAssign* sa=(SpanAssign*)passedIn;
-    ColumnIndex* ci=(ColumnIndex*)item;
-    // binary search for this column's offset, then span = next offset (or the end of the block-data
-    // region) - this offset.
-    int lo=0,hi=sa->n-1,at=-1;
-    while(lo<=hi){
-        int mid=(lo+hi)/2;
-        if(sa->offsets[mid]==ci->chunk_offset){at=mid;break;}
-        if(sa->offsets[mid]<ci->chunk_offset)lo=mid+1; else hi=mid-1;
-    }
-    if(at<0)return MAP_OK;
-    unsigned long long next=(at+1<sa->n)?sa->offsets[at+1]:sa->dirEnd;
-    if(next<=ci->chunk_offset)return MAP_OK;
-    unsigned long long span=next-ci->chunk_offset;
-    if(span<SIZEOF_COLUMN){
-        int n=twoToOne(ci->x,ci->z);
-        if(n!=0){
-            unsigned long long* stored=(unsigned long long*)malloc(sizeof(unsigned long long));
-            *stored=span;
-            hashmap_put(sa->out,n,(any_t)stored);
-            printg("short column record at (%d,%d): %llu B of %llu\n",ci->x,ci->z,span,SIZEOF_COLUMN);
-        }
-    }
-    return MAP_OK;
-}
-void FileManager::clearColumnSpans(){
-    hashmap_remove_all(shortSpans,true);
-}
-void FileManager::deriveColumnSpans(){
-    this->clearColumnSpans();
-    int n=hashmap_length(indexes);
-    if(n<=0){
-        // Empty directory: nothing to derive from, fall back to what the height implies. (By
-        // height, not version, since S.3b -- the two agree for every world that can get here: a
-        // new world, which is stamped 2 or 5 to match.)
-        eden_set_creature_slots((g_world_height>=T_HEIGHT_MAX?400:200));
-        creature_block_on_disk=(sfh->version>=3);
-        return;
-    }
-    unsigned long long* offsets=(unsigned long long*)malloc(sizeof(unsigned long long)*n);
-    SpanCollect sc={offsets,0};
-    hashmap_iterate(indexes,collectOffset,&sc);
-    qsort(offsets,sc.n,sizeof(unsigned long long),cmp_offsets);
-
-    // Creature block = whatever is left between the end of the last column and the directory.
-    unsigned long long lastEnd=offsets[sc.n-1]+SIZEOF_COLUMN;
-    int slots=(g_world_height>=T_HEIGHT_MAX?400:200);
-    // S.3b: a v1/v2 file has no creature block yet -- unless the gap says it does (a 2026-game v2
-    // 256z world carries 400 slots). Every v3+ file has one, as before.
-    creature_block_on_disk=(sfh->version>=3);
-    if(sfh->directory_offset>=lastEnd){
-        unsigned long long gap=sfh->directory_offset-lastEnd;
-        if(gap%sizeof(EntityData)==0&&gap/sizeof(EntityData)<=MAX_CREATURES_SAVED_MAX){
-            slots=(int)(gap/sizeof(EntityData));
-            if(gap>0)creature_block_on_disk=true;
-        }else{
-            printg("creature-block gap %llu B is not a whole number of %d-byte slots -- assuming %d\n",
-                   gap,(int)sizeof(EntityData),slots);
-        }
-    }
-    eden_set_creature_slots(slots);
-
-    SpanAssign sa={offsets,sc.n,sfh->directory_offset-(unsigned long long)sizeof(EntityData)*slots,shortSpans};
-    hashmap_iterate(indexes,assignSpan,&sa);
-    free(offsets);
-    printg("directory: %d columns, %d creature slots, %d short spans\n",
-           sc.n,slots,hashmap_length(shortSpans));
-}
 void FileManager::clearDirectory(){
 	hashmap_remove_all(indexes,true);
 	//NSLog(@"hash %d",hashmap_length(indexes));
@@ -830,178 +393,6 @@ void FileManager::clearDirectory(){
  – writeData:
  */
 
-/*-(void)saveGenColumn:(int)cx:(int)cz:(int)origin{  // NO RUN LENGTH ENCODING VERSION
-    
-	
-	ColumnIndex* colIndex=NULL;
-	
-
-	
-    colIndex=malloc(sizeof(ColumnIndex));
-    colIndex->chunk_offset=sfh->directory_offset-sizeof(EntityData)*MAX_CREATURES_SAVED;
-    sfh->directory_offset+=SIZEOF_COLUMN;
-    writeDirectory=TRUE;
-    colIndex->x=cx;
-    colIndex->z=cz;
-    int n=twoToOneTest(cx,cz);
-	hashmap_put(indexes, n, colIndex);
-        
-	
-	[saveFile seekToFileOffset:colIndex->chunk_offset];
-    block8 blocks[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-    block8 colors[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-	
-    extern block8* blockz;
-    extern color8* colorz;
-    
-    int xoffset=CHUNK_SIZE*(cx-origin);
-    int zoffset=CHUNK_SIZE*(cz-origin);
-   
-    for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-        int yoffset=cy*CHUNK_SIZE;
-        
-            for(int x=0;x<CHUNK_SIZE;x++){
-            for(int y=0;y<CHUNK_SIZE;y++){
-            for(int z=0;z<CHUNK_SIZE;z++){
-                blocks[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]=BLOCK(x+xoffset,z+zoffset,y+yoffset);
-                colors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]=COLOR(x+xoffset,z+zoffset,y+yoffset);
-            }}}
-      
-        
-			NSData* data=[NSData dataWithBytesNoCopy:blocks
-											  length:(CHUNK_SIZE3*sizeof(block8))
-										freeWhenDone:FALSE];
-			[saveFile writeData:data];
-            data=[NSData dataWithBytesNoCopy:colors
-                                      length:(CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*sizeof(color8))
-                                freeWhenDone:FALSE];
-			[saveFile writeData:data];
-		
-	}
-	
-}*/
-
-void FileManager::saveGenColumn(int cx,int cz,int origin){
-  
-	
-	ColumnIndex* colIndex=NULL;
-	
-    
-	
-    colIndex=(ColumnIndex*)malloc(sizeof(ColumnIndex));
-    colIndex->chunk_offset=sfh->directory_offset-sizeof(EntityData)*MAX_CREATURES_SAVED;
-    
-    writeDirectory=true;
-    colIndex->x=cx;
-    colIndex->z=cz;
-    int n=twoToOneTest(cx,cz);
-	hashmap_put(indexes, n, colIndex);
-    
-	
-	fh_seek(saveFile,colIndex->chunk_offset);
-    block8 blocks[CHUNK_SIZE3];
-    color8 colors[CHUNK_SIZE3];
-	
-    extern block8* blockz;
-    extern color8* colorz;
-    
-    int xoffset=CHUNK_SIZE*(cx-origin);
-    int zoffset=CHUNK_SIZE*(cz-origin);
- 
-    for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-        int yoffset=cy*CHUNK_SIZE;
-        
-        for(int x=0;x<CHUNK_SIZE;x++){
-            for(int y=0;y<CHUNK_SIZE;y++){
-                for(int z=0;z<CHUNK_SIZE;z++){
-                    //unusual coordinate order to maximize compression
-                   /* blocks[y*CHUNK_SIZE*CHUNK_SIZE+x*CHUNK_SIZE+z]=BLOCK(x+xoffset,z+zoffset,y+yoffset);
-                    colors[y*CHUNK_SIZE*CHUNK_SIZE+x*CHUNK_SIZE+z]=COLOR(x+xoffset,z+zoffset,y+yoffset);*/
-                    
-                    blocks[y*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+x]=BLOCK(x+xoffset,z+zoffset,y+yoffset);
-                    colors[y*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+x]=COLOR(x+xoffset,z+zoffset,y+yoffset);
-                    
-                    
-                
-                }}}
-        
-       // memset(blocks,0,CHUNK_SIZE3);
-       // memset(colors,0,CHUNK_SIZE3);
-        
-        /*int y=arc4random()%CHUNK_SIZE;
-        for(int x=0;x<CHUNK_SIZE;x++){
-
-                for(int z=0;z<CHUNK_SIZE;z++){
-                    //if(y%2==0){
-                    if(arc4random()%2==0){
-                        blocks[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]=TYPE_BRICK;
-                        
-                        colors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]=y%NUM_COLORS;
-                    }
-                        // }
-                }
-        }*/
-       
-        
-        color8 rledata[CHUNK_SIZE3*3+2];
-        int marker=-1;
-        int marker_color=-1;
-        int count =0;
-        int dataidx=2;
-        for(int i=0;i<CHUNK_SIZE3;i++){
-            int t=blocks[i];
-            int c=colors[i];
-            if(t<0||c<0)printg("wtf mate");
-            if(t==marker&&c==marker_color&&count!=127){
-                count++;
-                
-            }else{
-                if(count>0){
- 
-                   // printg("count: %d\n",count);
-                    rledata[dataidx++]=marker;
-                    rledata[dataidx++]=marker_color;
-                    rledata[dataidx++]=count;
-                    count=0;
-                    marker=-1;
-                    marker_color=-1;
-                }
-                marker_color=c;
-                marker=t;
-                count++;
-                
-                
-            }
-        }
-        if(count>0){
-            //printg("count: %d\n",count);
-            rledata[dataidx++]=marker;
-            rledata[dataidx++]=marker_color;
-            rledata[dataidx++]=count;
-            count=0;
-            marker=-1;
-            marker_color=-1;
-        }
-        
-       
-        if(dataidx>CHUNK_SIZE3*3){
-            printg("dataidx overflow\n");
-        }else{
-            rledata[0]=dataidx/256;
-            rledata[1]=dataidx%256;
-            
-            
-           
-            
-            sfh->directory_offset+=dataidx;
-        }
-        
-        fh_write(saveFile,rledata,dataidx*sizeof(color8));
-               //[saveFile writeData:data];
-		
-	}
-	
-}
 extern block8* blockarray;
 extern int g_offcx;
 extern int g_offcz;
@@ -1018,7 +409,7 @@ bool FileManager::columnWillGenerate(int cx,int cz){
     return colIndex==NULL;
 }
 
-void FileManager::readColumn(int cx,int cz,EdenFile* rcfile){
+void FileManager::readColumn(int cx,int cz){
 	Terrain* ter=World::getWorld->terrain;
 	ColumnIndex* colIndex=NULL;
 	int n= twoToOne(cx,cz);
@@ -1030,305 +421,98 @@ void FileManager::readColumn(int cx,int cz,EdenFile* rcfile){
 	hashmap_get(indexes,n, (any_t*)&colIndex);
    
 	if(emodStore?!emodStore->hasColumn(cx,cz):(colIndex==NULL)){
-		
-		Terrain* ter=World::getWorld->terrain;
-     //   int cx2=cx-chunkOffsetX;
-      //  int cz2=cz-chunkOffsetZ;
-     //   if(rcfile==saveFile){
-        //printg("loading column from gen %d,%d \n",cx,cz);
-     if(ter->tgen->LEVEL_SEED==DEFAULT_LEVEL_SEED){
-         fmh_readColumnFromDefault(cx,cz);
-            
+        if(ter->tgen->LEVEL_SEED==DEFAULT_LEVEL_SEED){
+            fmh_readColumnFromDefault(cx,cz);
             return;
-     }else{
-         { F3Scope _f3(&g_f3.gen_ms); g_f3.cols_gen++;
-         ter->tgen->generateColumn(cx,cz,false); }
-      		return;
-     }
+        }
+        { F3Scope _f3(&g_f3.gen_ms); g_f3.cols_gen++;
+        ter->tgen->generateColumn(cx,cz,false); }
+        return;
 	}
-	//NSLog(@"reading col: %d, %d, %d",cx,cz,colIndex->chunk_offset);
-		
-	//cx-=chunkOffsetX;
-	//cz-=chunkOffsetZ;
-	
 	double _f3rc0=f3_now(); double _f3rd=0; g_f3.cols_dir++;
-	TerrainChunk* chunk=NULL;
-	//int oldcx,oldcz;
-	/*if(ter.oldChunkMap!=NULL){
-		oldcx=cx+(chunkOffsetX-oldOffsetX);
-		oldcz=cz+(chunkOffsetZ-oldOffsetZ);
-		
-		hashmap_get(ter.oldChunkMap, threeToOne(oldcx, 0, oldcz), (any_t)&chunk);
-		
-	}*/
-	
-	if(chunk!=NULL){
-        
-		printg("nononono123 abort!\n");
-		/*for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-			//hashmap_get(ter.oldChunkMap, threeToOne(oldcx, cy, oldcz), (any_t)&chunk);
-			[chunk retain];
-			int bounds[6];			
-			bounds[0]=cx*CHUNK_SIZE;
-			bounds[1]=cy*CHUNK_SIZE;
-			bounds[2]=cz*CHUNK_SIZE;
-			bounds[3]=(cx+1)*CHUNK_SIZE;
-			bounds[4]=(cy+1)*CHUNK_SIZE;
-			bounds[5]=(cz+1)*CHUNK_SIZE;		
-			[chunk setBounds:bounds];
-            if(chunk.needsGen){
-                //printg("adding background loaded chunk\n");
-                [ter addChunk:chunk:cx:cy:cz:TRUE];
-            }else
-			[ter readdChunk:chunk:cx:cy:cz];	
-			
-			for(int x=0;x<CHUNK_SIZE;x++){
-				for(int z=0;z<CHUNK_SIZE;z++){
-                    memcpy(blockarray+((x+bounds[0])*T_SIZE*T_HEIGHT+(z+bounds[2])*T_HEIGHT+bounds[1]),
-                           chunk.pblocks+(x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE),
-                           CHUNK_SIZE);
-                    
-                    
-					
-				}			
-			}
-            
-		}*/
-		
-		
-		
-	}else{
-      //  printg("loading column from file\n");
-       /* if(saveFile==rcfile)
-        printg("loading column from file\n");
-        else 
-            printg("attempting to load col from file for bgthread\n");
-*/
-		// Stage S / S.4: an `.emod` column arrives as ONE decoded buffer in the `.eden` intra-column
-		// layout (per band: 4096 type bytes, then 4096 paint bytes), so the band loop below copies
-		// from it instead of reading the file. A band the record does not store is zeros -- the
-		// same air a short `.eden` span gets.
-		// R.2 (plan §8): a band whose mask bit is clear is all zero, types AND paint, so it is
-		// memset rather than copied; Terrain::addChunk then sets its empty bit from those zeros.
-		// addChunk stays the bit's one writer on purpose (TerrainChunk.h's rule) -- seeding it here
-		// too would save one ~0.1 us word scan per band and add a second writer to keep honest.
-		uint16_t emodMask=0;
-		if(emodStore){
-			emod::EdenWorldStore::ReadResult rr=emodStore->readColumn(cx,cz,emodColBuf,&emodMask);
-			if(rr==emod::EdenWorldStore::READ_FALLBACK){
-				fprintf(stderr,"emod: column (%d,%d) damaged -- loaded its previous committed version\n",cx,cz);   // stderr: rare, and printg/NSLog compile out of Release
-			}else if(rr!=emod::EdenWorldStore::READ_OK){
-				// READ_AIR_DAMAGED (or a key that vanished): air, and NOT marked modified, so the
-				// next save cannot overwrite the damaged record's earlier versions with it (plan §6).
-				fprintf(stderr,"emod: column (%d,%d) damaged and has no earlier version -- loaded as air (not marked modified)\n",cx,cz);
-				emodMask=0;
-			}
-			// QA.17: in play this is the main thread; during a load it may be the load thread, and
-			// finishLoadOnMain shows the notice instead.
-			if(rr!=emod::EdenWorldStore::READ_OK&&World::getWorld&&World::getWorld->doneLoading==0)fm_damageNotice();
-		}else
-		{ double _t=f3_now(); if(rcfile)rcfile->seek((long long)colIndex->chunk_offset); _f3rd+=f3_now()-_t; }   // G.2b-2: EdenFile; null = a nil handle (no-op)
-        TerrainChunk* columns[CHUNKS_PER_COLUMN_MAX];
-        // How many bands this record really holds. Normally all of them; a column recorded in
-        // shortSpans is physically shorter than SIZEOF_COLUMN (see deriveColumnSpans) and the
-        // bands past its end must be zero-filled rather than read, or we'd read the neighbour's.
-        int bandsInFile=CHUNKS_PER_COLUMN;
-        {
-            unsigned long long* span=NULL;
-            hashmap_get(shortSpans,n,(any_t*)&span);
-            if(span!=NULL){
-                bandsInFile=(int)(*span/(CHUNK_SIZE3*(sizeof(block8)+sizeof(color8))));
-                if(bandsInFile<0)bandsInFile=0;
-                if(bandsInFile>CHUNKS_PER_COLUMN)bandsInFile=CHUNKS_PER_COLUMN;
+    // Stage S / S.4: an `.emod` column arrives as ONE decoded buffer in the `.eden` intra-column
+    // layout (per band: 4096 type bytes, then 4096 paint bytes), so the band loop below copies
+    // from it instead of reading the file. A band the record does not store is zeros -- the
+    // same air a short `.eden` span gets.
+    // R.2 (plan §8): a band whose mask bit is clear is all zero, types AND paint, so it is
+    // memset rather than copied; Terrain::addChunk then sets its empty bit from those zeros.
+    // addChunk stays the bit's one writer on purpose (TerrainChunk.h's rule) -- seeding it here
+    // too would save one ~0.1 us word scan per band and add a second writer to keep honest.
+    // MB.2 (plan §3.4): the column's small-block hosts come from the same store, in the same call, so a host is
+    // never resident without its cells; addChunk's resolveHosts turns any 80 left without an entry into air.
+    uint16_t emodMask=0;
+    emodSmallBuf.clear();
+    if(emodStore){
+        emod::EdenWorldStore::ReadResult rr=emodStore->readColumn(cx,cz,emodColBuf,&emodMask);
+        if(rr==emod::EdenWorldStore::READ_FALLBACK){
+            fprintf(stderr,"emod: column (%d,%d) damaged -- loaded its previous committed version\n",cx,cz);   // stderr: rare, and printg/NSLog compile out of Release
+        }else if(rr!=emod::EdenWorldStore::READ_OK){
+            // READ_AIR_DAMAGED (or a key that vanished): air, and NOT marked modified, so the
+            // next save cannot overwrite the damaged record's earlier versions with it (plan §6).
+            fprintf(stderr,"emod: column (%d,%d) damaged and has no earlier version -- loaded as air (not marked modified)\n",cx,cz);
+            emodMask=0;
+        }
+        emod::EdenWorldStore::ReadResult rs=emodStore->readSmallBlocks(cx,cz,emodSmallBuf);
+        if(rs==emod::EdenWorldStore::READ_FALLBACK)
+            fprintf(stderr,"emod: small blocks of column (%d,%d) damaged -- loaded their previous committed version\n",cx,cz);
+        else if(rs==emod::EdenWorldStore::READ_AIR_DAMAGED)
+            fprintf(stderr,"emod: small blocks of column (%d,%d) damaged and have no earlier version -- their hosts load as air\n",cx,cz);
+        // QA.17: in play this is the main thread; during a load it may be the load thread, and
+        // finishLoadOnMain shows the notice instead.
+        const bool damaged=rr!=emod::EdenWorldStore::READ_OK||
+                           rs==emod::EdenWorldStore::READ_FALLBACK||rs==emod::EdenWorldStore::READ_AIR_DAMAGED;
+        if(damaged&&World::getWorld&&World::getWorld->doneLoading==0)fm_damageNotice();
+    }
+    for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
+        int bounds[6];
+        bounds[0]=cx*CHUNK_SIZE;
+        bounds[1]=cy*CHUNK_SIZE;
+        bounds[2]=cz*CHUNK_SIZE;
+        bounds[3]=(cx+1)*CHUNK_SIZE;
+        bounds[4]=(cy+1)*CHUNK_SIZE;
+        bounds[5]=(cz+1)*CHUNK_SIZE;
+        TerrainChunk* chunk=ter->chunkTable[threeToOne(cx,cy,cz)];
+        if(chunk)chunk->setBounds(bounds);   // also empties the slot's hosts
+        else printf("crittcler error re-allocating terrain chunk\n");
+        if(emodStore){
+            if(emodMask&(1u<<cy)){
+                memcpy(chunk->pblocks,&emodColBuf[(size_t)cy*emod::BAND],CHUNK_SIZE3*sizeof(block8));
+                memcpy(chunk->pcolors,&emodColBuf[(size_t)cy*emod::BAND+CHUNK_SIZE3*sizeof(block8)],CHUNK_SIZE3*sizeof(color8));
+            }else{
+                memset(chunk->pblocks,0,CHUNK_SIZE3*sizeof(block8));
+                memset(chunk->pcolors,0,CHUNK_SIZE3*sizeof(color8));
+            }
+            // this band's entries (pos order within one band is CC order, so the vector stays sorted)
+            for(size_t i=0;i<emodSmallBuf.size();i++){
+                const emod::SmallBlockEntry& e=emodSmallBuf[i];
+                if(e.y()/CHUNK_SIZE!=cy)continue;
+                SmallHost h;
+                memset(&h,0,sizeof(h));
+                h.idx=(uint16_t)CC(e.lx(),e.lz(),e.y()%CHUNK_SIZE);
+                h.n=e.n;
+                memcpy(h.cells,e.cells.data(),std::min(e.cells.size(),sizeof(h.cells)));
+                chunk->hosts.push_back(h);
             }
         }
-         for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-            int bounds[6];
-            
-            bounds[0]=cx*CHUNK_SIZE;
-            bounds[1]=cy*CHUNK_SIZE;
-            bounds[2]=cz*CHUNK_SIZE;
-            bounds[3]=(cx+1)*CHUNK_SIZE;
-            bounds[4]=(cy+1)*CHUNK_SIZE;
-            bounds[5]=(cz+1)*CHUNK_SIZE;
-            
-            TerrainChunk* chunk=nullptr;
-             //issue #3 continued
-            TerrainChunk* old=ter->chunkTable[threeToOne(cx,cy,cz)];
-            if(old){chunk=old;
-                chunk->setBounds(bounds);
-
-            }
-            else{
-                printf("crittcler error re-allocating terrain chunk\n");
-          // chunk=new TerrainChunk(bounds,cx,cz,ter,TRUE);
-            }
-             
-             
-            columns[cy]=chunk;
-            
-           
-             bool rle=false;
-             if(rle){
-                 
-                 block8 tblocks[CHUNK_SIZE3];
-                 color8 tcolors[CHUNK_SIZE3];
-                 color8 buf[CHUNK_SIZE3*3];
-                 //too much read
-                 color8 buft[2]={0,0};
-                 if(rcfile)rcfile->read(buft,2);
-                 int chunk_data_length= buft[0]*256+buft[1]-2;
-                 int n=(rcfile&&chunk_data_length>0)?(int)rcfile->read(buf,std::min((size_t)chunk_data_length,sizeof(buf))):0;
-                 if(n<chunk_data_length){
-                     printg("not enough file left, only read %d bytes\n",n);
-                 }//else
-                  //   printg("all good %d, %d  sizeofcolor8:%d\n",(int)n,(int)chunk_data_length,(int)sizeof(color8));
-                 
-                 int idx=0;
-                 int idx2=0;
-                 while(idx<n){
-                     int marker=(block8)buf[idx++];
-                     int marker_color=(color8)buf[idx++];
-                     int count=(color8)buf[idx++];
-                    // printg("count: %d\n",count);
-                     if(count<0||count>127)printg("strange count %d\n ",count);
-                     for(int i=0;i<count;i++){
-                         if(idx2>CHUNK_SIZE3){
-                            // printg("data overflow1 %d  n:%d\n",idx2,n);
-                             break;
-                         }
-                         tblocks[idx2]=marker;
-                         tcolors[idx2]=marker_color;
-                         idx2++;
-                        
-                         
-                     }
-                     if(idx2>=CHUNK_SIZE3){
-                         
-                         break;
-                         
-                     }
-                 }
-                 if(idx2>CHUNK_SIZE3)putchar('>');
-                 else if(idx2<CHUNK_SIZE3)putchar('<');
-                 else if(idx2==CHUNK_SIZE3){
-                   //  putchar('=');
-                     for(int z=0;z<CHUNK_SIZE;z++)
-                     for(int x=0;x<CHUNK_SIZE;x++)
-                         for(int y=0;y<CHUNK_SIZE;y++){
-                             chunk->pblocks[CC(x,z,y)]=tblocks[CC(y,z,x)];
-                             chunk->pcolors[CC(x,z,y)]=tcolors[CC(y,z,x)];
-                         }
-                             
-                     
-                 }
-                
-                 
-             }else if(emodStore){
-                 if(emodMask&(1u<<cy)){
-                     memcpy(chunk->pblocks,&emodColBuf[(size_t)cy*emod::BAND],CHUNK_SIZE3*sizeof(block8));
-                     memcpy(chunk->pcolors,&emodColBuf[(size_t)cy*emod::BAND+CHUNK_SIZE3*sizeof(block8)],CHUNK_SIZE3*sizeof(color8));
-                 }else{
-                     memset(chunk->pblocks,0,CHUNK_SIZE3*sizeof(block8));
-                     memset(chunk->pcolors,0,CHUNK_SIZE3*sizeof(color8));
-                 }
-             }else if(cy<bandsInFile){
-                 double _t=f3_now();
-                 // G.2b-2: straight into the slot, as readDataOfLength + getBytes did: a short read
-                 // leaves the rest of the slot as it was, and a null handle (nil before) reads nothing.
-                 if(rcfile)rcfile->read(chunk->pblocks,CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*sizeof(block8));
-                 if(rcfile)rcfile->read(chunk->pcolors,CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*sizeof(color8));
-                 _f3rd+=f3_now()-_t; g_f3.rd_bytes+=2*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE;
-             }else{
-                 // Band the file does not contain (short record) -- air, not a neighbour's bytes.
-                 memset(chunk->pblocks,0,CHUNK_SIZE3*sizeof(block8));
-                 memset(chunk->pcolors,0,CHUNK_SIZE3*sizeof(color8));
-             }
-            
-           /*
-            chunk.needsGen=TRUE;*/
-            
-           
-                for(int x=0;x<CHUNK_SIZE;x++){
-                    for(int z=0;z<CHUNK_SIZE;z++){
-                        if((x+bounds[0]+g_offcx)<0||(z+bounds[0]+g_offcz)<0){
-                            printg("over/underflowing...\n");
-                        }
-                        memcpy(
-                               
-                blockarray+
-            ((x+bounds[0]+g_offcx)%T_SIZE)*T_SIZE*T_HEIGHT+
-                ((z+bounds[2]+g_offcz)%T_SIZE)*T_HEIGHT+bounds[1],
-                               chunk->pblocks+(x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE),
-                               CHUNK_SIZE);
-                        
-                    }			
+        for(int x=0;x<CHUNK_SIZE;x++){
+            for(int z=0;z<CHUNK_SIZE;z++){
+                if((x+bounds[0]+g_offcx)<0||(z+bounds[0]+g_offcz)<0){
+                    printg("over/underflowing...\n");
                 }
-                
-                  
-                ter->addChunk(chunk,cx,cy,cz,true);
-             
+                memcpy(blockarray+
+                       ((x+bounds[0]+g_offcx)%T_SIZE)*T_SIZE*T_HEIGHT+
+                       ((z+bounds[2]+g_offcz)%T_SIZE)*T_HEIGHT+bounds[1],
+                       chunk->pblocks+(x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE),
+                       CHUNK_SIZE);
+            }
         }
-        
-	}
-    
+        ter->addChunk(chunk,cx,cy,cz,true);
+    }
     g_f3.rd_ms+=_f3rd; g_f3.pub_ms+=(f3_now()-_f3rc0)-_f3rd;
-	
 }
 std::string fullPathForFilename(const char* fn){
     return eden_bundle_path(fn);   // G.2b-4: "" on a miss (Apple's nil; cpstring(nil) read garbage)
     //return docs+"/"+std::string(fn);
-}
-void FileManager::setName(std::string fn,std::string dn){
-    
-   
-   //file_name=[file_name stringByDeletingPathExtension];
-   // NSLog(@"set name request on:%@",file_name);
-   // NSString* nofp=file_name;
-    
-    // Stage S / S.4: an `.emod` keeps its name in the WORLD_HEADER record -- append a new one.
-    if(fn.size()>5&&fn.compare(fn.size()-5,5,".emod")==0){
-        if(!emodSetHeaderName(docs+"/"+fn,dn))printg("file to rename not found\n");
-        return;
-    }
-    fn=docs+"/"+fn;
-    FILE* f;
-    if(!(f=fopen(fn.c_str(),"rw"))){
-        printg("file to rename not found\n");
-        return;
-    }
-    WorldFileHeader* fh2=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
-    fread(fh2,sizeof(WorldFileHeader),1,f);
-    fseek(f,0,SEEK_SET);
-    strncpy(fh2->name,dn.c_str(),49);
-    fwrite(fh2,sizeof(WorldFileHeader),1,f);
-    
-    free(fh2);
-    fclose(f);
-   // file_name=[NSString stringWithFormat:@"%@/%@",documents,file_name];
-   // DecompressWorld([file_name cStringUsingEncoding:NSUTF8StringEncoding]);
-  
-	
-	
-/*	saveFile=[NSFileHandle fileHandleForUpdatingAtPath:file_name];
-    if(saveFile==NULL){
-        
-    }
-	WorldFileHeader* fh=(WorldFileHeader*)[[saveFile readDataOfLength:sizeof(WorldFileHeader)] bytes];
-	WorldFileHeader* fh2=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
-	memcpy(fh2,fh,sizeof(WorldFileHeader));
-	[display_name getCString:fh2->name
-								 maxLength:49
-								  encoding:NSUTF8StringEncoding];
-	NSData* dh=[NSData dataWithBytesNoCopy:fh2 length:sizeof(WorldFileHeader) freeWhenDone:TRUE];
-	[saveFile seekToFileOffset:0];
-	[saveFile writeData:dh];
-	
-	[saveFile closeFile];
-	 
-    */
-   // CompressWorld([nofp cStringUsingEncoding:NSUTF8StringEncoding]);
-	
 }
 void FileManager::setImageHash(const std::string& hashIn){
     const std::string& name=World::getWorld->terrain->world_name;
@@ -1405,7 +589,7 @@ bool FileManager::renameWorld(const std::string& file_name, const std::string& d
         // new one. (Called from the world list, where no world -- so no open store -- exists.)
         return emodSetHeaderName(fn,display_name);
     }
-    FILE* f=fopen(fn.c_str(),"r+b");
+    FILE* f=eden_fs_fopen(fn,"r+b");
     if(!f) return false;
     WorldFileHeader fh;
     if(fread(&fh,sizeof(WorldFileHeader),1,f)!=1){ fclose(f); return false; }
@@ -1450,7 +634,7 @@ std::string FileManager::getName(const std::string& nameIn){
     // and a WorldFileHeader is 192 bytes of raw struct that can contain both — so the fread below
     // would come up short and every world would list as "error~". POSIX ignores the "b"; this is
     // the mode the call always meant.
-    sf=fopen(fn.c_str(),"rb");
+    sf=eden_fs_fopen(fn,"rb");
     WorldFileHeader* fh=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
     if(fread(fh,sizeof(WorldFileHeader),1,sf)!=1){
         
@@ -1574,242 +758,9 @@ ConvertTo64Report FileManager::convertWorldTo64(const std::string& nameIn){
     ConvertTo64Report report; memset(&report,0,sizeof(report));
     if(isEmodName(nameIn))return convertEmodTo64(name);
 
-    if(!worldExists(name,false)){
-        snprintf(report.error,sizeof(report.error),"world does not exist");
-        return report;
-    }
-    // This does raw file surgery behind the engine's back; the currently-open world has its own
-    // live NSFileHandle and in-memory directory/creature state that this function knows nothing
-    // about. Refuse rather than race it -- the player can convert after returning to the menu.
-    if(World::getWorld&&World::getWorld->doneLoading!=0&&World::getWorld->terrain
-       &&!World::getWorld->terrain->world_name.empty()
-       &&World::getWorld->terrain->world_name==nameIn){
-        snprintf(report.error,sizeof(report.error),
-                 "cannot convert the world that is currently open -- return to the main menu first");
-        return report;
-    }
-
-    std::string file_name=documents+"/"+name;
-    EdenFile* fh=EdenFile::openRead(file_name);
-    if(fh==NULL){
-        snprintf(report.error,sizeof(report.error),"could not open %s",file_name.c_str());
-        return report;
-    }
-    WorldFileHeader header;
-    if(fh->read(&header,sizeof(WorldFileHeader))!=sizeof(WorldFileHeader)){
-        delete fh;
-        snprintf(report.error,sizeof(report.error),"truncated header (save file too short)");
-        return report;
-    }
-    if(header.version>FILE_VERSION_256Z_MAX){
-        delete fh;
-        snprintf(report.error,sizeof(report.error),
-                 "unsupported world format (header version %d, newer than this build knows how to read)",header.version);
-        return report;
-    }
-    unsigned long long fileSize=fh_seekEnd(fh);
-    if(header.directory_offset<sizeof(WorldFileHeader)||header.directory_offset>fileSize){
-        delete fh;
-        snprintf(report.error,sizeof(report.error),
-                 "directory offset outside file bounds (corrupt or truncated save)");
-        return report;
-    }
-    // S.3b: below version 5 the header does not say the height (the 2026 game stamps v2 on 256z
-    // worlds), so ask the file -- the same rule probeWorldHeight uses.
-    if(header.version<FILE_VERSION_256Z){
-        fh->seek((long long)header.directory_offset);
-        std::vector<uint8_t> dir=fh->read((size_t)(fileSize-header.directory_offset));
-        if(header.version<1||emod::eden_detect_bands_raw((const uint8_t*)&header,dir.empty()?NULL:&dir[0],dir.size())!=16){
-            delete fh;
-            snprintf(report.error,sizeof(report.error),
-                     "world is already 64z (header version %d)",header.version);
-            return report;
-        }
-    }
-
-    const unsigned long long BAND_BYTES=(unsigned long long)CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*2;
-    const unsigned long long COL_256=BAND_BYTES*16;
-    const unsigned long long COL_64=BAND_BYTES*4;
-    const unsigned long long ENTITY_SIZE=sizeof(EntityData);
-    const unsigned long long DIR_ENTRY_SIZE=sizeof(ColumnIndex);
-    const int OUT_SLOTS=200; // MAX_CREATURES_SAVED at 64z, Stage 2's own default
-
-    // ---- read the directory (same struct, same on-disk shape readDirectory() trusts) ----
-    unsigned long long dirBytes=fileSize-header.directory_offset;
-    long dirCount=(long)(dirBytes/DIR_ENTRY_SIZE);
-    struct Entry{int x,z; unsigned long long offset,span,newOffset;};
-    std::vector<Entry> entries; entries.reserve(dirCount>0?dirCount:0);
-    fh->seek((long long)header.directory_offset);
-    for(long i=0;i<dirCount;i++){
-        ColumnIndex ci;
-        if(fh->read(&ci,(size_t)DIR_ENTRY_SIZE)!=DIR_ENTRY_SIZE)break;
-        // S.5b: only addressable rows are columns (readDirectory's twoToOne gate). A NewFormat256z
-        // world's sign/command-block trailer is rows tagged x=0xffffffff after the real ones; read as
-        // columns they failed the stride check below ("1897 of 3227 columns are not ..."). The
-        // trailer is not carried over: the output is Legacy64z, which has none.
-        if(ci.x<0||ci.x>=32768||ci.z<0||ci.z>=32768||(((long long)ci.x<<15)+ci.z)==0)continue;
-        Entry e; e.x=ci.x; e.z=ci.z; e.offset=ci.chunk_offset; e.span=0; e.newOffset=0;
-        entries.push_back(e);
-    }
-
-    // ---- derive the creature-block size from the file, exactly like Stage 2 item 4 ----
-    // S.3b: a v1/v2 file has no block unless the gap shows one (the 2026 game's v2 256z worlds
-    // carry 400 slots), so for those the fallback is 0, not the measured 400.
-    unsigned long long creatureBytes=0;
-    const unsigned long long assumedCreatureBytes=(header.version>=3)?400ULL*ENTITY_SIZE:0;
-    if(entries.empty()){
-        creatureBytes=assumedCreatureBytes; // no columns to derive from: assume the measured default
-    }else{
-        unsigned long long lastEnd=0;
-        for(size_t i=0;i<entries.size();i++)lastEnd=std::max(lastEnd,entries[i].offset);
-        lastEnd+=COL_256;
-        long long gap=(long long)header.directory_offset-(long long)lastEnd;
-        if(gap<0||(unsigned long long)gap%ENTITY_SIZE!=0)creatureBytes=assumedCreatureBytes;
-        else creatureBytes=(unsigned long long)gap;
-    }
-
-    // ---- per-column spans: the gap to the NEXT column, never assumed to be a full record ----
-    std::vector<Entry*> sorted; sorted.reserve(entries.size());
-    for(size_t i=0;i<entries.size();i++)sorted.push_back(&entries[i]);
-    std::sort(sorted.begin(),sorted.end(),[](Entry* a,Entry* b){return a->offset<b->offset;});
-    unsigned long long blockDataEnd=header.directory_offset-creatureBytes;
-    for(size_t i=0;i<sorted.size();i++){
-        unsigned long long next=(i+1<sorted.size())?sorted[i+1]->offset:blockDataEnd;
-        long long span=(long long)std::min(COL_256,next-sorted[i]->offset);
-        sorted[i]->span=(unsigned long long)std::max((long long)0,span);
-    }
-    // The bundled RLE template (or a damaged file) has columns nowhere near a clean 131072-byte
-    // stride; this is byte surgery only and would silently mangle either. No --force override here
-    // -- an in-app action refusing outright is safer than a UI checkbox for "I know what I'm doing".
-    int odd=0;
-    for(size_t i=0;i+1<sorted.size();i++)if(sorted[i]->span!=COL_256)odd++;
-    if(odd>1){
-        delete fh;
-        snprintf(report.error,sizeof(report.error),
-                 "%d of %d columns are not a clean 131072 B record -- looks like a damaged file, not a user save",
-                 odd,(int)sorted.size());
-        return report;
-    }
-
-    report.columns=(int)sorted.size();
-
-    // ---- write the scratch output ----
-    std::string temp_name=file_name+".64zconv";
-    eden_fs_remove(temp_name); // drop any orphan from a previous failed attempt
-    // fileHandleForWritingAtPath: (not ...ForUpdatingAtPath:) deliberately: temp_name does not exist
-    // yet (just removed above), so its eager backup-before-overwrite is a no-op, whereas the
-    // Updating variant's DEFERRED backup would fire on our first write and leave a stray
-    // "<temp_name>.bak" of the empty scratch file behind.
-    // Created empty first: Apple's Foundation (macOS/iOS) returns nil from fileHandleForWritingAtPath:
-    // for a file that does not exist; only the port's shim created it, so on Apple targets this
-    // always failed with "could not create scratch file" (W.2, --convert64-selftest).
-    // G.2b-4: EdenFile keeps both rules (null for a missing file, no backups -- D5).
-    eden_fs_create_empty(temp_name);
-    EdenFile* wh=EdenFile::openWrite(temp_name);
-    if(wh==NULL){
-        delete fh;
-        snprintf(report.error,sizeof(report.error),"could not create scratch file %s",temp_name.c_str());
-        return report;
-    }
-    wh->seek(sizeof(WorldFileHeader)); // header is written last, once directory_offset is known
-
-    std::vector<unsigned char> col(COL_256);
-    for(size_t i=0;i<sorted.size();i++){
-        Entry* e=sorted[i];
-        std::fill(col.begin(),col.end(),0); // short spans read as air, never a neighbour's bytes
-        if(e->span>0){
-            fh->seek((long long)e->offset);
-            fh->read(col.data(),(size_t)e->span);
-        }
-        int lost=0;
-        for(unsigned long long b=4;b<16;b++){
-            unsigned long long base=b*BAND_BYTES;
-            for(unsigned long long j=0;j<BAND_BYTES/2;j++)if(col[base+j]!=0)lost++;
-        }
-        if(lost>0){report.blocksDiscarded+=lost; report.columnsAffected++;}
-
-        // A door/portal bottom half retained at world y=63 whose top half lived at y=64 is orphaned
-        // by the cut -- clear it rather than leave a half-door standing.
-        unsigned long long topBand=3*BAND_BYTES, aboveBand=4*BAND_BYTES;
-        for(int lx=0;lx<CHUNK_SIZE;lx++){
-            for(int lz=0;lz<CHUNK_SIZE;lz++){
-                int cc=CC(lx,lz,15);
-                unsigned char bottom=col[topBand+cc];
-                unsigned char above=col[aboveBand+CC(lx,lz,0)];
-                bool orphan=((bottom>=TYPE_DOOR1&&bottom<=TYPE_DOOR4)&&above==TYPE_DOOR_TOP)||
-                            ((bottom>=TYPE_PORTAL1&&bottom<=TYPE_PORTAL4)&&above==TYPE_PORTAL_TOP);
-                if(orphan){
-                    col[topBand+cc]=0;
-                    col[topBand+4096+cc]=0; // paint byte for the same voxel
-                    report.doorsOrphaned++;
-                }
-            }
-        }
-        e->newOffset=fh_tell(wh);
-        wh->write(col.data(),(size_t)COL_64);
-    }
-
-    // ---- creatures: keep slot positions, relocate survivors from slots >= 200, drop y >= 64 ----
-    std::vector<unsigned char> srcCre(creatureBytes);
-    if(creatureBytes>0){
-        unsigned long long start=header.directory_offset-creatureBytes;
-        if(start>=sizeof(WorldFileHeader)){
-            fh->seek((long long)start);
-            fh->read(srcCre.data(),(size_t)creatureBytes);
-        }
-    }
-    delete fh;
-    long srcSlots=(long)(creatureBytes/ENTITY_SIZE);
-    std::vector<unsigned char> outCre(OUT_SLOTS*ENTITY_SIZE,0);
-    std::vector<int> freeSlots;
-    for(int i=0;i<OUT_SLOTS;i++){
-        EntityData* dst=(EntityData*)(outCre.data()+i*ENTITY_SIZE);
-        if(i<srcSlots){
-            const EntityData* src=(const EntityData*)(srcCre.data()+i*ENTITY_SIZE);
-            memcpy(dst,src,ENTITY_SIZE);
-            if(dst->type!=-1&&dst->pos.y>=64){dst->type=-1; report.creaturesDropped++; freeSlots.push_back(i);}
-            else if(dst->type==-1)freeSlots.push_back(i);
-        }else{dst->type=-1; freeSlots.push_back(i);}
-    }
-    for(long i=OUT_SLOTS;i<srcSlots;i++){
-        const EntityData* src=(const EntityData*)(srcCre.data()+i*ENTITY_SIZE);
-        if(src->type==-1)continue;
-        if(src->pos.y>=64){report.creaturesDropped++; continue;}
-        if(freeSlots.empty()){report.creaturesOverflow++; continue;}
-        int dstSlot=freeSlots.back(); freeSlots.pop_back();
-        memcpy(outCre.data()+dstSlot*ENTITY_SIZE,src,ENTITY_SIZE);
-        report.creaturesRelocated++;
-    }
-    wh->write(outCre.data(),outCre.size());
-
-    // ---- directory: original slot order, patched offsets ----
-    unsigned long long directoryOffset=fh_tell(wh);
-    std::vector<unsigned char> dirBuf(entries.size()*DIR_ENTRY_SIZE);
-    for(size_t i=0;i<entries.size();i++){
-        ColumnIndex ci; ci.x=entries[i].x; ci.z=entries[i].z; ci.chunk_offset=entries[i].newOffset;
-        memcpy(dirBuf.data()+i*DIR_ENTRY_SIZE,&ci,sizeof(ci));
-    }
-    if(!dirBuf.empty())wh->write(dirBuf.data(),dirBuf.size());
-
-    // ---- header: patched copy of the original, player/home clamped into the 64z ceiling ----
-    WorldFileHeader outHeader=header;
-    outHeader.directory_offset=directoryOffset;
-    outHeader.version=FILE_VERSION;
-    if(!(outHeader.pos.y<63)){outHeader.pos.y=63; report.posClamped=true;}
-    if(outHeader.pos.y<0){outHeader.pos.y=0; report.posClamped=true;}
-    if(!(outHeader.home.y<63)){outHeader.home.y=63; report.homeClamped=true;}
-    if(outHeader.home.y<0){outHeader.home.y=0; report.homeClamped=true;}
-    wh->seek(0);
-    wh->write(&outHeader,sizeof(outHeader));
-    delete wh;
-
-    // ---- commit: only now does the original get replaced ----
-    eden_fs_remove(file_name);
-    if(!eden_fs_move(temp_name,file_name)){
-        snprintf(report.error,sizeof(report.error),"converted successfully but could not replace the original file");
-        return report;
-    }
-    report.ok=true;
+    // The `.eden` branch (raw file surgery, the hand-kept twin of eden-convert.js) was deleted; an `.eden` is
+    // converted by importing it, and eden-convert.js --to-64 still does the offline cut.
+    snprintf(report.error,sizeof(report.error),"only an .emod world can be converted");
     return report;
 }
 
@@ -1848,36 +799,7 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
     }else if(!worldExists(name,fromArchive)){
      
         
-        extern int g_terrain_type;
-        
-        printg("making new world : %d\n",g_terrain_type);
-        
-      //  clear();
-        bool gen_default=false;
-       g_terrain_type=9;
-        if(g_terrain_type==0){
-            makeDirt();
-        }else if(g_terrain_type==1){
-           // makeMars();
-        }else if(g_terrain_type==2){
-            makeRiverTrees(T_SIZE/2,0,T_SIZE,T_SIZE,550);
-        }else if(g_terrain_type==3){
-             makeRiverTrees(T_SIZE/2,0,T_SIZE,T_SIZE,550);
-            makeMountains(0,0,T_SIZE/2-16,T_SIZE,400);
-            makeTransition(T_SIZE/2-16,0,T_SIZE/2,T_SIZE);
-        }else if(g_terrain_type==4){
-            makeDesert();
-        }else if(g_terrain_type==5){
-            makePonies();
-        }else if(g_terrain_type==6){
-            makeBeach();
-        }else if(g_terrain_type==7){
-            makeMix();
-        }else if(g_terrain_type==8){
-            genflat=true;
-        }else if(g_terrain_type==9){
-            gen_default=true;
-        }
+        bool gen_default=true;   // the bundled map: a new world's terrain streams from Eden.emod (the make*() recipes are gone)
 
 		this->clearDirectory();
         // H.4: a Classic world from the New World screen: its record's seed is the world's seed,
@@ -1958,7 +880,7 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
                 
                 // G.2b-2: no handle. Since S.8 only an `.emod` (or a session) gets here, whose columns
                 // never touch it; the stale static NSFileHandle this passed was never read.
-                readColumn(x,z,NULL);
+                readColumn(x,z);
                 World::getWorld->terrain->counter++;
             }
         }
@@ -2093,7 +1015,6 @@ void FileManager::finishLoadOnMain(){
     {   // UX.8-3: the world's hotbar (its folder's hotbar.json; a loose key or a session keeps prefs' hotbar.last)
         const std::string dir=sessionWorld?std::string():worldDirOf(World::getWorld->terrain->world_name);
         Hotbar::get().load(dir.empty()?dir:documents+"/"+dir);
-        Tutorial::worldLoaded(dir.empty()?dir:documents+"/"+dir,World::getWorld->terrain->world_name);   // UX.10-3: the marker decides
     }
     fm_generatorToast();   // H.4: a GENERATOR record from a newer Emod
     if(fm_lampToast){   // LM.3
@@ -2506,7 +1427,6 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
     // The `.eden` directory maps belong to whatever world was open before: nothing below reads
     // them for an `.emod`, and leaving a previous world's rows in them is how one would one day.
     this->clearDirectory();
-    this->clearColumnSpans();
     emodStore=st;
     emodHeader=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
     memcpy(emodHeader,&raw[0],sizeof(WorldFileHeader));
@@ -2563,7 +1483,7 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
     int r=T_RADIUS;
     for(int x=chunkOffsetX;x<chunkOffsetX+2*r;x++){
         for(int z=chunkOffsetZ;z<chunkOffsetZ+2*r;z++){
-            readColumn(x,z,NULL);
+            readColumn(x,z);
             World::getWorld->terrain->counter++;
         }
     }
@@ -2589,7 +1509,6 @@ void FileManager::loadSessionWorld(){
     Player* player=World::getWorld->player;
     const WorldFileHeader* h=(const WorldFileHeader*)MpWorld::header();
     this->clearDirectory();
-    this->clearColumnSpans();
     fm_resetGenerator();
     file_version=FILE_VERSION_256Z;
     eden_set_creature_slots(MAX_CREATURES_SAVED_MAX);
@@ -2611,7 +1530,7 @@ void FileManager::loadSessionWorld(){
     int r=T_RADIUS;
     for(int x=chunkOffsetX;x<chunkOffsetX+2*r;x++){
         for(int z=chunkOffsetZ;z<chunkOffsetZ+2*r;z++){
-            readColumn(x,z,NULL);   // seed 0, no directory: generateColumn's flat branch + the overlay hook
+            readColumn(x,z);   // seed 0, no directory: generateColumn's flat branch + the overlay hook
             World::getWorld->terrain->counter++;
         }
     }
@@ -2702,6 +1621,39 @@ bool FileManager::preparePaletteAllocation(std::string* why){
     return !BlockRegistry::locked();
 }
 
+bool FileManager::testDropSmall=false;
+bool FileManager::smallBlocksFlagged() const{ return emodStore&&emodStore->smallFlag(); }
+
+bool FileManager::prepareSmallBlocks(std::string* why){
+    if(MpWorld::active()||sessionWorld){ if(why)*why="Small blocks are single-player only"; return false; }
+    if(!emodStore){ if(why)*why="No saved world is open"; return false; }
+    if(emodStore->smallFlag())return true;
+    if(emodStore->damaged()){ if(why)*why="This world's file is damaged, so it cannot take small blocks (export it first)"; return false; }
+    if(!emodStore->compact(false,NULL,true)||!emodStore->smallFlag()){
+        fprintf(stderr,"small blocks: flag compaction failed: %s\n",emodStore->error().c_str());
+        if(why)*why="Could not prepare this world for small blocks: "+emodStore->error();
+        return false;
+    }
+    printg("small blocks: flag compaction done\n");
+    return true;
+}
+
+// MB.2: the column's hosts as SMALL_BLOCKS entries (unsorted: putSmallBlocks sorts).
+static void fm_columnHosts(Terrain* ter,int cx,int cz,std::vector<emod::SmallBlockEntry>& out){
+    out.clear();
+    for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
+        const TerrainChunk* c=ter->chunkTable[threeToOne(cx,cy,cz)];
+        for(const SmallHost& h:c->hosts){
+            emod::SmallBlockEntry e;
+            const int lx=h.idx/(CHUNK_SIZE*CHUNK_SIZE),lz=(h.idx/CHUNK_SIZE)%CHUNK_SIZE,y=cy*CHUNK_SIZE+h.idx%CHUNK_SIZE;
+            e.pos=(uint16_t)(lx<<12|lz<<8|y);
+            e.n=h.n;
+            e.cells.assign(h.cells,h.cells+2*h.count());
+            out.push_back(e);
+        }
+    }
+}
+
 bool FileManager::saveEmodWorld(Vector warp){
     Terrain* ter=World::getWorld->terrain;
     const std::string& name=ter->world_name;
@@ -2757,6 +1709,7 @@ bool FileManager::saveEmodWorld(Vector warp){
     // durable, so a failed save keeps them and the next trigger retries ("flags survive").
     std::vector<std::pair<int,int> > saved;
     std::vector<uint8_t> col((size_t)CHUNKS_PER_COLUMN*emod::BAND);
+    std::vector<emod::SmallBlockEntry> hosts;
     for(int x=0;x<CHUNKS_PER_SIDE;x++){
         for(int z=0;z<CHUNKS_PER_SIDE;z++){
             TerrainChunk* chunk=ter->chunkTable[threeToOne(x,0,z)];
@@ -2780,6 +1733,14 @@ bool FileManager::saveEmodWorld(Vector warp){
                 emodStore->abortBatch();
                 return saveFailed(why);
             }
+            // MB.2 (§3.3): the column's SMALL_BLOCKS in the same batch, whenever it has hosts or its live record
+            // does (count 0 records a removed last host), so the 80s and their cells commit together.
+            fm_columnHosts(ter,cx,cz,hosts);
+            if((!hosts.empty()||emodStore->hasSmallHosts(cx,cz))&&!testDropSmall&&!emodStore->putSmallBlocks(cx,cz,hosts)){
+                std::string why=strf("could not stage the small blocks of column (%d,%d): %s",cx,cz,emodStore->error().c_str());
+                emodStore->abortBatch();
+                return saveFailed(why);
+            }
             saved.push_back(std::make_pair(cx,cz));
         }
     }
@@ -2791,88 +1752,67 @@ bool FileManager::saveEmodWorld(Vector warp){
         emodStore->abortBatch();
         return saveFailed(why);
     }
-    // Stage D / D.3a: an edited trailer is a new SIGN_TRAILER record in this batch (an empty one
-    // removes it). Untouched, nothing is written: the last committed record stays live.
+    // The optional records, in batch order. Each is staged only when it changed, and its owner hears of
+    // the save (`saved`) only once the commit is durable; a failed save leaves every one owed. `what`
+    // is the error text's noun.
+    struct OptionalRecord{ int type; const char* what; std::vector<uint8_t> bytes; void (*saved)(); };
+    std::vector<OptionalRecord> records;
     // H.4: the GENERATOR record, once: a new Classic world's first save, a legacy world's next.
-    bool generatorSaving=fm_generatorPending&&ter->tgen->classicState==TerrainGenerator::CLASSIC_STATE_SET&&
-        !emodStore->hasRecord(emod::T_GENERATOR);
-    if(generatorSaving){
-        unsigned char rec[CLASSIC_RECORD_BYTES];
-        classic_encode_record(ter->tgen->classic,rec);
-        if(!emodStore->putRecord(emod::T_GENERATOR,rec,sizeof(rec))){
-            std::string why="could not stage the generator record: "+emodStore->error();
-            emodStore->abortBatch();
-            return saveFailed(why);
-        }
+    if(fm_generatorPending&&ter->tgen->classicState==TerrainGenerator::CLASSIC_STATE_SET&&
+       !emodStore->hasRecord(emod::T_GENERATOR)){
+        std::vector<uint8_t> rec(CLASSIC_RECORD_BYTES);
+        classic_encode_record(ter->tgen->classic,&rec[0]);
+        records.push_back({emod::T_GENERATOR,"the generator record",rec,[](){fm_generatorPending=false;}});
     }
-    // LM.3: the detected lamp light mode, once, while the file has no LIGHTING record (a World Properties pick wrote one).
+    // LM.3: the detected lamp light mode, once, while the file has no LIGHTING record (a World Properties
+    // pick wrote one). Nothing to acknowledge: the record's presence is the flag.
     if(fm_lightingOwed>=0&&!emodStore->hasRecord(emod::T_LIGHTING)){
         const LightingRecord lr={(unsigned char)fm_lightingOwed,0,LIGHTING_DETECTOR_REV};
-        unsigned char rec[LIGHTING_RECORD_BYTES];
-        light_recordEncode(lr,rec);
-        if(!emodStore->putRecord(emod::T_LIGHTING,rec,sizeof(rec))){
-            std::string why="could not stage the lamp light record: "+emodStore->error();
-            emodStore->abortBatch();
-            return saveFailed(why);
-        }
+        std::vector<uint8_t> rec(LIGHTING_RECORD_BYTES);
+        light_recordEncode(lr,&rec[0]);
+        records.push_back({emod::T_LIGHTING,"the lamp light record",rec,nullptr});
     }
     // DN.2: the day/night clock, when it or its lock moved since the load or the last commit. Exit and
     // warp always commit a batch (header + creatures), so the time sticks with no edits; a world
     // nobody ran the cycle in never gets the record.
-    bool clockSaving=SkyCycle::needsSave();
-    if(clockSaving){
-        uint8_t rec[SkyCycle::RECORD_BYTES];
-        SkyCycle::encode(rec);
-        if(!emodStore->putRecord(emod::T_SKY_CLOCK,rec,sizeof(rec))){
-            std::string why="could not stage the sky clock: "+emodStore->error();
-            emodStore->abortBatch();
-            return saveFailed(why);
-        }
+    if(SkyCycle::needsSave()){
+        std::vector<uint8_t> rec(SkyCycle::RECORD_BYTES);
+        SkyCycle::encode(&rec[0]);
+        records.push_back({emod::T_SKY_CLOCK,"the sky clock",rec,SkyCycle::saved});
     }
     // AT.1b (plan P7): the weather, the same way: only into a batch that commits anyway, only once it
     // moved past needsSave()'s coarse steps. Weather never marks the world dirty or wakes autosave, and a
     // world nobody ran weather in never gets the record.
-    bool weatherSaving=Weather::needsSave();
-    if(weatherSaving){
-        uint8_t rec[Weather::RECORD_BYTES];
-        Weather::encode(rec);
-        if(!emodStore->putRecord(emod::T_WEATHER,rec,sizeof(rec))){
-            std::string why="could not stage the weather: "+emodStore->error();
-            emodStore->abortBatch();
-            return saveFailed(why);
-        }
+    if(Weather::needsSave()){
+        std::vector<uint8_t> rec(Weather::RECORD_BYTES);
+        Weather::encode(&rec[0]);
+        records.push_back({emod::T_WEATHER,"the weather",rec,Weather::saved});
     }
     // K.1-3: a palette that gained ids since the load or the last commit. The file is flagged already
     // (preparePaletteAllocation ran before the first id): a dirty palette in an unflagged file is a bug,
     // and the save is refused rather than put a byte >= 128 into a file that does not announce it (D14).
-    bool paletteSaving=BlockRegistry::dirty();
-    if(paletteSaving){
-        std::vector<uint8_t> pb=BlockRegistry::encode();
-        if(!emodStore->paletteFlag()||!emodStore->putRecord(emod::T_BLOCK_PALETTE,&pb[0],pb.size())){
-            std::string why=std::string("could not stage the block palette: ")+
-                    (emodStore->paletteFlag()?emodStore->error().c_str():"file not flagged");
+    if(BlockRegistry::dirty()){
+        if(!emodStore->paletteFlag()){
             emodStore->abortBatch();
-            return saveFailed(why);
+            return saveFailed("could not stage the block palette: file not flagged");
         }
+        records.push_back({emod::T_BLOCK_PALETTE,"the block palette",BlockRegistry::encode(),BlockRegistry::markSaved});
     }
     // K.6-5: eden.store's record, when a pack stored something since the load or the last commit. Like the
     // weather it rides a batch that commits anyway (exit, warp, autosave, background save); never in a session
     // (a session never reaches this function). Entries of packs that are not loaded go out verbatim.
-    bool modDataSaving=ModScript::storeNeedsSave()&&!sessionWorld;
-    if(modDataSaving){
+    if(ModScript::storeNeedsSave()&&!sessionWorld){
         std::vector<uint8_t> md;
         ModScript::storeEncode(md);
-        if(!emodStore->putRecord(emod::T_MOD_DATA,&md[0],md.size())){
-            std::string why="could not stage the mod data: "+emodStore->error();
-            emodStore->abortBatch();
-            return saveFailed(why);
-        }
+        records.push_back({emod::T_MOD_DATA,"the mod data",md,ModScript::storeSaved});
     }
-    bool trailerSaving=worldTrailer.dirty();
-    if(trailerSaving){
-        std::vector<uint8_t> t=worldTrailer.encode();
-        if(!emodStore->putRecord(emod::T_SIGN_TRAILER,t.empty()?NULL:&t[0],t.size())){
-            std::string why="could not stage the sign trailer: "+emodStore->error();
+    // Stage D / D.3a: an edited trailer is a new SIGN_TRAILER record in this batch (an empty one
+    // removes it). Untouched, nothing is written: the last committed record stays live.
+    if(worldTrailer.dirty())
+        records.push_back({emod::T_SIGN_TRAILER,"the sign trailer",worldTrailer.encode(),trailerSaved});
+    for(const OptionalRecord& r:records){
+        if(!emodStore->putRecord(r.type,r.bytes.empty()?NULL:&r.bytes[0],r.bytes.size())){
+            std::string why=std::string("could not stage ")+r.what+": "+emodStore->error();
             emodStore->abortBatch();
             return saveFailed(why);
         }
@@ -2882,12 +1822,7 @@ bool FileManager::saveEmodWorld(Vector warp){
         return saveFailed(emodStore->error());
     }
     saveCommitted();
-    if(trailerSaving)trailerSaved();
-    if(paletteSaving)BlockRegistry::markSaved();
-    if(generatorSaving)fm_generatorPending=false;
-    if(clockSaving)SkyCycle::saved();
-    if(weatherSaving)Weather::saved();
-    if(modDataSaving)ModScript::storeSaved();
+    for(const OptionalRecord& r:records)if(r.saved)r.saved();
     g_seconds_since_save=0;
     for(size_t i=0;i<saved.size();i++){
         for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++)
@@ -2907,15 +1842,14 @@ bool FileManager::saveEmodWorld(Vector warp){
 static bool isSourceName(const std::string& name){
     return path_has_suffix(name,".eden")||emod::WorldSource::isArchiveName(name);
 }
+// FX-3: through eden_fs (UTF-8 on Windows), so these agree with the store about which file is there.
 static unsigned long long fileSizeOf(const std::string& p){
-    struct stat sb;
-    if(stat(p.c_str(),&sb)!=0)return 0;
-    return (unsigned long long)sb.st_size;
+    const long long n=eden_fs_size(p);
+    return n<0?0:(unsigned long long)n;
 }
 static long long fileMtimeOf(const std::string& p){
-    struct stat sb;
-    if(stat(p.c_str(),&sb)!=0)return 0;
-    return (long long)sb.st_mtime;
+    const long long t=eden_fs_mtime(p);
+    return t<0?0:t;
 }
 static std::string stemOf(const std::string& name){return emod::WorldSource::stemOf(name);}
 
@@ -2945,6 +1879,8 @@ static ConvertTo64Report convertEmodTo64(const std::string& name){
         emod::EdenWorldStore st;
         if(!st.open(src.c_str(),false))return fail("could not open the world");
         if(st.bands()!=16)return fail("world is already 64z");
+        // MB.2 (D10): the scratch .eden writes air at every host, so going ahead would silently destroy them.
+        if(st.smallFlag()&&st.smallHostCount()!=0)return fail("Remove the small blocks first, or keep the world 256z.");
     }
     if(!emod::export_world_file(src,tmpEden,opt,false,&xr,&err)){
         cleanup();
@@ -3010,12 +1946,6 @@ static std::string pairedEmodPath(const std::string& dir,const std::string& srcN
         if(emodPairsWith(cand,srcName,src))return cand;
     }
     return std::string();
-}
-
-bool FileManager::edenHasPairedEmod(const std::string& edenNameIn){
-    const std::string& edenName=edenNameIn;
-    if(isEmodName(edenNameIn)||!isSourceName(edenName))return false;
-    return !pairedEmodPath(docs,edenName).empty();
 }
 
 std::string FileManager::pairedEmodFor(const std::string& srcNameIn){
@@ -3401,8 +2331,31 @@ void FileManager::answerConvertHeight(int choice){
 }
 std::string FileManager::conversionError(){return convError;}
 
+// FX-9: a `.creating` that holds a commit is a new world whose first save committed but could not be renamed
+// into place (EdenWorldStore keeps retrying while the session lasts). Adopt it under its final name (never
+// over a file that is there) instead of deleting the session. False: no commit, or the name is taken.
+static bool fm_adoptCreating(const std::string& tmp){
+    static const size_t kSuf=sizeof(".creating")-1;
+    if(tmp.size()<=kSuf)return false;
+    const std::string fin=tmp.substr(0,tmp.size()-kSuf);
+    if(eden_fs_exists(fin))return false;
+    {
+        emod::EdenWorldStore s;
+        if(!s.open(tmp.c_str(),false))return false;
+    }
+    if(!eden_fs_move_new(tmp,fin))return false;
+    printg("emod: adopted the committed %s as %s\n",tmp.c_str(),fin.c_str());
+    return true;
+}
+
 void FileManager::cleanConversionTemps(){
     if(convJob)return;
+    // FX-9: the open store's own `.creating` (its rename is still being retried) is never touched.
+    const std::string live=(emodStore&&emodStore->creating())?emodStore->path():std::string();
+    auto creatingTemp=[&](const std::string& p){
+        if(p==live)return;
+        if(!fm_adoptCreating(p))eden_fs_remove(p);
+    };
     // K.0w-3: a killed import's staging dir. Never while a convert / download / import is live (fm_adoptBusy),
     // and never a `.migrating` dir (adoption's recovery owns those).
     if(!fm_adoptBusy()){
@@ -3414,6 +2367,9 @@ void FileManager::cleanConversionTemps(){
             if(e.size()>1+suf.size()&&e[0]=='.'&&path_has_suffix(e,suf.c_str())&&eden_fs_is_dir(wroot+"/"+e)){
                 eden_fs_remove_tree(wroot+"/"+e);
                 printg("emod: removed the stale staging dir %s\n",e.c_str());
+            }else if(validWorldId(e)){
+                const std::string c=wroot+"/"+e+"/"+kWorldFile+".creating";   // a new folder world's first save
+                if(eden_fs_exists(c))creatingTemp(c);
             }
         }
     }
@@ -3421,7 +2377,8 @@ void FileManager::cleanConversionTemps(){
     for(size_t i=0;i<names.size();i++){
         const std::string& f=names[i];
         // S.5: also a killed import's archive layer and a killed export/upload's partial output.
-        if(path_has_suffix(f,".emod.converting")||path_has_suffix(f,".emod.spill")||path_has_suffix(f,".emod.creating")||path_has_suffix(f,".emod.compact")
+        if(path_has_suffix(f,".emod.creating")){creatingTemp(documents+"/"+f);continue;}
+        if(path_has_suffix(f,".emod.converting")||path_has_suffix(f,".emod.spill")||path_has_suffix(f,".emod.compact")
            ||f.find(".emod.layer")!=std::string::npos||path_has_suffix(f,".exporting")||path_has_suffix(f,".upload-body")){
             eden_fs_remove(documents+"/"+f);
         }
@@ -3633,7 +2590,7 @@ bool FileManager::readWorldProperties(const std::string& file_name,WorldProps* o
         p.height=(h.version>=FILE_VERSION_256Z)?T_HEIGHT_MAX:T_HEIGHT_DEFAULT;   // the version rule only: no directory to probe
     }else{
         p.kind=WP_KIND_EDEN;
-        FILE* f=fopen(path.c_str(),"rb");   // "rb": see getName
+        FILE* f=eden_fs_fopen(path,"rb");   // "rb": see getName
         if(!f)return false;
         const bool ok=fread(&h,sizeof(h),1,f)==1;
         fclose(f);
@@ -3706,6 +2663,7 @@ int FileManager::applyWorldProperties(const std::string& file_name,const WorldPr
         if(fm_liftToSurface(g,st,&h.home,H,false))res|=WP_LIFTED_HOME;
         if(fm_liftToSurface(g,st,&h.pos,H,true))res|=WP_LIFTED_POS;
     }
+    const bool liveSkyLock=SkyCycle::locked(),liveWeatherLock=Weather::locked();   // restored if the save fails
     st->beginBatch();
     bool ok=true;
     if(res)ok=st->putRecord(emod::T_WORLD_HEADER,&h,sizeof(h));
@@ -3763,10 +2721,14 @@ int FileManager::applyWorldProperties(const std::string& file_name,const WorldPr
     if(!ok){
         printg("applyWorldProperties: could not stage the records: %s\n",st->error().c_str());
         st->abortBatch();
+        SkyCycle::setLocked(liveSkyLock);
+        Weather::setLocked(liveWeatherLock);
         return -1;
     }
     if(!st->commitBatch()){
         printg("applyWorldProperties: commit failed (%s) -- nothing changed\n",st->error().c_str());
+        SkyCycle::setLocked(liveSkyLock);
+        Weather::setLocked(liveWeatherLock);
         return -1;
     }
     if(st==emodStore&&emodHeader)memcpy(emodHeader,&h,sizeof(h));

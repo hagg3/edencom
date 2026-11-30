@@ -27,6 +27,8 @@
 #  include <sys/statvfs.h>
 #endif
 
+std::string eden_file_md5_hex(const std::string& path);   // port/src/shim/foundation/md5.cpp; "" if unreadable
+
 namespace emod {
 
 namespace {
@@ -131,7 +133,7 @@ int export_target_from_name(const char* s) {
 }
 
 // D.2b: stone painted the colorTable swatch (index 1..54) nearest each id's placeholder colour
-// (Globals.mm blockColor), by RGB distance against Hud::genColorTable's palette.
+// (Globals.cpp blockColor), by RGB distance against Hud::genColorTable's palette.
 static const uint8_t kNewBlockPaint[16] = {38, 36, 32, 38, 45, 11, 38, 40, 45, 43, 29, 9, 18, 45, 36, 36};
 
 uint8_t legacy_block_substitute(uint8_t type) {
@@ -143,7 +145,7 @@ uint8_t legacy_block_substitute_paint(uint8_t type) {
 }
 
 bool ExportReport::lossy() const {
-    return blocksAbove63 || doorsOrphaned || newBlocksReplaced || paletteReplaced || creaturesDropped || creaturesOverflow ||
+    return smallBlocks || blocksAbove63 || doorsOrphaned || newBlocksReplaced || paletteReplaced || creaturesDropped || creaturesOverflow ||
            trailerBytesOut < trailerBytesIn || posClamped || homeClamped;
 }
 
@@ -153,13 +155,13 @@ std::string ExportReport::json() const {
                "\"columnsAffected\":%u,\"doorsOrphaned\":%u,\"newBlocksReplaced\":%llu,\"newBlockColumns\":%u,"
                "\"trailerBytesIn\":%u,\"trailerBytesOut\":%u,\"trailerParsed\":%s,\"signsIn\":%u,\"signsOut\":%u,"
                "\"cmdsIn\":%u,\"cmdsOut\":%u,\"otherIn\":%u,\"otherOut\":%u,\"creaturesDropped\":%u,"
-               "\"creaturesRelocated\":%u,\"creaturesOverflow\":%u,\"posClamped\":%s,\"homeClamped\":%s,\"lossy\":%s",
+               "\"creaturesRelocated\":%u,\"creaturesOverflow\":%u,\"posClamped\":%s,\"homeClamped\":%s,\"smallBlocks\":%llu,\"lossy\":%s",
                export_target_name(target), bandsIn, bandsOut, versionIn, versionOut, (unsigned long long)bytes, columns,
                creatureSlotsIn, creatureSlotsOut, scanned ? "true" : "false", (unsigned long long)blocksAbove63,
                columnsAffected, doorsOrphaned, (unsigned long long)newBlocksReplaced, newBlockColumns, trailerBytesIn,
                trailerBytesOut, trailerParsed ? "true" : "false", signsIn, signsOut, cmdsIn, cmdsOut, otherIn, otherOut,
                creaturesDropped, creaturesRelocated, creaturesOverflow, posClamped ? "true" : "false",
-               homeClamped ? "true" : "false", lossy() ? "true" : "false") + paletteJson() + "}";
+               homeClamped ? "true" : "false", (unsigned long long)smallBlocks, lossy() ? "true" : "false") + paletteJson() + "}";
 }
 
 // K.1-4: `,"paletteEntries":N,...,"paletteBlocks":{"stairs:oak":12,"#200":3}` (an unassigned id as `#<id>`)
@@ -203,9 +205,25 @@ std::string ExportReport::summary() const {
     if (!trailerParsed && trailerBytesOut < trailerBytesIn) add("signs dropped");
     if (creaturesDropped + creaturesOverflow) add(fmt("%u creatures dropped", creaturesDropped + creaturesOverflow));
     if (posClamped || homeClamped) add("player/home moved below the 64-block ceiling");
-    if (s.empty()) return "Nothing is lost.";
+    const std::string sb = smallBlocksSentence();
+    if (s.empty()) return sb.empty() ? "Nothing is lost." : sb;
     s[0] = (char)std::toupper((unsigned char)s[0]);
-    return s + ".";
+    return s + "." + (sb.empty() ? "" : " " + sb);
+}
+
+std::string ExportReport::smallBlocksSentence() const {
+    if (!smallBlocks) return std::string();
+    return fmt("%llu small block%s won't be included: Eden can't show them.", (unsigned long long)smallBlocks,
+               smallBlocks == 1 ? "" : "s");
+}
+
+bool test_keep80 = false;
+
+int64_t world_small_blocks(const std::string& srcPath) {
+    if (!ends_with(srcPath, ".emod")) return 0;
+    EdenWorldStore st;
+    if (!st.open(srcPath.c_str(), false)) return 0;
+    return st.smallFlag() ? st.smallHostCount() : 0;
 }
 
 // =============================================================================================
@@ -274,6 +292,15 @@ void EdenExporter::transform(const uint8_t* in, uint8_t* out, ExportReport* coun
     } else {
         std::memcpy(out, in, (size_t)bo * BAND);
     }
+    // MB.2 (D2): a small-block host is air in every `.eden`, first, so no later rule sees an 80. After the cut, so a
+    // host above y 63 counts with the blocks a 64z target loses, as any block there does.
+    if (!test_keep80) {
+        for (int b = 0; b < bo; b++) {
+            uint8_t* p = out + (size_t)b * BAND;
+            for (size_t j = 0; j < PLANE; j++)
+                if (p[j] == SMALL_HOST_TYPE) { p[j] = 0; p[PLANE + j] = 0; }
+        }
+    }
     if (subPal_) {
         // K.1-4: before the 112-127 rule, so a fallback in 112-127 still reaches a pre-2026 target as painted stone
         uint64_t n = 0;
@@ -337,6 +364,7 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
         }
         keys_ = store_.columnKeys();
         rep_.bandsIn = store_.bands();
+        if (store_.smallFlag()) { const int64_t n = store_.smallHostCount(); rep_.smallBlocks = n > 0 ? (uint64_t)n : 0; }
         std::vector<uint8_t> p;
         if (store_.hasRecord(T_PROVENANCE) && store_.readRecord(T_PROVENANCE, p) <= EdenWorldStore::READ_FALLBACK && p.size() >= 80) {
             // PROVENANCE (spec): ... u32 name_len @76, name, u32 n_short, n_short x 12, u32 n_dir, n_dir x (x, z)
@@ -829,47 +857,6 @@ std::string upload_url(int server, const std::string& uuid) {
 
 std::string upload_content_type() { return std::string("multipart/form-data; boundary=") + UPLOAD_BOUNDARY; }
 
-std::string md5_file_hex(const std::string& path) {
-    static uint32_t K[64];
-    static bool init = false;
-    if (!init) { for (int i = 0; i < 64; i++) K[i] = (uint32_t)(std::fabs(std::sin((double)(i + 1))) * 4294967296.0); init = true; }
-    static const int R[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20,
-                              5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-                              6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
-    FILE* f = io::fopen_utf8(path.c_str(), "rb");
-    if (!f) return std::string();
-    std::vector<uint8_t> d;
-    uint8_t b[65536];
-    size_t n;
-    while ((n = std::fread(b, 1, sizeof b, f)) > 0) d.insert(d.end(), b, b + n);
-    std::fclose(f);
-    uint64_t bits = (uint64_t)d.size() * 8;
-    d.push_back(0x80);
-    while (d.size() % 64 != 56) d.push_back(0);
-    for (int i = 0; i < 8; i++) d.push_back((uint8_t)(bits >> (8 * i)));
-    uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
-    for (size_t o = 0; o < d.size(); o += 64) {
-        uint32_t m[16];
-        for (int i = 0; i < 16; i++) m[i] = rd32(&d[o + 4 * i]);
-        uint32_t a = h[0], bb = h[1], c = h[2], dd = h[3];
-        for (int i = 0; i < 64; i++) {
-            uint32_t fv; int g;
-            if (i < 16) { fv = (bb & c) | (~bb & dd); g = i; }
-            else if (i < 32) { fv = (dd & bb) | (~dd & c); g = (5 * i + 1) % 16; }
-            else if (i < 48) { fv = bb ^ c ^ dd; g = (3 * i + 5) % 16; }
-            else { fv = c ^ (bb | ~dd); g = (7 * i) % 16; }
-            uint32_t t = dd; dd = c; c = bb;
-            uint32_t x = a + fv + K[i] + m[g];
-            bb = bb + ((x << R[i]) | (x >> (32 - R[i])));
-            a = t;
-        }
-        h[0] += a; h[1] += bb; h[2] += c; h[3] += dd;
-    }
-    char hex[33];
-    for (int i = 0; i < 16; i++) std::snprintf(hex + 2 * i, 3, "%02x", (h[i / 4] >> (8 * (i % 4))) & 0xff);
-    return std::string(hex, 32);
-}
-
 std::string upload_prefix() {
     return std::string("--") + UPLOAD_BOUNDARY + "\r\n" +
            "Content-Disposition: form-data; name=\"uploaded\"; filename=\"file.bin\"\r\n\r\n";
@@ -892,7 +879,7 @@ bool begin_upload_body(ExportFileJob& job, int server, const std::string& srcPat
         std::fclose(p);
     }
     if (png.empty()) { if (err) *err = "this world has no preview picture yet: take one in camera mode first"; return false; }
-    std::string md5 = md5_file_hex(pngPath);
+    std::string md5 = eden_file_md5_hex(pngPath);   // CX-10: the one MD5 (port/src/shim/foundation/md5.cpp)
     opt.overrideHash = true;
     std::snprintf(opt.hash, sizeof opt.hash, "%s", md5.c_str());
     // ExportFileJob gzips at Z_DEFAULT_COMPRESSION, windowBits 15+16: stock zpipe.c's compressFile.

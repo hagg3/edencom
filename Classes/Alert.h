@@ -9,7 +9,6 @@
 #ifndef Eden_Alert_h
 #define Eden_Alert_h
 
-extern void alert_init();
 extern void showAlertWarpHome();
 
 extern void showAlertDeleteConfirm(const char* name);

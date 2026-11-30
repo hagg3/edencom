@@ -70,7 +70,7 @@ int run_look_selftest() {
                     if (y >= 0 && y < T_HEIGHT && ter->getLand(x, z, y) > 0) ++n;
         return n;
     };
-    // Where a tap released at pointer (x, y) would build: Player's own call, on Input.mm's int point.
+    // Where a tap released at pointer (x, y) would build: Player's own call, on Input.cpp's int point.
     auto tap_target = [](float x, float y) {
         const int mx = (int)x, my = (int)((float)Input::getInput()->scr_height - y);
         return findWorldCoords(my, mx, FC_PLACE);   // sic: Player passes (my, mx)
@@ -718,7 +718,7 @@ int run_touch_selftest() {
             // player, and the difference is worth stating because the first version of this check
             // asserted the wrong one and failed. These checks run in fly mode (rise_until_clear,
             // so terrain cannot be mistaken for dead input), and fly mode damps lateral velocity
-            // by 0.995 per frame on purpose (Classes/Player.mm:1036 — it is a glide). A released
+            // by 0.995 per frame on purpose (Classes/Player.cpp — it is a glide). A released
             // stick therefore coasts for a long way and that is correct engine behaviour. What a
             // stuck touch would look like instead is a rate that does NOT decay, so decay is what
             // this asserts: six windows, each one slower than the last.

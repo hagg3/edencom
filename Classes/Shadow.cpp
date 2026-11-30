@@ -1,5 +1,5 @@
 //
-//  Shadow.mm
+//  Shadow.cpp
 //  Eden
 //
 //  Stage H / H.2: baked top-face shadows (Shadow.h). An engine file added AFTER the 2.1.1 import:
@@ -14,7 +14,6 @@
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 
 int g_shadow_mode=SHADOW_OFF;
-unsigned char* shadowTop=NULL;
 unsigned char g_shadow_caster[256];
 int g_shadow_test_mutation=0;
 int g_shadow_dirtied=0;
@@ -27,12 +26,8 @@ extern TerrainChunk** chunkTablec;
 
 static int g_shadow_setting=SHADOW_OFF;
 static int g_shadow_override=-1;
-static bool g_shadow_sun_replace=false;   // SH.3: Video > Sun shadows is on (Classes/SunShadow.h)
 int g_shadow_remeshes=0;
 static bool g_shadow_lamp_tint=false;
-// One byte per chunk-column slot (getColIndex): its voxels landed since its tops were scanned.
-static bool g_shadow_stale[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX];
-
 // Casters: everything but air, cloud (as in 1.x), liquids at every level (a flowing surface would
 // move the top on every tick, and a seabed under shallow water should stay lit), glass, weave and
 // the IS_OBJECT blocks (doors, portals, flowers, golden cube). A new block type gets its status
@@ -45,73 +40,6 @@ void shadow_buildCasterTable(){
         if(blockinfo[t]&(IS_LIQUID|IS_OBJECT))continue;
         g_shadow_caster[t]=1;
     }
-}
-
-static inline int shadow_slot(int x,int z){
-    return ((x+g_offcx)%T_SIZE)*T_SIZE+((z+g_offcz)%T_SIZE);
-}
-
-void shadow_allocate(){
-    shadow_buildCasterTable();
-    free(shadowTop);
-    shadowTop=(unsigned char*)calloc((size_t)T_SIZE*T_SIZE,1);
-    for(int i=0;i<CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX;i++)g_shadow_stale[i]=true;
-}
-void shadow_free(){
-    free(shadowTop);
-    shadowTop=NULL;
-}
-void shadow_clear(){
-    if(shadowTop)memset(shadowTop,0,(size_t)T_SIZE*T_SIZE);
-    shadow_markAllStale();
-}
-void shadow_markAllStale(){
-    for(int i=0;i<CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX;i++)g_shadow_stale[i]=true;
-}
-void shadow_markLanded(int cx,int cz){
-    if(g_shadow_test_mutation==3)return;
-    g_shadow_stale[getColIndex(cx,cz)]=true;
-}
-int shadow_pendingColumns(){
-    int n=0;
-    for(int i=0;i<CHUNKS_PER_SIDE*CHUNKS_PER_SIDE;i++)if(g_shadow_stale[i])n++;
-    return n;
-}
-
-bool shadow_slotPending(int colslot){
-    return colslot>=0&&colslot<CHUNKS_PER_SIDE*CHUNKS_PER_SIDE&&g_shadow_stale[colslot];
-}
-
-// The topmost caster of one toroidal block column, scanning down from below `from`.
-static inline int shadow_scan(int tx,int tz,int from){
-    const block8* strip=blockarray+tx*g_xz_stride+tz*g_world_height;
-    for(int y=from-1;y>=0;y--)
-        if(g_shadow_caster[(unsigned char)strip[y]])return y;
-    return 0;
-}
-
-int shadow_syncLandedColumns(){
-    if(!shadowTop||!blockarray||!chunkTablec)return 0;
-    int synced=0;
-    for(int s=0;s<CHUNKS_PER_SIDE*CHUNKS_PER_SIDE;s++){
-        if(!g_shadow_stale[s])continue;
-        g_shadow_stale[s]=false;
-        synced++;
-        // getColIndex's slot s is (cx mod CPS)*CPS + (cz mod CPS): its block columns are the
-        // toroidal 16x16 square at (s/CPS*16, s%CPS*16). Start above the highest occupied band.
-        int band=CHUNKS_PER_COLUMN-1;
-        while(band>=0){
-            TerrainChunk* c=chunkTablec[s*CHUNKS_PER_COLUMN+band];
-            if(!c||!c->typesEmpty)break;
-            band--;
-        }
-        const int from=(band+1)*CHUNK_SIZE;
-        const int tx0=(s/CHUNKS_PER_SIDE)*CHUNK_SIZE,tz0=(s%CHUNKS_PER_SIDE)*CHUNK_SIZE;
-        for(int tx=tx0;tx<tx0+CHUNK_SIZE;tx++)
-            for(int tz=tz0;tz<tz0+CHUNK_SIZE;tz++)
-                shadowTop[tx*T_SIZE+tz]=(unsigned char)shadow_scan(tx,tz,from);
-    }
-    return synced;
 }
 
 static inline int floordiv(int a,int b){ return a>=0?a/b:-((-a+b-1)/b); }
@@ -135,25 +63,13 @@ static void shadow_dirtyCasterChange(int x,int z,int y){
 }
 
 void shadow_onSetLand(int x,int z,int y,int oldtype,int type){
-    if(!shadowTop||g_shadow_test_mutation==1)return;
-    const int slot=shadow_slot(x,z);
-    const int old=shadowTop[slot];
-    int now=old;
-    if(g_shadow_caster[(unsigned char)type]){
-        if(y>old)now=y;
-    }else if(y==old){
-        now=shadow_scan((x+g_offcx)%T_SIZE,(z+g_offcz)%T_SIZE,y);
-    }
-    shadowTop[slot]=(unsigned char)now;
     if(g_shadow_caster[(unsigned char)oldtype]!=g_shadow_caster[(unsigned char)type]&&
        g_shadow_mode!=SHADOW_OFF&&g_shadow_test_mutation!=2&&chunksToUpdate)
         shadow_dirtyCasterChange(x,z,y);
 }
 
 static void shadow_apply(){
-    // SH.3: the sun shadows replace these while they are on (one shadow per tree), whatever the setting
-    // or the override says; the setting is kept and comes back when they go off.
-    const int mode=g_shadow_sun_replace?SHADOW_OFF:g_shadow_override>=0?g_shadow_override:g_shadow_setting;
+    const int mode=g_shadow_override>=0?g_shadow_override:g_shadow_setting;
     if(mode==g_shadow_mode)return;
     g_shadow_mode=mode;
     // Every chunk re-meshes, the way --ring-light-selftest's reference does; the tops are current.
@@ -163,12 +79,6 @@ static void shadow_apply(){
         g_shadow_remeshes++;
     }
 }
-void shadow_setSunReplace(bool on){
-    if(on==g_shadow_sun_replace)return;
-    g_shadow_sun_replace=on;
-    shadow_apply();
-}
-int shadow_setting(){return g_shadow_override>=0?g_shadow_override:g_shadow_setting;}
 void shadow_setSetting(int mode){
     g_shadow_setting=mode<SHADOW_OFF?SHADOW_OFF:mode>SHADOW_SMOOTH?SHADOW_SMOOTH:mode;
     shadow_apply();
@@ -210,7 +120,7 @@ void shadow_gather(int x0,int z0,int y0,unsigned char* out){
     }
 }
 
-// calcLight's arithmetic (Terrain.mm) with the brick fetched once for all n shades: Smooth asks for
+// calcLight's arithmetic (TerrainOps.cpp) with the brick fetched once for all n shades: Smooth asks for
 // 4 per face, and 12 out-of-line calls were most of its cost. `sky` is a separate statement before
 // the add, as in calcLight, so no target can fuse the multiply into it.
 void shadow_lightTops(int x,int z,int y,float skylight,const int* shades,int n,const float light[3],float (*out)[3]){

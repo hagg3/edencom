@@ -3,8 +3,8 @@
 //  Eden
 //
 //  Stage H / H.15: the Classic generator's option tables (label, GENERATOR record value), shared by
-//  the New World screen's Classic tab (H.4, NewWorldMenu.mm) and World Properties' Terrain tab
-//  (WorldPropertiesMenu.mm), so the two can never offer different values. The values are the
+//  the New World screen's Classic tab (H.4, NewWorldMenu.cpp) and World Properties' Terrain tab
+//  (WorldPropertiesMenu.cpp), so the two can never offer different values. The values are the
 //  GENERATOR record's fields (generator-plan.md §0 and §5.1; docs/emod-file-format.md).
 //
 #ifndef Eden_ClassicOptions_h

@@ -73,13 +73,12 @@ void light_forceProfile(int mode);   // the harness flag: sets the profile and m
 // (z+g_offcz)%T_SIZE, y), so a brick slot is a chunkTable slot and the values are the dense
 // array's, byte for byte (eden_debug_light_state hashes them the same way for both).
 //
-// Bricks are NEVER freed during play. MeshPool's workers call calcLight() off the main thread with
-// no lock (TerrainChunk.h note 2), which was safe for the dense array because it never moved. So
-// light_storeClear() zeroes each brick and moves it to a pool that addlight() reuses, and only
-// light_storeFree() (Terrain::deallocateMemory, after mp_drain) frees memory. A worker holding a
-// pointer it loaded before a clear reads zeros or another slot's light: a stale value, the same
-// tolerated class as the dense array's unlocked memset, never a dangling pointer. Peak memory is
-// the most bricks lit at once, bounded by the dense size.
+// Bricks are NEVER freed during play. light_storeClear() zeroes each brick and moves it to a pool that
+// addlight() reuses, and only light_storeFree() (Terrain::deallocateMemory) frees memory, so a reader
+// holding a pointer it loaded before a clear reads zeros or another slot's light: a stale value, the
+// same tolerated class as the dense array's unlocked memset, never a dangling pointer. (The mesh
+// worker that made this necessary is gone; keep it unless every reader is proven main-thread.) Peak
+// memory is the most bricks lit at once, bounded by the dense size.
 extern Vector8** lightbricks;   // CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN slots
 
 static inline int light_brickSlot(int tx,int tz,int y){
@@ -99,7 +98,7 @@ static inline const Vector8* light_get(int tx,int tz,int y){
 // sweep is pending: every column slot whose occupant changed since its light was last computed (a
 // ring landing, a decode published by a worker) gets its 3x3 neighbourhood of slots re-lit from
 // the 5x5 around it, so walking keeps the window's light exactly what a fresh load's sweep gives
-// (Lighting.mm, at light_rebuildNeighbourhood). Returns the neighbourhoods rebuilt.
+// (Lighting.cpp, at light_rebuildNeighbourhood). Returns the neighbourhoods rebuilt.
 int light_syncLandedColumns();
 extern int g_light_rebuilds;        // diagnostics: neighbourhoods rebuilt since launch,
 extern double g_light_rebuild_ms,g_light_rebuild_max_ms;   // their total and worst wall time

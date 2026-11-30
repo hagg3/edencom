@@ -20,10 +20,8 @@
 #include "UIIcons.h"
 #include "World.h"
 #include "zpipe.h"
-#include "FileArchive.h"
 #include "Alert.h"
 #include "WorldShare.h"
-#include "TutorialInstall.h"   // UX.10-2
 
 #include <algorithm>
 #include <cmath>
@@ -58,10 +56,9 @@ static float fade_out=0;
 //
 // The shape is the DOM's Load World screen (web-port-final:web/public/eden-menu.js) under the painted title art
 // (design-system.md, "Iconography": the logo and the parallax layers stay art): a WINDOW with a
-// titlebar, a CONTENT list of ListRows with a scrollbar, and an action bar. Share is not offered
-// (inert stubs on both hosts: ShareUtil/SharedList in seam_link_stubs*.mm). Get Worlds is, since
-// Stage 5.9, wherever the host can fetch: it opens WorldBrowser (Classes/WorldBrowser.h), not the
-// stock SharedList.
+// titlebar, a CONTENT list of ListRows with a scrollbar, and an action bar. Get Worlds is, since
+// Stage 5.9, wherever the host can fetch: it opens WorldBrowser (Classes/WorldBrowser.h); the stock
+// SharedList/ShareMenu/ShareUtil classes are gone.
 //
 // Density follows 5.4b: rows and buttons 30u under a mouse, the 44pt floor under a finger, and
 // the window shrink-wraps the list instead of filling the screen.
@@ -147,7 +144,7 @@ void Menu::layoutKit(){
         k->capWorlds.set("My Worlds",du(22),UITextAlignmentCenter);
         k->capMulti.set("Multiplayer",du(22),UITextAlignmentCenter);
         k->capGet.set("Get Worlds",du(22),UITextAlignmentCenter);
-        k->betaTag.set("BETA",du(12),UITextAlignmentCenter);
+        k->betaTag.set("BETA",GLW::textPt(12,FACE_DISPLAY),UITextAlignmentCenter);   // UI.6: floored at 15 OS pt
         k->create.setLabel("New",du(22));
         k->play.setLabel("Play",du(22));
         k->play.setTone(GLW::Button::TONE_POSITIVE);
@@ -158,9 +155,9 @@ void Menu::layoutKit(){
         k->empty.set("No worlds yet",du(24),UITextAlignmentCenter);
         k->emptyHint.set("Choose New to make one.",du(15),UITextAlignmentCenter,0,FACE_BODY);
     }
-    k->pitch=controlH(30);
-    k->btnH=controlH(30);
-    const float pad=du(12), gap=du(10), margin=du(12), statusH=du(26), barW=du(20);
+    k->pitch=tok(TOK_ROW);
+    k->btnH=tok(TOK_BTN);
+    const float pad=du(12), gap=tokGapBelow(k->btnH), margin=du(12), statusH=du(26), barW=du(20);
 
     // The window lives between the top of the safe rect (I.7: the logo is the home screen's now)
     // and the status line, and is as tall as its list needs — at least four rows, so a short list
@@ -210,6 +207,8 @@ void Menu::layoutKit(){
     rect_rename.setRect(CGRectMake(left+du(96)+gap,actY,du(110),k->btnH));
     kit_share.setRect(CGRectMake(left+du(96)+gap+du(110)+gap,actY,du(100),k->btnH));
     k->play.setRect(CGRectMake(right-du(120),actY,du(120),k->btnH));
+    { std::vector<GLW::Button*> hb; hb.push_back(&k->back); hb.push_back(&k->create); spreadHits(hb); }
+    { std::vector<GLW::Button*> hb; hb.push_back(&k->del); hb.push_back(&rect_rename); hb.push_back(&kit_share); hb.push_back(&k->play); spreadHits(hb); }
 
     const bool idle=(loading==0);
     k->play.setEnabled(idle&&selected_world!=NULL);
@@ -257,7 +256,6 @@ void Menu::tapRow(int index){
         sbar->setStatus("Loading " ,9999);
     }else{
         selected_world=n;
-        fnbar->setStatus(selected_world->display_name ,9999);
     }
 }
 
@@ -312,7 +310,7 @@ void Menu::layoutHome(){
     if(!kit->built) layoutKit();
     MenuKit* k=kit;
     const CGRect safe=safeRect();
-    const float margin=du(12), btnH=controlH(30);
+    const float margin=du(12), btnH=tok(TOK_BTN);
 
     // A gray WINDOW under the logo (the same surface the world list sits in), headed by "Community
     // Edition" and holding a two-column grid: My Worlds | Get Worlds as tall tiles (world sharing is
@@ -322,7 +320,7 @@ void Menu::layoutHome(){
     k->homeTopY=rect_name.origin.y-du(2);
     const float bottom=safe.origin.y+margin;
     const float avail=k->homeTopY-bottom;
-    const float bh=btnH, bg=du(10), sh=k->subtitle.height();
+    const float bh=btnH, bg=tokGapBetween(btnH), sh=k->subtitle.height();
     float pad=du(12), gap=du(10), gh=bh*1.6f;
     const float qh=homeQuitOffered()?bh+bg:0.0f;   // UX.5: a full-width Quit row under the grid, desktop only
     if(pad*2.0f+sh+gap+gh+bg*2.0f+bh*2.0f+qh>avail) gh=bh;
@@ -346,6 +344,10 @@ void Menu::layoutHome(){
     y+=bg;
     k->myWorlds.setRect(CGRectMake(x0,y,cw,gh));
     k->getWorlds.setRect(CGRectMake(x0+cw+bg,y,cw,gh));
+    k->myWorlds.setTile(true); k->getWorlds.setTile(true);
+    { std::vector<GLW::Button*> hb; hb.push_back(&k->about); hb.push_back(&k->modsBtn); hb.push_back(&k->multiplayer); hb.push_back(&k->settings);
+      hb.push_back(&k->myWorlds); hb.push_back(&k->getWorlds); if(qh>0.0f) hb.push_back(&k->quitBtn);
+      for(size_t i=0;i<hb.size();i++) hb[i]->setHitRect(hitFor(hb[i]->rect())); }   // the gaps already keep the floor-sized hits apart
 
     // A label never wraps on a tile: when the pair's wider word would not fit, both shrink to it
     // (a wrapped "My / Worlds" in a 30u tile is what a narrow window used to show). Rasterised
@@ -433,21 +435,51 @@ void Menu::renderHome(){
     Pen::color(1.0f,1.0f,1.0f,1.0f);
 }
 
-// QA.22: the back-routing table. Priority order = who gets Escape first when two flags overlap;
-// `shown` is the screen's flag, `close` runs its Back (returns false when it did not consume the key).
-// The home fallback below reads the same table, so a screen cannot be forgotten in two places.
+// CX-14: every full-screen menu in ONE table, in priority order (who gets Escape, and the frame's update and
+// draw, when two flags overlap). `update`/`render` are null for a screen the frame loop does not own (the
+// console runs over a world; the server list draws in the home slot so the loading ladder runs for a join);
+// `back` runs its Back and returns false when it did not consume the key. Menu::update, Menu::render,
+// Menu::back, its home fallback and the --ui-selftest Escape leg all walk this list.
 extern "C" int eden_settings_menu_back(void);   // port/src/seam/Settings.cpp (its Back also unwinds a Keys capture / sub-page)
-struct BackScreen { const char* name; bool Menu::*shown; bool (*close)(Menu*); };
-static const BackScreen kBackScreens[] = {
-    {"console",  &Menu::showconsole, [](Menu* m){ if(!m->console||!m->console->isOpen()) return false; m->console->back(); return true; }},
-    {"settings", &Menu::showsettings, [](Menu*){ return eden_settings_menu_back()!=0; }},
-    {"newworld", &Menu::shownewworld, [](Menu* m){ if(!m->newworld) return false; m->newworld->back(); m->shownewworld=false; return true; }},
-    {"props",    &Menu::showprops,    [](Menu* m){ if(!m->props) return false; m->props->back(); if(!m->props->isOpen()) m->showprops=false; return true; }},   // UX.9: a dirty form asks first and stays
-    {"servers",  &Menu::showservers,  [](Menu* m){
-        if(!m->servers||m->loading||GLDialog::active()) return false;
-        const bool r=m->servers->back(); if(!m->servers->isOpen()) m->showservers=false; return r; }},
-    {"mods",     &Menu::showmods,     [](Menu* m){ if(!m->mods||GLDialog::active()) return false; m->mods->back(); m->showmods=false; return true; }},
+struct Screen { const char* name; bool Menu::*shown; void (*update)(Menu*,float); void (*render)(Menu*); bool (*back)(Menu*); };
+static const Screen kScreens[] = {
+    {"console",  &Menu::showconsole, nullptr, nullptr,
+        [](Menu* m){ if(!m->console||!m->console->isOpen()) return false; m->console->back(); return true; }},
+    {"settings", &Menu::showsettings,
+        [](Menu* m,float t){ m->settings->update(t); },
+        [](Menu* m){ m->settings->render(); },
+        [](Menu*){ return eden_settings_menu_back()!=0; }},
+    {"newworld", &Menu::shownewworld,
+        [](Menu* m,float t){ m->newworld->update(t); if(!m->newworld->isOpen()) m->shownewworld=false; },   // Back, or Play (which set loading)
+        [](Menu* m){ m->newworld->render(); },
+        [](Menu* m){ if(!m->newworld) return false; m->newworld->back(); m->shownewworld=false; return true; }},
+    {"props",    &Menu::showprops,
+        [](Menu* m,float t){ m->props->update(t); if(!m->props->isOpen()) m->showprops=false; },   // Back, or a save
+        [](Menu* m){ m->props->render(); },
+        [](Menu* m){ if(!m->props) return false; m->props->back(); if(!m->props->isOpen()) m->showprops=false; return true; }},   // UX.9: a dirty form asks first and stays
+    {"servers",  &Menu::showservers,
+        [](Menu* m,float t){ m->servers->update(t); if(!m->servers->isOpen()) m->showservers=false; },   // Back (to home)
+        nullptr,
+        [](Menu* m){
+            if(!m->servers||m->loading||GLDialog::active()) return false;
+            const bool r=m->servers->back(); if(!m->servers->isOpen()) m->showservers=false; return r; }},
+    {"browser",  &Menu::showbrowser,
+        [](Menu* m,float t){ m->browser->update(t); if(!m->browser->isOpen()) m->showbrowser=false; },   // Back, or a download handed back a world
+        [](Menu* m){ m->browser->render(); },
+        [](Menu* m){ if(!m->browser||GLDialog::active()) return false; m->browser->close(); m->showbrowser=false; return true; }},   // FX-10
+    {"about",    &Menu::showabout,
+        [](Menu* m,float t){ m->updateAbout(t); },
+        [](Menu* m){ m->renderAbout(); GLW::drawVersionTag(); },
+        [](Menu* m){ if(GLDialog::active()) return false; m->showabout=false; return true; }},
+    {"mods",     &Menu::showmods,
+        [](Menu* m,float t){ m->mods->update(t); if(!m->mods->isOpen()) m->showmods=false; },   // Back
+        [](Menu* m){ m->mods->render(); },
+        [](Menu* m){ if(!m->mods||GLDialog::active()) return false; m->mods->back(); m->showmods=false; return true; }},
 };
+static const int kScreenCount=(int)(sizeof(kScreens)/sizeof(kScreens[0]));
+
+int Menu::screenCount(){ return kScreenCount; }
+bool Menu::*Menu::screenFlag(int i){ return kScreens[i].shown; }
 
 int Menu::testBackSkip = -1;
 
@@ -456,27 +488,25 @@ bool Menu::back(){
     // K.7-3a: a mod's menu screen is over play and over everything the table lists (it closes the Console when
     // it opens), so it takes Escape first; its Back is the script's on_close.
     if(ModMenuScreen::isOpen()&&w&&w->game_mode==GAME_MODE_PLAY){ ModMenuScreen::back(); return true; }
-    const int n=(int)(sizeof(kBackScreens)/sizeof(kBackScreens[0]));
-    for(int i=0;i<n;i++){
+    for(int i=0;i<kScreenCount;i++){
         if(i==testBackSkip) continue;
-        const BackScreen& s=kBackScreens[i];
+        const Screen& s=kScreens[i];
         if(!(this->*s.shown)) continue;
         // The console runs over a world; every other screen is a menu-mode screen.
         if(s.shown!=&Menu::showconsole && s.shown!=&Menu::showsettings && (!w||w->game_mode!=GAME_MODE_MENU)) continue;
-        if(s.close(this)) return true;
+        if(s.back(this)) return true;
     }
     // Fallback (I.7): the world list goes back to home. Not over any open screen, the home screen,
     // mid-load, under a dialog or in play.
     if(!w||w->game_mode!=GAME_MODE_MENU) return false;
-    if(showhome||loading||GLDialog::active()||is_sharing||showlistscreen) return false;
-    for(int i=0;i<n;i++) if(this->*kBackScreens[i].shown) return false;
+    if(showhome||loading||GLDialog::active()) return false;
+    for(int i=0;i<kScreenCount;i++) if(this->*kScreens[i].shown) return false;
     showHome(true);
     return true;
 }
 
 void Menu::showHome(bool home){
     showhome=home?true:false;
-    if(!home) refreshfn();
 }
 
 // Split out of the constructor so the point space can change after the Menu exists — see the same
@@ -507,64 +537,7 @@ void Menu::layoutForScreen(){
         rect_loading.origin.y-=10;
     }
 	sbar->pos=rect_loading;
-	rect_loading.origin.y=SCREEN_HEIGHT-233;
-	fnbar->pos=rect_loading;
 
-	left_arrow.size.width=36;
-	left_arrow.size.height=89;
-   // if(IS_IPAD)
-	//left_arrow.origin.x=20;
-   // else
-    left_arrow.origin.x=0;
-	left_arrow.origin.y=SCREEN_HEIGHT/2-45;
-
-	right_arrow.size.width=36;
-	right_arrow.size.height=89;
-     if(IS_IPAD)
-	right_arrow.origin.x=SCREEN_WIDTH-41;
-    else
-       right_arrow.origin.x=SCREEN_WIDTH-36;
-	right_arrow.origin.y=SCREEN_HEIGHT/2-45;
-
-
-
-	rect_options.size.width=180;
-	rect_options.size.height=62;
-	rect_options.origin.x=(SCREEN_WIDTH)/2-90;
-
-	rect_options.origin.y=5;
-
-	rect_share.size.width=70;
-	rect_share.size.height=70;
-    if(!IS_IPAD)
-	rect_share.origin.x=0;
-    else{
-    rect_share.origin.x=20;
-    }
-	rect_share.origin.y=11;
-
-
-	rect_loadshared.size.width=70;
-	rect_loadshared.size.height=70;
-	rect_loadshared.origin.x=SCREEN_WIDTH-70;
-	rect_loadshared.origin.y=11;
-
-
-
-	rect_delete.size.width=70;
-	rect_delete.size.height=70;
-    if(!IS_IPAD)
-        rect_delete.origin.x=0;
-    else{
-        rect_delete.origin.x=20;
-    }
-	rect_delete.origin.y=(SCREEN_HEIGHT-70);
-
-
-	rect_create.size.width=70;
-	rect_create.size.height=70;
-	rect_create.origin.x=(SCREEN_WIDTH-70);
-	rect_create.origin.y=(SCREEN_HEIGHT-70);
 }
 
 Menu::Menu(){
@@ -573,14 +546,8 @@ Menu::Menu(){
     kit=new MenuKit();
     settings=new SettingsMenu();
     menu_back=new Menu_background();
-	delete_mode=false;
-	share_mode=false;
-
 	sbar=new statusbar(CGRectMake(0,0,0,0));
-	fnbar=new statusbar(CGRectMake(0,0,0,0));
 	this->layoutForScreen();
-    share_menu=new ShareMenu();
-	fnbar->clear();
 
 
 	world_list=NULL;
@@ -599,14 +566,9 @@ Menu::Menu(){
 		node=node->next;
 	}
 	
-	shareutil=new ShareUtil();
 	showsettings=false;
-	is_sharing=false;
-    showlistscreen=false;
     loading=false;
-	loading_world_list=0;
 	
-    shared_list=new SharedList();
     browser=new WorldBrowser();
     showbrowser=false;
     mods=new ModsMenu();
@@ -622,73 +584,6 @@ Menu::Menu(){
     showhome=true;   // I.7: boot lands on the home screen
     showabout=false;
 	
-    
-   /*  WorldNode* new_world;
-    
-    ///sample terrain gens
-   new_world=malloc(sizeof(WorldNode));
-    memset(new_world,0,sizeof(WorldNode));
-    new_world->display_name=@"Mountains";
-    new_world->file_name=[NSString stringWithFormat:@"%@.eden",genhash()];
-    [new_world->file_name retain];
-    [new_world->display_name retain];
-    [self addWorld:new_world];
-    selected_world=new_world;
-    [sbar setStatus:[NSString stringWithFormat:@"%@ created",new_world->display_name]
-                   :2];
-    [fnbar setStatus:selected_world->display_name :9999];
-    
-    
-  // WorldNode* new_world;
-    new_world=malloc(sizeof(WorldNode));
-    memset(new_world,0,sizeof(WorldNode));
-    new_world->display_name=@"Red planet";
-    new_world->file_name=[NSString stringWithFormat:@"%@.eden",genhash()];
-    [new_world->file_name retain];
-    [new_world->display_name retain];
-    [self addWorld:new_world];
-    selected_world=new_world;
-    [sbar setStatus:[NSString stringWithFormat:@"%@ created",new_world->display_name]
-                   :2];
-    [fnbar setStatus:selected_world->display_name :9999];
-    
-    new_world=malloc(sizeof(WorldNode));
-    memset(new_world,0,sizeof(WorldNode));
-    new_world->display_name=@"River Trees";
-    new_world->file_name=[NSString stringWithFormat:@"%@.eden",genhash()];
-    [new_world->file_name retain];
-    [new_world->display_name retain];
-    [self addWorld:new_world];
-    selected_world=new_world;
-    [sbar setStatus:[NSString stringWithFormat:@"%@ created",new_world->display_name]
-                   :2];
-    [fnbar setStatus:selected_world->display_name :9999];
-    
-    
-    new_world=malloc(sizeof(WorldNode));
-    memset(new_world,0,sizeof(WorldNode));
-    new_world->display_name=@"Ice slides";
-    new_world->file_name=[NSString stringWithFormat:@"%@.eden",genhash()];
-    [new_world->file_name retain];
-    [new_world->display_name retain];
-    [self addWorld:new_world];
-    selected_world=new_world;
-    [sbar setStatus:[NSString stringWithFormat:@"%@ created",new_world->display_name]
-                   :2];
-    [fnbar setStatus:selected_world->display_name :9999];
-    
-    new_world=malloc(sizeof(WorldNode));
-    memset(new_world,0,sizeof(WorldNode));
-    new_world->display_name=@"Ponies";
-    new_world->file_name=[NSString stringWithFormat:@"%@.eden",genhash()];
-    [new_world->file_name retain];
-    [new_world->display_name retain];
-    [self addWorld:new_world];
-    selected_world=new_world;
-    [sbar setStatus:[NSString stringWithFormat:@"%@ created",new_world->display_name]
-                   :2];
-    [fnbar setStatus:selected_world->display_name :9999];*/
-    
     
     /*
      if(g_terrain_type==0){
@@ -712,25 +607,17 @@ void Menu::activate(){
     // activates the menu before MpWorld::endSession, so the session still reads as active here.
     if(MpWorld::active()){ showservers=false; openServers(); }   // a fresh open re-probes the list
 	sbar->clear();   // UX.4 (P3): "Choose world to load" repeated what the selected row already says
-	if(selected_world!=NULL)
-	fnbar->setStatus(selected_world->display_name ,9999);
-	share_menu->activate();
-	shared_list->activate();
 }
 void Menu::deactivate(){
     sbar->clear();
-    fnbar->clear();
-    share_menu->deactivate();
-	shared_list->deactivate();
-	
 }
 void Menu::loadWorlds(){
 	World::getWorld->fm->cleanConversionTemps();   // a killed conversion's .spill/.converting
 	World::getWorld->fm->adoptLooseWorlds();       // K.0w-2: loose .emod -> Worlds/<id>/ (plan §4)
-	// The tutorial world is no longer installed automatically: Settings > Experiments > Generate tutorial world.
+	while(world_list)removeWorld(world_list);   // a rescan frees the old nodes
 	world_list=NULL;
 	selected_world=NULL;
-	world_list_end=world_list;
+	world_list_end=NULL;
 	std::vector<FileManager::WorldEntry> entries;
 	World::getWorld->fm->listWorlds(&entries);   // K.0w-4: the one shared lister (Storage uses it too)
 	for(size_t i=0;i<entries.size();i++){
@@ -743,7 +630,6 @@ void Menu::loadWorlds(){
 			world_list_end=node;
 			world_list=node;
 			selected_world=node;
-			fnbar->setStatus(selected_world->display_name ,9999);
 		}else{
 			world_list_end->next=node;
 			node->prev=world_list_end;
@@ -759,7 +645,7 @@ void Menu::loadWorlds(){
 	// front-ends already have a real empty state for that (public/eden-menu.js's "No worlds yet"
 	// card; the GL carousel simply draws nothing, its layout is already NULL-guarded).
 	// selected_world stays NULL in that case -- every deref of it reachable from an empty list is
-	// guarded; see Menu::refreshfn/activate and the layout block below.
+	// guarded; see Menu::activate and the layout block below.
 }
 void Menu::addWorld(WorldNode* node){
 	if(world_list_end==NULL){
@@ -791,13 +677,8 @@ void Menu::removeWorld(WorldNode* node){
 	}
 	
 	delete node;   // G.2b-2: was free() (which also leaked the two retained names)
-	if(selected_world)
-		fnbar->setStatus(selected_world->display_name ,9999);
-	else{
-		fnbar->setStatus("" ,9999);
-	}
 }
-static const int usage_id=7;
+static const int usage_id=TOUCH_MENU;
 #define SPACE 75
 
 // ---------------------------------------------------------------------------------------------
@@ -806,7 +687,7 @@ static const int usage_id=7;
 // In the action bar beside Delete since Stage 5.6 (layoutKit places it); offered only where the
 // host has GL text entry, so on web the bar is Delete · Play.
 bool Menu::renameOffered(){
-    if(!selected_world||delete_mode||share_mode||loading) return false;
+    if(!selected_world||loading) return false;
     if(!GLDialog::textEntryAvailable()) return false;
     return true;
 }
@@ -814,7 +695,7 @@ bool Menu::renameOffered(){
 // H.15: the same slot is Properties now (world-properties-plan.md). The screen is the only way in;
 // beginRename()/renameSelected() stay as the name's save path for an `.eden` and for the harness.
 bool Menu::propertiesOffered(){
-    return selected_world!=NULL&&!delete_mode&&!share_mode&&!loading;
+    return selected_world!=NULL&&!loading;
 }
 
 void Menu::openProperties(){
@@ -826,7 +707,7 @@ void Menu::openProperties(){
 // Stage S / S.5: Share sits beside Rename on the hosts that have it (native; WorldShare::offered
 // also wants a playable world selected and nothing running). Drawn disabled while it cannot act.
 bool Menu::shareShown(){
-    return selected_world!=NULL&&!delete_mode&&!share_mode;
+    return selected_world!=NULL;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -879,7 +760,6 @@ bool Menu::renameSelected(const char* utf8){
         return false;
     }
     selected_world->display_name=nn;
-    fnbar->setStatus(selected_world->display_name,9999);
     sbar->setStatus(strf("Renamed to %s",nn.c_str()),2);
     return true;
 }
@@ -1026,65 +906,19 @@ void Menu::updateAbout(float etime){
 void Menu::update(float etime){
 	menu_back->update(etime);
 	WorldShare::update();   // S.5: a running export/upload advances a slice per menu frame
-	if(is_sharing){
-		share_menu->update(etime);
-		return;
-	}
     if(loading){
         if(loading>=4&&LOW_MEM_DEVICE)
         fade_out+=etime/2;
         return;
     }
-	if(loading_world_list){
-		loading_world_list=0;
-        shared_list->finished_list_dl=false;
-        
-		shareutil->getSharedWorldList();
-		showlistscreen=true;
-        
-	}
-	if(showsettings){
-		settings->update(etime);
-		return;
-	}
-	if(shownewworld){
-		newworld->update(etime);
-		if(!newworld->isOpen()) shownewworld=false;   // Back, or Play (which set loading)
-		return;
-	}
-	if(showprops){
-		props->update(etime);
-		if(!props->isOpen()) showprops=false;   // Back, or a save
-		return;
-	}
-	if(showmods){
-		mods->update(etime);
-		if(!mods->isOpen()) showmods=false;   // Back
-		return;
-	}
-	if(showbrowser){
-		browser->update(etime);
-		if(!browser->isOpen()) showbrowser=false;   // Back, or a download handed back a world
-		return;
-	}
-	// MP.6: a join started from elsewhere (--mp-join, the Disconnected dialog's Reconnect) shows its
-	// Connecting window on the server list.
-	if(!showservers){
-		const int js=eden_mp_join_state(NULL);
-		if(js>=EDEN_MP_JOIN_CONNECTING&&js<=EDEN_MP_JOIN_RECEIVING) openServers();
-	}
-	if(showservers){
-		servers->update(etime);
-		if(!servers->isOpen()) showservers=false;   // Back (to home)
-		return;
-	}
-	if(showlistscreen){
-		shared_list->update(etime);
-		
-	}
-	if(showabout){
-		updateAbout(etime);
-		return;
+	for(const Screen& sc:kScreens){
+		// MP.6: a join started from elsewhere (--mp-join, the Disconnected dialog's Reconnect) shows its
+		// Connecting window on the server list.
+		if(sc.shown==&Menu::showservers&&!showservers){
+			const int js=eden_mp_join_state(NULL);
+			if(js>=EDEN_MP_JOIN_CONNECTING&&js<=EDEN_MP_JOIN_RECEIVING) openServers();
+		}
+		if(sc.update&&this->*sc.shown){ sc.update(this,etime); return; }
 	}
 	if(showhome){
 		updateHome(etime);   // I.7
@@ -1190,68 +1024,6 @@ void Menu::update(float etime){
 	
 }
 
-bool Menu::loadShared(SharedListNode* sharedNode){
-    const std::string rfile_name=World::getWorld->fm->documents+"/"+sharedNode->file_name;
-    const char* fname=rfile_name.c_str();
-    const std::string temp_name=World::getWorld->fm->documents+"/temp";
-    const char* tname=temp_name.c_str();
-    
-    
-   FILE* fsource = fopen(fname, "rb");
-    if(!fsource){
-        printg("cant open %s\n",fname);
-        return false;
-    }
-    
-    FILE* fdest = fopen(tname, "wb");
-    if(!fdest)
-    {
-        printg("cant open temp\n");
-        fclose(fsource);
-        return false;
-    }
-    printg("source: %s\ndest: %s\n",fname,tname);
-     int ret=decompressFile(fsource, fdest);
-  
-    
-    fclose(fsource);
-    fclose(fdest);
-    remove(fname);
-    rename(tname,fname);
-    if (ret != Z_OK){
-        zerr(ret);
-        remove(fname);
-        return false;
-    }
-    
-    
-	WorldNode* new_world;
-	new_world=new WorldNode();
-	new_world->display_name=sharedNode->name;
-	new_world->file_name=sharedNode->file_name;
-	addWorld(new_world);
-	selected_world=new_world;
-    fnbar->setStatus(selected_world->display_name ,9999);
-    
-    
-   // addToIndex([selected_world->file_name cStringUsingEncoding:NSUTF8StringEncoding],selected_world->display_name);
-   
-   // addToIndex([selected_world->file_name cStringUsingEncoding:NSUTF8StringEncoding],selected_world->display_name);
-	
-   
-	//[shareutil loadShared:sharedNode->file_name];
-	return true;	
-	
-}
-void Menu::refreshfn(){
- // selected_world is legitimately NULL now whenever no world exists (see loadWorlds).
- if(selected_world==NULL){
-     fnbar->setStatus("" ,9999);
-     return;
- }
- fnbar->setStatus(selected_world->display_name ,9999);
-	
-}
 void Menu::renderKit(){
     using namespace GLW;
     layoutKit();
@@ -1322,49 +1094,12 @@ void Menu::render(){
 	
 	
 	
-	if(showsettings){
-		settings->render();
-        Graphics::endMenu();
-		
-		return;
-	}
-	if(showabout){
-		renderAbout();
-		GLW::drawVersionTag();
-		Graphics::endMenu();
-		return;
-	}
-	if(shownewworld){
-		newworld->render();
-        Graphics::endMenu();
-		return;
-	}
-	if(showprops){
-		props->render();
-        Graphics::endMenu();
-		return;
-	}
-	if(showmods){
-		mods->render();
-        Graphics::endMenu();
-		return;
-	}
-	if(showbrowser){
-		browser->render();
-        Graphics::endMenu();
-		return;
-	}
-	if(showlistscreen){
-		shared_list->render();
-        Graphics::endMenu();
-		
-		return;
-	}
-	if(is_sharing==1){
-		share_menu->render();
-        Graphics::endMenu();
-		
-		return;
+	for(const Screen& sc:kScreens){
+		if(sc.render&&this->*sc.shown){
+			sc.render(this);
+			Graphics::endMenu();
+			return;
+		}
 	}
 		Pen::color(1.0, 1.0, 1.0, 1.0f);
 	//[Graphics drawRect:20:20:SCREEN_WIDTH-20:SCREEN_HEIGHT-20];
@@ -1380,8 +1115,7 @@ void Menu::render(){
 	renderHome();
     }else
 	// Stage 5.6: the kit window replaces the carousel, the corner icons and the two statusbar lines
-	// (sbar's text is drawn by the kit as the status line; fnbar's job, naming the selection, is
-	// the selected row's).
+	// (sbar's text is drawn by the kit as the status line; the selection is the selected row).
 	renderKit();
     if(!showservers) GLW::drawVersionTag();   // UX.3 (B3): home and the world list only; the server screens have a Back there
     if(AUTO_LOAD&&loading==0){
@@ -1401,23 +1135,6 @@ void Menu::render(){
                     loading=4;
                 }
                 else{
-                    extern int g_terrain_type;
-                        
-                    g_terrain_type=0;
-                    if(selected_world->display_name=="Mountains"){
-                        g_terrain_type=3;
-                    }else if(selected_world->display_name=="Red planet"){
-                        g_terrain_type=1;
-                    }else if(selected_world->display_name=="River Trees"){
-                        g_terrain_type=2;
-                    }else if(selected_world->display_name=="Desert"){
-                        g_terrain_type=4;
-                    }else if(selected_world->display_name=="Ponies"){
-                        g_terrain_type=5;
-                    }else if(selected_world->display_name=="Normal"){
-                        g_terrain_type=0;
-                    }
-                  //  g_terrain_type=2;
                    
                     //loading=4;
                     /*new world prompt
@@ -1488,7 +1205,6 @@ void Menu::startNewWorld(const std::string& name){
     new_world->file_name=FileManager::newWorldFileName();   // always .emod (S.8)
     addWorld(new_world);
     selected_world=new_world;
-    fnbar->setStatus(selected_world->display_name ,9999);
     loading=1;
     sbar->setStatus("Loading " ,9999);
 }

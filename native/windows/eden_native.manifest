@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- FX-3: the UTF-8 code page. On Windows 10 1903+ this makes every narrow ("A") API the engine and the
+     CRT use (getenv, argv, fopen, stat, std::ifstream) read and write UTF-8, the encoding every path in
+     the engine is held in. Without it they use the ANSI code page, and a non-ASCII user or install
+     directory came back as bytes the UTF-8 file layer could not open (or a path it threw on).
+     Checked at run time by --base-selftest (GetACP() == 65001). Embedded by eden_native.rc.in. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

@@ -14,7 +14,6 @@
 #include "Geometry.h"
 #include "SkyCycle.h"
 #include "Shadow.h"   // H.2 baked shadows
-#include "SunShadow.h"   // SH.3: geometry changes re-render the sun-shadow map
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 
 
@@ -29,13 +28,12 @@ static Terrain* ter;
 // kill switch and the A/B lever: FALSE restores the old scheduling exactly (the bit is still kept,
 // nothing reads it). g_empty_selfcheck makes rebuild2() run the full scan on a chunk the bit calls
 // empty and count the ones that were not (must stay 0). Both written only by diagnostics exports
-// (port/src/seam/DebugState.cpp) and read only on the main thread.
+// (port/src/harness/probes.cpp) and read only on the main thread.
 bool g_empty_shortcut = true;
 bool g_empty_selfcheck = false;
 int  g_empty_selfcheck_runs = 0;
 int  g_empty_selfcheck_stale = 0;
 
-extern unsigned short allIndices[INDICES_MAX];
 
 extern int16_t cubeTexture[];
 extern int16_t liquidTexture[2*6*6];
@@ -65,9 +63,8 @@ extern float cubeNormals[3*6*6];
 void TerrainChunk::resetForReuse(){
     
     memset(pblocks,0,sizeof(block8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
-   // printg("leaking memory freeing small blocks\n");
- //   memset(sblocks,0,sizeof(SmallBlock*)*CHUNK_SIZE3);
     memset(pcolors,0,sizeof(color8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
+    std::vector<SmallHost>().swap(hosts);   // MB.2: the voxels are air now
     if(objects){free(objects);objects=NULL;}   // Q.1 F6
     num_objects=0;
     n_vertices=0;
@@ -79,10 +76,8 @@ void TerrainChunk::resetForReuse(){
 TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
     rebuildCounter=0;
 	 
-     //   psblocks=sblocks;
 		memset(pblocks,0,sizeof(block8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
     
-  //  pblocks2=blocks2;
     
     num_objects=0;
     objects=NULL;
@@ -90,12 +85,11 @@ TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
     modified=false;
     bakedNight=pendingNight=false;   // DN.5
     typesEmpty=false;   // R.2: "not known" until Terrain::addChunk sees what lands in it
- //   memset(sblocks,0,sizeof(SmallBlock*)*CHUNK_SIZE3);
     
     memset(pcolors,0,sizeof(color8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
-    indices=NULL;
 	ter=terrain;
 	vertexBuffer=vertexBuffer2=elementBuffer=0;
+    idx32=false;
 	vbCapacity=vb2Capacity=0;
 
     num_objects=0;
@@ -106,11 +100,7 @@ TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
 		rbounds[i]=(float)pbounds[i]*BLOCK_SIZE;
 		
 	}
-    /*for(int i=0;i<CHUNK_SIZE3;i++){
-        lightsf[i]=randf(.1f)+.9f;
-    }*/
 
-    isTesting=0;
 	n_vertices=0;
     n_vertices2=0;
     verticesbg=NULL;
@@ -139,14 +129,13 @@ TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
         visibleFaces[i]=false;
     }
    
-  //  needsRebuild=FALSE;//just a flag for terrain to use right now, not used internally
-    
-    
-	
 }
 
 void TerrainChunk::setBounds( int* boundz){
     modified=false;
+    // MB.2: every path that lands a column calls this first, so the slot's old hosts never reach the new column
+    // (readColumn then loads the new one's).
+    std::vector<SmallHost>().swap(hosts);
 	for(int i=0;i<6;i++){
 		pbounds[i]=boundz[i];
        
@@ -154,15 +143,23 @@ void TerrainChunk::setBounds( int* boundz){
 	}	
 }
 static int face_visibility[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-//static Vector lighting[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
+// FX-1: rebuild2's post-fill invariant aborts under ASan (a count/fill disagreement is a bug to see).
+#if defined(__SANITIZE_ADDRESS__)
+#define EDEN_TC_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define EDEN_TC_ASAN 1
+#endif
+#endif
+#ifndef EDEN_TC_ASAN
+#define EDEN_TC_ASAN 0
+#endif
+int g_mesh_fill_mismatch=0;   // FIX.1: rebuild2 meshes dropped by the post-fill invariant (selftests read it)
+bool g_test_count80=false;    // --mp-mutate=count80 (FIX.1): type 80 keeps its faces in the count pass again
+bool g_test_idx_cap=false;   // --render-mutate=u16cap (FIX.2): stock's 32,768-vertex cap on the drawn faces again
+bool g_test_lone_portal=false;   // --mp-mutate=loneportal (FIX.1): a portal top with no bottom registers again
 static short face_size[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*6];
 
-//static vertexStructSmall vertices[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*6*6];
-//static vertexStructSmall vertices2[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*6*6];
-
-
-
-//static int count=0;
 extern BurnNode* burnList;
 static int angledFace[TYPE_ICE_SIDE4-TYPE_STONE_RAMP1+1]={
     5,5,5,5,
@@ -194,15 +191,11 @@ bool TerrainChunk::testNoCeilingTop=false;
 #define SIDE3 6
 #define SIDE4 7
 
-//static WetNode* ugly_node;
 
 extern map_t wetmap;
 extern bool isRampFaceSolid[4][6];
 extern bool isSideFaceSolid[4][6];
 
-//const static int dx[6]={-1,1,0,0,0,0};
-//const static int dy[6]={0,0,-1,1,0,0};
-//const static int dz[6]={0,0,0,0,-1,1};
 const static int dz2[6]={-1,1,0,0,0,0};
 const static int dx2[6]={0,0,-1,1,0,0};
 const static int dy2[6]={0,0,0,0,-1,1};
@@ -220,6 +213,114 @@ extern int getLevel(int type);
 extern int getBaseType(int type);
 extern int g_offcx;
 extern int g_offcz;
+
+// ---- MB.3: small-block hosts (docs/rendering.md "Small blocks") ------------------------------------------------
+// One function, emitHost, decides every face of a host's cells, and rebuild2's count and fill passes both call it
+// (rule 7): HostCount adds the face to the counts, HostFill writes its 6 vertices. Count and fill run in the same
+// synchronous rebuild2 with no world write in between, so the two calls see equal inputs and make equal decisions.
+bool g_test_hostcount=false;   // --mesh-mutate=hostcount (MB.3): the count pass misses each host's first face
+
+static const int faceAxis[6]={2,2,0,0,1,1};      // the normal's axis (0 x, 1 y, 2 z) of face f, in dx2/dy2/dz2 order
+static const int faceSign[6]={-1,1,-1,1,-1,1};
+static const int rampDir[6]={3,1,2,0,4,5};       // face f as isRampFaceSolid/isSideFaceSolid's direction d
+
+// Does a neighbour of type nt (paint np) hide the face of a cell of type t (paint p)? The full-block rule, per cell:
+// an opaque (not see-through, not IS_NOTSOLID) neighbour hides it, and so does the same see-through type and paint.
+static inline bool cellHides(int t,int p,int nt,int np){
+    if(nt<=0||nt==TYPE_CUSTOM)return false;
+    if(blockinfo[nt]&IS_ATLAS2)return nt==t&&np==p;
+    return !(blockinfo[nt]&IS_NOTSOLID);
+}
+
+// The voxel next to a host, across face f.
+struct HostNb { int type,paint; const SmallHost* host; };
+
+// Does that voxel hide the face toward it of cell c (x, y, z in an n grid) of type t, paint p?
+static bool voxelHides(int f,const int c[3],int n,int t,int p,const HostNb& nb){
+    if(nb.type==-2)return true;   // below the world (full blocks draw no bottom at y 0 either)
+    if(nb.host){
+        // the neighbour's touching cells, at quarter resolution: hidden only when every one of them hides this face
+        const SmallHost& h=*nb.host;
+        const int m=h.n,k=4/n,ax=faceAxis[f],t1=ax==0?1:0,t2=ax==2?1:2;
+        int nc[3];
+        nc[ax]=faceSign[f]>0?0:m-1;
+        for(int q1=c[t1]*k;q1<c[t1]*k+k;q1++)
+            for(int q2=c[t2]*k;q2<c[t2]*k+k;q2++){
+                nc[t1]=q1*m/4; nc[t2]=q2*m/4;
+                const int j=sh_index(m,nc[0],nc[2],nc[1]);
+                if(!cellHides(t,p,h.type(j),h.paint(j)))return false;
+            }
+        return true;
+    }
+    const int nt=nb.type;
+    if(nt>=TYPE_STONE_RAMP1&&nt<=TYPE_ICE_RAMP4)return isRampFaceSolid[nt%4][rampDir[f]];
+    if(nt>=TYPE_STONE_SIDE1&&nt<=TYPE_ICE_SIDE4)return isSideFaceSolid[nt%4][rampDir[f]];
+    return cellHides(t,p,nt,nb.paint);
+}
+
+// Each face's texture coordinate t (0 u, 1 v) on the full cube is P[axis] or 1-P[axis] of its vertex position P:
+// derived once from cubeShortVertices/cubeTexture, so a cell's crop of the tile is where it sits on the full face.
+static int texAxis[6][2],texFlip[6][2];
+static void hostTexInit(){
+    static bool done=false;
+    if(done)return;
+    done=true;
+    for(int f=0;f<6;f++)
+        for(int t=0;t<2;t++){
+            texAxis[f][t]=0; texFlip[f][t]=0;
+            bool found=false;
+            for(int a=0;a<3&&!found;a++)
+                for(int fl=0;fl<2&&!found;fl++){
+                    bool ok=true;
+                    for(int v=0;v<6&&ok;v++){
+                        const int P=cubeShortVertices[f*18+v*3+a];
+                        ok=cubeTexture[f*12+v*2+t]==(fl?1-P:P);
+                    }
+                    if(ok){ texAxis[f][t]=a; texFlip[f][t]=fl; found=true; }
+                }
+            if(!found)printg("MB.3: cube face %d tex %d is not axis-aligned\n",f,t);
+        }
+}
+
+// The host at world (gx, gz, gy): every visible face of every non-air cell goes to s.face(f, atlas2, c, type, paint).
+template<class Sink> static void emitHost(const SmallHost& h,int gx,int gz,int gy,Sink& s){
+    HostNb nb[6];
+    bool enclosed=true;
+    Terrain* ter=World::getWorld->terrain;
+    for(int f=0;f<6;f++){
+        const int x=gx+dx2[f],z=gz+dz2[f],y=gy+dy2[f];
+        HostNb& b=nb[f];
+        b.host=NULL; b.paint=0;
+        if(y<0){ b.type=-2; continue; }
+        if(y>=T_HEIGHT){ b.type=0; enclosed=false; continue; }
+        b.type=GBLOCK(x,z,y);
+        if(b.type==TYPE_CUSTOM)b.host=ter->hostAt(x,z,y);
+        else b.paint=getColorc(x,z,y);
+        if(b.host||!b.type||(blockinfo[b.type]&(IS_NOTSOLID|IS_ATLAS2|IS_RAMPORSIDE)))enclosed=false;
+    }
+    if(enclosed)return;   // six opaque cubes round it: nothing inside can be seen
+    const int n=h.n;
+    int c[3];
+    for(c[0]=0;c[0]<n;c[0]++)
+        for(c[2]=0;c[2]<n;c[2]++)
+            for(c[1]=0;c[1]<n;c[1]++){
+                const int i=sh_index(n,c[0],c[2],c[1]);
+                const int t=h.type(i);
+                if(!t)continue;
+                const int p=h.paint(i);
+                const bool a2=(blockinfo[t]&IS_ATLAS2)!=0;
+                for(int f=0;f<6;f++){
+                    int d[3]={c[0],c[1],c[2]};
+                    d[faceAxis[f]]+=faceSign[f];
+                    bool hidden;
+                    if(d[faceAxis[f]]>=0&&d[faceAxis[f]]<n){
+                        const int j=sh_index(n,d[0],d[2],d[1]);
+                        hidden=cellHides(t,p,h.type(j),h.paint(j));
+                    }else hidden=voxelHides(f,c,n,t,p,nb[f]);
+                    if(!hidden)s.face(f,a2,c,t,p);
+                }
+            }
+}
 
 int TerrainChunk::rebuild2(){   //here be dragons//
     rebuildCounter++;
@@ -248,7 +349,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
     }
    
     
-   // self.num_objects=self.n_vertices=self.n_vertices2=0;
 	clearMeshes();
     memset(hasBlocky,0,sizeof(bool)*CHUNK_SIZE);
     // Stage R / R.2: an all-air chunk takes the "return early 1" below without the 4096-voxel scan.
@@ -263,15 +363,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
         return 0;
     }
     if(emptyShortcut)g_empty_selfcheck_runs++;
-   /* memset(lighting,0,sizeof(Vector)*CHUNK_SIZE);
-    for(int y=0;y<CHUNK_SIZE;y++){
-        for(int x=0;x<CHUNK_SIZE;x++){
-            
-			for(int z=0;z<CHUNK_SIZE;z++){
-                lighting[(x)*CHUNK_SIZE*CHUNK_SIZE+(z)*CHUNK_SIZE+(y)]=MakeVector(0,0,0);
-            }
-        }
-    }*/
     bool hasSeeThrough=false;
     bool hasAnything=false;
     for(int y=0;y<CHUNK_SIZE;y++){
@@ -281,8 +372,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 if( type==TYPE_LIGHTBOX){
                     has_light=true;
                     if(num_lamps<MAX_LAMPS){lamps[num_lamps][0]=x;lamps[num_lamps][1]=y;lamps[num_lamps][2]=z;num_lamps++;}   // AT.8
-                    //[self setLand:x:z:y:TYPE_GRASS];
-                    //type=TYPE_GRASS;
                 }
 				// K.1-3 (plan D12): bytes 128..255 are the world's palette ids, drawn from their rows (a
 				// definition's, or the "missing" block's: BlockRegistry::resolve), and never rewritten. Until
@@ -294,69 +383,15 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                     hasAnything=true;
                     hasBlocky[y]=true;
                 }else if(type==TYPE_CUSTOM){
-                  /*
-                    SmallBlock* sb=sblocks[CC(x,z,y)];
-                    if(sb==NULL){
-                        sblocks[CC(x,z,y)]=sb=malloc(sizeof(SmallBlock));
-                        printg("Custom with no blocks??\n");
-                        for(int i=0;i<8;i++){
-                            if(arc4random()%2==0)sb->blocks[i]=0;
-                            else{
-                                
-                                sb->blocks[i]=arc4random()%NUM_BLOCKS;
-                                if(blockinfo[sb->blocks[i]]&IS_OBJECT)sb->blocks[i]=TYPE_NONE;
-                                
-                                if(arc4random()%2==0)sb->colors[i]=0;
-                                else sb->colors[i]=arc4random()%30;
-                                
-                            }
-                        }
-                    }
-                  
-                    
-                    hasSeeThrough=TRUE;
-                    hasAnything=TRUE;
-                    hasBlocky[y]=TRUE;*/
+                    hasBlocky[y]=true;   // MB.3: a host's faces are its cells' (emitHost)
+                    hasAnything=true;
                 }else if(type==TYPE_LIGHTBOX){
-                    /*Vector color=colorTable[colors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]];
-                    if(colors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]==0){
-                        color=MakeVector(blockColor[type][0]/255.0f,blockColor[type][1]/255.0f,blockColor[type][2]/255.0f);
-                    }int r=6;
-                    for(int dx=-r;dx<=r;dx++){
-                        for(int dz=-r;dz<=r;dz++){
-                            for(int dy=-r;dy<=r;dy++){
-                                if(dx+x<0||dx+x>=CHUNK_SIZE||dy+y<0||dy+y>=CHUNK_SIZE||dz+z<0||dz+z>=CHUNK_SIZE)continue;
-                                int type=blocks[(x+dx)*CHUNK_SIZE*CHUNK_SIZE+(z+dz)*CHUNK_SIZE+(y+dy)];
-                                if(type==TYPE_NONE||type==TYPE_LIGHTBOX)continue;
-                                int min=MAX(MAX(ABS(dx),ABS(dz)),ABS(dy));
-                                if(min<=0||min>r)continue;      
-                                float strength=((float)r-(min-1))/(float)r;
-                                //  strength*=strength;
-                                Vector v=lighting[(x+dx)*CHUNK_SIZE*CHUNK_SIZE+(z+dz)*CHUNK_SIZE+(y+dy)];
-                                
-                                v.x+=color.x*strength;
-                                v.y+=color.y*strength;
-                                v.z+=color.z*strength;
-                                if(v.x>1)v.x=1;
-                                if(v.y>1)v.y=1;
-                                if(v.z>1)v.z=1;
-                                if(v.x!=0||v.y!=0||v.z!=0){
-                                    //  printg("strength: %f\n",strength);
-                                }
-                                lighting[(x+dx)*CHUNK_SIZE*CHUNK_SIZE+(z+dz)*CHUNK_SIZE+(y+dy)]=v;
-                            }
-                        }
-                    }*/
                     hasBlocky[y]=true;
                     hasAnything=true;
                 }else if(type!=0){
                     hasBlocky[y]=true;
                     hasAnything=true;
                     if(type==TYPE_DOOR_TOP||type==TYPE_GOLDEN_CUBE||type==TYPE_FLOWER||type==TYPE_PORTAL_TOP){
-                        if(type!=TYPE_DOOR_TOP&&type!=TYPE_GOLDEN_CUBE&&type!=TYPE_PORTAL_TOP){
-                            
-                          //  printg("flower in chunk, les do it\n"); flowers supported!
-                        }
                         num_objects++;
                     }
                 }
@@ -372,8 +407,7 @@ int TerrainChunk::rebuild2(){   //here be dragons//
         printg("R.2 empty-bit self-check: chunk at %d %d %d was marked empty and is not\n",
                pbounds[0],pbounds[1],pbounds[2]);
     }
-    if(!hasAnything){//printg("return early 1\n");
-         //printg("im gonna clear some old vertices\n");
+    if(!hasAnything){
         clearOldVerticesOnly=true;
 
         return 0;}
@@ -387,6 +421,9 @@ int TerrainChunk::rebuild2(){   //here be dragons//
     #define nbColor(x,z,y) (((x)>=pbounds[0]&&(x)<ex&&(z)>=pbounds[2]&&(z)<ez&&(y)>=pbounds[1]&&(y)<ey)? \
         pcolors[((x)-pbounds[0])*(CHUNK_SIZE*CHUNK_SIZE)+((z)-pbounds[2])*(CHUNK_SIZE)+((y)-pbounds[1])] : getColorc((x),(z),(y)))
    
+    // MB.3: a full block always draws its face toward a host (v1): type 80 is solid to liquids and creatures but
+    // never hides a neighbour's face.
+    #define NB_OPEN(t) ((IS_NOTSOLID&blockinfo[t])||(t)==TYPE_CUSTOM)
     if(hasSeeThrough){
         for(int gy=pbounds[1];gy<ey;gy++){
             if(!hasBlocky[gy-pbounds[1]])continue;
@@ -412,7 +449,7 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                         
                         type=GBLOCK_SAFE(gx+dx2[f],gz+dz2[f],gy+dy2[f]);
                         if((gx==0&&dx2[f]>0)||(gz==0&&dz2[f]>0)||(gy==0&&dy2[f]<0))continue;
-                        if(blockinfo[type]&IS_NOTSOLID||(f==5&&blockinfo[blockarray[idx1]]&IS_LIQUID&&getLevel(blockarray[idx1])<4)){
+                        if(blockinfo[type]&IS_NOTSOLID||type==TYPE_CUSTOM||(f==5&&blockinfo[blockarray[idx1]]&IS_LIQUID&&getLevel(blockarray[idx1])<4)){
                             isvisible|=1<<f;
                             if(blockinfo[type]&IS_ATLAS2){
                                 if(blockinfo[type]&IS_LIQUID){
@@ -449,31 +486,20 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 
                 for(int gz=pbounds[2];gz<ez;gz++){
                     
-
-                    
-                   
-                    
-                    
-                    
-                    //if(!gx||!gy||!gz||gx+1==T_HEIGHT||gz+1==T_HEIGHT||gy+1==T_HEIGHT)continue;
-                    
                     if(!GBLOCK(gx,gz,gy))continue;
                     int isvisible=0;
                     
                     
                     
-                    if((IS_NOTSOLID&blockinfo[GBLOCK(gx,gz,gy+1)]))isvisible|=FACE_TOP;
-                    if((IS_NOTSOLID&blockinfo[GBLOCK_SAFE(gx,gz,gy-1)]))isvisible|=FACE_BOTTOM;
+                    if(NB_OPEN(GBLOCK(gx,gz,gy+1)))isvisible|=FACE_TOP;
+                    if(NB_OPEN(GBLOCK_SAFE(gx,gz,gy-1)))isvisible|=FACE_BOTTOM;
                     
                     // crash count 9  are we not bounds checking when we do these border checks??? 
                     if(
-                       (IS_NOTSOLID&blockinfo[
-                                              GBLOCK(gx+1,gz,gy)
-                                              ]
-                        ) )isvisible|=FACE_RIGHT;
-                    if((IS_NOTSOLID&blockinfo[GBLOCK(gx-1,gz,gy)]))isvisible|=FACE_LEFT;
-                    if((IS_NOTSOLID&blockinfo[GBLOCK(gx,gz+1,gy)]))isvisible|=FACE_BACK;
-                    if((IS_NOTSOLID&blockinfo[GBLOCK(gx,gz-1,gy)]))isvisible|=FACE_FRONT;
+NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
+                    if(NB_OPEN(GBLOCK(gx-1,gz,gy)))isvisible|=FACE_LEFT;
+                    if(NB_OPEN(GBLOCK(gx,gz+1,gy)))isvisible|=FACE_BACK;
+                    if(NB_OPEN(GBLOCK(gx,gz-1,gy)))isvisible|=FACE_FRONT;
                     
                     if(isvisible){hasAnything=true;
                         hasVisy[gy-pbounds[1]]=true;
@@ -496,6 +522,14 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                     hasAnything=true;
                     hasVisy[CHUNK_SIZE-1]=true;
                 }
+    }
+    #undef NB_OPEN
+    // MB.3: every host is visited by both passes; emitHost decides its faces (an 80 with no host keeps the mask
+    // computed above, and the count pass clears it: FX-1).
+    for(const SmallHost& h:hosts){
+        face_visibility[h.idx]=FACE_ALL;
+        hasVisy[h.idx%CHUNK_SIZE]=true;
+        hasAnything=true;
     }
    
     
@@ -521,7 +555,7 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 int isvisible=face_visibility[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y];
                 
                 
-            //UNCOMMENT FOR FACE MERGING    color8 c1=colors[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y];
+
                 
                 int d;
                 
@@ -534,29 +568,7 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                             d=5;
                         }
                         
-                        int size=1;/* //UNCOMMENT FOR FACE MERGING
-                        if(!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&type!=TYPE_CUSTOM&&!(IS_LIQUID&blockinfo[type])&&!(IS_FLAMMABLE&blockinfo[type]&&isOnFire(x+bounds[0],z+bounds[2],y+bounds[1])))
-                            while(1){
-                                int nx=x+size*dx[d];
-                                int ny=y+size*dy[d];
-                                int nz=z+size*dz[d];
-                                if(nx<0||ny<0||nz<0||nx>=CHUNK_SIZE||ny>=CHUNK_SIZE||nz>=CHUNK_SIZE)break;
-                                int ntype=blocks[nx*CHUNK_SIZE*CHUNK_SIZE+nz*CHUNK_SIZE+ny];
-                                if(ntype!=type)break;
-                                color8 c2=colors[nx*(CHUNK_SIZE*CHUNK_SIZE)+nz*(CHUNK_SIZE)+ny];
-                                if(c1!=c2)break;
-                                if(!(face_visibility[nx*(CHUNK_SIZE*CHUNK_SIZE)+nz*(CHUNK_SIZE)+ny]&(1<<f))){
-                                    break;
-                                }
-                                if(!
-                                   v_equals(lighting[nx*(CHUNK_SIZE*CHUNK_SIZE)+nz*(CHUNK_SIZE)+ny],lighting[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y]))break;
-                                if(f==5&&getShadow(x+bounds[0],z+bounds[2],y+bounds[1])!=getShadow(nx+bounds[0],nz+bounds[2],ny+bounds[1]))break;            
-                                
-                                face_visibility[nx*(CHUNK_SIZE*CHUNK_SIZE)+nz*(CHUNK_SIZE)+ny]&=~(1<<f);
-                                
-                                size++;
-                                if(size>32)break;
-                            }*/
+                        int size=1;
                         face_size[x*(CHUNK_SIZE*CHUNK_SIZE*6)+z*(CHUNK_SIZE*6)+y*6+f]=size;
                     }
                 }
@@ -580,8 +592,11 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 int isvisible=face_visibility[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y];
                 if(blockinfo[type]&IS_PORTAL){
                    
-                    if(type==TYPE_PORTAL_TOP){
-                        
+                    // FX-6: a top with no portal bottom below (a peer's or a world file's bytes) would
+                    // give dir=-75 and Portal::enterPortal reads dx[-2]: no portal for it.
+                    const int below=getLandc(x+pbounds[0],z+pbounds[2],y+pbounds[1]-1);
+                    if(type==TYPE_PORTAL_TOP&&((below>=TYPE_PORTAL1&&below<=TYPE_PORTAL4)||g_test_lone_portal)){
+
                         objects[objidx].color=pcolors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y];
                        
                         objects[objidx].open=false;
@@ -606,7 +621,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                     
                     
                 }else if(blockinfo[type]&IS_OBJECT){
-                        //printg("object type detected\n");
 
                         face_visibility[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y]=0;
                         if(type==TYPE_DOOR_TOP){
@@ -645,12 +659,8 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                                 }
                             }
 
-                          // printg("door[%d] %f, %f, %f \n", objidx, objects[objidx].pos.x,  objects[objidx].pos.y,  objects[objidx].pos.z);
-
-
                             objidx++;
                         }else if(type==TYPE_GOLDEN_CUBE){
-                            // printg("got cube\n");
                             objects[objidx].color=pcolors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y];
                             objects[objidx].open=false;
                             objects[objidx].type=TYPE_GOLDEN_CUBE;
@@ -661,7 +671,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                             
                             objidx++;
                         }else if(type==TYPE_FLOWER){
-                            // printg("got flower\n");
                             objects[objidx].color=pcolors[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y];
                             objects[objidx].open=false;
                             objects[objidx].type=TYPE_FLOWER;
@@ -684,36 +693,20 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                             
                             
                         } else if(type==TYPE_CUSTOM)       {
-                            //printg("bad count3\n");
-                            /*
-                            face_visibility[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y]=FACE_ALL;
-                            SmallBlock* sb=sblocks[ x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y];
-                            for(int i=0;i<8;i++){
-                                int type2=sb->blocks[i];  
-                                
-                                if(type2<=0||(blockinfo[type2]&IS_OBJECT))continue;
-                                if(blockinfo[type2]&IS_ATLAS2){
-                                    for(int f=0;f<6;f++){		
-                                        
-                                        n_vertices2+=6;                          
-                                        num_vertices2[f]+=6;
-                                        
+                            // MB.3: a host counts what emitHost decides; the fill pass calls it the same way.
+                            // FX-1: an 80 with no host counts no vertices, so it must draw none: the fill pass
+                            // would draw it as a plain cube past the malloc below (rule 7).
+                            if(const SmallHost* h=sh_find(hosts,CC(x,z,y))){
+                                struct HostCount {
+                                    TerrainChunk* c; bool skip;
+                                    void face(int f,bool a2,const int*,int,int){
+                                        if(skip){ skip=false; return; }   // --mesh-mutate=hostcount
+                                        if(a2){ c->n_vertices2+=6; c->num_vertices2[f]+=6; }
+                                        else{ c->n_vertices+=6; c->num_vertices[f]+=6; }
                                     }
-                                    
-                                    
-                                }else{
-                                    for(int f=0;f<6;f++){	
-                                        
-                                        
-                                        n_vertices+=6;
-                                        if(type2>=TYPE_STONE_RAMP1&&type2<=TYPE_ICE_SIDE4&&f==angledFace[type2-TYPE_STONE_RAMP1])
-                                            num_vertices[6]+=6;                
-                                        else
-                                            num_vertices[f]+=6;
-                                        
-                                    }
-                                }
-                            }*/
+                                } cs={this,g_test_hostcount};
+                                emitHost(*h,x+pbounds[0],z+pbounds[2],y+pbounds[1],cs);
+                            }else if(!g_test_count80)face_visibility[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y]=0;
                         }else{
                             if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4){
                                 isvisible|=(1<<angledFace[type-TYPE_STONE_RAMP1]);
@@ -744,28 +737,30 @@ int TerrainChunk::rebuild2(){   //here be dragons//
     }else if(objidx!=num_objects){
         printg("miscount on num objects\n");
     }
-    if(num_objects>0){
-        //printg("%d doors in this chunk \n",num_objects);
-    }
-    if(!n_vertices&&!n_vertices2){//printg("return early 3\n");
-     //    printg("im gonna clear some old vertices\n");
+    if(!n_vertices&&!n_vertices2){
         clearOldVerticesOnly=true;
         
         return 0;}
-    //face_idx[0]=0;
-    //face_idx2[0]=0;
-    for(int i=1;i<7;i++){       
+    for(int i=1;i<7;i++){
         face_idx[i]=num_vertices[i-1]+face_idx[i-1];
         face_idx2[i]=num_vertices2[i-1]+face_idx2[i-1];
         if(face_idx[i]>n_vertices){
             printg("f1  %d>%d\n",face_idx[i],n_vertices);
-            
+
         }
         if(face_idx2[i]>n_vertices2){
             printg("f2  %d>%d\n",face_idx2[i],n_vertices2);
-            
+
         }
     }
+    // FX-1: each face range's end as counted. The fill below never writes past one (a count/fill
+    // disagreement drops the mesh instead of overrunning the heap), and must end exactly on each.
+    int face_end[7],face_end2[7];
+    for(int i=0;i<7;i++){
+        face_end[i]=face_idx[i]+num_vertices[i];
+        face_end2[i]=face_idx2[i]+num_vertices2[i];
+    }
+    bool fillOverrun=false;
     
     float skylight=1.0f;
     float light[3]={1.0f,1.0f,1.0f};
@@ -805,337 +800,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
         offsets[1]=y;
         offsets[2]=z;	
         
-       /* if(type==TYPE_CUSTOM){
-            //custom start
-            SmallBlock* sb=sblocks[idx];
-            for(int ci=0;ci<8;ci++){
-                if(sb->blocks[ci]!=0){
-                    int offsets2[3];
-                    if(ci%2==0)offsets2[1]=2;
-                    else offsets2[1]=0;
-                    
-                    if((ci/2)%2==0)offsets2[2]=2;
-                    else offsets2[2]=0;
-                    
-                    if((ci/4)%2==0)offsets2[0]=2;
-                    else offsets2[0]=0;
-                    
-                    float paint[3];
-                    float light[3];
-                    int type=sb->blocks[ci];
-                    if(type==0)continue;
-                    color8 clr=sb->colors[ci];                    
-                    BOOL coloring=false;
-                    BOOL isLiquid=false;
-                    Vector cl=colorTable[clr];
-                    paint[0]=cl.x;
-                    paint[1]=cl.y;
-                    paint[2]=cl.z;
-                   // Vector lightv=lighting[(x)*CHUNK_SIZE*CHUNK_SIZE+(z)*CHUNK_SIZE+(y)];
-                   // light[0]=lightv.x;
-                   // light[1]=lightv.y;
-                   // light[2]=lightv.z;
-                    //if(light[0]!=0||light[1]!=0||light[2]!=0)
-                    // printg("lighting at(%d,%d,%d),  (%f,%f,%f)\n",x,y,z,light[0],light[1],light[2]);
-                    //int corners[4]={4,4,4,4};
-                    int top_shadow=255;
-                    if(FACE_TOP&isvisible){
-                        top_shadow-=0;//getShadow(x+bounds[0],z+bounds[2],y+bounds[1]);
-                    }
-                    // if(top_shadow!=255)NSLog(@"yay");
-                    vertexStructSmall* vert_array=verticesbg;
-                    int vert_c=v_idx;
-                    //NSLog(@"v_idx: %d, nvert:%d",v_idx,n_vertices);
-                    BOOL is2=FALSE;
-                    if(blockinfo[type]&IS_ATLAS2){
-                        is2=TRUE;
-                        vert_array=verticesbg2;
-                        vert_c=v_idx2;
-                    }
-                    
-                    int rtype;
-                    int sideface=-1;
-                    int wshadow=80;
-                    
-                    int specialFace=-1;
-                    
-                    int gshadows[8]={235,178,191,223,  204, 159,127, 160,  };
-                    if((type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)){
-                        specialFace=angledFace[type-TYPE_STONE_RAMP1];
-                        rtype=type%4;
-                        if(type>=TYPE_STONE_SIDE1)rtype+=4;
-                        wshadow=gshadows[rtype];
-                        sideface=specialFace;
-                        
-                        
-                        //corners[0]=corners[1]=corners[2]=corners[3]=0;
-                        if((type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4))
-                            top_shadow=( wshadow )/255.0f*top_shadow;
-                    }
-                    
-                    if(clr==0){
-                        if(trait_paintArtChunk(type)){   // K.2-1
-                            coloring=TRUE;
-                        }
-                        for(int i=0;i<3;i++)
-                            paint[i]=(float)blockColor[type][i]/255;
-                    }
-                    const int16_t* cubeVertices=cubeShortVertices;
-                    const int16_t* cubeTextureCustom=cubeTexture;
-                    if(blockinfo[type]&IS_LIQUID){
-                        isLiquid=TRUE;
-                        int level=getLevel(type);
-                        int maxlevel=0;
-                        int maxleveld=0;
-                        for(int f=0;f<6;f++){
-                            if(!( isvisible&(1<<f) ) ){
-                                if(f!=4&&f!=5){
-                                    int type2=getLandc((bounds[0]+x+dx2[f]),(bounds[2]+z+dz2[f]),(bounds[1]+y+dy2[f]));
-                                    int level2=getLevel(type2);
-                                    if(level2>maxlevel){
-                                        maxlevel=level2;
-                                        maxleveld=f;
-                                    }
-                                }
-                                continue;
-                            }
-                            int sf=f*6*3;
-                            if(f!=4&&f!=5){
-                                int type2=getLandc(bounds[0]+x+dx2[f],(bounds[2]+z+dz2[f]),(bounds[1]+y+dy2[f]));
-                                int level2=getLevel(type2);
-                                if(level2<level){
-                                    if(getBaseType(type2)==getBaseType(type)){
-                                        
-                                        if(level2>maxlevel){
-                                            maxlevel=level2;
-                                            maxleveld=f;
-                                        }
-                                    }
-                                }else level2=level;
-                                
-                                
-                                
-                                for(int v=0;v<6;v++){
-                                    int sv=sf+v*3;
-                                    
-                                    
-                                    
-                                    if(cubeShortVertices[sv+1]){
-                                        liquidCube[sv+1]=level;
-                                    }else{
-                                        liquidCube[sv+1]=level2;
-                                    }
-                                    
-                                    
-                                }
-                                
-                            }else{
-                                for(int v=0;v<6;v++){
-                                    int sv=sf+v*3;
-                                    
-                                    
-                                    
-                                    if(cubeShortVertices[sv+1]){
-                                        liquidCube[sv+1]=level;
-                                    }
-                                    
-                                    
-                                }  
-                            }
-                            
-                        }
-                        
-                        if(maxlevel==level)maxleveld=0;
-                        if(maxlevel<level)maxleveld=(2+maxleveld)%4;
-                        const int16_t* cubeVerticesTop;
-                        //  printg("maxleveld:%d",maxleveld);
-                        if(maxleveld==0){                
-                            cubeVerticesTop=side3Texture;
-                        }else if(maxleveld==1){               
-                            cubeVerticesTop=side1Texture;
-                        }else if(maxleveld==2){               
-                            cubeVerticesTop=side2Texture;
-                        }else if(maxleveld==3){               
-                            cubeVerticesTop=side4Texture;
-                        }
-                        
-                        for(int v=0;v<6;v++){
-                            for(int coord=0;coord<2;coord++){
-                                
-                                liquidTexture[5*6*2+v*2+coord]=cubeVerticesTop[5*6*2+v*2+coord];
-                                
-                            }
-                        }
-                        
-                        cubeTextureCustom=liquidTexture;
-                        
-                        
-                    }else 
-                        if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
-                            
-                            if(type%4==0){
-                                cubeVertices=side1ShortVertices;
-                                cubeTextureCustom=side1Texture;
-                            }else if((type+1)%4==0){
-                                cubeVertices=side2ShortVertices;
-                                cubeTextureCustom=side2Texture;
-                            }else if((type+2)%4==0){
-                                cubeVertices=side3ShortVertices;
-                                cubeTextureCustom=side3Texture;
-                            }else if((type+3)%4==0){
-                                cubeVertices=side4ShortVertices;
-                                cubeTextureCustom=side4Texture;
-                            }
-                            
-                        }else if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
-                            if(type%4==0){
-                                cubeVertices=ramp1ShortVertices;
-                                cubeTextureCustom=ramp1Texture;
-                            }else if((type+1)%4==0){
-                                cubeVertices=ramp2ShortVertices;
-                                cubeTextureCustom=ramp2Texture;
-                            }else if((type+2)%4==0){
-                                cubeVertices=ramp3ShortVertices;
-                                cubeTextureCustom=ramp3Texture;
-                            }else if((type+3)%4==0){
-                                cubeVertices=ramp4ShortVertices;
-                                cubeTextureCustom=ramp4Texture;
-                            }
-                            
-                        }
-                    
-                    for(int f=0;f<6;f++){
-                        if(!( isvisible&(1<<f) ) )continue;
-                        int size=face_size[x*(CHUNK_SIZE*CHUNK_SIZE*6)+z*(CHUNK_SIZE*6)+y*6+f];
-                        int mergeAxis;
-                        if(f==5||f==4||f==0||f==1){
-                            mergeAxis=0;
-                        }else{
-                            mergeAxis=2;
-                        }
-                        
-                        
-                        if(!is2){
-                            if(f==specialFace){
-                                vert_c=face_idx[6];
-                                face_idx[6]+=6;
-                            }else{
-                                vert_c=face_idx[f];
-                                face_idx[f]+=6;  
-                            }
-                        }else{
-                            vert_c=face_idx2[f];
-                            face_idx2[f]+=6;  
-                            
-                        }
-                        
-                        int sf=f*6*3;
-                        
-                        int bf=blockTypeFaces[type][f];
-                        if(coloring){
-                            for(int i=0;i<3;i++)
-                                paint[i]=1.0f;
-                            
-                            if(bf==TEX_GRASS_TOP||bf==TEX_GRASS_TOP2)
-                            {
-                                
-                                
-                                for(int i=0;i<3;i++){
-                                    paint[i]=(float)(blockColor[type][i])/255;
-                                    if(paint[i]<0)paint[i]=0;
-                                }
-                            }
-                            else if(bf==TEX_GRASS_FLOWER){
-                                // H.14: full-colour art, drawn white (paint stays 1)
-                            }
-                            else if(trait_hasUnpaintedTwin(bf))
-                                bf=trait_unpaintedTwin(bf);   // K.2-1 (D.2t's 112-127 twins too)
-                            else if(bf==TEX_DIRT){
-                                for(int i=0;i<3;i++)
-                                    paint[i]=(float)blockColor[TEX_DIRT][i]/255;
-                            }else if(!(blockinfo[type]&IS_LIQUID)&&type!=TYPE_VINE){
-                                for(int i=0;i<3;i++)
-                                    paint[i]=(float)blockColor[type][i]/255;
-                            }
-                            
-                        }
-                        if(type!=TYPE_LIGHTBOX)
-                            for(int i=0;i<3;i++){
-                                
-                                float n=light[i]+paint[i]*4.0f/5.0f;
-                                if(n<=paint[i])paint[i]=n;
-                                
-                            }
-                        CGPoint tp;
-                        tp=[res getBlockTexShort:bf];
-                        
-                        
-                        
-                        for(int v=0;v<6;v++){
-                            int sv=sf+v*3;
-                            for(int coord=0;coord<3;coord++){
-                                
-                                
-                                if(isLiquid){
-                                    vert_array[vert_c].position[coord]=liquidCube[sv+coord]/2+4*offsets[coord]+offsets2[coord];
-                                    
-                                }else if(coord==mergeAxis){
-                                    
-                                    vert_array[vert_c].position[coord]=2*cubeVertices[sv+coord]*size+4*offsets[coord]+offsets2[coord];
-                                    
-                                }
-                                else{
-                                    vert_array[vert_c].position[coord]=2*cubeVertices[sv+coord]+4*offsets[coord]+offsets2[coord];                    
-                                }
-                                int color;
-                                if(type==TYPE_CLOUD&&f==4)
-                                    color=paint[coord]*180;
-                                else if(f==5){                      
-                                    color=paint[coord]*top_shadow;
-                                }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4&&sideface==f){
-                                    color=paint[coord]*wshadow;
-                                }
-                                else
-                                    color=paint[coord]*(float)cubeColors[f*3+coord];
-                                
-                                if(burned){
-                                    color/=2.0f;
-                                }
-                                if( color>255) vert_array[vert_c].colors[coord]=255;
-                                else vert_array[vert_c].colors[coord]=color;
-                            }
-                            
-                            int st=f*6*2+v*2;
-                            
-                            vert_array[vert_c].texs[0]=cubeTextureCustom[st]*size;
-                            
-                            
-                            
-                            
-                            
-                            vert_array[vert_c].texs[1]=cubeTextureCustom[st+1]*tp.y+tp.x;
-                            if(!(blockinfo[type]&IS_ATLAS2)){
-                                v_idx++;
-                                 
-                                vert_array[vert_c].colors[3]=0;
-                            }
-                            else{
-                                v_idx2++;
-                                if(blockinfo[type]&IS_WATER)vert_array[vert_c].colors[3]=145;
-                                else
-                                    vert_array[vert_c].colors[3]=255;
-                            }
-                            vert_c++;
-                        }
-                    }
-                    
-                    
-                }
-            }
-            //custom end
-            continue;
-             
-        }*/
         float paint[3];
         
         color8 clr=pcolors[idx];
@@ -1152,7 +816,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
         paint[2]=cl.z;
        
        
-        //float shadow=0.5f;//getShadow(x+bounds[0],z+bounds[2],y+bounds[1]);
         if(skylight!=1.0f){
         calcLight3(x+pbounds[0],z+pbounds[2],y+pbounds[1],skylight,light);
         }
@@ -1174,22 +837,72 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                     for(int k=0;k<4;k++){ light_corner[k][0]=light[0]; light_corner[k][1]=light[1]; light_corner[k][2]=light[2]; }
             }
         }
-        /*lightsf[CC(x,z,y)]+*/
-    //    Vector lightv=lighting[(x)*CHUNK_SIZE*CHUNK_SIZE+(z)*CHUNK_SIZE+(y)];
-    //    light[0]=lightv.x;
-    //    light[1]=lightv.y;
-    //    light[2]=lightv.z;
-        //if(light[0]!=0||light[1]!=0||light[2]!=0)
-        // printg("lighting at(%d,%d,%d),  (%f,%f,%f)\n",x,y,z,light[0],light[1],light[2]);
-        //int corners[4]={4,4,4,4};
+        // MB.3: a host's cells, decided by emitHost exactly as the count pass decided them. The full-block colour math
+        // for the cell's type and paint (D9 leaves out every type with special colours: liquids, lamps, TNT, ramps),
+        // light of the host voxel, top faces with the face's shadow (Smooth: the mean of its corners).
+        if(type==TYPE_CUSTOM){
+            if(const SmallHost* h=sh_find(hosts,idx)){
+                hostTexInit();
+                float lt[3];
+                for(int k=0;k<3;k++)
+                    lt[k]=mshadeMode==SHADOW_SMOOTH&&(FACE_TOP&isvisible)?
+                        (light_corner[0][k]+light_corner[1][k]+light_corner[2][k]+light_corner[3][k])*.25f:light_top[k];
+                struct HostFill {
+                    TerrainChunk* ch; Resources* res; int* fe; int* fe2; bool* over;
+                    int ox,oy,oz,n; const float* light; const float* lt;
+                    void face(int f,bool a2,const int* c,int t,int p){
+                        int& at=a2?ch->face_idx2[f]:ch->face_idx[f];
+                        if(at+6>(a2?fe2:fe)[f]){ *over=true; return; }   // FX-1
+                        vertexStructSmall* va=(a2?ch->verticesbg2:ch->verticesbg)+at;
+                        at+=6;
+                        int bf=blockTypeFaces[t][f];
+                        int clr=(blockinfo[t]&IS_MISSING)?0:p;
+                        float paint[3];
+                        const Vector cl=colorTable[clr];
+                        paint[0]=cl.x; paint[1]=cl.y; paint[2]=cl.z;
+                        if(clr==0){
+                            for(int i=0;i<3;i++)paint[i]=(float)blockColor[t][i]/255;
+                            if(trait_paintArtBatch(t)){
+                                for(int i=0;i<3;i++)paint[i]=1.0f;
+                                if(bf==TEX_GRASS_TOP||bf==TEX_GRASS_TOP2)
+                                    for(int i=0;i<3;i++)paint[i]=(float)blockColor[TYPE_GRASS][i]/255;
+                                else if(trait_hasUnpaintedTwin(bf))bf=trait_unpaintedTwin(bf);
+                                else if(bf==TEX_GRASS_FLOWER){}
+                                else if(bf==TEX_DIRT)for(int i=0;i<3;i++)paint[i]=(float)blockColor[TEX_DIRT][i]/255;
+                                else if(t!=TYPE_VINE)for(int i=0;i<3;i++)paint[i]=(float)blockColor[t][i]/255;
+                            }
+                        }
+                        const CGPoint tp=res->getBlockTexShort(bf);
+                        const int u=4/n,off[3]={ox,oy,oz};
+                        const float* li=f==5?lt:light;
+                        for(int v=0;v<6;v++){
+                            const int sv=f*18+v*3;
+                            int g[3];
+                            for(int k=0;k<3;k++){
+                                g[k]=c[k]+cubeShortVertices[sv+k];   // in cells
+                                va[v].position[k]=4*off[k]+u*g[k];
+                                int col=li[k]*paint[k]*(float)cubeColors[f*3+k];
+                                va[v].colors[k]=col>paint[k]*255?paint[k]*255:col;
+                            }
+                            const int tu=texFlip[f][0]?n-g[texAxis[f][0]]:g[texAxis[f][0]];
+                            const int tv=texFlip[f][1]?n-g[texAxis[f][1]]:g[texAxis[f][1]];
+                            va[v].texs[0]=u*tu;
+                            va[v].texs[1]=4*tp.x+u*tv*tp.y;
+                            va[v].colors[3]=a2?255:0;
+                            if(a2)v_idx2++; else v_idx++;
+                        }
+                    }
+                } fs={this,res,face_end,face_end2,&fillOverrun,x,y,z,h->n,light,lt};
+                emitHost(*h,x+pbounds[0],z+pbounds[2],y+pbounds[1],fs);
+                continue;
+            }
+        }
         int top_shadow=255;
         if(FACE_TOP&isvisible){
-            top_shadow-=0;//getShadow(x+bounds[0],z+bounds[2],y+bounds[1]);
+            top_shadow-=0;
         }
-        // if(top_shadow!=255)NSLog(@"yay");
         vertexStructSmall* vert_array=verticesbg;
         int vert_c=v_idx;
-        //NSLog(@"v_idx: %d, nvert:%d",v_idx,n_vertices);
         bool is2=false;
         if(blockinfo[type]&IS_ATLAS2){
             is2=true;
@@ -1212,7 +925,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
             sideface=specialFace;
             
             
-            //corners[0]=corners[1]=corners[2]=corners[3]=0;
             if((type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4))
                 top_shadow=( wshadow )/255.0f*top_shadow;
         }
@@ -1298,7 +1010,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
             if(maxlevel==level)maxleveld=0;
             if(maxlevel<level)maxleveld=(2+maxleveld)%4;
             const int16_t* cubeVerticesTop;
-            //  printg("maxleveld:%d",maxleveld);
             if(maxleveld==0){                
                 cubeVerticesTop=side3Texture;
             }else if(maxleveld==1){               
@@ -1353,11 +1064,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 }
                 
             }
-        /*float lightm;
-        if(type!=TYPE_LIGHTBOX){
-            lightm=light[0];//lightsf[CC(x,z,y)];
-        }else
-            lightm=light[0];*/
         
 
         for(int f=0;f<6;f++){
@@ -1372,19 +1078,22 @@ int TerrainChunk::rebuild2(){   //here be dragons//
             
             
             if(!is2){
+                int ff=(f==specialFace)?6:f;
+                if(face_idx[ff]+6>face_end[ff]){fillOverrun=true;continue;}   // FX-1
                 if(f==specialFace){
                     vert_c=face_idx[6];
                     face_idx[6]+=6;
                 }else{
                     vert_c=face_idx[f];
-                    face_idx[f]+=6;  
+                    face_idx[f]+=6;
                 }
             }else{
+                if(face_idx2[f]+6>face_end2[f]){fillOverrun=true;continue;}   // FX-1
                 vert_c=face_idx2[f];
-                face_idx2[f]+=6;  
-                
+                face_idx2[f]+=6;
+
             }
-            
+
             int sf=f*6*3;
             
             int bf=blockTypeFaces[type][f];
@@ -1441,8 +1150,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 if(f==5&&mshadeMode==SHADOW_SMOOTH)
                     lt=light_corner[(cubeShortVertices[sv]?2:0)+(cubeShortVertices[sv+2]?1:0)];
                
-                //if(f==0&&v==0)
-               // printg("vert position1: (%d,%d,%d)\n",offsets[0], offsets[1], offsets[2]);
                 for(int coord=0;coord<3;coord++){
                     
                     
@@ -1462,7 +1169,7 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                         color=light[coord]*paint[coord]*180;
                     else if(f==5){
                         // H.2: lt (above), never top_shadow (Shadow.h).
-                        color=lt[coord]*paint[coord]*(float)cubeColors[f*3+coord];//*top_shadow;
+                        color=lt[coord]*paint[coord]*(float)cubeColors[f*3+coord];
                     }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4&&sideface==f){
                         color=light[coord]*paint[coord]*wshadow;
                     }
@@ -1471,7 +1178,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                     }else
                         color=light[coord]*paint[coord]*(float)cubeColors[f*3+coord];
                     
-                    //printg("WTFWTF\n");
                     if(burned){
                         color/=2.0f;
                     }
@@ -1484,13 +1190,13 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 
                 int st=f*6*2+v*2;
                 
-                vert_array[vert_c].texs[0]=cubeTextureCustom[st]*size;
+                vert_array[vert_c].texs[0]=4*cubeTextureCustom[st]*size;
                 
                 
                 
                 
                 
-                vert_array[vert_c].texs[1]=cubeTextureCustom[st+1]*tp.y+tp.x;
+                vert_array[vert_c].texs[1]=4*(cubeTextureCustom[st+1]*tp.y+tp.x);
                 if(!(blockinfo[type]&IS_ATLAS2)){
                     v_idx++;
                     if(vert_c>n_vertices){
@@ -1522,15 +1228,28 @@ int TerrainChunk::rebuild2(){   //here be dragons//
                 vert_c++;
             }
         }
-        
+
     }
-    
+    // FX-1 post-fill invariant: every face range filled exactly to its counted end. A miss means
+    // the counting and fill passes disagree (rule 7): fatal under the sanitizer, else no mesh.
+    for(int i=0;i<7;i++)
+        if(face_idx[i]!=face_end[i]||face_idx2[i]!=face_end2[i])fillOverrun=true;
+    if(fillOverrun){
+        g_mesh_fill_mismatch++;
+        fprintf(stderr,"rebuild2: count/fill mismatch at chunk (%d,%d,%d), mesh dropped\n",pbounds[0],pbounds[1],pbounds[2]);
+#if EDEN_TC_ASAN
+        abort();
+#endif
+        clearOldVerticesOnly=true;
+        return 0;
+    }
+
     face_idx[0]=0;
     face_idx2[0]=0;
-    for(int i=1;i<7;i++){       
+    for(int i=1;i<7;i++){
         face_idx[i]=num_vertices[i-1]+face_idx[i-1];
         face_idx2[i]=num_vertices2[i-1]+face_idx2[i-1];
-        
+
     }
     for(int i=0;i<7;i++)
         visibleFaces[i]=false;
@@ -1546,7 +1265,7 @@ int TerrainChunk::rebuild2(){   //here be dragons//
 // glGenBuffers all three names on every re-mesh -- a window reload re-meshes every resident chunk,
 // so a reload burst did ~1,500 buffer create/delete calls in a couple of seconds, and a WebGL
 // implementation may keep a deleted buffer alive until the GPU has drained it. Same fix row E3 gave
-// the object batches (Terrain.mm objBatchDraw): keep the name, track its byte capacity, and
+// the object batches (TerrainRender.cpp objBatchDraw): keep the name, track its byte capacity, and
 // glBufferSubData when the new geometry fits, glBufferData (grow only, never shrink) when it does
 // not. prepareVBO() runs on the main thread, so an in-place
 // re-spec here is no less safe than the per-frame glBufferData render() already does on elementBuffer.
@@ -1568,7 +1287,7 @@ static void chunkUploadArray(R::Buf* name,int* capBytes,const void* data,int byt
 }
 // Phase N Stage 1: opt-in mesh fingerprinting. Default OFF — this is a pass over every published
 // vertex, and prepareVBO() runs for every re-meshed chunk. eden_debug_set_mesh_checksum() (a
-// diagnostics-only export, port/src/seam/DebugState.cpp) is the only writer.
+// diagnostics-only export, port/src/harness/probes.cpp) is the only writer.
 bool g_mesh_checksum_enabled = false;
 
 // FNV-1a 64. Not a security hash — chosen because it is six lines with no dependency and its
@@ -1595,8 +1314,6 @@ static void eden_mesh_hash_vertices(unsigned long long& geom, unsigned long long
 
 void TerrainChunk::prepareVBO(){
     rebuildCounter=0;
-    // SH.3: new geometry (or none): the sun-shadow map re-renders if this chunk is inside it.
-    if(needsVBO||clearOldVerticesOnly)SunShadow::noteChunk(pbounds);
     // Before anything below frees or zeroes them. n_vertices/n_vertices2 (not the rt* copies) are
     // the counts that match verticesbg/verticesbg2 at this instant — the rt* ones are only
     // assigned from them further down.
@@ -1615,7 +1332,6 @@ void TerrainChunk::prepareVBO(){
     // leave num_objects counted but objects unallocated: that must read as 0.
     if(!objects)num_objects=0;
     if(clearOldVerticesOnly){
-       // printg("clearing some old vertices\n");
        
         n_vertices=0;
         n_vertices2=0;
@@ -1629,19 +1345,6 @@ void TerrainChunk::prepareVBO(){
             
         }
         
-        
-        if(n_vertices){
-            
-          
-            void* oldmem=indices;
-           
-            if(oldmem){
-                free(oldmem);
-                oldmem=NULL;
-            }
-            
-            
-        }
         
         if(vertexBuffer2)
             R::bufDestroy(vertexBuffer2);
@@ -1665,14 +1368,9 @@ void TerrainChunk::prepareVBO(){
     }
     if(!needsVBO){return;}
    
-    if(n_vertices){
-        free(indices);
-        indices=(unsigned short*)malloc(sizeof(unsigned short)*n_vertices);
-    }
-    
     // M3(a): re-upload into the persistent buffer names rather than delete/recreate them. render()
     // early-returns on n_vertices==0 and render2() is only called for chunks with n_vertices2>0
-    // (Terrain.mm:2721), so a name left allocated with stale contents is never drawn.
+    // (TerrainRender.cpp), so a name left allocated with stale contents is never drawn.
     if(n_vertices){
         chunkUploadArray(&vertexBuffer, &vbCapacity, verticesbg, sizeof(vertexStructSmall)*n_vertices);
         if(elementBuffer==0)
@@ -1701,118 +1399,10 @@ int TerrainChunk::getLand(int x,int z,int y){
 	
 }
 
- /*- (int)getCustom:(int)x:(int)z:(int)y{
-   int rx=x/2;
-    int rz=z/2;
-    int ry=y/2;
-    
-    if(blocks[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)]!=TYPE_CUSTOM){
-      //  printg("asking for custom, when block isn't custom\n");
-         return blocks[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)];
-    }
-    
-    
-     SmallBlock* sb=sblocks[rx*CHUNK_SIZE*CHUNK_SIZE+rz*CHUNK_SIZE+ry];
-    if(sb==NULL){
-        printg("asking for custom, can't find SmallBlock entry\n");
-        return 0;
-    }
-    x-=rx*2;
-    z-=rz*2;
-    y-=ry*2;
-    
-   // printg("returning custom block: (%d,%d,%d)->%d\n",x,z,y,sb->blocks[x*2*2+z*2+y]);
-    x=1-x;
-    z=1-z;
-    y=1-y;
-    return sb->blocks[x*2*2+z*2+y];
- 
-    
-} */
 
-/*- (int)getCustomColor:(int)x:(int)z:(int)y{
-    int rx=x/2;
-    int rz=z/2;
-    int ry=y/2;
-    
-    if(blocks[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)]!=TYPE_CUSTOM){
-        printg("asking for custom color, when block isn't custom\n");
-        return 0;
-    }
-    
-    SmallBlock* sb=sblocks[rx*CHUNK_SIZE*CHUNK_SIZE+rz*CHUNK_SIZE+ry];
-    if(sb==NULL){
-        printg("asking for custom color, can't find SmallBlock entry\n");
-        return 0;
-    }
-    x-=rx*2;
-    z-=rz*2;
-    y-=ry*2;
-    x=1-x;
-    z=1-z;
-    y=1-y;
-    return sb->colors[x*2*2+z*2+y];
-    
-    
-}
-- (int)setCustom:(int)x:(int)z:(int)y:(int)type:(int)color{
-    int rx=x/2;
-    int rz=z/2;
-    int ry=y/2;
-    
-    if(blocks[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)]!=TYPE_CUSTOM){
-        blocks[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)]=TYPE_CUSTOM;
-    }
-    
-    
-    
-    SmallBlock* sb=sblocks[rx*CHUNK_SIZE*CHUNK_SIZE+rz*CHUNK_SIZE+ry];
-    if(sb==NULL){
-        sblocks[rx*CHUNK_SIZE*CHUNK_SIZE+rz*CHUNK_SIZE+ry]=sb=malloc(sizeof(SmallBlock));
-        memset(sb,0,sizeof(SmallBlock));
-       // printg("allocated new custom\n");
-    }
-    x-=rx*2;
-    z-=rz*2;
-    y-=ry*2;
-    x=1-x;
-    z=1-z;
-    y=1-y;
-    sb->blocks[x*2*2+z*2+y]=type;
-    sb->colors[x*2*2+z*2+y]=color;
-    
-    int solid=sb->blocks[0];
-    int scolor=sb->colors[0];
-    BOOL isSolid=TRUE;
-    for(int i=1;i<8;i++){
-        if(sb->blocks[i]!=solid||(solid!=TYPE_NONE&&sb->colors[i]!=scolor)){
-            isSolid=FALSE;
-            break;
-        }    
-        
-        
-        
-        
-        
-        
-    }
-    if(isSolid){
-        printg("custom became solid\n");
-        
-        blocks[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)]=solid;
-        colors[(rx)*CHUNK_SIZE*CHUNK_SIZE+(rz)*CHUNK_SIZE+(ry)]=scolor;
-        return solid;
-    }
-    
-    
-    return -1;
- 
-    
-}*/
 void TerrainChunk::setLand(int x,int z,int y,int type){
    
 	if(x<0||x>=CHUNK_SIZE||y<0||y>=CHUNK_SIZE||z<0||z>=CHUNK_SIZE){
-		//NSLog(@"setting out of bounds chunks");
         ter->setLand(x+pbounds[0] ,z+pbounds[2] ,y+pbounds[1] ,type ,true);
 	}else{		
         
@@ -1825,49 +1415,6 @@ void TerrainChunk::setLand(int x,int z,int y,int type){
 }
 
 
-void TerrainChunk::unbuild(){
-
-   
-    clearMeshes();
-    
-	n_vertices=0;
-    n_vertices2=0;
-    vis_vertices=0;
-    for(int i=0;i<7;i++){
-        num_vertices[i]=0;
-        face_idx[i]=0;
-        num_vertices2[i]=0;
-        face_idx2[i]=0;
-        visibleFaces[i]=0;
-        
-    }
-    
-    
-    
-        void* oldmem=indices;
-        indices=0;
-        if(oldmem)
-            free(oldmem);
-            
-        
-    
-   
-    
-    
-    
-    if(vertexBuffer2)
-        R::bufDestroy(vertexBuffer2);
-    if(vertexBuffer)
-        R::bufDestroy(vertexBuffer);
-    
-    if(elementBuffer)
-        R::bufDestroy(elementBuffer);
-    vertexBuffer=0;
-    vertexBuffer2=0;
-    elementBuffer=0;
-    vbCapacity=vb2Capacity=0;
-}
-
 // B.5b-1a (ring streaming). unbuild() minus the glDeleteBuffers: render() and render2() already
 // skip a chunk with zero counts, so a buffer name left holding stale contents is never drawn (the
 // M3(a) rule prepareVBO relies on), and the next upload reuses it instead of re-creating it. Also
@@ -1875,7 +1422,6 @@ void TerrainChunk::unbuild(){
 // chunk is in the same state however it got here -- which is what lets a walked window and a fresh
 // load at the same spot hash equal (eden_debug_chunk_state). Main thread.
 void TerrainChunk::dropGeometry(){
-    if(n_vertices||n_vertices2)SunShadow::noteChunk(pbounds);   // SH.3: casters gone
     clearMeshes();
 	n_vertices=0;
     n_vertices2=0;
@@ -1887,10 +1433,6 @@ void TerrainChunk::dropGeometry(){
         face_idx2[i]=0;
         visibleFaces[i]=0;
     }
-    void* oldmem=indices;
-    indices=0;
-    if(oldmem)
-        free(oldmem);
     geomHash=0;
     fullHash=0;
     needsVBO=false;
@@ -1899,7 +1441,7 @@ void TerrainChunk::dropGeometry(){
     num_lamps=0;
 }
 bool TerrainChunk::holdsGeometry() const{
-    return n_vertices||n_vertices2||n_vertices||n_vertices2||needsVBO||indices||
+    return n_vertices||n_vertices2||n_vertices||n_vertices2||needsVBO||
            verticesbg||verticesbg2||clearOldVerticesOnly||has_light;
 }
 
@@ -1922,18 +1464,6 @@ TerrainChunk::~TerrainChunk(){
     for(int i=0;i<6;i++)
         pbounds[i]=0;
     
-    
-    void* oldmem=indices;
-    indices=0;
-    if(oldmem)
-        free(oldmem);
-    
-    
-    
-    
-    
-    
-    
     if(vertexBuffer2)
         R::bufDestroy(vertexBuffer2);
     if(vertexBuffer)
@@ -1949,7 +1479,6 @@ TerrainChunk::~TerrainChunk(){
 }
 
 void TerrainChunk::clearMeshes(){
-   // printg("vb %d, %d, %d",vertexBuffer,vertexBuffer2,elementBuffer);
     
     if(objects){free(objects);objects=NULL;}   // Q.1 F6: freed whatever num_objects says
     num_objects=0;
@@ -1962,16 +1491,6 @@ void TerrainChunk::clearMeshes(){
     
     
    
-    /*for(int x=0;x<CHUNK_SIZE;x++){
-        for(int y=0;y<CHUNK_SIZE;y++){
-            for(int z=0;z<CHUNK_SIZE;z++){
-                if(sblocks[x*(CHUNK_SIZE2)+z*CHUNK_SIZE+y]!=NULL){
-                    free(sblocks[x*(CHUNK_SIZE2)+z*CHUNK_SIZE+y]);
-                    sblocks[x*(CHUNK_SIZE2)+z*CHUNK_SIZE+y]=NULL;
-                }
-            }
-        }
-    }*/
 	n_vertices=n_vertices2=0;
 }
 
@@ -1981,141 +1500,74 @@ int TerrainChunk::render(){
 	if(n_vertices==0)
         return 0;
    
-    /*if(isTesting==0){
-        
-        glBeginQueryEXT( GL_ANY_SAMPLES_PASSED_EXT,query);
-        isTesting=1;
-    }else if(isTesting==2){
-        int32_t res;
-        glGetQueryObjectivEXT(query, GL_QUERY_RESULT_AVAILABLE_EXT,&res);
-        printg(@"av result for %d: %d",(int)query,res); 
-        if(res){
-            
-            glGetQueryObjectivEXT(query, GL_QUERY_RESULT_EXT,&res); 
-            //GL_INVALID_OPERATION
-            isTesting=-60+n_vertices%10;
-            printg(@"result for %d: %d",(int)query,res);    
-        }
-    }else if(isTesting<0){
-        isTesting++;
-    }*/
    
 	R::mv().push();
-  //  if(World::getWorld->hud.heartbeat)
-   // printg("rtbounds %f  proposedoffset %d\n",rbounds[0],World::getWorld->fm.chunkOffsetX*CHUNK_SIZE);
-    //glTranslatef((rtbounds[0])*4, rtbounds[1]*4, (rtbounds[2])*4);
 	R::mv().translate((pbounds[0]-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)*4, pbounds[1]*4, (pbounds[2]-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)*4);
     
-    
-	/*offsets[0]=BLOCK_SIZE*x+rbounds[0];
-	offsets[1]=BLOCK_SIZE*y+rbounds[1];
-	offsets[2]=BLOCK_SIZE*z+rbounds[2];*/
-	
-	
 	// G.5b-6: one R::drawWorld below over vertexBuffer + elementBuffer (kFmtTerrain); the pass state,
 	// fog and the atlas texture transform are Terrain::render's (Graphics::beginTerrain).
 	
-    //glDrawArrays(GL_TRIANGLES, 0, n_vertices);
 
-    extern Vector g_cullEye;   // Q.1 F19: the eye, not the third-person pivot (Terrain.mm)
+    extern Vector g_cullEye;   // Q.1 F19: the eye, not the third-person pivot (TerrainRender.cpp)
     const Vector* cam=&g_cullEye;
-   	/*0,0,1, //front face
-	
-		
-	0,0,-1, //back face
-	
-	
-	-1,0,0, //left face
-	
-	
-	1,0,0, //right face
-		
-	0,-1,0, //bot face
-		
-	0,1,0, //top face*/
-    bool rebuildIndices=false;
     bool curVis[7];
     curVis[5]=cam->y>=pbounds[1]&&num_vertices[5]!=0;
-    
     curVis[1]=cam->z>=pbounds[2]&&num_vertices[1]!=0;
-     
-    
     curVis[0]=cam->z<=pbounds[5]&&num_vertices[0]!=0;
-   
-    
-    
-    
     curVis[3]=cam->x>=pbounds[0]&&num_vertices[3]!=0;
-    
-    
     curVis[2]=cam->x<=pbounds[3]&&num_vertices[2]!=0;
-    
-    
     curVis[4]=cam->y<=pbounds[4]&&num_vertices[4]!=0;
-    
-    
     curVis[6]=num_vertices[6]!=0;
-    
+
+    bool rebuildIndices=false;
     for(int i=0;i<7;i++){
         if(curVis[i]!=visibleFaces[i]){
             visibleFaces[i]=curVis[i];
             rebuildIndices=true;
         }
     }
-    //rebuildIndices=TRUE;
-     int n=0;
     if(rebuildIndices){
-       // printg("rebuilding");
-       for(int i=0;i<7;i++){ 
-           if(visibleFaces[i]){
-               if(n+num_vertices[i]>=INDICES_MAX)
-                   continue;
-           memcpy((char*)(indices+n),
-                  (char*)(allIndices+face_idx[i]),
-                  num_vertices[i]*sizeof(unsigned short));
-           n+=num_vertices[i];
-             
-           }
-           
-       }
-        
-       // if(n>0&&n<=vis_vertices)
-       //     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,0,sizeof(unsigned short)*n,indices);
-        //else
-            R::bufData(elementBuffer,indices,sizeof(unsigned short)*n);
-        g_f3.up_bytes+=sizeof(unsigned short)*n;
+        // FX-2: the index list is filled arithmetically (a face bucket's vertices are consecutive, so
+        // its indices are face_idx[i] .. face_idx[i]+num_vertices[i]-1) into one scratch buffer shared
+        // by every chunk, u16 while the chunk's vertices fit in 16 bits and u32 above that. Stock copied
+        // runs of a u16 identity array allIndices[32768] into a per-chunk copy: a chunk with more than
+        // 32,768 opaque vertices (a 3-D checkerboard of blocks is 73,728) read past it. Still one draw
+        // per chunk; drawing each visible range as arrays instead measured 2.4x the opaque draw calls.
+        static unsigned char* scratch=NULL;
+        static int scratchBytes=0;
+        idx32=n_vertices>65536;
+        const int isz=idx32?4:2;
+        if(n_vertices*isz>scratchBytes){
+            free(scratch);
+            scratchBytes=n_vertices*isz;
+            scratch=(unsigned char*)malloc(scratchBytes);
+        }
+        int n=0;
+        for(int i=0;i<7;i++){
+            if(!visibleFaces[i])continue;
+            const int first=face_idx[i], count=num_vertices[i];
+            if(first<0||first+count>n_vertices||n+count>n_vertices)continue;   // counts disagree with the upload
+            if(g_test_idx_cap&&n+count>=32768)continue;
+            if(idx32){ uint32_t* d=(uint32_t*)scratch+n; for(int k=0;k<count;k++)d[k]=(uint32_t)(first+k); }
+            else     { uint16_t* d=(uint16_t*)scratch+n; for(int k=0;k<count;k++)d[k]=(uint16_t)(first+k); }
+            n+=count;
+        }
+        R::bufData(elementBuffer,scratch,isz*n);
+        g_f3.up_bytes+=isz*n;
         vis_vertices=n;
-        
-    }
-    int totalvert=0;         
-    for(int i=0;i<7;i++){
-        
-        totalvert+=num_vertices[i];
-    }
-    if(totalvert>n_vertices||face_idx[6]+num_vertices[6]>n_vertices||vis_vertices>n_vertices){
-        printg("Great\n");
     }
     if(vis_vertices!=0){
-    
-       /* if(modified==TRUE){
-            glDisable(GL_TEXTURE_2D);
-        }*/
         R::Geometry g={};
-        g.fmt=&R::kFmtTerrain; g.vbuf=vertexBuffer; g.ibuf=elementBuffer; g.itype=R::I_U16;
+        g.fmt=&R::kFmtTerrain; g.vbuf=vertexBuffer; g.ibuf=elementBuffer; g.itype=idx32?R::I_U32:R::I_U16;
         g.first=0; g.count=vis_vertices; g.prim=R::TRIANGLES;
         const R::Rgba white={1,1,1,1};
+        R::uv().push(); R::uv().scale(0.25f,0.25f,1);   // texs are stored x4 (small blocks crop a tile to 1/4 steps)
         R::drawWorld(g,Resources::getResources->atlas->name,white);
-        //if(modified==TRUE){
-        //    glEnable(GL_TEXTURE_2D);
-        //}
+        R::uv().pop();
     }
    
-   
-    
-    //glDrawArrays(GL_TRIANGLES, 0, n_vertices);	
     R::mv().pop();
     
-   //glTranslatef(-(rtbounds[0]-World::getWorld->fm.chunkOffsetX*CHUNK_SIZE)*4, -rtbounds[1]*4, -(rtbounds[2]-World::getWorld->fm.chunkOffsetZ*CHUNK_SIZE)*4);
 	return vis_vertices;
 
 	
@@ -2125,10 +1577,8 @@ int TerrainChunk::render(){
 void TerrainChunk::render2(){
    
     R::mv().push();
+    R::uv().push(); R::uv().scale(0.25f,0.25f,1);   // texs are stored x4, as in render()
 	R::mv().translate((pbounds[0]-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)*4, pbounds[1]*4, (pbounds[2]-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)*4);
-	/*offsets[0]=BLOCK_SIZE*x+rbounds[0];
-     offsets[1]=BLOCK_SIZE*y+rbounds[1];
-     offsets[2]=BLOCK_SIZE*z+rbounds[2];*/
 	
 	
 	// G.5b-6: R::drawWorld over vertexBuffer2 (kFmtTerrain, atlas2); Terrain::render2 states the rest.
@@ -2175,6 +1625,7 @@ void TerrainChunk::render2(){
     }
 #undef DRAW2
 
+	R::uv().pop();
 	R::mv().pop();
 	
 }

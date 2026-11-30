@@ -101,6 +101,7 @@ WindowState windowState();
 // Test hooks (--mp-mutate=): the evict/autosave commit does nothing; the landing hook does nothing.
 extern bool testNoEvictCommit;
 extern bool testNoLandHook;
+extern bool testAllow80;   // --mp-mutate=allow80 (FIX.1): a peer's type 80 is accepted again; fails leg 6h
 // --mp-overlay-mb (default 48): past it, the non-resident columns farthest from the player are dropped.
 extern size_t overlayCapBytes;
 
@@ -158,13 +159,16 @@ void reaskRegion();
 void noteLocalEdit(int x, int y, int z);
 
 // ==== MP.4: edits out and in (engine plan §8-§10) ==============================================
-// The player's intent sites (Player::processInput's build/mine/burn/paint, the double brush, jump-
+// The player's intent sites (Player::processInput's build/mine/burn/paint, jump-
 // and-build, the portal exit) call these IN PLACE OF the Terrain call they wrap, so the arguments are
 // in TERRAIN order (x, z, y) like that call. Each runs the engine call; in a session it then sends one
 // ACTION per cell that actually changed (the target and y +- 1: both halves of a door or portal, a
 // ramp's worked-out orientation, the paint) and stamps each with noteLocalEdit. Outside a session
 // they are exactly the Terrain call. Remote edits never come through here (§8.2), so no echo.
 void intentBuild(int x, int z, int y);
+// MB.4: one small-block cell edit (kind 0 place, 1 mine, 2 paint) of the 1/m cell (cx, cz, cy) of voxel (x, z, y): single-player
+// only (Terrain::setCell refuses in a session). False and *why when refused.
+bool intentCell(int kind, int x, int z, int y, int m, int cx, int cz, int cy, int type, int paint, std::string* why);
 void intentMine(int x, int z, int y);
 void intentPaint(int x, int z, int y, int color);
 // E10: the burn goes out only for a flammable target, and marks its BurnNode (mpLit). When that node's
@@ -184,7 +188,7 @@ extern const char* testTagOnly;
 
 // ==== MP.5: remote players (WORKING/multiplayer-client-plan-2026-10-17.md) ======================
 // Other players arrive as POS / VEL / POSVEL lines and are drawn as creature models (the H.12 body
-// path, Model.mm's REMOTE_BODY slots) with a name tag. The local player's own POSVEL leaves from
+// path, Model.cpp's REMOTE_BODY slots) with a name tag. The local player's own POSVEL leaves from
 // update() at 4 Hz (and at 1 Hz while standing still, which also refreshes the server's saved position).
 // A peer is dropped by "<name> has left." or after kPeerSilenceMs without a line.
 // verb 0 POS (v[0..2]), 1 VEL (v[3..5]), 2 POSVEL (v[0..5]); engine Vector order (y up), blocks/second.
@@ -200,7 +204,7 @@ struct PeerView {
     float x, y, z;             // where the avatar is now
     float tx, ty, tz;          // the last reported position
     float yaw;
-    int slot;                  // its Model.mm body slot
+    int slot;                  // its Model.cpp body slot
 };
 int peerCount();
 bool peerView(int i, PeerView* out);

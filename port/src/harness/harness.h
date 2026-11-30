@@ -15,7 +15,6 @@
 #include "../seam/Input_native.h"
 #include "../seam/SimpleAudioEngine_native.h"
 #include "../../../Classes/FileManager.h"
-#include "../../../Classes/TutorialInstall.h"   // UX.10-2
 #include "../../../Classes/EdenWorldStore.h" // --background-selftest's `.emod` leg
 #include "../../../Classes/SimpleAudioEngine.h"
 #include "../../../Classes/Resources.h"
@@ -37,12 +36,11 @@
 #include "../../../Classes/Model.h"          // --cmds-selftest: CountActiveCreatures
 #include "../../../Classes/PassTimers.h"     // --pass-probe / --pass-timers (P.1b)
 #include "../../../Classes/Shadow.h"         // --shadows= / --shadow-selftest (H.2)
-#include "../../../Classes/SunShadow.h"      // --sunshadows= / --sunshadow-selftest (SH.3)
 #include "../../../Classes/TerrainGenerator.h"   // --classic-selftest (H.4)
 #include "../../../Classes/MpWorld.h"            // --mp-replay (MP.3a)
 #include "../../../Classes/TouchLook.h"          // --look-selftest (Stage L)
-extern bool  NOCLIP_MUTATE_MOVE;                    // Classes/Player.mm (--fly-mutate=move, FM.4)
-extern float NOCLIP_SPEED;                          // Classes/Player.mm (--fly-selftest, FM.2)
+extern bool  NOCLIP_MUTATE_MOVE;                    // Classes/Player.cpp (--fly-mutate=move, FM.4)
+extern float NOCLIP_SPEED;                          // Classes/Player.cpp (--fly-selftest, FM.2)
 #include "../../../Classes/ChatFeed.h"           // MP.7: --mp-replay leg 8
 #include "../../../Classes/ServerListMenu.h"     // MP.6: --ui-selftest, --shot, --mp-mock
 #include "../../../Classes/ModsMenu.h"            // K.3-5: --ui-selftest, --shot
@@ -53,17 +51,17 @@ extern bool g_wp_test_skip_generator;   // FileManager.cpp (H.15), --props-mutat
 extern bool g_wp_test_skip_lighting;    // FileManager.cpp (LM.2), --props-mutate=nolamp
 extern Vector colorTable[256];               // --cmds-selftest: the night sky (palette 54)
 extern int g_load_thread_delay_ms; // World.cpp, QA.7: --mods-selftest leg 9
-extern int g_ring_columns_landed, g_bulk_reloads, g_ring_evict_saves, g_ring_evict_held, g_ring_dynamics_dropped, g_autosaves; // Terrain.mm, --evict-selftest
+extern int g_ring_columns_landed, g_bulk_reloads, g_ring_evict_saves, g_ring_evict_held, g_ring_dynamics_dropped, g_autosaves; // TerrainStream.cpp, --evict-selftest
 #include "../../../Lighting.h"               // root Lighting.h: g_light_test_mutation (--light-mutate), the LM.1 profile
-extern int g_light_test_mutation;            // Lighting.mm (B.5b-1c), --light-mutate
-bool light_columnKnownFree(int cx, int cz);  // Lighting.mm (P.10), --ring-light-selftest's last leg
-extern int g_offcx, g_offcz;                 // Terrain.mm: the toroidal offset (--light-selftest's edge step)
-Vector8 lightAtToroidal(int tx, int tz, int y);   // Terrain.mm
+extern int g_light_test_mutation;            // Lighting.cpp (B.5b-1c), --light-mutate
+bool light_columnKnownFree(int cx, int cz);  // Lighting.cpp (P.10), --ring-light-selftest's last leg
+extern int g_offcx, g_offcz;                 // Globals.cpp: the toroidal offset (--light-selftest's edge step)
+Vector8 lightAtToroidal(int tx, int tz, int y);   // TerrainOps.cpp
 extern int regionSkyColors[4][4];            // FileManager.cpp: the saved per-region sky (--light-lattice)
-void paintSky(int color);                    // TerrainGen2.mm
-extern bool* chunksToUpdate;                 // Terrain.mm: the mesher's dirty flags (--ring-light-selftest)
+void paintSky(int color);                    // SkyLook.cpp
+extern bool* chunksToUpdate;                 // TerrainStream.cpp: the mesher's dirty flags (--ring-light-selftest)
 extern bool* columnsToUpdate;
-extern block8* blockarray;                   // Terrain.mm: --mesh-bench's raw window read (B.5b-2)
+extern block8* blockarray;                   // TerrainStream.cpp: --mesh-bench's raw window read (B.5b-2)
 #include "../../../Classes/Terrain.h"
 #include "../../../Classes/Player.h"
 #include "../../../Classes/Camera.h"
@@ -78,7 +76,7 @@ extern block8* blockarray;                   // Terrain.mm: --mesh-bench's raw w
 #include <cstddef>
 #include <vector>
 #include <zlib.h>
-bool photoEncodePNG(const unsigned char* rgb, int w, int h, std::vector<unsigned char>& out);   // Classes/Util.mm (H.16)
+bool photoEncodePNG(const unsigned char* rgb, int w, int h, std::vector<unsigned char>& out);   // Classes/Util.cpp (H.16)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -161,6 +159,7 @@ const char* eden_debug_mesh_checksum(void);
 const char* eden_debug_chunk_state(void);
 const char* eden_debug_light_state(void);
 const char* eden_debug_shadow_state(void);                    // H.2
+int eden_debug_shadow_top(int x, int z);                      // on-demand topmost caster of a column
 const char* eden_debug_top_shade(int x, int z, int y);        // H.2
 const char* eden_debug_chunk_mesh_hash(int x, int z, int y);  // H.2
 int   eden_debug_light_edit(int op, int x, int z, int y, int color);
@@ -186,9 +185,9 @@ extern "C" int  eden_window_prefs_load(int* x, int* y, int* w, int* h);   // src
 void  eden_native_set_safe_area_override(float l, float t, float r, float b);   // I.2, same file
 void  eden_safe_rect(float* x, float* y, float* w, float* h);   // I.2, DisplayProfile.cpp
 void  eden_display_debug_ignore_safe_area(int on);
-int   eden_debug_hotbar_rect(int idx, float* x, float* y, float* w, float* h);   // UX.8-5, DebugState.cpp
+int   eden_debug_hotbar_rect(int idx, float* x, float* y, float* w, float* h);   // UX.8-5, probes.cpp
 int   eden_debug_hotbar_overlaps(char* buf, int cap);                            // UX.8-5
-int   eden_debug_safe_area_violations(float sx, float sy, float sw, float sh, char* buf, int cap);       // I.2, DebugState.cpp
+int   eden_debug_safe_area_violations(float sx, float sy, float sw, float sh, char* buf, int cap);       // I.2, probes.cpp
 void  eden_live_commands_init(const char* path);   // src/seam/LiveCommands_native.cpp (diagnostics)
 void  eden_live_commands_tick(void);
 void  eden_live_commands_after_frame(void);   // EX.1-0: the `shot` verb's readback
@@ -212,21 +211,19 @@ void showAlertWarpHome();
 
 extern "C" const char* eden_bench_save(void);   // DevConsole.cpp (X.1: --save-bench)
 
-extern "C++" int eden_codec_bench(const char* path, int height, int want);   // CodecBench_native.cpp
 extern "C++" int eden_world_tool_main(int argc, char** argv);                 // WorldTools_native.cpp
-int fmh_selftestCompare(const char* edenPath, const char* emodPath, int* compared);   // Classes/FileManagerHelper.cpp (S.6)
+int fmh_selftestReadAll(const char* emodPath, int* compared);   // Classes/FileManagerHelper.cpp (S.6)
 extern "C" int eden_base_selftest_run(const char* workDir);   // port/src/seam/BaseSelftest_native.cpp (G.2b-0)
 extern "C" int eden_net_selftest_run(const char* server);   // port/src/net/NetSelftest.cpp (MP.1)
 extern "C" int eden_mp_selftest_run(const char* server);    // same file (MP.2)
 extern "C" int eden_mp_idle_pump(float etime);   // QA.8: src/seam/MpLink_native.cpp
 extern "C" int eden_emod_selftest_run(const char* fixtureDir, const char* workDir, int flags,
-                                      const char* file, const char* ref);       // Classes/EdenWorldStoreSelftest.cpp
-extern "C" int eden_creature_selftest_run(const char* bundleRoot);   // Classes/CreatureModelSelftest.cpp (LG.7)
+                                      const char* file, const char* ref);       // port/src/harness/EdenWorldStoreSelftest.cpp
+extern "C" int eden_creature_selftest_run(const char* bundleRoot);   // port/src/harness/CreatureModelSelftest.cpp (LG.7)
 
 
 extern "C" int g_eden_mem_trace;           // HeapProbe_native.cpp, --mem-trace (N.4.9)
 extern "C" void eden_mem_trace_install(void);   // HeapProbe_native.cpp, --mem-trace=2
-extern "C" void eden_gl_set_tex_experiments(int bits);   // gl_textures.cpp, --tex-exp=
 extern "C" void eden_gl_set_tex_flush(int on);           // gl_textures.cpp, N.4.9's fix
 extern "C" void eden_mem_trace(const char* where);
 extern "C" void eden_input_pointer_event(int phase, int identity, float x, float y);   // Input.cpp
@@ -268,16 +265,19 @@ struct Options {
     std::string shot;                    // --shot=PREFIX: file prefix for --shot's captures
     std::string netServer;               // --server=host:port: --net-selftest / --mp-selftest live leg
     std::string mpReplay, mpMutate;      // --mp-replay=FILE, --mp-mutate=noevictcommit|nolandhook (MP.3a)
+    std::string renderMutate;            // --render-mutate=u16cap: --render-selftest's big-chunk leg (FIX.2)
     int mpOverlayMb = 0;                 // --mp-overlay-mb=N (0 = MpWorld's default, 48)
     std::string mpJoin, mpName, mpPassword;   // --mp-join=HOST[:PORT], --mp-name=, --mp-password= (MP.3b)
     int mpType = 0;                      // --mp-type=N (characterType)
     bool mpEdits = false;                // --mp-edits: MP.4's two-client leg, the builder
     std::string mpHold;                  // --mp-hold=FILE: ... the watcher, until FILE exists
     int mpUnfocusSecs = 0;               // --mp-unfocus=SECS: QA.8, the session survives an unfocused window
-    std::string codecFile;               // --codec-file=PATH: the raw .eden --codec-bench samples
     std::string emodFixtures, emodWork, emodFile, emodRef;   // --emod-selftest's inputs
+    std::string exportMutate;            // --export-mutate=keep80: --smallblocks-selftest's exporter leg (MB.2)
+    std::string meshMutate;              // --mesh-mutate=hostcount: --smallblocks-selftest's mesher leg (MB.3)
+    std::string smallSub;                // --smallblocks-selftest=budget: the MB.3 vertex-budget fixture instead (MB.3)
     std::string emodMutate;              // --emod-mutate=dropunknown: --emod-selftest's mutation leg (K.6-5a, C-4)
-    std::string bundledEden, bundledEmod;                    // --bundled-map-selftest's inputs
+    std::string bundledEmod;                                 // --bundled-map-selftest's input
     std::string packFixtures;                                // K.2-3: --pack-selftest=DIR
     std::vector<std::string> packs;                          // K.2-4: --packs=DIR (repeatable)
     bool emodQuick = false;
@@ -291,14 +291,12 @@ struct Options {
     std::string evictMutate;             // --evict-mutate=nosave|nodrop: --evict-selftest's mutation legs
     std::string signsMutate;             // --signs-mutate=bottom|nohook: --signs-selftest's mutation legs
     std::string cmdsMutate;              // --cmds-mutate=nodepth: --cmds-selftest's mutation leg
+    std::string fitMutate;               // --fit-mutate=noreraster: --fit-selftest's UI.2 density leg
     std::string consoleMutate;           // --console-mutate=anchor|noreg|flipburst: --console-selftest's mutation legs (C.1, C.2, QA.9)
     std::string consoleCorpus = EDEN_SRC "/port/tools/fixtures/cmds/corpus.txt";   // --console-corpus=
     std::string settingsCapture;                                           // --settings-capture=<dir> (QA.19)
     std::string settingsFixtures = EDEN_SRC "/port/tools/fixtures/settings";      // --settings-fixtures=
     bool settingsDump = false;                                             // --settings-dump
-    std::string tutorialMutate;          // --tutorial-mutate=nomarker|keyfirst|hintsbyname: --tutorial-selftest's mutation legs (UX.10-2)
-    std::string tutorialPhase;           // --tutorial-phase=install|verify: the kill-point loop's two halves (UX.10-2); "" = the full run
-    std::string tutorialManifest = EDEN_SRC "/port/tools/tutorial/manifest.txt";  // --tutorial-manifest= (UX.10-1)
     std::string consoleRef = EDEN_SRC "/docs/console-reference.md";                // --console-reference=
     bool cmdsTrace = false;              // --cmds-trace: print every command-block statement
     float look[2] = {0.0f, 0.0f};        // --look=YAW,PITCH (degrees): --sign-shot's view
@@ -317,8 +315,7 @@ struct Options {
     bool passVsync = false;              // --pass-vsync: keep vsync on (the player's frame; present then holds the vsync wait)
     std::string convertAnswer;           // --convert-answer=upgrade|keep|cancel: --convert-prompt-selftest
     std::string classicFixture = EDEN_SRC "/port/tools/fixtures/classic/legacy-1315365413.bin.gz";   // --classic-fixture=
-    std::string sourceLeg;               // --srclike-selftest=<leg> (SRC): empty = every leg built so far
-    std::string srclikeVectors = EDEN_SRC "/port/tools/fixtures/srclike-pm/vectors.txt";   // --srclike-vectors= (SRC.4 leg move)
+    std::string sourceLeg;               // --weather-selftest=<leg>: empty = every leg
     std::string flyMutate;               // --fly-mutate=move: --fly-selftest's mutation leg (FM.4)
     std::string lookMutate;              // --look-mutate=<name>: --look-selftest's mutation legs (Stage L)
     std::string classicMutate;           // --classic-mutate=tables|trunc|noborder: --classic-selftest's mutation legs
@@ -408,7 +405,6 @@ namespace g_lua { int run_lua_selftest(); }   // K.4
 using g_lua::run_lua_selftest;
 using g_packs::run_packs_selftest;
 namespace g_hotbar { int run_hotbar_selftest(); }   // UX.8-3
-namespace g_tutorial { int run_tutorial_selftest(); }   // UX.10-1
 namespace g_mods { int run_mods_selftest(); std::string ui_pack_zip(const std::string& id, const std::string& version); }
 using g_mods::run_mods_selftest;
 namespace g_content { int run_lua_api_dump(); int run_check_pack(const std::string& dir); int run_content_dump(); int run_json_selftest(); int run_pack_selftest(const std::string& dir); }   // K.2-1, K.2-3
@@ -427,9 +423,7 @@ namespace g_cmds { int run_cmds_selftest(); int run_console_selftest(); int run_
 using g_cmds::run_cmds_selftest;
 using g_cmds::run_console_selftest;
 using g_cmds::run_save_bench;
-namespace g_light { int run_light_selftest(); int run_light_modes_selftest(); int run_ring_light_selftest(); int run_shadow_selftest(); int run_evict_selftest();
-                    int run_sunshadow_selftest(); }
-using g_light::run_sunshadow_selftest;
+namespace g_light { int run_light_selftest(); int run_light_modes_selftest(); int run_ring_light_selftest(); int run_shadow_selftest(); int run_evict_selftest(); }
 using g_light::run_light_selftest;
 using g_light::run_light_modes_selftest;
 using g_light::run_ring_light_selftest;
@@ -449,10 +443,9 @@ using g_display::run_convert64_selftest;
 using g_display::run_audio_selftest;
 using g_display::run_leak_probe;
 using g_display::run_rejoin_selftest;
-namespace g_input { int run_fly_selftest(); int run_gamepad_selftest(); int run_srclike_selftest(); }
+namespace g_input { int run_fly_selftest(); int run_gamepad_selftest(); }
 using g_input::run_fly_selftest;
 using g_input::run_gamepad_selftest;
-using g_input::run_srclike_selftest;
 namespace g_ui { int run_menu_selftest(); int run_convert_prompt_selftest(); int run_picker_selftest(); int run_ui_selftest(); }
 using g_ui::run_menu_selftest;
 using g_ui::run_convert_prompt_selftest;
@@ -465,6 +458,8 @@ using g_browser::run_keybind_selftest;
 namespace g_session { int run_input_selftest(); int run_background_selftest(); int run_save_roundtrip(); int run_save_fail_selftest(); int run_load_fail_selftest(); }
 namespace g_weather { int run_weather_selftest(); }   // AT.1a
 using g_weather::run_weather_selftest;
+namespace g_small { int run_smallblocks_selftest(); }   // MB.2
+using g_small::run_smallblocks_selftest;
 namespace g_render { int run_scene_shot(); int run_sky_shot(); int run_atmo_shot(); int run_render_selftest(); int run_lit_oracle(); }
 using g_render::run_scene_shot;
 using g_render::run_sky_shot;

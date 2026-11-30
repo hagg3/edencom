@@ -1,3 +1,40 @@
+# Beta 0.7
+add new features here as we go
+
+- Changed: menu text in the pixel font is sharper at more window sizes (the game now picks the pixel grid of Jersey 10, 15, 20 or 25 that fits the size).
+- Changed: the downloads keep the game's files in a `data` folder, so the `Emod` folder you unpack shows the program to run right away (`Emod.exe` on Windows, `emod` on Mac and Linux).
+- Small blocks: build with ½ and ¼ blocks. Long-press Build (or press X on a keyboard) to change the size; Mine and Paint work at the same size. Single-player only. Shared and uploaded worlds, and `.eden` exports, leave them out, and older Emod builds can't open a world that has them.
+- Removed: the water glint (sun sparkles on water at Atmosphere High). Water keeps its tint.
+- Removed: the experimental Tutorial world (Experiments › *Generate tutorial world*) and its in-world hint card, with the pause menu's *Hide tutorial hints* row. A tutorial world already in My Worlds stays a normal world.
+- Removed: the experimental sun shadows (Experiments › *Sun shadows* and the `shadow.*` console variables). The baked *Shadows* setting stays.
+- Removed: the experimental *Fire melts ice* and *Fire chars vines* options. Ice and vines no longer burn (a pack can still mark a block `flammable`).
+- Removed: the experimental Srclike movement (Experiments › *Srclike movement*, its settings page and the `move.*` console variables). Walking, jumping and the mouse wheel work as they do by default.
+- Changed: Experiments › *Frame-rate normalize* is gone; walking speed is always the same at any refresh rate (it was on by default).
+- Changed: Video › *View distance* is merged into *Render distance*. Lowering it now takes effect at once inside a world. If you had View distance at 4–7, Render distance starts one step above it; Graphics preset Low now uses Render distance 5.
+- Changed: Experiments › *Allow developer console* and *Debug menu* are one *Developer tools* option. It starts on if you had either one on.
+- Removed: Settings › Saves › *Keep a save backup*. It did nothing since worlds became `.emod` (a save never overwrites the previous one).
+- Changed: on phones and tablets, Settings, New World, World Properties, Keybinds and the server and mod menus use the compact menu sizes: tighter margins and bars, with every control still a 44 pt touch target.
+- Changed: on/off switches in Settings and other menus use the original Eden on/off art.
+- Changed: placing a block, dying, and the Stalker's and Charger's idle sounds each have one more variation, from the original game's unused sound files.
+- Fixed: Escape now backs out of Get Worlds and About on a desktop (it did nothing there).
+- Menu text stays sharp when the window moves between a standard and a Retina/4K monitor.
+- Fixed: a chunk with a huge number of faces (past 32,768 vertices) no longer loses faces or reads out of bounds when drawn.
+- Fixed: aiming at the sky, or standing inside stone with noclip, in Build mode no longer previews a block at a garbage position (or crashes in sanitizer builds).
+- Fixed: a world or multiplayer server carrying the unused "custom" block (id 80) could crash the game while drawing it. It is now invisible, and multiplayer ignores it.
+- Fixed (Windows): a user or game folder whose name has accented or non-Latin letters could crash the game at start, or make it miss an existing world and replace it with a new one. A new world can no longer be saved over an existing world file on any platform.
+- Fixed: if a new world's first save could not be moved into place (on Windows, a virus scanner holding the file), every later save in that session failed and the world was gone at the next start. Later saves now retry, and a world left that way is recovered when the world list opens.
+- Fixed: in a multiplayer world, tapping could pick up, hit, paint or burn an invisible creature instead of editing the block you aimed at. With creatures turned off, explosions no longer reach the hidden ones either.
+- Fixed: explosions at the bottom of the world no longer reach into the next column's blocks and lamp light, and a paint bomb paints the right block above the blast.
+- Changed: when a water or lava source is removed, the flow now drains by looking at all four neighbours, so some edges recede differently than before.
+- Fixed: Lock time of day / Lock weather in World Properties no longer stay switched on in the open world when the save fails.
+- Fixed: typing or pasting a long text with accented or non-Latin letters could drop or split a letter at the edge of a text field.
+- Fixed: repainting a block in the colour it already has no longer fires a mod script's `paint` event.
+- Fixed: World Properties no longer tells you to use a Settings > Storage > Convert to 64z that doesn't exist.
+- Fixed: a block placed by a command block, a mod script or another player while a far teleport was still loading could be lost when that spot streamed out.
+- Fixed: a portal top with nothing under it (from a server, a downloaded world or a half mined by another player) no longer acts as a portal that sends you to a random place; when a server removes one half of a door or portal, the other half goes too.
+- Mods, Get Worlds and Multiplayer share one layout with tabs in the title bar and more rows on a phone (six worlds at once on an iPhone SE); Mods has one footer row, and Get Worlds' Download button sits beside the world's details.
+- On phones and tablets the Console, dialogs, the pause menu and the home screen use the compact button sizes too, with full-size touch targets. The hotbar key hints on desktop are larger.
+
 # Beta 0.6
 Big improvements to the modding APIs.
 
@@ -7,6 +44,7 @@ Big improvements to the modding APIs.
 - **Saved data for scripts:** `eden.store.get`, `eden.store.set` and `eden.store.keys` keep a pack's values in the world. Up to 64 KiB per pack. 
 - **Sharing a world with mod data:** Share › Export has a *World copy (.emod)* format. If the world holds data saved by mods, it asks whether to include it or not.
 - **`mod <pack>:<name>`** runs a command from a specific pack when two packs use the same name.
+- **One pack validator:** `eden_native --check-pack=DIR` is now the only pack checker (the Python `pack.py validate` is gone). It prints the loader's own lines plus Lua syntax errors and exits 1 on an error.
 - **`scripts reload`** re-reads the script files from disk.
 - **Menus and dialogs for scripts:** `eden.menu` opens a full-screen menu (tabs, rows, buttons, toggles, sliders, choices) over the running world; `eden.ask` and `eden.input` raise a dialog and wait for the answer; `eden.toast` shows a small popup.
 - **Pack settings:** a pack's `pack.json` can declare a settings page (toggles, sliders, choices, text). 

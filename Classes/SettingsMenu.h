@@ -18,7 +18,7 @@
 
 class KeybindsMenu;
 // Phase N Stage 2.5: the GL settings screen is a generic list over the shared kSettings[] table
-// (port/src/seam/Settings.cpp), reached through eden_settings_* accessors — see SettingsMenu.mm.
+// (port/src/seam/Settings.cpp), reached through eden_settings_* accessors — see SettingsMenu.cpp.
 // Stage 5.4 reskinned it onto the GL widget kit (Classes/GLWidgets.h).
 // QA.19: the stock five toggles (Health, Auto-jump, Creatures, Sound effects, Music) are ordinary rows of that
 // table now, persisted under their stock prefs names; `properties[]` and save() are gone, and load() runs once,
@@ -66,16 +66,10 @@ public:
     // SX.6: the hint a shown row draws (the This world heading's is the multiplayer badge in a session);
     // NULL if the row is not on any view in the current scope (world rows on the title screen).
     const char* rowHint(const char* key);
-    void showToast(const char* text);   // UX.10-2: the bottom pill (a finished action row)
 
 	CGRect rect_settings;
 
 
-	// Stock 2.1.1 fields. Nothing reads them since Stage 2.5/5.4 (the screen draws from the
-	// kit), kept so this header still diffs cleanly against pristine-engine.
-	Button rect_save;
-
-	CGRect rect_off;
 	int world_counter;
 
 private:
@@ -84,18 +78,15 @@ private:
     bool upLevel();                    // SX.1: on a sub-page, go to its parent tab; false on a tab
     void buildRows();                  // the current tab's row labels + widget state
     void layout();                     // panel/rail/rows from SCREEN_* (per frame; labels only on change)
-    void controlSize(int si, float* w, float* h) const;
-    void refreshValue(int k);          // row k's value text / widget value from the model
-    void stepRow(int k, int dir);
-    void editText(int k);              // MP.8: the Matchmakers prompt; UX.10-2: also runs a KIND_ACTION row
-    void restoreTutorial();            // UX.10-2: Restore tutorial world (confirm if one exists, install, toast)
-    static void textPromptCb(int chosen, const char* text);      // KIND_ENUM stepper, one step
-    void commitSlider(int k);
+    void syncRows();                   // every row's value, readout, label and mute from the model (per frame)
+    void applyChange(int k, GLW::RowList::Event ev);   // what the player did to row k, into the model
+    void editText(int k);              // MP.8: the Matchmakers prompt
+    static void textPromptCb(int chosen, const char* text);
     bool rowMuted(int k) const;        // its parent toggle is off
-    bool rowShown(int k) const;        // inside the scroll window this frame
 
     bool m_built;
     int  m_builtWorld;                 // SX.6: world in play when build() ran (-1 never); a change rebuilds
+    int  m_builtTouch;                 // FX-12: eden_effective_input_is_touch() when build() ran; a change rebuilds
     int  m_builtMp;                    // SX.6: MpWorld::active() then; a change rebuilds the labels (badge)
     bool m_seeded;                     // eden_settings_loaded() seen; rows live from then on
     int  m_tab;                        // selected view: a rail tab, or (SX.1) a sub-page after them
@@ -106,23 +97,12 @@ private:
     GLW::Button     m_back;
     GLW::Button     m_defaults;            // U.4: the Keys tab's titlebar action; SX.1: a page's reset too
     GLW::IconRail   m_rail;
-    GLW::ScrollView m_scroll;
+    GLW::RowList m_rl;                 // UI.7: the current tab's rows (the Keys tab's are m_keys->list())
     int  m_nRows;                      // rows on the current tab
-    int  m_si[SM_MAX_ROWS];
-    GLW::TwoLineRow m_row[SM_MAX_ROWS];
-    GLW::Label   m_valueLabel[SM_MAX_ROWS];   // a slider's readout
-    std::string  m_valueText[SM_MAX_ROWS];    // SX.6: the readout/stepper text last set, so a live refresh only re-rasters a change
-    GLW::Toggle  m_toggle[SM_MAX_ROWS];
-    GLW::Slider  m_slider[SM_MAX_ROWS];
-    GLW::Stepper m_stepper[SM_MAX_ROWS];
-    GLW::Toast   m_toast;
-    GLW::Button  m_textBtn[SM_MAX_ROWS];      // MP.8: a KIND_TEXT row's "None, Add" / "2 addresses, Edit"
+    int  m_si[SM_MAX_ROWS];            // row k's kSettings[] index
     CGRect m_panel, m_content;
     float  m_titleY;
     float  m_builtU;                   // u() the labels were built at; a change rebuilds them
-    int    m_dragSlot, m_dragTouch;    // the slider being dragged, and by which touch
-    int    m_scrollTouch;              // a touch scrolling the content (or the bar), -1 none
-    bool   m_barDrag;
     int    m_railTouch;                // a touch that went down on the rail, -1 none
     KeybindsMenu* m_keys;              // U.4: the Keys tab's content
 };

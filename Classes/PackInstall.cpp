@@ -6,6 +6,7 @@
 #include "ContentPack.h"
 #include "EdenWorldStore.h"
 #include "Json.h"
+#include "ZipReader.h"
 #include "eden_fs.h"
 
 #include <zlib.h>
@@ -28,7 +29,7 @@ std::string hex(const uint8_t* p, size_t n) {
 }
 
 bool readAll(const std::string& path, size_t cap, std::string* out) {
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = eden_fs_fopen(path, "rb");
     if (!f) return false;
     out->clear();
     char buf[65536];
@@ -43,14 +44,11 @@ bool readAll(const std::string& path, size_t cap, std::string* out) {
 }
 
 bool writeAll(const std::string& path, const std::string& b) {
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = eden_fs_fopen(path, "wb");
     if (!f) return false;
-    const bool ok = fwrite(b.data(), 1, b.size(), f) == b.size();
+    const bool ok = fwrite(b.data(), 1, b.size(), f) == b.size() && eden_fs_sync_file(f);   // on disk before the commit rename
     return fclose(f) == 0 && ok;
 }
-
-unsigned u16(const std::string& b, size_t o) { return (unsigned)(uint8_t)b[o] | (unsigned)(uint8_t)b[o + 1] << 8; }
-uint32_t u32(const std::string& b, size_t o) { return u16(b, o) | (uint32_t)u16(b, o + 2) << 16; }
 
 // A zip entry name we will write: relative, `/`-separated, no empty/`.`/`..` component, no `\` `:` or control
 // byte, <= 200 bytes. (The loader's relPathOk, plus the length.)
@@ -69,45 +67,38 @@ bool nameOk(const std::string& p) {
     return true;
 }
 
-struct Entry { std::string name; unsigned method, flags; uint32_t crc, csize, usize, local; };
+typedef emod::zip::Entry Entry;
 
-// The central directory. False + `why` on anything we do not read (zip64, multi-disk, encryption).
-bool readDirectory(const std::string& z, std::vector<Entry>* out, std::string* why) {
-    if (z.size() < 22) { *why = "not a zip file"; return false; }
-    size_t eocd = std::string::npos;
-    const size_t lo = z.size() > 22 + 65535 ? z.size() - 22 - 65535 : 0;
-    for (size_t i = z.size() - 22 + 1; i-- > lo;)
-        if (u32(z, i) == 0x06054b50) { eocd = i; break; }
-    if (eocd == std::string::npos) { *why = "not a zip file"; return false; }
-    const unsigned count = u16(z, eocd + 10);
-    const uint32_t size = u32(z, eocd + 12), off = u32(z, eocd + 16);
-    if (u16(z, eocd + 4) != 0 || u16(z, eocd + 6) != 0 || count != u16(z, eocd + 8)) { *why = "a multi-part zip"; return false; }
-    if (count == 0xffff || off == 0xffffffffu) { *why = "a zip64 file (too big for a pack)"; return false; }
-    if (count > ZIP_MAX_ENTRIES) { *why = "too many files in the zip"; return false; }
-    if ((uint64_t)off + size > eocd) { *why = "a damaged zip"; return false; }
-    size_t at = off;
-    for (unsigned i = 0; i < count; ++i) {
-        if (at + 46 > eocd || u32(z, at) != 0x02014b50) { *why = "a damaged zip"; return false; }
-        Entry e;
-        e.flags = u16(z, at + 8);
-        e.method = u16(z, at + 10);
-        e.crc = u32(z, at + 16);
-        e.csize = u32(z, at + 20);
-        e.usize = u32(z, at + 24);
-        const unsigned nl = u16(z, at + 28), xl = u16(z, at + 30), cl = u16(z, at + 32);
-        e.local = u32(z, at + 42);
-        if (at + 46 + nl + xl + cl > eocd) { *why = "a damaged zip"; return false; }
-        e.name = z.substr(at + 46, nl);
-        at += 46 + nl + xl + cl;
-        out->push_back(e);
+// What "The file is ..." says for a zip the reader refuses.
+std::string zipWhy(emod::zip::Status st) {
+    switch (st) {
+        case emod::zip::NOT_ZIP: return "not a zip file";
+        case emod::zip::MULTI_PART: return "a multi-part zip";
+        case emod::zip::ZIP64: return "a zip64 file (too big for a pack)";
+        case emod::zip::TOO_MANY: return "too many files in the zip";
+        default: return "a damaged zip";
     }
+}
+
+emod::zip::ReadAt memoryReader(const std::string& z) {
+    return [&z](uint64_t off, void* dst, size_t n) {
+        if (off > z.size() || n > z.size() - off) return false;
+        memcpy(dst, z.data() + off, n);
+        return true;
+    };
+}
+
+// The central directory (ZipReader). False + `why` on anything we do not read (zip64, multi-disk).
+bool readDirectory(const std::string& z, std::vector<Entry>* out, std::string* why) {
+    const emod::zip::Status st = emod::zip::readDirectory(z.size(), memoryReader(z), ZIP_MAX_ENTRIES, out);
+    if (st != emod::zip::OK) { *why = zipWhy(st); return false; }
     return true;
 }
 
 bool extract(const std::string& z, const Entry& e, std::string* out, std::string* why) {
-    if (e.local + 30ull > z.size() || u32(z, e.local) != 0x04034b50) { *why = "a damaged zip"; return false; }
-    const size_t data = (size_t)e.local + 30 + u16(z, e.local + 26) + u16(z, e.local + 28);
-    if (data + e.csize > z.size()) { *why = "a damaged zip"; return false; }
+    uint64_t at = 0;
+    if (emod::zip::dataStart(z.size(), memoryReader(z), e, &at) != emod::zip::OK) { *why = "a damaged zip"; return false; }
+    const size_t data = (size_t)at;
     out->clear();
     if (e.method == 0) {
         if (e.csize != e.usize) { *why = "a damaged zip"; return false; }
@@ -149,7 +140,7 @@ bool skippedName(const std::string& n) {
 }  // namespace
 
 std::string fileSha256(const std::string& path) {
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = eden_fs_fopen(path, "rb");
     if (!f) return "";
     emod::Sha256 sha;
     char buf[65536];

@@ -32,7 +32,7 @@
 #include <string>
 #include <vector>
 
-extern bool exit_to_menu;   // World.mm: the pause menu's Exit
+extern bool exit_to_menu;   // World.cpp: the pause menu's Exit
 
 namespace {
 

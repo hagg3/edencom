@@ -6,7 +6,6 @@
 //  Copyright (c) 2012 __MyCompanyName__. All rights reserved.
 //
 #include "Geometry.h"
-unsigned short allIndices[INDICES_MAX ];
 int16_t cubeTexture[] = {
 	
 	1,1,
@@ -619,7 +618,6 @@ float cubeNormals[] = {
 
 void tc_initGeometry(){
     
-    for(int i=0;i<INDICES_MAX;i++)allIndices[i]=i;
     for(int f=0;f<6;f++)
         for(int i=0,j=0;i<6*3;i+=3,j+=2){
             int v=f*(6*3)+i;

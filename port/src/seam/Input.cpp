@@ -16,8 +16,8 @@
 // COORDINATE CONTRACT: `x`/`y` must already be in the engine's POINT space (SCREEN_WIDTH ×
 // SCREEN_HEIGHT, top-left origin, Y increasing downward) — exactly what a real UIKit
 // `-locationInView:` would have returned, and what `EdenTouch::location` holds. `Input::touchesBegan/Moved` do their own `scr_height -
-// point.y` flip (Classes/Input.mm) and, on an `IS_IPAD&&!IS_RETINA` profile, their own
-// `/SCALE_WIDTH` — this port's profile is retina-iPhone (CLAUDE.md #3: IS_IPAD&&IS_RETINA both
+// point.y` flip (Classes/Input.cpp) and, on an `IS_IPAD&&!IS_RETINA` profile, their own
+// `/SCALE_WIDTH` — this port's profile is retina-iPhone (IS_IPAD&&IS_RETINA both
 // true), which takes neither of those branches, so callers must NOT pre-divide by SCALE_WIDTH/
 // SCALE_HEIGHT themselves. The JS side's only job is DOM-pixel -> point-space (CSS display size
 // -> SCREEN_WIDTH x SCREEN_HEIGHT), nothing else.
@@ -47,10 +47,11 @@
 #include "../../../Classes/World.h"
 #include "../../../Classes/Constants.h"
 #include "../../../Classes/Hotbar.h"   // UX.8-3
+#include "../../../Classes/SmallPick.h"   // MB.4
+#include "../../../Classes/Util.h"
 #include "../../../Classes/GLDialog.h"
 #include "../../../Classes/ModMenuScreen.h"   // K.7-3a
 #include "../../../Classes/TouchLook.h"
-#include "../../../Classes/SrclikeMove.h"   // SRC.2   // --look-trace reads what the new touch look consumed
 #include "../shim/foundation/platform_shims.h"   // (Phase N Stage 1)
 #include <unordered_map>
 #include <vector>
@@ -77,7 +78,7 @@ std::unordered_map<int, EdenTouch*> &activeTouches() {
 // Per touch, per frame (the frame closes in eden_look_trace_frame(), called by the host loop after
 // the event pump and before drawFrame, i.e. exactly what Player::processInput is about to see):
 //   raw     = the sum of every event's FLOAT delta this frame (engine points, the same flip/scale
-//             Input.mm applies, before its int truncation),
+//             Input.cpp applies, before its int truncation),
 //   applied = what TouchLook consumed from that frame, read one frame later (the drawFrame after
 //             this call is the one that consumes it), and what its slop discarded on purpose.
 // Sums are per axis (|dx|+|dy|), so an axis-alternating step is not measured as a diagonal (L.0's
@@ -115,7 +116,7 @@ int g_lookLast[6];   // events, frames, multi, lookFrames, zeroStep, motionFrame
 float g_lookLastLostPct = 0;
 
 void look_raw_point(float x, float y, float* ox, float* oy) {
-    // Input.mm's own mapping: y flipped against scr_height, then the IS_IPAD&&!IS_RETINA scale.
+    // Input.cpp's own mapping: y flipped against scr_height, then the IS_IPAD&&!IS_RETINA scale.
     float px = x, py = (float)Input::getInput()->scr_height - y;
     if (IS_IPAD && !IS_RETINA) { px /= SCALE_WIDTH; py /= SCALE_HEIGHT; }
     *ox = px; *oy = py;
@@ -255,7 +256,7 @@ void eden_input_pointer_event(int phase, int identity, float x, float y) {
             // guarantee delivery under all conditions — or OS key-repeat re-firing a "begin" for
             // an action that never got a matching release, e.g. held Space/jump). Must tell the
             // ENGINE this touch ended, not just drop our own bookkeeping: Input::touchesBegan
-            // (Classes/Input.mm) claims the first `touches[i].down==M_NONE` slot and only frees it
+            // (Classes/Input.cpp) claims the first `touches[i].down==M_NONE` slot and only frees it
             // again on a matching touchesEnded/Cancelled keyed by EdenTouch* pointer identity. Just
             // releasing our side's touch and erasing the map left that engine-side slot
             // permanently down==M_DOWN (a stuck, unmatchable pointer) — and since Hud::update
@@ -319,21 +320,21 @@ static const int kClickIdentity = -2;
 static const int kHudTapIdentity = -3;
 
 // Movement: bypasses Joystick/touch entirely and drives Player::setSpeed directly (the same public
-// API Joystick::update calls, Classes/Joystick.mm:60) — walking a WASD key-state into a synthetic
+// API Joystick::update calls, Classes/Joystick.cpp) — walking a WASD key-state into a synthetic
 // touch inside the joystick's 88x88 screen region would work too, but would fight any real touch
 // landing in that region and adds no fidelity; setSpeed is already the engine's normalized
 // direction + magnitude entry point once you're past the touch bookkeeping. `forward`/`strafe`
 // are in [-1,1] (JS pre-combines W/S and A/D into net -1/0/1 before calling); `speedMul` is the
-// walk_speed engine parameter Joystick.mm feeds after its own NormalizeVector+magnitude clamp
+// walk_speed engine parameter Joystick.cpp feeds after its own NormalizeVector+magnitude clamp
 // (SPRINT ~1.3 matches Joystick's clamp ceiling, WALK ~0.5 is this port's own choice for Alt).
 //
-// hud->use_joystick MUST be off for this to have any effect: Classes/SettingsMenu.mm:189
+// hud->use_joystick MUST be off for this to have any effect: Classes/SettingsMenu.cpp
 // unconditionally sets it TRUE on every settings load (not a saved preference — hardcoded), and
-// Hud::update (Classes/Hud.mm:794) runs Joystick::update() every single frame whenever it's on;
+// Hud::update (Classes/Hud.cpp) runs Joystick::update() every single frame whenever it's on;
 // with no real touch ever landing in the joystick's screen region, Joystick::update's "not
-// handled" branch (Classes/Joystick.mm:81-84) calls setSpeed(zero,0) and silently stomps
+// handled" branch (Classes/Joystick.cpp) calls setSpeed(zero,0) and silently stomps
 // whatever we just set here one line later in the same World::update pipeline (Hud::update runs
-// before Player::preupdate — Classes/World.mm:492-499) — found by a headless test showing zero
+// before Player::preupdate — Classes/World.cpp) — found by a headless test showing zero
 // displacement after 60 real-time-ticked frames of forward input despite max_walk_speed reading
 // correctly right after the call.
 //
@@ -345,14 +346,13 @@ void eden_set_move_input(float forward, float strafe, float speedMul) {
     if (!World::getWorld || !World::getWorld->player || !World::getWorld->hud) return;
     extern int eden_effective_input_is_touch(void);
     if (!eden_effective_input_is_touch()) World::getWorld->hud->use_joystick = false;
-    SrclikeMove::setKeyAxes(forward, strafe);   // SRC.2: the raw axes the Source usercmd samples
     float len = sqrtf(forward * forward + strafe * strafe);
     if (len < 0.0001f) {
         World::getWorld->player->setSpeed(MakeVector(0, 0, 0), 0);
         return;
     }
     // Player::setSpeed remaps its arg's y -> walk_force.z (forward) and x -> walk_force.x
-    // (strafe), see Classes/Player.mm:145-149 — pass a Vector in that (x=strafe, y=forward) shape.
+    // (strafe), see Classes/Player.cpp — pass a Vector in that (x=strafe, y=forward) shape.
     float vx = strafe / len, vy = forward / len, vz = 0.0f;
     // setSpeed reads walk_dir's MAGNITUDE as the target velocity — a unit vector means a player
     // who does not move at all — so scale it (frame-rate normalisation + the walk_speed fold).
@@ -363,7 +363,7 @@ void eden_set_move_input(float forward, float strafe, float speedMul) {
 
 // Fly up/down (keyboard). FLY_UP/FLY_DOWN are momentary key state; the touch HUD's jump/crouch
 // slots drive the separate frame-derived hud->m_flyup/m_flydown while flying (FM.3: the old
-// fire/pickaxe tap-latch is gone) and Player ORs the two. In Player.mm vel.y gets +thrust if up,
+// fire/pickaxe tap-latch is gone) and Player ORs the two. In Player.cpp vel.y gets +thrust if up,
 // -thrust if down, so both-false or both-true net to a hover, and exactly one true gives clean
 // ascend/descend.
 void eden_set_fly_thrust(int up, int down) {
@@ -373,7 +373,7 @@ void eden_set_fly_thrust(int up, int down) {
     FLY_DOWN = down != 0;
 }
 
-// Crouch (held), Source-engine style — halves Player::boxheight (Classes/Player.mm's preupdate)
+// Crouch (held), Source-engine style — halves Player::boxheight (Classes/Player.cpp's preupdate)
 // so the player fits through 1-block gaps/vents. Plain bool, same shape as FLY_UP/FLY_DOWN above.
 // Setting CROUCH_HELD when the "Crouch mode" experiment is off is harmless: Player::preupdate
 // ANDs it with CROUCH_ENABLED, so this can stay wired unconditionally on the keyboard side.
@@ -396,11 +396,11 @@ int eden_get_crouch_enabled(void) {
 // Mouse look while pointer-locked. A locked pointer only ever reports relative movement (no
 // absolute position to diff against a touch's first-down point), so this can't reuse
 // eden_input_pointer_event's touch path — Player::processInput's movecam branch (Classes/
-// Player.mm ~568-588) both needs an absolute mx/my AND applies a 15px tap-vs-drag deadzone
+// Player.cpp ~568-588) both needs an absolute mx/my AND applies a 15px tap-vs-drag deadzone
 // relative to the touch's own start point, neither of which makes sense for a stream of deltas.
 // This instead reimplements just that branch's yaw/pitch math against Player's public fields.
 // dx/dy are DOM MouseEvent.movementX/Y (positive = pointer moved right/down). YAW_SPEED/
-// PITCH_SPEED (.4f) and the IS_IPAD ×2 scale are copied from Classes/Player.mm:19-20,572-576 —
+// PITCH_SPEED (.4f) and the IS_IPAD ×2 scale are copied from Classes/Player.cpp,572-576 —
 // both #define'd there, not exported, so they're duplicated here; keep them in sync if changed.
 void eden_apply_look_delta(float dx, float dy) {
     if (!World::getWorld || !World::getWorld->player) return;
@@ -414,21 +414,12 @@ void eden_apply_look_delta(float dx, float dy) {
     const float ipadScale = IS_IPAD ? 2.0f : 1.0f;
     float sx = ipadScale * eden_look_sensitivity;
     float sy = ipadScale * eden_mouse_sensitivity_y;
-    // SRC.7 C6: in Srclike movement a CS sensitivity value gives degrees per count = value x 0.022,
-    // with no iPad scale and the same on both axes (m_yaw = m_pitch = 0.022). 0 = the rows above.
-    extern float eden_srclike_sens;
-    extern bool FLY_MODE;
-    float yawSpeed = YAW_SPEED, pitchSpeed = PITCH_SPEED;
-    if (SrclikeMove::enabled() && !FLY_MODE && eden_srclike_sens > 0) {
-        sx = sy = 1.0f;
-        yawSpeed = pitchSpeed = SrclikeMove::lookDegreesPerCount(eden_srclike_sens);
-    }
     if (p->invertcam) {
-        p->yaw -= sx * dx * yawSpeed;
-        p->pitch += sy * dy * pitchSpeed;
+        p->yaw -= sx * dx * YAW_SPEED;
+        p->pitch += sy * dy * PITCH_SPEED;
     } else {
-        p->yaw += sx * dx * yawSpeed;
-        p->pitch -= sy * dy * pitchSpeed;
+        p->yaw += sx * dx * YAW_SPEED;
+        p->pitch -= sy * dy * PITCH_SPEED;
     }
 }
 
@@ -443,7 +434,7 @@ static int g_toolMode = MODE_BUILD;
 // Called once per frame (from eden_ui_tick) with the engine's current hud->mode, BEFORE any click
 // this frame has a chance to overwrite it. MODE_BUILD/MODE_BURN/MODE_PAINT are real tool
 // selections, captured as-is. MODE_NONE arises either from the fire tool's own toggle-off
-// (Classes/Hud.mm's rburn handler: MODE_BURN -> MODE_NONE) or from eden_click_begin's "empty hand"
+// (Classes/Hud.cpp's rburn handler: MODE_BURN -> MODE_NONE) or from eden_click_begin's "empty hand"
 // click-on-nothing below — either way it means "no tool selected right now", so the remembered
 // right-click tool reverts to the default build tool rather than staying stuck on the last one.
 // MODE_MINE/MODE_CAMERA/the pickers are deliberately ignored — they are not right-click tools.
@@ -458,7 +449,7 @@ static void eden_track_tool_mode(int hudMode) {
 // Same crosshair raycast eden_pick_block_at_crosshair uses (see its comment for why FC_DESTROY
 // and the swapped mx/my are correct here) — factored out so eden_click_begin below can ask "is
 // there anything under the crosshair at all" without duplicating the unproject math. A miss
-// (sky, or nothing within range) comes back with x==-1, exactly Util.mm's own "no hit" contract.
+// (sky, or nothing within range) comes back with x==-1, exactly Util.cpp's own "no hit" contract.
 static Point3D eden_crosshair_raycast(void) {
     Point3D miss; miss.x = -1; miss.y = 0; miss.z = 0;
     Input* input = Input::getInput();
@@ -472,14 +463,14 @@ static Point3D eden_crosshair_raycast(void) {
 // MODE_BUILD, but MODE_BURN/MODE_PAINT while the fire/paint tool is active, so right-click burns
 // or paints instead of blindly placing a block over top of what the player meant to torch/paint.
 // Synthesizes an ordinary tap at the crosshair (screen center) through the SAME touch path as a
-// real tap — Player::processInput's tap-build/mine/paint/burn logic (Classes/Player.mm ~236-420)
+// real tap — Player::processInput's tap-build/mine/paint/burn logic (Classes/Player.cpp ~236-420)
 // fires on M_DOWN then M_RELEASE of one touch, so the begin and end calls below must land on
 // separate engine ticks (JS mousedown/mouseup naturally straddle at least one frame; the headless
 // driver must tick between them too).
 //
 // "Empty hand" mode (2026-08-01): touch's HUD already lets a player tap the active mine icon a
 // second time to drop into MODE_NONE, which Player::processInput's mine/build/burn/paint branch
-// (Classes/Player.mm ~365) simply doesn't match, so a live MODE_NONE touch is inert by
+// (Classes/Player.cpp ~365) simply doesn't match, so a live MODE_NONE touch is inert by
 // construction. Desktop has no icon to re-tap, so a click that lands on nothing (sky, or beyond
 // raycast range) does the same thing a re-tap would: drop into MODE_NONE instead of performing
 // the click. Once in MODE_NONE, every click is swallowed here (never forwarded, never re-picks a
@@ -487,7 +478,7 @@ static Point3D eden_crosshair_raycast(void) {
 // mode unconditionally away from whatever it was, so MODE_NONE exits itself just like touch does.
 //
 // MODE_PAINT is exempt from the miss check: Player::processInput's own point.x==-1 branch
-// (Classes/Player.mm ~423) is what paints the SKY — `mode==MODE_PAINT` there is specifically the
+// (Classes/Player.cpp ~423) is what paints the SKY — `mode==MODE_PAINT` there is specifically the
 // "the raycast hit nothing" case, used to recolor the sky / toggle day-night. Treating that miss
 // as "empty hand" would make sky-painting unreachable from the mouse, so a paint click always
 // forwards regardless of what (if anything) is under the crosshair.
@@ -515,19 +506,19 @@ void eden_click_end(int isBuild) {
 }
 
 // E/C/ESC: synthesize a tap on the real HUD button rects (Hud's public rbuild/rpaint/rmenu
-// Buttons) rather than duplicating Hud.mm's mode-toggle logic here — that logic lives inline in
+// Buttons) rather than duplicating Hud.cpp's mode-toggle logic here — that logic lives inline in
 // Hud::update's touch-handling loop (not a standalone function), so reusing the actual button
 // hit-test via a real tap tracks any future layout/behavior change for free. `which`: 0=menu
-// (ESC/rmenu, Classes/Hud.mm:550-560), 1=blocks (E/rbuild, toggles MODE_PICK_BLOCK/MODE_BUILD,
-// Classes/Hud.mm:681-696), 2=colors (C/rpaint, toggles MODE_PICK_COLOR/MODE_PAINT, Classes/
-// Hud.mm:702-712).
+// (ESC/rmenu, Classes/Hud.cpp), 1=blocks (E/rbuild, toggles MODE_PICK_BLOCK/MODE_BUILD,
+// Classes/Hud.cpp), 2=colors (C/rpaint, toggles MODE_PICK_COLOR/MODE_PAINT, Classes/
+// Hud.cpp).
 // 3=save, 4=warp home, 5=photo, 6=exit (rsave/rhome/rcam/rexit — Hud::handlePickMenu,
 // Classes/Hud.mm:878-931) — pass 30, the DOM pause menu (public/eden-pausemenu.js) that replaced
 // the engine's own tiny 4-icon renderMenuScreen. Only take effect while hud->inmenu is true
 // (handlePickMenu is itself only reachable from Hud::update's `if(inmenu)` guard), which the
 // pause menu's own open()/close() keep in lockstep with by tapping `which=0` (rmenu) first.
 // Hud's Button rects are in itouch's bottom-left-origin Y-up space (same space
-// Hud.mm's own inbox2(touches[i].mx,...) checks use) — eden_input_pointer_event's contract is
+// Hud.cpp's own inbox2(touches[i].mx,...) checks use) — eden_input_pointer_event's contract is
 // top-left Y-down (see this file's header comment), and Input::touchesBegan flips Y for us, so
 // feed it SCREEN_HEIGHT-y to land back on the button's real Y-up y after that flip.
 static Button hudTapButtonRect(Hud* hud, int which) {
@@ -541,7 +532,7 @@ static Button hudTapButtonRect(Hud* hud, int which) {
         case 6: return hud->rexit;
         // 7 = fire/burn tool (rburn) — added so the web port can bind a key to it (F, by
         // default); Hud::update's own tap handler toggles MODE_BURN on/off exactly like a real
-        // tap here would (Classes/Hud.mm:663-680). One quirk inherited as-is from that same
+        // tap here would (Classes/Hud.cpp). One quirk inherited as-is from that same
         // handler (it no longer touches fly thrust since FM.3).
         case 7: return hud->rburn;
         case 8: return hud->rjumphit;     // FM.4: fly up while flying
@@ -595,7 +586,6 @@ int eden_hud_in_menu(void) {
 
 // UX.8-3: the hotbar is the engine's (Classes/Hotbar: nine slots of block / painted block / colour, per
 // world). These are the thin wrappers the key, wheel and pad translators and the selftests call.
-void eden_select_hotbar_slot(int slot) { Hotbar::get().select(slot); }
 
 void eden_hotbar_scroll(int dir) { Hotbar::get().scroll(dir); }
 
@@ -624,14 +614,6 @@ int eden_hotbar_right_click(float x, float yUp) {
     return 1;
 }
 
-// SRC.2 (plan §4.6): a captured-mouse wheel notch. In Srclike movement it is a jump pulse in either
-// direction and the hotbar stays put; flying/noclip (and the mode off) keep the hotbar scroll.
-void eden_wheel_action(int dir) {
-    extern bool FLY_MODE;
-    if (SrclikeMove::enabled() && !FLY_MODE) { SrclikeMove::postJumpPulse(); return; }
-    eden_hotbar_scroll(dir);
-}
-
 int eden_get_hotbar_index(void) { return Hotbar::get().selected(); }
 
 // The slot's block id or tool sentinel; TYPE_NONE for an empty, colour or mod-block slot.
@@ -642,11 +624,10 @@ int eden_get_hotbar_slot_type(int slot) {
 
 // Project audit 2026-07-30, row F3 — middle-click "pick block" (standard voxel-game affordance,
 // requested from play, audit row 31). Reads whatever block is under the crosshair via the EXACT
-// same raycast Player::processInput's MODE_MINE/PAINT/BURN branch uses (Classes/Player.mm ~313:
+// same raycast Player::processInput's MODE_MINE/PAINT/BURN branch uses (Classes/Player.cpp ~313:
 // `findWorldCoords(touches[i].my, touches[i].mx, FC_DESTROY)` — note the swapped arg names, matched
 // here rather than guessed, and `terrain->getLand(point.x, point.z, point.y)` with NO /2, which is
-// specifically the FC_DESTROY-mode reading; FC_PLACE's branch divides by 2 for build_size reasons
-// that don't apply here). No Classes/ edit: findWorldCoords computes its own camera matrices via
+// specifically the FC_DESTROY-mode reading). No Classes/ edit: findWorldCoords computes its own camera matrices via
 // cam->render2() inside the call rather than reading render-loop leftovers, so it's safe to call
 // from any point in the frame, including here (a JS-invoked seam function, not the update/render
 // pipeline itself).
@@ -655,6 +636,11 @@ int eden_pick_block_at_crosshair(void) {
     Point3D point = eden_crosshair_raycast();
     if (point.x == -1) return TYPE_NONE;
     int type = World::getWorld->terrain->getLand(point.x, point.z, point.y);
+    if (type == TYPE_CUSTOM) {   // MB.4: a host is never the held block; take the cell the crosshair is on (or its first one)
+        const SmallHost* h = World::getWorld->terrain->hostAt(point.x, point.z, point.y);
+        type = !h ? TYPE_NONE : (fwc_cell.m ? sp_cellType(*h, fwc_cell.m, fwc_cell.cx, fwc_cell.cz, fwc_cell.cy) : h->type(0));
+        for (int i = 1; h && !type && i < h->count(); i++) type = h->type(i);
+    }
     if (type == TYPE_NONE || type == -1 || type == TYPE_BEDROCK) return TYPE_NONE;   // FT.1: bedrock is never pickable
     World::getWorld->hud->blocktype = type;
     // The 35-cell picker only ever sets a fixed color (0, or 20 for doors) since it picks from a
@@ -691,16 +677,16 @@ int eden_ui_wants_cursor(void) {
     return (m == MODE_PICK_BLOCK || m == MODE_PICK_COLOR) ? 1 : 0;
 }
 
-// Fly mode. Plain mutable globals in Classes/Player.mm (Off at reset; Settings > Allow fly gates
+// Fly mode. Plain mutable globals in Classes/Player.cpp (Off at reset; Settings > Allow fly gates
 // the V / HUD cycle, FM.1). FLY_UP/FLY_DOWN move with it; they gate the vertical controls, which
 // are meaningless on foot.
-// Jump. Player::preupdate reads `hud->m_jump` (Classes/Player.mm:897) — it is the HUD jump
+// Jump. Player::preupdate reads `hud->m_jump` (Classes/Player.cpp) — it is the HUD jump
 // button's state, not an input event, so it has to be held for as long as the key is down. With
 // fly mode off (now the default) Space had no effect at all, because the only thing bound to it
 // was fly thrust.
 // Held for as long as the key is down, via a SYNTHETIC TOUCH on the HUD's jump button rather than
 // by writing hud->m_jump. Writing the flag directly does nothing: Hud::update clears m_jump at the
-// top of every frame (Hud.mm:777) and re-derives it purely from whether a touch is inside
+// top of every frame (Hud.cpp) and re-derives it purely from whether a touch is inside
 // `rjumphit` — so a value set from JS between frames is gone before Player::preupdate reads it.
 // (Exactly the same trap as `use_joystick`; assume any hud-> input flag is frame-derived.)
 static const int kJumpTouchIdentity = -7;  // distinct from the mouse (-1) and the HUD-tap identity
@@ -731,7 +717,7 @@ void eden_set_jump(int down) {
 // ---------------------------------------------------------------------------------------------
 // Translucent block preview ("ghost block"), pass 27 — an OPT-IN toggle, default OFF.
 //
-// The engine already draws this: Player::render (Classes/Player.mm:2069-2087) draws a translucent
+// The engine already draws this: Player::render (Classes/Player.cpp) draws a translucent
 // Graphics::drawCube at `touches[i].preview` for any touch that is inuse-by-Player, still DOWN,
 // still counts as a tap (`placeBlock`), has a latched `previewtype`, and has been held for a
 // nonzero time. On a touchscreen that is a press-and-hold: you see where the block will land
@@ -743,17 +729,17 @@ void eden_set_jump(int down) {
 //   * `inuse` is set to Player's usage_id directly, so Hud::update never gets a chance to claim
 //     it (Hud only takes touches with inuse==0) and it cannot trip a HUD button.
 //   * `moved` stays TRUE with `movecam` FALSE, which puts it in Player::processInput's re-latch
-//     branch (Classes/Player.mm:589-626) EVERY frame — that is what makes the ghost follow the
+//     branch (Classes/Player.cpp) EVERY frame — that is what makes the ghost follow the
 //     crosshair instead of freezing where it was first placed. (The claim branch at :240 only
 //     runs for inuse==0 and would latch once.)
 //   * it is never given M_RELEASE, and M_RELEASE is the ONLY thing that places/mines a block
-//     (Classes/Player.mm:302-320), so this can never edit the world by itself.
+//     (Classes/Player.cpp), so this can never edit the world by itself.
 // It occupies the LAST touch slot; Input::touchesBegan allocates from index 0 upward, so real
 // touches keep four slots and only collide here under a 5-finger gesture (the setup below
 // declines to claim the slot if a real touch already holds it).
 //
 // ONE KNOWN SIDE EFFECT, and why it is opt-in rather than on by default: a second live touch
-// makes Player::processInput's `num > 1` branch (Classes/Player.mm:289-301) clear `movecam` on
+// makes Player::processInput's `num > 1` branch (Classes/Player.cpp) clear `movecam` on
 // EVERY down touch, which disables touch drag-to-look for as long as the ghost is showing. That
 // costs nothing on the desktop control scheme this ships with (looking is pointer-lock mouse
 // deltas, which bypass touches entirely — eden_apply_look_delta), but it would matter on a real
@@ -761,12 +747,9 @@ void eden_set_jump(int down) {
 //
 // Applies to build AND the destructive modes because that is exactly what the engine's own
 // preview does: MODE_BUILD ghosts the selected block type at the placement cell, MODE_MINE/
-// PAINT/BURN outline the targeted cell with TYPE_CLOUD (Classes/Player.mm:604-613).
+// PAINT/BURN outline the targeted cell with TYPE_CLOUD (Classes/Player.cpp).
 static const int kPreviewSlot = MAX_TOUCHES - 1;
-// Classes/Player.mm:143 `static const int usage_id=10;` — file-static, so it cannot be linked
-// against and has to be duplicated. If that constant ever changes, the preview silently stops
-// drawing (Player would ignore the slot); it does not misbehave.
-static const int kPlayerUsageId = 10;
+static const int kPlayerUsageId = TOUCH_PLAYER;
 
 static bool g_blockPreview = false;   // opt-in; the page persists the user's choice
 static bool g_previewLive = false;    // do we currently own kPreviewSlot?
@@ -834,18 +817,6 @@ void eden_set_block_preview(int on) {
 
 int eden_get_block_preview(void) { return g_blockPreview ? 1 : 0; }
 
-// H.7: brush size is 1 or 2, never 0 (the retired half-size brush). Toggling needs the Experiments
-// "double_brush" setting; without it only a reset to 1 goes through.
-extern bool DOUBLE_BRUSH;
-void eden_set_build_size(int size) {
-    if (!World::getWorld || !World::getWorld->hud) return;
-    World::getWorld->hud->build_size = (size == 2 && DOUBLE_BRUSH) ? 2 : 1;
-}
-void eden_toggle_build_size(void) {
-    if (!DOUBLE_BRUSH || !World::getWorld || !World::getWorld->hud) return;
-    eden_set_build_size(World::getWorld->hud->build_size == 2 ? 1 : 2);
-}
-
 // H.5: the F1 / F2 keybinds. Screenshot reuses the camera mode's own path (Hud::render takes the
 // shot, plays the shutter, and drops back to build mode), so it stays one code path with the button.
 void eden_toggle_hide_hud(void) {
@@ -885,6 +856,7 @@ int eden_get_fly_mode(void) {      // flying (Fly or Noclip)
     return FLY_MODE ? 1 : 0;
 }
 
+void eden_cycle_build_size(void) { if (World::getWorld && World::getWorld->hud) World::getWorld->hud->cycleBuildDiv(); }   // MB.4: the buildSize key
 void eden_cycle_fly_mode(void) { fly_cycle_state(); }   // Off -> Fly -> Noclip -> Off; no-op unless allowed
 
 

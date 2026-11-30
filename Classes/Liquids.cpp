@@ -72,7 +72,7 @@ PNode2* removePoint2(PNode2* point){
     free(point);
     if(prev)prev->next=next;
     if(next)next->prev=prev;
-    if(point==plist2)plist2=NULL;
+    if(point==plist2)plist2=next;
     return next;    
 } 
 PNode* removePoint(PNode* point){
@@ -82,7 +82,7 @@ PNode* removePoint(PNode* point){
     free(point);
     if(prev)prev->next=next;
     if(next)next->prev=prev;
-    if(point==plist)plist=NULL;
+    if(point==plist)plist=next;
     return next;    
 } 
 
@@ -113,9 +113,7 @@ void Liquids::clearLiquids(){
     }
    
 }
-// B.5b-1b. Both lists are doubly linked with plist/plist2 as the head; removePoint's `plist=NULL`
-// on a head removal is stock (it orphans the rest mid-update) and is left alone -- this unlinks
-// properly instead, because it runs between updates and must not lose the nodes it keeps.
+// B.5b-1b. Both lists are doubly linked with plist/plist2 as the head; this drops one column's nodes.
 int Liquids::dropColumn(int cx,int cz){
     int n=0;
     PNode* node=plist;
@@ -149,169 +147,6 @@ int Liquids::countOutsideWindow(){
     for(PNode2* node2=plist2;node2;node2=node2->next)
         if(!isColumnResident(node2->x,node2->z))n++;
     return n;
-}
-bool updateHeights(WetNode* node){
-    return false;
-    /*
-    int dx[]={-1,1,0,0,0,0};
-    int dz[]={0,0,-1,1,0,0};
-   // int dy[]={0,0,0,0,-1,1};
-    int nx;
-    int ny;
-    int nz;
-    int type;
-    
-    BOOL addit=FALSE;
-    
-    BOOL water_cap=FALSE;
-    int wch[4];
-    type=getLandc(node->x, node->z, node->y-1);
-    if(type==TYPE_WATER||type==TYPE_NONE||type==TYPE_LAVA){
-        type=getLandc(node->x, node->z, node->y+1);
-        if(type==TYPE_NONE&&node->flowType!=WT_SOURCE){
-            water_cap=TRUE;
-            for(int i=0;i<4;i++)wch[i]=0;
-        }
-
-    }
-    
-    if(node->spread<MAX_SPREAD)
-    for(int i=0;i<4;i++){
-        nx=node->x+dx[i];
-        nz=node->z+dz[i];
-        ny=node->y;
-        type=getLandc(nx, nz, ny);
-        if(type==TYPE_NONE||type==TYPE_WATER||type==TYPE_LAVA){
-            //NSLog(@"sup2");
-            WetNode* new_node;
-            
-            int idx=threeToOne(nx,ny,nz);
-            if(hashmap_get(wetmap, idx, (any_t)&new_node)!=MAP_MISSING){
-                
-                if(new_node->spread-1>node->spread){
-                    node->spread=new_node->spread-1;
-                    addit=TRUE;
-                }
-                int d=i;
-                if(i==1)d=3;
-                if(i==3)d=0;
-                if(i==0)d=1;
-                
-                int oi=i+1;
-                if(oi%2==0)oi-=2;
-                int d2=oi;
-                if(oi==1)d2=3;
-                if(oi==3)d2=0;
-                if(oi==0)d2=1;
-                for(int j=0;j<2;j++){
-                    int corner=(d+j)%4;
-                    int corner2=(d2+!j)%4;   
-                    if(water_cap){
-                        if(wch[corner2]< new_node->heights[corner]){
-                            wch[corner2]=new_node->heights[corner];                           
-                            
-                        }
-                    }else
-                    if(node->heights[corner2]< new_node->heights[corner]){
-                        node->heights[corner2]=new_node->heights[corner];                           
-                        addit=TRUE;
-                    }
-                    
-                }            
-                
-                
-                
-            }else{
-                
-                
-            }
-            
-        }
-    }
-    if(node->spread!=-1&&water_cap){
-        for(int i=0;i<4;i++){
-            if(wch[i]!=node->heights[i]){
-                node->heights[i]=wch[i];
-                addit=TRUE;
-            }               
-        }
-        node->spread=0;
-    }
-    type=getLandc(node->x, node->z, node->y+1);
-    if(type==TYPE_WATER||type==TYPE_LAVA){
-        if(node->spread<MAX_SPREAD){
-            addit=TRUE;
-            node->spread=MAX_SPREAD;
-        }
-        
-        
-    }
-    if(!water_cap)
-    for(int j=0;j<4;j++){        
-        if(node->heights[j]< node->spread){
-            node->heights[j]=node->spread;                           
-            addit=TRUE;
-        }
-        
-    } else{
-        
-        //NSLog(@"t.t");
-    }
-     for(int j=0;j<4;j++){  
-         if(node->heights[j]>node->max){
-             node->max=node->heights[j];
-             addit=TRUE;
-         }
-     }
-    
-    return addit;*/
-
-    
-}
-void addVert(int x,int y,int z,block8 type,color8 color){/*
-     WetNode* new_node;
-    new_node=malloc(sizeof(WetNode));
-    new_node->x=x;
-    new_node->z=z;
-    new_node->y=y;
-    new_node->flowType=WT_NORMAL;
-    new_node->spread=MAX_SPREAD;
-    new_node->max=MAX_SPREAD;
-    new_node->blockType=type;
-    new_node->color=color;
-    for(int i=0;i<4;i++){                 
-        new_node->heights[i]=MAX_SPREAD;                
-    }           
-    hashmap_put(wetmap,threeToOne(x,y,z),new_node);
-    addPoint(x,z,y);             
-    [World::getWorld->terrain updateChunks:new_node->x:new_node->z:new_node->y:type];
-    */
-}
-void addHoriz(int x,int y,int z,block8 type,color8 color){/*
-    WetNode* new_node;
-    new_node=malloc(sizeof(WetNode));
-    new_node->spread=0;
-    new_node->blockType=type;
-    new_node->color=color;
-    new_node->x=x;
-    new_node->z=z;
-    new_node->y=y;
-    new_node->flowType=WT_NORMAL;
-    new_node->heights[0]=0;
-    new_node->heights[1]=0;
-    new_node->heights[2]=0;
-    new_node->heights[3]=0;
-    new_node->spread=-1;
-    new_node->max=0;
-    updateHeights(new_node);
-    if(new_node->spread==-1){
-        free(new_node);
-        return;
-    }
-    hashmap_put(wetmap,threeToOne(x,y,z),new_node);
-    [World::getWorld->terrain updateChunks:new_node->x:new_node->z:new_node->y:type];
-    addPoint(x,z,y);*/
-
 }
  int genLevel(int type,int level){
     if(type==TYPE_WATER){
@@ -356,15 +191,17 @@ static bool updateNode2(PNode2* pnode){
                 int nlevel=getLevel(ntype);
                 bool bdelete=true;
                 if(nlevel==4||nlevel>=pnode->level)continue;
-                for(int j=0;j<4;j++){
-                    int tblock=getLandc(nx+dx[i],nz+dz[i],ny+dy[i]);
+                for(int j=0;j<4;j++){   // still fed by a higher neighbour of the cell?
+                    if(!isColumnResident(nx+dx[j],nz+dz[j]))continue;
+                    int tblock=getLandc(nx+dx[j],nz+dz[j],ny+dy[j]);
                     if(nbasetype==getBaseType(tblock)&&getLevel(tblock)>nlevel){
                         bdelete=false;
+                        break;
                     }
-                    if(bdelete){
-                         World::getWorld->terrain->updateChunks(nx,nz,ny,TYPE_NONE);
-                        addPoint2(nx,nz,ny,nbasetype,nlevel);
-                    }
+                }
+                if(bdelete){
+                    World::getWorld->terrain->updateChunks(nx,nz,ny,TYPE_NONE);
+                    addPoint2(nx,nz,ny,nbasetype,nlevel);
                 }
                 
             }
@@ -496,26 +333,6 @@ static bool updateNode(PNode* pnode){
          
     return true;
  }
-static int resetFeedCount(any_t passedIn,any_t wnode){
-    WetNode* node=(WetNode*)wnode;
-    node->feeders=0;
-    return MAP_OK;
-}
-static int removeUnfed(any_t passedIn,any_t wnode){
-    WetNode* node=(WetNode*)wnode;
-    if(node->feeders==0){
-        if(node->flowType==WT_NORMAL){
-            World::getWorld->terrain->updateChunks(node->x,node->z,node->y,TYPE_NONE);
-            
-            return MAP_REMOVE;
-        }
-    }
-    return MAP_OK;
-}
-
-    
-
-	
 bool Liquids::update(float etime){
     
     delay+=etime;
@@ -563,8 +380,5 @@ bool Liquids::update(float etime){
         
     }
     return true;
-}
-void Liquids::render(){
-    
 }
 

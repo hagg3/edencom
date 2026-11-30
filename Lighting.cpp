@@ -91,8 +91,8 @@ static void light_buildOffsets(){
     }
     light_otableR=R;
 }
-void terrain_requestWindowRemesh();   // Terrain.cpp
-void updateLightingBegin();           // Terrain.cpp
+void terrain_requestWindowRemesh();   // TerrainStream.cpp
+void updateLightingBegin();           // TerrainStream.cpp
 static void light_applyProfile(int mode){
     const float r=mode==LIGHT_MODE_NEWDAWN?g_newdawn_radius:LIGHT_RADIUS;
     if(mode==g_light_mode&&r==g_light_radius)return;
@@ -500,7 +500,7 @@ static void light_rebuildNeighbourhood(int scx,int scz){
                 memset(sc,0,brick);
                 lightscratch_pool[lightscratch_npool++]=sc;
             }
-            if(changed&&g_light_test_mutation!=2)ter->addToUpdateList2(cx,cy,cz);
+            if(changed&&g_light_test_mutation!=2)ter->addToUpdateList(cx,cy,cz);
         }
     }
     g_light_rebuilds++;
@@ -594,7 +594,7 @@ void calculateLighting(){
     //printf("calculating lighting first load end\n");
 }
 
-// Post-bulk-reload lighting (Terrain.mm's update_lighting path). calculateLighting above used to be
+// Post-bulk-reload lighting (TerrainStream.cpp's update_lighting path). calculateLighting above used to be
 // an O(window volume) per-voxel scan for TYPE_LIGHTBOX -- ~5.3M getLandc calls at 64z, ~21M at
 // 256z -- and was measured as a single unbudgeted ~20ms (64z) / ~80ms (256z) main-thread stall once
 // per teleport/warp (tools/headless-mesh-burst-probe*.js, 2026-08-27: it, not the chunk mesh
@@ -616,7 +616,7 @@ void calculateLighting(){
 
 static int g_lighting_sweep_cursor=0;
 
-// Called by updateLightingBegin (Terrain.mm) whenever it zeroes lightarray to start a fresh
+// Called by updateLightingBegin (TerrainStream.cpp) whenever it zeroes lightarray to start a fresh
 // rebuild -- otherwise a second teleport mid-slice would resume from the old cursor and never
 // re-sweep the columns before it.
 void calculateLightingSliceReset(){ g_lighting_sweep_cursor=0; }

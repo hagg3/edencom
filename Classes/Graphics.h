@@ -48,7 +48,6 @@ public:
     static void setCameraFog(float zfar);
     static void initGraphics();
     //static void drawText(NSString* text,float x,float y);
-    static void drawRect(float x1,float y1,float x2,float y2);
     // G.5b-1: the 2D screen bracket and an untextured filled rect on R:: (Renderer.h). `kitBegin` is
     // GLW::begin2D's body: ortho (0..w, 0..h, -1..1) over an identity modelview, depth off, alpha blend.
     static void fillRect(float x1,float y1,float x2,float y2,float r,float g,float b,float a);
@@ -73,7 +72,7 @@ public:
     // AT.5: the High tier's valley mist on the terrain passes (R::setHeightFog from the current modelview, the
     // camera's view: call before the blocks' x0.25 push), or off. endTerrain turns it off.
     static void applyHeightFog();
-    // AT.8: water tint + sun glint on the transparent chunk draws (R::setWaterTint); same call rule as applyHeightFog.
+    // AT.8: water tint on the transparent chunk draws (R::setWaterTint); same call rule as applyHeightFog.
     static void applyWaterTint();
     // AT.5 (plan S3): the eye distance past which the world fog is total, when the weather has pulled it in
     // (< the stock end); 0 when it has not, so nothing is culled for it.
@@ -81,7 +80,6 @@ public:
     static void beginTerrain();
     static void endTerrain();
     static void beginHud();
-    static void drawSkybox();
     
     static void endHud();
     

@@ -51,7 +51,7 @@ Records start at offset 64 and every record starts on an 8-byte boundary.
 | 0 | `char[8]` | magic | `"EMODWLD\0"` |
 | 8 | u16 | fmt_version | **1** |
 | 10 | u16 | bands | **4** (64-block-tall world) or **16** (256z) |
-| 12 | u32 | flags | bit 0 = `BLOCK_PALETTE` (K.1-2, below); every other bit 0 |
+| 12 | u32 | flags | bit 0 = `BLOCK_PALETTE` (K.1-2, below); bit 1 = `SMALL_BLOCKS` (MB.1, below); every other bit 0 |
 | 16 | u64 | created_unix | seconds; informational, never read for a decision |
 | 24 | `u8[36]` | reserved | 0 |
 | 60 | u32 | crc32 | CRC-32 of bytes 0..59 |
@@ -69,6 +69,11 @@ is the point: it can neither open nor damage a world whose bytes ≥ 128 mean so
 policy:* `EdenWorldStore::acceptPaletteFlag` gates bit 0; it was off in the game through K.1-2 and is
 **on since K.1-3** (2026-10-31), when the runtime (`Classes/BlockRegistry`) began resolving palettes and
 `rebuild2()` stopped rewriting bytes ≥ 128. `--emod-selftest` turns it off to stand in for an old reader.
+
+**`flags` bit 1, `SMALL_BLOCKS` (MB.1, 2026-11-29):** a type byte 80 in this file is a small-block host whose
+cells are in its column's live `SMALL_BLOCKS` record (below). Like bit 0 it is set only by a compaction (the
+small-blocks flag compaction) and never cleared; the bits are independent. A file may have bit 1 and no
+host.
 
 ### RecordHeader (32 bytes)
 
@@ -120,7 +125,8 @@ the version S.2 vendors. Offline artefacts (the bundled map) may use level 19.
 | 12 | `WEATHER` | singleton | 32 bytes (below) | **0** | AT.1b (2026-11-05): the weather's state, schedule RNG and lock. Taken from the reserved range, so a reader that predates it ignores it. |
 | 13 | `MOD_DATA` | singleton | ≤ 1 MiB (below) | any | K.6-5 (2026-11-15): what mod scripts saved with `eden.store`, per pack. Taken from the reserved range, so a reader that predates it ignores it. |
 | 14 | `LIGHTING` | singleton | 8 bytes (below) | **0** | LM.2 (2026-11-18): the world's lamp light mode, Legacy or New Dawn. Taken from the reserved range, so a reader that predates it ignores it. |
-| 15–255 | reserved | — | — | — | a reader treats one as a member of its batch and otherwise ignores it; `verify` reports it. Compaction keeps the newest record of each reserved type verbatim (K.6-5a, below); **builds up to 0.5 drop them when they compact**, so a world a newer build saved loses that build's records if one of those builds compacts it. |
+| 16 | `SMALL_BLOCKS` | `(x, z)` | 4 + entries (below), ≤ 540,676 bytes | any | MB.1 (2026-11-29): the small-block hosts of the column with the same key. Only in a file with `flags` bit 1. 16, not 15, so the fixtures' example reserved type 15 keeps its meaning. |
+| 15, 17–255 | reserved | — | — | — | a reader treats one as a member of its batch and otherwise ignores it; `verify` reports it. Compaction keeps the newest record of each reserved type verbatim (K.6-5a, below); **builds up to 0.5 drop them when they compact**, so a world a newer build saved loses that build's records if one of those builds compacts it. |
 
 ### BLOCK_PALETTE (K.1-2)
 
@@ -171,7 +177,9 @@ travel in the save's ordinary batch (`FileManager::preparePaletteAllocation`, `s
 **`verify`** checks the flag ⇔ record, codec 0, every rule above, and the superset rule between each
 pair of consecutive committed versions; it **warns** (not damage) about a byte ≥ 128 in an unflagged
 file and about a byte with no entry in a flagged one. The **state digest** appends `"BPL"` + the live
-record's bytes when one exists (so every digest of a file without one is unchanged). `dump` lists the
+record's bytes when one exists (so every digest of a file without one is unchanged). With `flags` bit 1 it then
+appends `"SBK"` once and, for each live `SMALL_BLOCKS` that compaction keeps (a live `COLUMN`, count ≠ 0) in
+ascending (x, z), `u32 x`, `u32 z`, `u32` decoded length and the decoded bytes (MB.1); none → nothing. `dump` lists the
 entries. **Export** (K.1-4): the own format carries the live record as a `BPL1` trailer section ("Export to
 `.eden`"); every other target writes each byte's fallback.
 
@@ -382,6 +390,51 @@ not. Not in the state digest. **Not exported to `.eden`** (lossy, like the palet
 keeps it live through its own saves but drops it if it compacts; a build with K.6-5a but not K.6-5 keeps it
 through compaction too.
 
+### SMALL_BLOCKS (keyed, MB.1)
+
+A column's **small-block hosts**: voxels holding ½ or ¼ blocks (2³ or 4³ cells, one size per voxel). A host is
+a voxel whose type byte is **80** (`TYPE_CUSTOM`) and whose paint byte is 0, in a file with `flags` bit 1; its
+cells are this record's entry at the same position. Keyed by `(x, z)` in the record header, exactly like
+`COLUMN` (the only other keyed type): `band_mask` 0, `aux` the decoded length. Codec: the engine stores a
+payload of up to 64 bytes with codec 0 and a larger one with the store's codec (zstd); a reader takes any.
+Payload, little-endian:
+
+| offset | type | field |
+|---|---|---|
+| 0 | u16 | version, 1 |
+| 2 | u16 | count, 0–4,096 |
+| 4 | per entry | `u16 pos` (`lx << 12 \| lz << 8 \| y`: lx, lz 0–15 within the column, y 0–255 absolute), `u8 n` (2 or 4), `u8 flags` (0), *n*³ cell types, *n*³ cell paints (0–54); cell index `(cx·n + cz)·n + cy` (y fastest, like a column's `CC`) |
+
+An entry is 20 bytes for a ½ host and 132 for a ¼ host. **Rules** (a record that breaks one *does not decode*,
+and the reader falls back as for any record): version 1; count ≤ 4,096; entries strictly ascending by `pos`;
+`y` < `bands` × 16; `n` 2 or 4; `flags` 0; at most **256 entries per 16³ chunk** (`y / 16`, the mesher's vertex
+budget); the payload ends exactly after the last entry. **count 0** means "this column has no hosts now": it
+reads the same as no record, is not in the state digest, and compaction drops it.
+
+**Cells** (`verify` only; the reader is lenient): each type is 0 (air), a byte ≥ 128 (a palette id, whose meaning
+only the pack knows), or a stock plain cube or grass: 1–8, 10–19, 21, 56–58, 74, 112–126 (not TNT, fireworks,
+block TNT, vines, algae, objects, the lamp, ramps, sides, liquids or 80); paint ≤ 54; at least one cell is not
+air. A **non-canonical** host is a warning: every cell the same (that is a full block), or a ¼ host whose
+cells fall in uniform 2×2×2 groups (storable as ½).
+
+**Writing.** `flags` bit 1 comes first (the small-blocks flag compaction, `compact(…, setSmallFlag)`,
+`emod.py compact --set-small-flag`); `EdenWorldStore::putSmallBlocks` refuses a file without it and a record
+that breaks a rule. A batch that writes `COLUMN (x, z)` whose hosts changed, or that had a live
+`SMALL_BLOCKS (x, z)`, also writes `SMALL_BLOCKS (x, z)` before its `COMMIT`, so a column's 80s and their
+cells are atomic; when a column's last host goes, the writer writes a count-0 record.
+
+**Reading.** In a file without bit 1 a type-16 record is ignored (no conforming writer makes one; `verify`
+reports it and compaction drops it). With bit 1 the latest applied version of a key wins; one that does not
+decode or breaks a rule falls back to the newest earlier applied version, or to none: damage either way. A
+type-80 voxel with no entry, or an entry whose voxel is not type 80 paint 0, is a `verify` error; a reader
+must survive both. The record is not exported to `.eden`.
+
+*Engine policy:* `EdenWorldStore::acceptSmallFlag` gates bit 1 like `acceptPaletteFlag` gates bit 0. It is
+**on** in the game since MB.2, which loads and saves hosts (save-load.md "`.emod` worlds");
+`--emod-selftest` turns it off for its old-reader case. Every reader before MB.1 refuses bit 1 too, which is the point: a 0.6 compaction
+would keep only the newest type-16 record of the whole file (the reserved-type rule) and leave every other
+column's hosts as solid, invisible voxels.
+
 ## Batches and commits — writing
 
 A **batch** is one save: records that share one `seq`, followed by a `COMMIT` carrying that `seq`.
@@ -405,9 +458,18 @@ batch (seq 1) of the live records, then `fsync`s and renames over the old one. O
 they are, so they may be sparse.
 - `EdenWorldStore` writes them in conversion's order (`WORLD_HEADER`, `CREATURES`, a non-empty
   `SIGN_TRAILER`, `PROVENANCE`, then H.4's `GENERATOR`, DN.2's `SKY_CLOCK`, AT.1b's `WEATHER`, `COLUMN`s by (ord, x, z),
-  K.1-2's `BLOCK_PALETTE`, `SUMMARY`, `COMMIT`). A stray `BLOCK_PALETTE` in an unflagged file is dropped.
+  MB.1's `SMALL_BLOCKS`, K.1-2's `BLOCK_PALETTE`, `SUMMARY`, `COMMIT`). A stray `BLOCK_PALETTE` in an unflagged file is
+  dropped, and so is every `SMALL_BLOCKS` in a file without bit 1.
+- **`SMALL_BLOCKS` follow the columns** (MB.1): each live column's live record, in the columns' (ord, x, z) order,
+  except a count-0 one; a record whose key has no live `COLUMN` is dropped. zstd is copied verbatim after it
+  decodes and obeys the rules; anything else is re-encoded by the writer's rule (codec 0 up to 64 bytes, else
+  zstd-3). The file header keeps bit 1, or sets it for the small-blocks flag compaction. The fixture pack's
+  `smallflag` line (that compaction of the palette fixture) and `f256-small.emod` (`read` + `compact`: hosts over
+  two batches, a superseded record, a count-0 record, palette bytes 128 and 200 in cells, a column that holds only
+  hosts) prove the engine and `emod.py` agree byte for byte. A compaction that kept only the newest type-16 record
+  (the reserved-type rule) loses every other column's hosts: `--emod-mutate=smallnewest` puts that back and must fail.
 - **`MOD_DATA` and the reserved types are kept** (K.6-5a, K.6-5): right after `WEATHER` and before the
-  `COLUMN`s, the newest `MOD_DATA` (type 13), `LIGHTING` (14, LM.2) and then the newest record of each type 15–255, in ascending
+  `COLUMN`s, the newest `MOD_DATA` (type 13), `LIGHTING` (14, LM.2) and then the newest record of each type 15 and 17–255, in ascending
   type order, **verbatim**: its codec, `band_mask`, `x`, `z`,
   `aux` and stored payload bytes are copied as they are (after the payload decodes; one that does not is
   damage, as for any live record), and only `seq` and the CRC are new. So a world a newer build saved
@@ -426,6 +488,16 @@ they are, so they may be sparse.
 - Every batch `EdenWorldStore` writes carries a `SUMMARY`, whether or not it has a `COLUMN`.
 - A new world is created as `<path>.creating` (file header only) and renamed to `<path>` after its
   first batch is durable, so no file without a commit is ever listed under the world's name.
+  **That rename never replaces** (FX-3): `create()` refuses a `<path>` that exists, and the first commit
+  renames with no-replace semantics (`MoveFileExW` without `REPLACE_EXISTING`, `renamex_np(RENAME_EXCL)`,
+  `renameat2(RENAME_NOREPLACE)` or link + unlink), so a caller that failed to see an existing world gets an
+  error instead of destroying it. `--emod-selftest`'s create-over section; `--emod-mutate=createover` fails it.
+- **A failed first rename keeps the store open** (FX-9; a Windows virus scanner or indexer holding the target is the
+  usual cause): the batch is already durable in `<path>.creating`, so `commitBatch` reopens it `r+b`, stays in the
+  creating state and returns false; every later commit appends to it and retries the rename (only the first commit
+  must carry WORLD_HEADER and CREATURES). A session that ends first leaves a `.creating` with a commit, which
+  `FileManager::cleanConversionTemps` adopts at the world list (below). `--emod-selftest`'s rename-retry section;
+  `--emod-mutate=norenameretry` (the old behaviour: the store closes and every later save fails) fails it.
 
 ## Reading (normative)
 
@@ -487,7 +559,7 @@ error inside the payload. It also fails, **before any buffer is sized**, when th
 record declares (a COLUMN's popcount(band_mask) × 8,192, else `aux`) is over its type's ceiling
 (QA.4, 2026-11-11): COLUMN 131,072; WORLD_HEADER 192; CREATURES 24,000 (400 × 60); SIGN_TRAILER 1 MiB;
 SUMMARY 16; COMMIT 24; GENERATOR 28; BLOCK_PALETTE 8,712 (8 + 128 × 68); SKY_CLOCK 16; WEATHER 32; LIGHTING 8;
-MOD_DATA 1 MiB; PROVENANCE, INDEX and every reserved type 16 MiB. These are the writer's own limits, so no conforming
+MOD_DATA 1 MiB; SMALL_BLOCKS 540,676 (4 + 4,096 × 132); PROVENANCE, INDEX and every reserved type 16 MiB. These are the writer's own limits, so no conforming
 file is affected; without them a 36 KB file could make a reader allocate 1 GiB. (A new record type
 adds its row here, in `record_decoded_max()` (`Classes/EdenWorldStore.h`) and in `emod.py`'s `DECODED_MAX`.) When it does, the reader uses the newest **earlier applied** version of
 the same key, which is still in the file until compaction. For a column with no earlier version, it
@@ -501,6 +573,10 @@ generator, because the next save would then overwrite a player's build. Either c
 - `CREATURES` is 0–400 × 60 bytes, and `SIGN_TRAILER` is a multiple of 16 up to 1 MiB.
 - `flags` bit 0 ⇔ a live `BLOCK_PALETTE`, which obeys its rules (including the superset rule across
   versions).
+- `SMALL_BLOCKS` (MB.1): **S1** none in a file without bit 1. With bit 1, each live record: **S3** decodes and obeys
+  its rules, `band_mask` 0; **S2** one with hosts has a live `COLUMN`; **S4** each entry's voxel is type 80
+  paint 0, and every type-80 voxel of a live column has an entry; **S5** its cells are legal (a non-canonical
+  host is a warning).
 - If there are columns, a `SUMMARY` exists and is exact.
 - Every live column:
   - has an addressable key and no band bits ≥ `bands`;
@@ -521,8 +597,8 @@ twelve bands above are absent, i.e. air); `WORLD_HEADER` is the source's with `v
 unchanged. `emod.py` never upgrades, so its byte-identical gates are untouched; with the option off
 the engine's output is still `emod.py`'s byte for byte.
 
-A conversion reads the source **exactly as the engine does** (`FileManager::readDirectory` and
-`deriveColumnSpans`):
+A conversion reads the source **exactly as the engine did** (the deleted `FileManager::readDirectory` and
+`deriveColumnSpans`, now `EdenWorldStore`'s directory probe):
 - **Height (S.3b):** never from `version` alone. Version 5/6 → 16 bands; otherwise the stride whose
   creature gap (`directory_offset − (highest live offset + stride)`) is 0 or a whole number of 60-B
   slots ≤ 24,000, 131,072 tried first; else the minimum distinct-offset gap (≥ 131,072 → 16); else 4.
@@ -620,6 +696,11 @@ directory region over 256 MiB, and an optional temp-bytes cap (S.5's 500 MB).
    `EMG1` mirror (eden-file-format.md, "Header"), except for a 256z → 64z export of a world whose scale
    is not 1× (that terrain cannot continue at 64z, so the cut world takes the legacy fallback).
 
+8. **Small blocks (MB.2):** every type byte 80 in an output column is written as type 0 with paint 0, on
+   every target and option, uploads included, and nothing else changes (no `SMALL_BLOCKS` data reaches a
+   `.eden`, and there is no Emod trailer section for it). This runs first, before the palette and 112–127
+   rules, and covers a stray 80 in an unflagged world too. `emod.py export` does the same byte for byte.
+
 The output goes to `<name>.eden.exporting`, is `fsync`ed and renamed. **When `PROVENANCE.flags` = 0
 and the world has not been saved since conversion, the export is byte-identical to the source.**
 Otherwise it is *logically* identical: the same header apart from `directory_offset`, the same
@@ -639,12 +720,23 @@ The rules above are the **own-format** export. The engine's exporter (`Classes/E
 adds three targets for other readers; they are policy, so `emod.py` does not implement them, and
 none of them changes what an `.emod` holds:
 
-| Target | Height | `version` | Creature block | Ids 112–127 | Bytes 128–255 (K.1-4) | Sign trailer |
-|---|---|---|---|---|---|---|
-| own format | the source's | the source's | the source's | kept | kept, palette as `BPL1` | kept, or pruned |
-| Legacy64z | 64 (bands 0–3; `convertWorldTo64`'s cut: lost type bytes counted, doors/portals orphaned at y = 63 cleared) | 4 if the source is 256z, else the source's | 200 slots; y ≥ 64 dropped, survivors relocated | → stone (2), painted the nearest swatch (D.2b) | → fallback | dropped |
-| NewDawn256z | 256 (64z padded with air) | 5 | 400 slots, padding type −1 | → painted stone | → fallback | dropped |
-| NewFormat256z | 256 | the source's if 256z, else 5 | 400 slots | kept | → fallback, no `BPL1` | kept, or pruned (no `BPL1`) |
+| Target | Height | `version` | Creature block | Ids 112–127 | Bytes 128–255 (K.1-4) | Sign trailer | Byte 80 (MB.2) |
+|---|---|---|---|---|---|---|---|
+| own format | the source's | the source's | the source's | kept | kept, palette as `BPL1` | kept, or pruned | → air |
+| Legacy64z | 64 (bands 0–3; `convertWorldTo64`'s cut: lost type bytes counted, doors/portals orphaned at y = 63 cleared) | 4 if the source is 256z, else the source's | 200 slots; y ≥ 64 dropped, survivors relocated | → stone (2), painted the nearest swatch (D.2b) | → fallback | dropped | → air |
+| NewDawn256z | 256 (64z padded with air) | 5 | 400 slots, padding type −1 | → painted stone | → fallback | dropped | → air |
+| NewFormat256z | 256 | the source's if 256z, else 5 | 400 slots | kept | → fallback, no `BPL1` | kept, or pruned (no `BPL1`) | → air |
+
+**Small blocks (MB.2).** `ExportReport::smallBlocks` is the number of entries in the source's live
+`SMALL_BLOCKS` records, counted without decoding a column (a stray 80 in an unflagged world becomes air
+uncounted); `summary()` then adds "N small blocks won't be included: Eden can't show them.", `json()` carries
+`"smallBlocks":N`, and the export is `lossy()`. Share shows that sentence in the confirm dialog before an upload
+or `.eden` export starts; *World copy (.emod)* keeps the hosts and warns instead ("Emod builds before 0.7 can't
+open this world."). *Convert to 64z* refuses a world with live hosts ("Remove the small blocks first, or keep
+the world 256z.") before writing anything, because its scratch `.eden` would turn them to air. Gate:
+`--smallblocks-selftest` (export of the fixture `f256-small.emod` byte-identical to the same world with its
+hosts cleared, for every target, both signs policies, the fallbacks and both upload bodies) and `emod.py
+selftest`; legs `--export-mutate=keep80`, `--emod-mutate=dropsmall`.
 
 **Bytes 128–255 (K.1-4).** *Fallback* = the palette entry's `fallback_type`, and its `fallback_paint`
 when non-zero (0 keeps the voxel's own paint: a red-painted mod block stays red); a byte with no entry →

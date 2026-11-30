@@ -34,7 +34,7 @@ not something to do now**.
 `World` (mode machine), block tables (`Constants.h`, `Globals.cpp`), gameplay ops in
 `Terrain` (build/destroy/burn/explode/paint), `Player`, `Hud`, `Menu`+satellites,
 `Model.cpp` creatures & AI, `Liquids`, `Portal`, `Firework`, `Lighting` policy,
-`TerrainGenerator`/`TerrainGen2` recipes, `ShareUtil` endpoints, spawn tables.
+`TerrainGenerator` recipes, `ShareUtil` endpoints, spawn tables.
 
 ## Seams that make the split feasible
 

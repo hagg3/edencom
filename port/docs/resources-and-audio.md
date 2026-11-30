@@ -53,7 +53,7 @@ re-investigate that theory without a fresh measurement.
 was deferred as "P2b (creature skin/mask recolor pipeline)" and then never picked up.
 Four live call sites went through it, and all four drew nothing: the HUD paint icon
 (`Resources::getPaintTex`), the painted build icons for flowers/gold cubes/portals/
-doors (`getPaintedTex`), door blocks in the world (`Resources::getDoorTex`, called from `Terrain.cpp`),
+doors (`getPaintedTex`), door blocks in the world (`Resources::getDoorTex`, called from `TerrainRender.cpp`),
 and creature skins (`getSkin`, `Model.cpp`). The mechanism is worth remembering because
 it is completely silent: a null `CGImageRef` reaches `new Texture2D(cgimage, …)`,
 `initFromImage`'s `if (image == NULL) return;` leaves the GL `name` at 0, and every
@@ -80,15 +80,11 @@ point size; `UIImage` and `CGImageRef` survive in the shim only for dead stock c
   for `Automatic` packs as LA88) and `initFromPath` decodes to an `EdenImage` and calls
   it — which is the engine's own shape, and means the PNG path and the recolor path
   share one code path instead of two.
-- **`initFromPath` now runs the engine's `storeImage` block**, filling
-  `Resources.cpp`'s `storedPaint`/`storedPaintMask`/`storedSkins[5][2]`/… globals. This
-  is a **positional** scheme, not a lookup: `Resources::loadResources` zeroes
-  `storedSkinCounter` immediately before loading the 15 creature-skin PNGs (every
-  third — the Rage variant — is deliberately not stored, giving 10) and
-  `storedMaskCounter` before the 10 MASK PNGs, and the slot is decided by how many
-  textures have loaded since. **Reorder texture loads in `Resources.cpp` and creatures
-  wear each other's skins.** The counters advance before the decode and regardless of
-  whether it succeeds, so a missing asset must never skip them.
+- **`initFromPath` fills the recolour sources by file name** (CX-12): `Resources.cpp`'s `kRecolourSources[]`
+  maps 30 bare file names (10 creature skins, 10 masks, door, palette, golden cube, flower, door and portal icons
+  with their masks) to `storedSkins[5][2]`/`storedMasks[5][2]`/`storedPaint`/… and `eden_recolour_slot()` answers
+  the lookup. Load order does not matter; the Rage skins are not stored. A failed decode stores null, so only that
+  asset's recolour no-ops.
 - **Ownership (since G.2b-1)**: the ~14 images the recolor reads back from are kept as the
   `EdenImage` itself (~5.4 MB, dominated by the 20 256×256 skin/mask pairs; a reload frees the
   slot's previous one); the other ~110 are freed (`eden_image_free`) as soon as their pixels are in
@@ -102,9 +98,9 @@ point size; `UIImage` and `CGImageRef` survive in the shim only for dead stock c
   autoreleased form and audit row A2's per-frame pool disposes of it.
 
 Native `--recolor-selftest` guards all of this (asset capture, decode sizes, non-zero GL names,
-per-colour cache behaviour, and the two positional counters landing on exactly 10; W.2, it
+per-colour cache behaviour, and the 10 skin and 10 mask slots filled by name; W.2, it
 replaced the web `headless-recolor-test.js`). The probe it drives (`eden_debug_recolor_state`) is
-`EDEN_DIAGNOSTICS`-gated like every other probe in `DebugState.cpp`.
+`EDEN_DIAGNOSTICS`-gated like every other probe in `probes.cpp`.
 
 `ManipulateImagePixelData2` (the maskless variant) is implemented too, faithfully
 including its quirk of deriving luminance from the blue channel alone. Every call site

@@ -134,13 +134,13 @@ typedef struct {
 
 Located at `directory_offset − 200*sizeof(EntityData)`. Files with version < 3 have no
 creature block; the loader fills slots with `type=-1`. **Exception (S.3b, 2026-10-09):** the 2026
-game writes version-2 256z worlds that *do* carry a 400-slot block, so since then the engine decides
-"has a creature block" from the file (`deriveColumnSpans`: version ≥ 3, or a non-zero gap that is a
+game writes version-2 256z worlds that *do* carry a 400-slot block, so since then the engine decided
+"has a creature block" from the file (`deriveColumnSpans`, since deleted with the `.eden` reader; `EdenWorldStore`'s directory probe keeps the rule: version ≥ 3, or a non-zero gap that is a
 whole number of slots), not from `version < 3`.
 
 ## Directory
 
-Read from `directory_offset` to EOF (`FileManager::readDirectory` — there is **no
+Read from `directory_offset` to EOF (`emod::` directory probe in `EdenWorldStore.cpp`, formerly `FileManager::readDirectory` — there is **no
 count field**; EOF terminates):
 
 ```c
@@ -178,9 +178,9 @@ which the last 12 — and only the last 12, contiguously — fail the coordinate
 appears only once a world actually has signs or the new block types (112–127) on it; an otherwise
 identical world from the same game build has none.
 
-**This engine now round-trips it.** `readDirectory` captures the contiguous run of gate-failing
-rows *at the end* of the directory verbatim (capped at 1 MiB, a multiple of 16 so it can never
-split a row) and `fwriteDirectory` re-emits it immediately after the real entries, then truncates
+**The old `.eden` engine round-tripped it (deleted with the `.eden` writer).** `readDirectory` captured the contiguous run of gate-failing
+rows *at the end* of the directory verbatim (capped at 1 MiB, a multiple of 16 so it could never
+split a row) and `fwriteDirectory` re-emitted it immediately after the real entries, then truncates
 the file to that point. Rows that fail the gate *interior* to the real entries are still dropped,
 as before — those are corruption, not a trailer. Since Stage D / D.3a the game also parses it (the
 model below), but an untouched trailer is still written back as the exact bytes read — and moving
@@ -292,8 +292,7 @@ byte-identical.
 
 > **S.6 (2026-10-10): the game no longer reads this variant by default.** The app bundle ships
 > `Eden.emod` (an ordinary `.emod`, 4 bands, zstd-19) baked from `Eden.eden` by `emod.py
-> bake-default`; the RLE reader in `FileManagerHelper.cpp` survives only as the fallback for a bundle
-> with no `Eden.emod` and as the gate's reference. `Eden.eden` stays in the repo as the source.
+> bake-default`; the RLE reader in `FileManagerHelper.cpp` was deleted. `Eden.eden` stays in the repo as the source.
 
 The shipped `Eden.eden` (repo root / app bundle) uses the same header/directory but
 **compressed column records**, written by `FileManager::saveGenColumn` and read only by
@@ -399,13 +398,13 @@ Callers: `FileManager::probeWorldHeight` (reads `directory_offset`..EOF before a
 |---|---|
 | Decide the height before any allocation: 5/6 → 256, else the creature-gap detection above (S.3b) | `FileManager::probeWorldHeight`, called from `World::loadWorld` |
 | Size `blockarray`/`lightbricks`/chunk table for that height | `Terrain::allocateMemory` |
-| Derive creature-slot count and per-column spans from the directory | `FileManager::deriveColumnSpans` (see [save-load.md](save-load.md)) |
+| Derive creature-slot count and per-column spans from the directory | the `EdenWorldStore` directory probe (`FileManager::deriveColumnSpans` before its deletion) |
 | Read 16 bands per column, zero-filling any the file is too short to hold | `FileManager::readColumn` |
 | Seed unlisted columns from the bundled 64z map (`Eden.emod`), air above its 4 bands | `fmh_readColumnFromDefault` |
 | Write 16 bands per column, keep the file's own version (including a 256z v2) | `saveEmodWorld` |
 
-The bundled `Eden.eden` is deliberately **not** regenerated at 256z: the offline `TerrainGen2`
-bake would need ~4 GB and its formulas mix proportional with absolute offsets, so a naive
+The bundled `Eden.eden` is deliberately **not** regenerated at 256z: the stock offline `TerrainGen2`
+bake (removed from this tree) would need ~4 GB and its formulas mix proportional with absolute offsets, so a naive
 stretch produces a differently-shaped world that would need an art pass. A 256z world seeded
 from the default map therefore gets its 4 real bands and air above them.
 
@@ -496,7 +495,7 @@ engine-written world.
   uploaded alongside the world when sharing; MD5 stored in the header.
 - `.emod` temporaries (`.creating`, `.compact`, `.converting`, `.spill`, `.exporting`, `.layerN`) —
   see [emod-file-format.md](emod-file-format.md) and save-load.md; `FileManager::cleanConversionTemps`
-  removes leftovers.
+  removes leftovers (a `.creating` holding a commit is adopted instead).
 - *Legacy, `.eden` saves only (removed in S.8; nothing writes these now):* `<world>.savetmp` — the
   scratch copy an ordinary (below-threshold) save was built in, swapped in by one rename.
   `<world>.savetmp.bak` / `<world>.bak` — whole-file backup slots the shim `NSFileHandle` kept for the
@@ -506,8 +505,9 @@ engine-written world.
   `{magic, offset, length}` followed by `length` bytes — holding the pre-save contents of each
   column the save overwrote in place. The replay (`recoverInterruptedSave`) went with the `.eden`
   writer; `deleteWorld` still removes a stray `.savejrnl`.
-- `FileArchive.h` (compress-on-exit via zlib/`zpipe`) is **entirely commented out** —
-  `compressLastPlayed()` is a no-op. Worlds on disk are uncompressed.
+- `FileArchive.h` (compress-on-exit via zlib/`zpipe`) was entirely commented out and is deleted (CX-10);
+  `compressLastPlayed()` (a no-op) went before it. Worlds on disk are uncompressed. A `.zip`/`.gz` import is
+  read by `emod::WorldSource` (`Classes/EdenWorldSource.cpp`), whose zip directory comes from `Classes/ZipReader`.
 
 ## Practical notes for tool authors
 - To enumerate worlds: list the Documents directory; any file whose first 192 bytes

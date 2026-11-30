@@ -1,4 +1,4 @@
-//  Clouds.cpp — Stage AT.6: the pixel cloud layer and its shadows. See Clouds.h.
+//  Clouds.cpp — Stage AT.6: the pixel cloud layer. See Clouds.h.
 #include <math.h>
 #include <string.h>
 #include <stdint.h>
@@ -14,8 +14,7 @@
 #include "Constants.h"
 #include "Globals.h"
 
-extern "C" int eden_atmo_tier(void);      // port/src/seam/Settings.cpp (AT.1a): 0 Off, 1 Low, 2 High
-extern "C" int eden_atmo_element(int e);  // AT_CLOUDS, AT_CLOUD_SHADOWS (Weather.h)
+extern "C" int eden_atmo_element(int e);  // AT_CLOUDS (Weather.h)
 extern float P_ZFAR;
 
 namespace {
@@ -25,12 +24,10 @@ const double PERIOD = (double)TEX * CELL;   // world units per repeat
 R::Tex g_tex = 0;
 R::Buf g_buf = 0;
 double g_windX = 0, g_windZ = 0;            // the drift so far, wrapped into [0, PERIOD)
-bool g_drawn = false, g_shadow = false;
-float g_shadowStrength = 0;
+bool g_drawn = false;
 long g_uploads = 0;
 
 bool layerOn() { return eden_atmo_element(AT_CLOUDS); }
-bool shadowOn() { return eden_atmo_tier() >= 2 && eden_atmo_element(AT_CLOUD_SHADOWS); }
 
 // splitmix64 of a lattice point: the map's noise, the same in every run.
 float lattice(int x, int y, int period, uint64_t seed) {
@@ -169,9 +166,7 @@ void update(float etime, bool paused) {
 
 void render() {
     g_drawn = false;
-    const bool layer = layerOn(), shadow = shadowOn();
-    if (!layer && !shadow) { if (g_tex || g_buf) freeAll(); return; }
-    if (!layer) return;
+    if (!layerOn()) { if (g_tex || g_buf) freeAll(); return; }
     World* w = World::getWorld;
     if (!w || !w->cam) return;
     if (!ensure()) return;
@@ -228,56 +223,11 @@ void render() {
     g_drawn = true;
 }
 
-void applyShadow() {
-    g_shadow = false;
-    g_shadowStrength = 0;
-    World* w = World::getWorld;
-    if (!shadowOn() || !w || !w->fm) { R::cloudShadowOff(); return; }
-    // The sun: the clock's, or with the cycle off a fixed high one (the painted sky has no sun), none at night.
-    // SH.3: SkyCycle::shadowSun, shared with the sun shadows so both agree.
-    float day;
-    Vector sun;
-    SkyCycle::shadowSun(&sun, &day);
-    float c, h;
-    weatherCover(&c, &h);
-    const float strength = 0.32f * day * (1.0f - c);
-    if (!(strength > 0.01f)) { R::cloudShadowOff(); return; }
-    if (!ensure()) { R::cloudShadowOff(); return; }
-    double vi[16];
-    if (!invert(R::mv().top().m, vi)) { R::cloudShadowOff(); return; }
-    // A vertex at render-local world w = Vi e (e its eye position) lies in the shadow of the cloud where the ray
-    // toward the sun meets the plane: w.xz + s (H - w.y), s = sun.xz / sun.y. In world coordinates (+ the
-    // chunk offset) minus the wind, / the period: an affine function of e, with the large constant wrapped.
-    const float sy = sun.y > 0.25f ? sun.y : 0.25f;
-    const double sx = sun.x / sy, sz = sun.z / sy;
-    const double H = height();
-    const double ox = (double)w->fm->chunkOffsetX * CHUNK_SIZE, oz = (double)w->fm->chunkOffsetZ * CHUNK_SIZE;
-    float u[4], v[4];
-    for (int j = 0; j < 3; j++) {
-        u[j] = (float)((vi[j * 4 + 0] - sx * vi[j * 4 + 1]) / PERIOD);
-        v[j] = (float)((vi[j * 4 + 2] - sz * vi[j * 4 + 1]) / PERIOD);
-    }
-    u[3] = (float)(wrap(vi[12] + ox + sx * (H - vi[13]) - g_windX) / PERIOD);
-    v[3] = (float)(wrap(vi[14] + oz + sz * (H - vi[13]) - g_windZ) / PERIOD);
-    const float params[4] = {1.0f - coverNow(), strength, 0, 0};
-    R::setCloudShadow(g_tex, u, v, params);
-    g_shadow = true;
-    g_shadowStrength = strength;
-}
-
 void reset() { freeAll(); }
-
-float weatherShare() {
-    float c, h;
-    weatherCover(&c, &h);
-    return c;
-}
 
 bool live() { return g_tex != 0 && g_buf != 0; }
 bool drawn() { return g_drawn; }
-bool shadowStated() { return g_shadow; }
-float coverage() { return layerOn() || shadowOn() ? coverNow() : 0.0f; }
-float shadowStrength() { return g_shadowStrength; }
+float coverage() { return layerOn() ? coverNow() : 0.0f; }
 long texUploads() { return g_uploads; }
 
 }

@@ -173,26 +173,26 @@ jobs:
           if-no-files-found: error
 
       # -----------------------------------------------------------------------------------------
-      # The downloadable: a tar.gz of a flat directory (binary + assets + the pinned libSDL3),
-      # same layout as the Windows zip. It is tarred HERE because an artifact zip drops unix mode
+      # The downloadable: a tar.gz of Emod/ holding the `emod` launcher and the licences, with the
+      # binary, the pinned libSDL3 and the assets in Emod/data/ (so a player sees the launcher). It is tarred HERE because an artifact zip drops unix mode
       # bits. System libraries (GL, X11/Wayland, curl, ALSA/Pulse) come from the player's distro.
       # -----------------------------------------------------------------------------------------
       - name: Package a portable tar.gz
         working-directory: native
         run: |
           set -e
-          rm -rf dist && mkdir -p dist/Emod
-          cp build/eden_native dist/Emod/emod-bin
+          rm -rf dist && mkdir -p dist/Emod/data
+          cp build/eden_native dist/Emod/data/emod-bin
           find build -maxdepth 1 \( -type f -o -type l \) \
             \( -name '*.png' -o -name '*.edm' -o -name '*.caf' -o -name '*.wav' \
-               -o -name '*.aif' -o -name '*.mp3' -o -name '*.eden' -o -name '*.emod' -o -name '*.ttf' \) -exec cp -L {} dist/Emod/ \;
-          cp -RL build/packs dist/Emod/   # K.2-3: content packs keep their tree; no stock pack = no game
-          cp -a "$HOME"/sdl3-prefix/lib/libSDL3.so* dist/Emod/
+               -o -name '*.aif' -o -name '*.mp3' -o -name '*.eden' -o -name '*.emod' -o -name '*.ttf' \) -exec cp -L {} dist/Emod/data/ \;
+          cp -RL build/packs dist/Emod/data/   # K.2-3: content packs keep their tree; no stock pack = no game
+          cp -a "$HOME"/sdl3-prefix/lib/libSDL3.so* dist/Emod/data/
           printf '%s\n' '#!/bin/sh' \
-            'd="$(dirname "$(readlink -f "$0")")"' \
+            'd="$(dirname "$(readlink -f "$0")")/data"' \
             'LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$d/emod-bin" "$@"' > dist/Emod/emod
-          chmod +x dist/Emod/emod dist/Emod/emod-bin
-          test -f dist/Emod/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
+          chmod +x dist/Emod/emod dist/Emod/data/emod-bin
+          test -f dist/Emod/data/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
           n=$(find dist/Emod -type f | wc -l)
           [ "$n" -gt 800 ] || { echo "::error::only $n files in the package"; exit 1; }
           cp ../LICENSE ../COPYING ../NOTICE dist/Emod/   # zstd (BSD-3) requires its notice in binary distributions
@@ -494,8 +494,11 @@ jobs:
         working-directory: native
         run: |
           set -e
-          rm -rf dist && mkdir dist
-          cp build/eden_native.exe dist/eden.exe
+          # dist/Emod/ holds Emod.exe, the DLLs it imports (the Windows loader looks beside the exe)
+          # and the licences; the assets go in dist/Emod/data/, which the binary finds itself
+          # (harness/core.cpp default_bundle), so a player who unzips it sees the exe.
+          rm -rf dist && mkdir -p dist/Emod/data
+          cp build/eden_native.exe dist/Emod/Emod.exe
 
           # THE ASSETS, AND `-type l` IS THE POINT. This used to say `-type f` on the strength of
           # "COPY_ON_ERROR already fell back to real copies, because symlinks need Developer Mode"
@@ -505,8 +508,8 @@ jobs:
           # four files in it and no error. `cp -L` then copies what each one points at.
           find build -maxdepth 1 \( -type f -o -type l \) \
             \( -name '*.png' -o -name '*.edm' -o -name '*.caf' -o -name '*.wav' \
-               -o -name '*.aif' -o -name '*.mp3' -o -name '*.eden' -o -name '*.emod' -o -name '*.ttf' \) -exec cp -L {} dist/ \;
-          cp -RL build/packs dist/   # K.2-3: content packs keep their tree; no stock pack = no game
+               -o -name '*.aif' -o -name '*.mp3' -o -name '*.eden' -o -name '*.emod' -o -name '*.ttf' \) -exec cp -L {} dist/Emod/data/ \;
+          cp -RL build/packs dist/Emod/data/   # K.2-3: content packs keep their tree; no stock pack = no game
 
           # SDL3, plus the runtime this toolchain links against. `ldd` on the built exe is the
           # source of truth rather than a hand-listed set of DLL names: it reports what THIS binary
@@ -522,23 +525,23 @@ jobs:
             case "$dll" in
               /c/[Ww][Ii][Nn][Dd][Oo][Ww][Ss]/*|[Cc]:[/\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\]*) continue ;;
             esac
-            cp -f "$dll" dist/
+            cp -f "$dll" dist/Emod/
           done
 
           # ...and ASSERT the two things a silent miss above would leave behind. Both of these
           # failures shipped a zip that looked fine in the log and could not start.
-          test -f dist/SDL3.dll || { echo "::error::SDL3.dll is not in the package"; exit 1; }
-          cp ../LICENSE ../COPYING ../NOTICE dist/   # zstd (BSD-3) requires its notice in binary distributions
-          test -f dist/NOTICE || { echo "::error::NOTICE is not in the package"; exit 1; }
-          test -f dist/COPYING || { echo "::error::COPYING is not in the package"; exit 1; }
-          test -f dist/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
+          test -f dist/Emod/SDL3.dll || { echo "::error::SDL3.dll is not in the package"; exit 1; }
+          cp ../LICENSE ../COPYING ../NOTICE dist/Emod/   # zstd (BSD-3) requires its notice in binary distributions
+          test -f dist/Emod/NOTICE || { echo "::error::NOTICE is not in the package"; exit 1; }
+          test -f dist/Emod/COPYING || { echo "::error::COPYING is not in the package"; exit 1; }
+          test -f dist/Emod/data/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
           n=$(find dist -type f | wc -l)
           [ "$n" -gt 800 ] || { echo "::error::only $n files in the package; expected ~880"; exit 1; }
-          ls -l dist | head -20
+          ls -l dist/Emod
           echo "assets: $n files, $(du -sh dist | cut -f1)"
 
       - name: Smoke-test the packaged zip contents
-        working-directory: native/dist
+        working-directory: native/dist/Emod
         # The package is worthless if it does not run from its own directory with nothing else on
         # PATH. This is the only check that covers the DLL collection above, and it is the closest
         # thing this workflow has to "a player unzipped it and double-clicked".
@@ -547,7 +550,7 @@ jobs:
         # does not read those, so putting it there proved nothing. It does not need to be — Windows
         # searches the executable's own directory FIRST for its imports, which is exactly the
         # property a portable zip depends on. /usr/bin alone is the "nothing else available" part.
-        run: PATH="/usr/bin" ./eden.exe --p1-gate
+        run: PATH="/usr/bin" ./Emod.exe --p1-gate
 
       - uses: actions/upload-artifact@v4
         with:
@@ -610,7 +613,8 @@ jobs:
           if-no-files-found: error
 
       # -----------------------------------------------------------------------------------------
-      # The downloadable: a tar.gz of a flat directory (binary + assets + a relocated libSDL3),
+      # The downloadable: a tar.gz of Emod/ holding the `emod` binary and the licences, with a
+      # relocated libSDL3 and the assets in Emod/data/ (found by harness/core.cpp default_bundle),
       # tarred here because an artifact zip drops unix mode bits. Homebrew's SDL3 is re-pointed at
       # @executable_path and both Mach-Os are ad-hoc signed (arm64 refuses unsigned, modified
       # code). It is NOT notarized: a browser download is quarantined, so the README note says to
@@ -620,22 +624,22 @@ jobs:
         working-directory: native
         run: |
           set -e
-          rm -rf dist && mkdir -p dist/Emod
+          rm -rf dist && mkdir -p dist/Emod/data
           cp build/eden_native dist/Emod/emod
           find build -maxdepth 1 \( -type f -o -type l \) \
             \( -name '*.png' -o -name '*.edm' -o -name '*.caf' -o -name '*.wav' \
-               -o -name '*.aif' -o -name '*.mp3' -o -name '*.eden' -o -name '*.emod' -o -name '*.ttf' \) -exec cp -L {} dist/Emod/ \;
-          cp -RL build/packs dist/Emod/   # K.2-3: content packs keep their tree; no stock pack = no game
+               -o -name '*.aif' -o -name '*.mp3' -o -name '*.eden' -o -name '*.emod' -o -name '*.ttf' \) -exec cp -L {} dist/Emod/data/ \;
+          cp -RL build/packs dist/Emod/data/   # K.2-3: content packs keep their tree; no stock pack = no game
           lib=$(otool -L build/eden_native | awk '/libSDL3/{print $1}')
-          cp -L "$lib" dist/Emod/libSDL3.0.dylib
-          chmod u+w dist/Emod/libSDL3.0.dylib
-          install_name_tool -id @executable_path/libSDL3.0.dylib dist/Emod/libSDL3.0.dylib
-          install_name_tool -change "$lib" @executable_path/libSDL3.0.dylib dist/Emod/emod
-          codesign --force -s - dist/Emod/libSDL3.0.dylib
+          cp -L "$lib" dist/Emod/data/libSDL3.0.dylib
+          chmod u+w dist/Emod/data/libSDL3.0.dylib
+          install_name_tool -id @executable_path/data/libSDL3.0.dylib dist/Emod/data/libSDL3.0.dylib
+          install_name_tool -change "$lib" @executable_path/data/libSDL3.0.dylib dist/Emod/emod
+          codesign --force -s - dist/Emod/data/libSDL3.0.dylib
           codesign --force -s - dist/Emod/emod
-          if otool -L dist/Emod/emod dist/Emod/libSDL3.0.dylib | grep -E '/opt/homebrew|/usr/local'; then
+          if otool -L dist/Emod/emod dist/Emod/data/libSDL3.0.dylib | grep -E '/opt/homebrew|/usr/local'; then
             echo "::error::the package still links a Homebrew library"; exit 1; fi
-          test -f dist/Emod/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
+          test -f dist/Emod/data/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
           n=$(find dist/Emod -type f | wc -l)
           [ "$n" -gt 800 ] || { echo "::error::only $n files in the package"; exit 1; }
           cp ../LICENSE ../COPYING ../NOTICE dist/Emod/   # zstd (BSD-3) requires its notice in binary distributions
@@ -1071,7 +1075,7 @@ jobs:
           . .github/scripts/run-gate.sh
           rm -rf ci-docs && mkdir -p ci-docs
           cp from-linux/world-linux.emod ci-docs/
-          run_gate "crossload" ./pkg/eden.exe --headless --stage1 --world=ci --docs="$PWD/ci-docs"
+          run_gate "crossload" ./pkg/Emod/Emod.exe --headless --stage1 --world=ci --docs="$PWD/ci-docs"
           want=$(cat from-linux/world-linux.geom)
           got=$(sed -n 's/.*"geom":"\([0-9a-f]*\)".*/\1/p' gate-crossload.log | head -1)
           echo "linux wrote it as $want; windows read it as $got"

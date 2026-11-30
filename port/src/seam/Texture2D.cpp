@@ -23,9 +23,9 @@
 // THE RECOLOR PIPELINE — implemented 2026-07-31 (project audit row 11 / A5), was a stub before.
 // initFromImage(const EdenImage*, ...) (CGImageRef before G.2b-1) / ManipulateImagePixelData(2) / the
 // storeImage bookkeeping are all live. This comment block used to say they were "DELIBERATELY NOT PORTED (P2b, later)" on
-// the reasoning that the only call sites were creature skins, gated behind Model.mm's CPU-skinning
+// the reasoning that the only call sites were creature skins, gated behind Model.cpp's CPU-skinning
 // rewrite. That reasoning was wrong on the facts: three of the four call sites have nothing to do
-// with creatures — Hud.mm's paint icon and painted build icons, and Terrain.mm's doors — and all
+// with creatures — Hud.cpp's paint icon and painted build icons, and TerrainRender.cpp's doors — and all
 // three were drawing NOTHING as a result. Worth keeping as a lesson: "this path is only reached by
 // X" deserves a grep, not a recollection. Full write-up in web-port-final:web/docs/resources-and-audio.md; the
 // standing regression guard is tools/headless-recolor-test.js.
@@ -71,7 +71,7 @@
 #include <cstring>
 #include <algorithm>
 
-// Texture2D.mm's kMaxTextureSize is a private #define local to that .mm, not in the header —
+// Texture2D.cpp's kMaxTextureSize is a private #define local to that .mm, not in the header —
 // redeclared here under a distinct name to avoid any accidental collision if that header ever
 // changes.
 static const int kMaxTextureSize_Eden = 1024;
@@ -86,7 +86,7 @@ static const int kMaxImageTextureSize_Eden = 4096;
 // memory probe, via eden_gl_debug_tex_label) is far more useful with a filename on it, but
 // initFromImage has no path (its other caller is the recolor pipeline, which has no file at
 // all). initFromPath parks the name it is working on here for the duration of the call. Not
-// thread-safe and does not need to be — CLAUDE.md convention #4, all of this runs on the one
+// thread-safe and does not need to be — all of this runs on the one
 // thread that owns GL. The two text constructors park "<text>" here the same way.
 static const char* g_decodeLabel = "<image>";
 
@@ -96,7 +96,7 @@ extern "C" void eden_gl_debug_tex_label(const char* label);   // gl_textures.cpp
 // initData — UNCHANGED FROM THE ENGINE. This constructor pair takes already-decoded raw pixels
 // and is inline in the unmodified Texture2D.h... except initData() itself (the actual GL upload)
 // is defined in the .mm, so it is ported here VERBATIM (byte-for-byte identical to
-// Classes/Texture2D.mm's initData) — pure GL, no CoreGraphics, nothing to translate.
+// Classes/Texture2D.cpp's initData) — pure GL, no CoreGraphics, nothing to translate.
 // =============================================================================================
 void Texture2D::initData(const void* data, Texture2DPixelFormat pixelFormat, int width, int height,
                           CGSize size, bool genMips) {
@@ -227,7 +227,7 @@ unsigned char* EdenLoadPNG(const std::string& path, int* outW, int* outH, bool* 
     return pixels;
 }
 
-// Same power-of-two rounding rule as the engine's own (Texture2D.mm initFromImage): a dimension
+// Same power-of-two rounding rule as the engine's own (Texture2D.cpp initFromImage): a dimension
 // that is ALREADY a power of two (or exactly 1) is left untouched — only a non-power-of-two
 // dimension gets rounded, and sizeToFit changes the rounding target from "next pow2 >= v" to
 // "next pow2 such that 2x it >= v" (i.e. one power looser, so scaling up to fill loses less).
@@ -260,7 +260,7 @@ int EdenRowAlignTexels(Texture2DPixelFormat f) {
 // (paint icon, painted build icons, doors, creature skins) drew nothing as a result.
 //
 // This now carries the whole POT-rounding / canvas-placement / pixel-format-packing pipeline that
-// used to live inline in initFromPath, because that is the engine's own shape: Texture2D.mm's
+// used to live inline in initFromPath, because that is the engine's own shape: Texture2D.cpp's
 // initFromPath decodes to a UIImage and then calls initFromImage([uiImage CGImage], …). Both of
 // this port's sources — a PNG off the preloaded FS and a freshly recolored buffer out of
 // ManipulateImagePixelData — arrive here as an EdenImage and take exactly one code path.
@@ -271,7 +271,7 @@ int EdenRowAlignTexels(Texture2DPixelFormat f) {
 void Texture2D::initFromImage(const EdenImage* image, bool sizeToFit,
                                Texture2DPixelFormat pixelFormat, bool genMips) {
     if (!image || !image->rgba) {
-        // Matches the engine's own silent-failure shape (Texture2D.mm initFromImage's
+        // Matches the engine's own silent-failure shape (Texture2D.cpp initFromImage's
         // `if(image == NULL) return;`) — `name` stays 0, which every draw call already treats as
         // "nothing to bind" via the destructor's `if(name)` guard.
         return;
@@ -295,7 +295,7 @@ void Texture2D::initFromImage(const EdenImage* image, bool sizeToFit,
     int width = sizeToFit ? EdenRoundDimension(srcW, sizeToFit) : srcW;
     int height = sizeToFit ? EdenRoundDimension(srcH, sizeToFit) : srcH;
     // Oversized cap: proportional halving (not a hard clamp to kMaxTextureSize_Eden), matching
-    // Texture2D.mm's `while((width>kMax)||(height>kMax)){width/=2;height/=2;...}` — rare in
+    // Texture2D.cpp's `while((width>kMax)||(height>kMax)){width/=2;height/=2;...}` — rare in
     // practice (the tallest asset is the 2048-row block atlas, D.2t) but kept for fidelity.
     while (width > kMaxImageTextureSize_Eden || height > kMaxImageTextureSize_Eden) {
         width /= 2;
@@ -328,7 +328,7 @@ void Texture2D::initFromImage(const EdenImage* image, bool sizeToFit,
     // flipped CTM in the original is in the TEXT path (Texture2D.mm:1111), where the comment
     // spells out that it exists solely because NSString draws in the UIKit referential.
     // This used to flip (dstY = height-1-y), which inverted the 32-tile block atlas through the
-    // glScalef(1,1/32,1) texture matrix in Terrain.mm:2597 — tile row r sampled row 31-r, so every
+    // glScalef(1,1/32,1) texture matrix in TerrainRender.cpp — tile row r sampled row 31-r, so every
     // block drew a coherent but wrong texture (colors were unaffected, which masked the cause).
     unsigned char* canvas = (unsigned char*)calloc((size_t)width * height * 4, 1);
     for (int y = 0; y < height; ++y) {
@@ -356,7 +356,7 @@ void Texture2D::initFromImage(const EdenImage* image, bool sizeToFit,
         }
     }
 
-    // Per-pixel-format packing — bit patterns copied verbatim from Texture2D.mm's initFromImage
+    // Per-pixel-format packing — bit patterns copied verbatim from Texture2D.cpp's initFromImage
     // (RGBA8888 source assumed there too, just produced by CGBitmapContext instead of stb_image).
     void* finalData = canvas;
     void* toFree = canvas;
@@ -540,114 +540,18 @@ Texture2D::Texture2D(const std::string& path, bool sizeToFit, bool genMips) { in
 Texture2D::Texture2D(const std::string& path, bool sizeToFit) { initFromPath(path, sizeToFit, kTexture2DPixelFormat_Automatic, false); }
 Texture2D::Texture2D(const std::string& path, bool sizeToFit, Texture2DPixelFormat pixelFormat, bool genMips) { initFromPath(path, sizeToFit, pixelFormat, genMips); }
 
-// Texture2D.mm's positional bookkeeping for the skin/mask art, same initial values as the engine
-// (Texture2D.mm:566-568). Resources::loadResources zeroes each one immediately before the run of
-// texture loads it is supposed to count, and initFromPath below advances them. -1 means "not
-// counting" — that is what keeps every OTHER texture load out of the skin/mask slots.
-// Defined here, above their first use, rather than at the foot of the file where they used to sit
-// unused.
-int storedMaskCounter = -1;
-int storedSkinCounter = -1;
-int realStoredSkinCounter = 0;
-
-// The `stored*` EdenImage globals (UIImage* before G.2b-1) are DEFINED in Classes/Resources.mm and filled in HERE, by the
-// storeImage block below — exactly as Classes/Texture2D.mm does it. They are the input side of
-// the recolor pipeline (Resources::getPaintTex/getPaintedTex/getDoorTex/getSkin read pixels back
-// out of them), so leaving them unpopulated — which this file used to do — silently disabled
-// every recolored icon in the game. Audit row 11 (A5).
-extern EdenImage* storedSkins[5][2];
-extern EdenImage* storedMasks[5][2];
-extern EdenImage* storedDoor;
-extern EdenImage* storedDoorMask;
-extern EdenImage* storedPaint;
-extern EdenImage* storedPaintMask;
-extern EdenImage* storedCube;
-extern EdenImage* storedCubeMask;
-extern EdenImage* storedFlowerico;
-extern EdenImage* storedFlowericoMask;
-extern EdenImage* storedDoorico;
-extern EdenImage* storedDooricoMask;
-extern EdenImage* storedPortalico;
-extern EdenImage* storedPortalicoMask;
+// The recolour sources (Resources.cpp's storedSkins/storedMasks/storedDoor/... EdenImage globals) are
+// filled here, by file name: eden_recolour_slot (Resources.cpp, CX-12) maps a bare name to its
+// slot. Load order does not matter. An image whose decode failed is still stored (null), so only
+// that asset's recolour no-ops.
+EdenImage** eden_recolour_slot(const std::string& file);
 
 void Texture2D::initFromPath(const std::string& name, bool sizeToFit, Texture2DPixelFormat pixelFormat, bool genMips) {
     std::string path = name;
-    // ---- storeImage classification. Ported verbatim (control flow, not formatting) from
-    // Classes/Texture2D.mm:608-683, and it has to stay verbatim: this is a POSITIONAL scheme, not
-    // a lookup. Resources::loadResources zeroes storedSkinCounter right before it loads the 15
-    // creature-skin PNGs and zeroes storedMaskCounter right before it loads the 10 MASK PNGs, so
-    // "which slot does this image go in" is decided purely by how many textures have been loaded
-    // since. Change the order of texture loads in Resources.mm and creatures get the wrong skins.
-    //
-    // Two consequences worth spelling out, because both are easy to "clean up" into a bug:
-    //   * the counters advance BEFORE the decode and regardless of whether it succeeds, so a
-    //     missing asset must not skip them (it would shift every later skin by one slot);
-    //   * storedSkinCounter skips every third load (`%3 != 1`) because the skins come in
-    //     Default/Rage/Blink triples and only two of the three are stored.
-    bool isMask = false;
-    bool isDoor = false;
-    bool isPaint = false;
-    bool isGoldcubeico = false;
-    bool isFlowerico = false;
-    bool isDoorico = false;
-    bool isPortalico = false;
-    bool storeImage = false;
+    // Matched on the bare name, before the ipad~ swap below (paint only ships as ipad~palette.png).
+    EdenImage** slot = eden_recolour_slot(path);
 
-    if (storedSkinCounter >= 0 && storedSkinCounter < 15) {
-        if (storedSkinCounter % 3 != 1) {
-            storeImage = true;
-        }
-        storedSkinCounter++;
-    }
-    if (storedMaskCounter >= 0 && storedMaskCounter < 10) {
-        isMask = true;
-        storeImage = true;
-    }
-    if (path == "door.png") {
-        isDoor = true;
-        storeImage = true;
-    } else if (path == "door_mask.png") {
-        isDoor = true;
-        isMask = true;
-        storeImage = true;
-    } else if (path == "palette.png") {
-        isPaint = true;
-        storeImage = true;
-    } else if (path == "paint_mask.png") {
-        isPaint = true;
-        isMask = true;
-        storeImage = true;
-    } else if (path == "goldcube_icon.png") {
-        isGoldcubeico = true;
-        storeImage = true;
-    } else if (path == "goldcube_icon_mask.png") {
-        isGoldcubeico = true;
-        isMask = true;
-        storeImage = true;
-    } else if (path == "flower_icon.png") {
-        isFlowerico = true;
-        storeImage = true;
-    } else if (path == "flower_icon_mask.png") {
-        isFlowerico = true;
-        isMask = true;
-        storeImage = true;
-    } else if (path == "door_icon2.png") {
-        isDoorico = true;
-        storeImage = true;
-    } else if (path == "door_icon2_mask.png") {
-        isDoorico = true;
-        isMask = true;
-        storeImage = true;
-    } else if (path == "portal_icon2.png") {
-        isPortalico = true;
-        storeImage = true;
-    } else if (path == "portal_icon2_mask.png") {
-        isPortalico = true;
-        isMask = true;
-        storeImage = true;
-    }
-
-    // ipad~ retina-variant probe — real engine behavior (Texture2D.mm): if a shipped ipad~ variant
+    // ipad~ retina-variant probe — real engine behavior (Texture2D.cpp): if a shipped ipad~ variant
     // exists, prefer it (eden_bundle_path answers "" on a miss, like Apple's pathForResource). Note this runs AFTER the
     // classification above, exactly as in the engine — the block matches on the bare name, and
     // paint in particular only ships as ipad~palette.png / ipad~paint_mask.png, so matching after
@@ -682,40 +586,13 @@ void Texture2D::initFromPath(const std::string& name, bool sizeToFit, Texture2DP
     initFromImage(cg, sizeToFit, pixelFormat, genMips);
     g_decodeLabel = "<image>";
 
-    // Ownership, matching the engine's own polarity (Texture2D.mm's `if(storeImage){…} else
-    // [uiImage release];`): the ~14 images the recolor pipeline reads back from are kept (as the
-    // EdenImage itself since G.2b-1; a UIImage wrapping it before); the other ~110 are freed the
-    // moment their pixels are in GL.
-    if (storeImage) {
-        // Kept even when the decode failed (cg == 0): the engine stores whatever it got, and a
-        // nil here only means the RECOLOR of that one asset no-ops — a strictly better failure
-        // than shifting every subsequent skin into the wrong slot.
-        EdenImage* kept = cg;
-        EdenImage** slot;
-        if (isPortalico) {
-            slot = isMask ? &storedPortalicoMask : &storedPortalico;
-        } else if (isDoorico) {
-            slot = isMask ? &storedDooricoMask : &storedDoorico;
-        } else if (isFlowerico) {
-            slot = isMask ? &storedFlowericoMask : &storedFlowerico;
-        } else if (isGoldcubeico) {
-            slot = isMask ? &storedCubeMask : &storedCube;
-        } else if (isPaint) {
-            slot = isMask ? &storedPaintMask : &storedPaint;
-        } else if (isDoor) {
-            slot = isMask ? &storedDoorMask : &storedDoor;
-        } else if (isMask) {
-            slot = &storedMasks[storedMaskCounter / 2][storedMaskCounter % 2];
-            storedMaskCounter++;
-        } else {
-            slot = &storedSkins[realStoredSkinCounter / 2][realStoredSkinCounter % 2];
-            realStoredSkinCounter++;
-        }
-        // Q.3: the game textures now reload on every world entry (DEFER_GAME_TEXTURES), so a slot
-        // can already hold the previous load's image. Overwriting it leaked ~5 MB a world load
-        // (--leak-probe). The readers in Resources.mm only borrow the image for one recolor.
+    // The ~30 images the recolour pipeline reads back from are kept; the rest are freed the moment
+    // their pixels are in GL.
+    if (slot) {
+        // Q.3: the game textures reload on every world entry (DEFER_GAME_TEXTURES), so a slot can
+        // already hold the previous load's image; free it (--leak-probe). Readers only borrow it.
         eden_image_free(*slot);
-        *slot = kept;
+        *slot = cg;
     } else {
         eden_image_free(cg);
     }
@@ -724,7 +601,7 @@ void Texture2D::initFromPath(const std::string& name, bool sizeToFit, Texture2DP
 // =============================================================================================
 // Draw methods — mechanical, near-verbatim ports (client arrays + glBindTexture + glDrawArrays,
 // all already handled by gl_es1_shim.cpp GROUP 2d). Byte-for-byte identical control flow to
-// Classes/Texture2D.mm; only whitespace differs.
+// Classes/Texture2D.cpp; only whitespace differs.
 // =============================================================================================
 namespace {
 // G.5b-3: every Texture2D quad is one R:: strip of 4 interleaved (xyz, uv) vertices. Blend / depth /
@@ -845,7 +722,7 @@ void Texture2D::drawText(CGRect rect) {
     drawText(rect, false);
 }
 
-// flipX mirrors across the X axis (top<->bottom), matching Classes/Texture2D.mm's overload —
+// flipX mirrors across the X axis (top<->bottom), matching Classes/Texture2D.cpp's overload —
 // used to turn the up-pointing jump icon into a down-pointing crouch icon.
 void Texture2D::drawText(CGRect rect, bool flipX) {
     CGFloat depth = 0.0;
@@ -1065,10 +942,10 @@ void Texture2D::drawSkySprite(CGRect rect, CGFloat depth, float u0, float u1, fl
 
 // =============================================================================================
 // The recolor pipeline (audit row 11 / A5). Both of these were inert `return 0;` stubs until
-// 2026-07-31, which is the whole of the invisible-paint-icon bug: Resources.mm feeds the result
+// 2026-07-31, which is the whole of the invisible-paint-icon bug: Resources.cpp feeds the result
 // straight into `new Texture2D(image, …)`, and a null there leaves `name == 0`, i.e. nothing
-// drawn. Four live call sites depend on this — Hud.mm's paint icon (getPaintTex) and painted
-// build icons (getPaintedTex), Terrain.mm's doors (getDoorTex), Model.mm's creature skins
+// drawn. Four live call sites depend on this — Hud.cpp's paint icon (getPaintTex) and painted
+// build icons (getPaintedTex), TerrainRender.cpp's doors (getDoorTex), Model.cpp's creature skins
 // (getSkin).
 //
 // PORTED FOR BEHAVIOR, NOT FOR MECHANISM. The original (Classes/Texture2D.mm:210) does this by
@@ -1092,8 +969,8 @@ void Texture2D::drawSkySprite(CGRect rect, CGFloat depth, float u0, float u1, fl
 // =============================================================================================
 
 // Recolor `inImage` wherever `inMask` is opaque white, preserving the source's own luminance.
-// `tint` is packed the way Resources.mm packs it: 0xBBGGRRAA, i.e. red at bits 8-15. Returns a
-// NEW EdenImage the caller owns (Resources.mm frees it once the Texture2D has copied it; it handed it
+// `tint` is packed the way Resources.cpp packs it: 0xBBGGRRAA, i.e. red at bits 8-15. Returns a
+// NEW EdenImage the caller owns (Resources.cpp frees it once the Texture2D has copied it; it handed it
 // to +[UIImage imageWithCGImage:] before G.2b-1 — unlike the original, which leaked one bitmap per
 // recolor, nothing leaks here).
 EdenImage* ManipulateImagePixelData(const EdenImage* inImage, const EdenImage* inMask, int tint) {
@@ -1143,7 +1020,7 @@ EdenImage* ManipulateImagePixelData(const EdenImage* inImage, const EdenImage* i
     return eden_image_create_rgba(out, w, h, true);
 }
 
-// The maskless variant. DEAD in this engine — every call site is commented out (Resources.mm:564,
+// The maskless variant. DEAD in this engine — every call site is commented out (Resources.cpp,
 // 591, 614) — but implemented rather than stubbed so the symbol does not lie about what it does,
 // and because it is 20 lines. Faithfully reproduces the original's quirk of deriving `grey` from
 // the BLUE channel alone (Texture2D.mm:513 `float grey=bb/255.0f`, where bb was never max'd the

@@ -52,11 +52,10 @@ bool fmh_readColumnRawFromDefault(int cx,int cz,unsigned char* raw,int* lens);
 void fmh_decodeColumnBands(const unsigned char* raw,const int* lens,int bands,
                            block8* outBlocks,color8* outColors,int* status);
 
-// S.6 gate: opens `edenPath` (the RLE map) and `emodPath` (its bake) side by side and decodes every
-// column through the engine's own read + decode steps, once from each; returns the number of columns
-// that differ (0 = identical), -1 if either file will not open, and puts the compared count in
+// S.6 gate: opens `emodPath` (the baked map) and reads every column through the store; returns the number
+// of missing/damaged columns (0 = all good), -1 if the file will not open, and puts the column count in
 // *compared. Leaves the bundled-map state fmh_init set up untouched.
-int fmh_selftestCompare(const char* edenPath,const char* emodPath,int* compared);
+int fmh_selftestReadAll(const char* emodPath,int* compared);
 
 // MAIN THREAD. Land a decoded column: re-home each chunk (setBounds), copy the decoded voxels in,
 // mirror them into blockarray, and addChunk() so the dirty lists pick them up. Bands the bundled

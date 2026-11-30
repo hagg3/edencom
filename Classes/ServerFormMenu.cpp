@@ -1,9 +1,9 @@
 //
-//  ServerFormMenu.mm
+//  ServerFormMenu.cpp
 //  Eden
 //
 //  MP.6: see ServerFormMenu.h. The shape (railFrame panel, TwoLineRows, the usage_id touch claim)
-//  is NewWorldMenu.mm's.
+//  is NewWorldMenu.cpp's.
 //
 #include "ServerFormMenu.h"
 #include "ServerListMenu.h"
@@ -20,7 +20,7 @@
 extern float SCREEN_WIDTH;
 extern float SCREEN_HEIGHT;
 
-static const int usage_id=18;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), Keybinds (11), WorldBrowser (12), NewWorld (13), WorldProperties (14), Hud (15, 16), Console (17)
+static const int usage_id=TOUCH_SERVERFORM;
 
 // characterType 0..6 is one of each shipped model (MpWorld::avatarModel; 7..10 repeat them).
 static const char* const kCharacters[7]={ "Green", "Moof", "Batty", "Nergle", "Stumpy", "Charger", "Stalker" };
@@ -242,16 +242,16 @@ void ServerFormMenu::layout(){
     const RailFrame f=railFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
-    m_back.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
+    m_back.setRect(f.barButton(T.origin.x));
     titlebarHit(m_back);
-    m_save.setRect(CGRectMake(T.origin.x+T.size.width-m_save.fitWidth(),T.origin.y,0,T.size.height));
+    m_save.setRect(f.barButton(T.origin.x+T.size.width-m_save.fitWidth()));
     titlebarHit(m_save);
     m_save.setEnabled(m_valid);
     m_titleY=f.titleY(m_title);
 
     // The rail's and the scrollbar's columns are the form's too (no rail, no scroll).
     const float left=f.rail.origin.x, right=f.bar.origin.x+f.bar.size.width;
-    const float footH=controlH(30), gap=du(6);
+    const float footH=tok(TOK_BTN), gap=tokGapBelow(footH);
     const bool foot=m_mode!=MODE_PROFILE;
     CGRect C=CGRectMake(left,f.content.origin.y+(foot?footH+gap:0.0f),right-left,
                         f.content.size.height-(foot?footH+gap:0.0f));
@@ -272,7 +272,9 @@ void ServerFormMenu::layout(){
     }
     m_content=C;
 
-    const float fw=std::min(du(300),(float)(C.size.width*0.55f)), fh=du(34);
+    const bool touchUi=touchFloor()>0.0f;
+    const float fw=std::min(du(300),(float)(C.size.width*0.55f)), fh=touchUi?tok(TOK_FIELD):du(34);
+    const float stepH=touchUi?tok(TOK_BTN):du(29);
     float heights[4];
     const int n=nRows();
     for(int k=0;k<n;k++){
@@ -280,7 +282,7 @@ void ServerFormMenu::layout(){
         m_rowUi[k].setHintColor(kText);
         if(m_mode==MODE_PROFILE){
             if(k==0){ title="Multiplayer name"; h=m_nameHint.c_str(); if(m_addrErr) m_rowUi[k].setHintColor(kTextError); }
-            else{ title="Character"; h="How other players see you."; cw=du(29)*2+du(130); ch=du(29); }
+            else{ title="Character"; h="How other players see you."; cw=stepH*2+du(130); ch=stepH; }
         }else{
             if(k==0){ title="Name"; h="Shown in your list. Blank takes the server's."; }
             else if(k==1){ title="Address"; h=m_addrHint.c_str();
@@ -308,10 +310,10 @@ void ServerFormMenu::layout(){
         m_rowShown[k]=shown?k:-1;
         m_rowUi[k].setOrigin(C.origin.x,top);
         float cw=fw, ch=fh;
-        if(m_mode==MODE_PROFILE&&k==1){ cw=du(29)*2+du(130); ch=du(29); }
+        if(m_mode==MODE_PROFILE&&k==1){ cw=stepH*2+du(130); ch=stepH; }
         if(m_mode!=MODE_PROFILE&&k==3){ cw=Toggle::designW(); ch=Toggle::designH(); }
         const CGRect cr=m_rowUi[k].controlRect(cw,ch);
-        if(TextField* tf=fieldAt(k)){ tf->setRect(cr); tf->setKeepVisible(m_panel); }
+        if(TextField* tf=fieldAt(k)){ tf->setRect(cr); tf->setKeepVisible(m_panel); tf->setHitRect(hitFor(cr)); }
         else if(m_mode==MODE_PROFILE){
             if(m_shownChar!=m_character||m_shownCharU!=u()){   // a texture upload: on change only
                 m_shownChar=m_character; m_shownCharU=u();
@@ -332,9 +334,15 @@ void ServerFormMenu::layout(){
     for(GLW::Button* b:lefts){ b->setRect(CGRectMake(x,fy,0,footH)); x+=b->fitWidth()+du(5); }
     m_join.setRect(CGRectMake(right-m_join.fitWidth(),fy,0,footH));
     m_join.setEnabled(m_valid);
+    {   // UI.7: the foot's hit boxes reach the touch floor and meet at the middle of the gap between them
+        std::vector<GLW::Button*> foot;
+        if(m_mode==MODE_EDIT){ foot.push_back(&m_del); foot.push_back(&m_up); foot.push_back(&m_down); }
+        foot.push_back(&m_join);
+        spreadHits(foot);
+    }
     {   // UX.2 (P5): say why the muted Join now is off, left of it
         const char* why=m_valid?"":(m_pass.text().find(':')!=std::string::npos?"Password can't contain ':'":"Enter an address");
-        if(m_joinHintText!=why){ m_joinHintText=why; if(*why) m_joinHint.set(why,du(14),UITextAlignmentRight,du(220),FACE_BODY); }
+        if(m_joinHintText!=why){ m_joinHintText=why; if(*why) m_joinHint.set(why,textPt(14,FACE_BODY),UITextAlignmentRight,du(220),FACE_BODY); }
         m_joinHintRect=CGRectMake(right-m_join.fitWidth()-du(8)-du(220),fy,du(220),footH);
     }
     const int cnt=eden_mp_servers_count();

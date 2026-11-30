@@ -27,7 +27,6 @@ THE SOFTWARE.
 #define _SIMPLE_AUDIO_ENGINE_H_
 
 #include <stddef.h>
-#include "Export.h"
 #include <typeinfo>
 #include <ctype.h>
 #include <string.h>
@@ -59,7 +58,7 @@ static inline unsigned int getHashCodeByString(const char *key)
 @brief          offer a VERY simple interface to play background music & sound effect
 */
 
-class EXPORT_DLL SimpleAudioEngine : public TypeInfo
+class SimpleAudioEngine : public TypeInfo
 {
 public:
     SimpleAudioEngine();

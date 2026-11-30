@@ -17,7 +17,7 @@ K.2-2 re-pinned PINNED on purpose (blockinfo bits 18-23 in the tables' `info` co
 and `## traits` sections appended) and made the oracle a view of those tables; ORACLE_PINNED is K.2-1's
 oracle and never moves in K.2: it proves every trait table answers what the old per-site chains did.
 Since K.2-3 the tables are what media/packs/eden/pack.json compiles to (Classes/ContentPack, loaded at
-boot), and `port/tools/pack.py compile media/packs/eden --check LOG` must print the same text.
+boot).
 Re-pin PINNED only in a commit that changes block behaviour or a table on purpose, and say so there.
 """
 import difflib

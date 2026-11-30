@@ -1,4 +1,4 @@
-//  Clouds.h — Stage AT.6: the pixel cloud layer and its shadows (WORKING/atmosphere-plan-2026-11-05.md §5,
+//  Clouds.h — Stage AT.6: the pixel cloud layer (WORKING/atmosphere-plan-2026-11-05.md §5,
 //  §9 P3, P5, §11 AT.6). Engine doc: docs/lighting-liquids-effects.md "Weather" > Clouds.
 //
 //  One horizontal layer CLOUD_ABOVE blocks above max(T_HEIGHT, CLOUD_FLOOR) (no built block reaches it), drawn by Terrain::render
@@ -11,12 +11,7 @@
 //  in a storm; the colour follows the world light (the clock and the overcast) and, with the cycle on, the
 //  horizon colour (pink at dawn, dark at night); the wind scrolls the map.
 //
-//  Cloud shadows (High + atmo.cloud_shadows): applyShadow() states R::setCloudShadow for the terrain passes,
-//  the EDEN_CLOUD_SHADOW vertex variant of program 1 (P3): each vertex samples the same map where the ray
-//  toward the sun meets the plane, so the shadows match the layer overhead and move with it. Only by day
-//  and fading out as the sky closes over (overcast is already dark).
-//
-//  Off = absent (P12): Atmosphere Off, or atmo.clouds and atmo.cloud_shadows both off, frees the map and
+//  Off = absent (P12): Atmosphere Off, or atmo.clouds off, frees the map and
 //  the quad's buffer at the next render(); nothing else runs.
 #ifndef Clouds_h
 #define Clouds_h
@@ -35,21 +30,12 @@ namespace Clouds {
     // Terrain::render's sky pass, after the sky, the sun and the moon (the camera's projection and modelview,
     // the blocks' x0.25 included, are current). Also frees everything once it is all off.
     void render();
-    // Graphics::beginTerrain and Terrain::render2 (before the blocks' x0.25 push: the modelview is the
-    // camera's view): R::setCloudShadow when cloud shadows are on and the sun is up, else R::cloudShadowOff.
-    void applyShadow();
     // Terrain::deallocateMemory: free everything (the next render() rebuilds it).
     void reset();
-    // SH.3: the weather's share of the sky, 0 (off or clear) .. 1 (overcast and worse): what fades the cloud
-    // shadows and the sun shadows out as the sky closes over. Whatever Atmosphere says.
-    float weatherShare();
-
     // ---- diagnostics (--weather-selftest=clouds) ------------------------------------------------------
     bool live();            // the map and the buffer exist
     bool drawn();           // the layer was drawn in the last render()
-    bool shadowStated();    // the last applyShadow() stated R::setCloudShadow
     float coverage();       // what the layer and the shadows use now (0 when off)
-    float shadowStrength(); // the last stated shadow strength (0 when off)
     long texUploads();      // map uploads since the start (one per creation)
     float height();         // the plane's world y
 }

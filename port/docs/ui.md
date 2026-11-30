@@ -22,11 +22,11 @@ old prefs read back; every other row persists in thousandths under its key. Call
 `port/src/seam/eden_settings.h` (every `eden_settings_*`/`eden_keybind_*` accessor; Settings.cpp includes it, so a
 signature drift is a compile error). Gate for what rows write: `--settings-selftest` (below). About 40 rows (a few keys appear
 twice under `#if` for per-platform defaults) in the groups `Gameplay`, `Audio`, `Controls`, `Video`,
-`Interface` (shown on the Video tab), `Experiments` (opt-in, non-stock: fly, `fps_normalize`,
-`crouch` — see [player-input-camera.md](player-input-camera.md) — fire rules,
-creature walking sounds, the double-size brush, `camera_view` (H.12)) and `Saves` (`save_backup`, `autosave`, `upgrade_256z`). The GL screen's seven
+`Interface` (shown on the Video tab), `Experiments` (opt-in, non-stock: fly,
+`crouch` — see [player-input-camera.md](player-input-camera.md) —
+creature walking sounds, `camera_view` (H.12)) and `Saves` (`autosave`, `upgrade_256z`; the inert `save_backup` row was removed in CUT.4 and an old saved key is ignored). The GL screen's seven
 tabs and the hidden web-only rows are in [../../docs/ui.md](../../docs/ui.md) (`SettingsMenu`). Rows that
-are visible but inert on native: `crosshair` and `save_backup` since S.8
+is visible but inert on native: `crosshair` since S.8
 (docs/save-load.md).
 
 **Stock five at boot (QA.19):** `SettingsMenu::load()` runs once, from its constructor, before `World`'s ctor
@@ -35,8 +35,8 @@ prefs then (the whole model loads frames later in `eden_settings_init`, which ne
 `invertcam = false` / `use_joystick = true` are boot values only. Until QA.19 a stock toggle called `save()`, which
 re-ran `load()` and stomped those two, so every port row was re-applied after it (`eden_apply_port_settings`, gone).
 
-**`--settings-selftest`** sets every value row once through `eden_settings_set` (toggles alternate between
-default and flipped, ranges/enums go to max, or min when max is the default) and dumps each row's value plus every
+**`--settings-selftest`** sets every value row once through `eden_settings_set` (half the toggles (chosen by a hash of the key) keep
+their default, the rest flip, ranges/enums go to max, or min when max is the default) and dumps each row's value plus every
 engine/port target the rows write (`target …` lines); it must equal `port/tools/fixtures/settings/dump.txt`. Leg 2
 loads `fixtures/settings/prefs`, a prefs file written by the build BEFORE QA.19, from defaults: same dump. Both
 fixtures were captured with `--settings-capture=<dir>` on the pre-change tree; re-capture only for a deliberate change
@@ -52,8 +52,8 @@ Since G.2b-1 every target keeps preferences in one flat file through `eden_prefs
 ## The menu key over the main menu (`src/seam/Menu.cpp`)
 `Input_native.cpp` calls one seam function, `eden_menu_back()` (1 = consumed), for the `menu` keybind; if it
 returns 0 the key is the HUD's menu tap. It is `GLDialog::escape()` (UX.9: a dialog's last button) and then
-**`Menu::back()`** (QA.22, `Classes/Menu.cpp`): the `kBackScreens` table, in priority order (Console → Settings →
-New World → World Properties → Multiplayer → Mods), each `{name, flag, close}`; then the I.7 fallback: the
+**`Menu::back()`** (QA.22, `Classes/Menu.cpp`): the `kScreens` table, in priority order (Console → Settings →
+New World → World Properties → Multiplayer → Get Worlds → About → Mods), each `{name, flag, update, render, back}` (`Menu::update` and `Menu::render` walk it too); then the I.7 fallback: the
 world list returns to the home screen (0 on home, mid-load, under a dialog, or with any table screen open,
 which it reads from the same table). **A new screen over the main menu adds one row there**, nothing in the
 input backend or seam. Gate: `--ui-selftest` "QA.22" legs (each screen opened, Escape closes exactly it);
@@ -114,7 +114,7 @@ P_ASPECT_RATIO = SCREEN_WIDTH / SCREEN_HEIGHT        # ALWAYS derived — see be
   them through the letterbox (a bar already covering an edge cancels that inset) into engine points,
   y up, rounded outward, live (never cached); a change re-runs the Hud/Menu layout. The engine reads
   it as `GLW::safeRect()` (`docs/ui.md`). `eden_display_debug_ignore_safe_area()` is the selftest's
-  "would it fail without insets" switch; `eden_debug_safe_area_violations()` (DebugState.cpp) is the check.
+  "would it fail without insets" switch; `eden_debug_safe_area_violations()` (probes.cpp) is the check.
 - **Window points per engine point (I.3).** `eden_display_window_pt_per_point()` is the letterboxed
   box's height in window points over `SCREEN_HEIGHT` (the snapped case uses px-per-point), 1 when no
   box is known (headless). `GLW::touchFloor()` divides 44 by it, so the touch floor is 44 OS points.
@@ -156,7 +156,16 @@ P_ASPECT_RATIO = SCREEN_WIDTH / SCREEN_HEIGHT        # ALWAYS derived — see be
   was not blurry), nor is anything that only calls `eden_display_set_viewport` (headless, selftests).
   Gate: `--display-selftest` §7. Jersey 10 (the display face) is a pixel font on a 75-unit grid;
   `face_scale` in `TextRaster_native.cpp` snaps its raster scale so a grid cell is a whole number of device
-  px (X.22a; size moves ≤ ½ cell, measure and raster share it). Residual (X.23): at p = 1 the art is a
+  px (X.22a; measure and raster share it), but **only where that moves the size ≤ 15 %** (UI.1). A line is
+  20 cells, so the menus' 13–28 pt labels at p = 2 are 1.0–2.2 px a cell, and rounding to the nearest
+  cell drew a du 18 label (1.44 px) at 0.69× beside a du 20 one (1.6 px) at 1.25×. Between whole cells
+  the glyphs are rasterised at the whole cell below and stretched NEAREST to the asked size: edges stay
+  hard, cells are 1 or 2 px in a pattern. Under 1 px a cell (< 20 px a line, small text at p = 1) a cell
+  is still drawn at 1 px, larger than asked. Gate: `--fit-selftest` checks every Jersey raster's ink
+  height on every screen against the font's boxes (± 15 % + 1.5 px), and sweeps 20–80 px directly so
+  CI's dummy video driver (no snap) still covers p = 2. A window moved to a monitor of another p keeps
+  its point space but not its density: text re-rasters on its next use through
+  `eden_ui_raster_generation()` (UI.2, `docs/ui.md` "A raster follows the density"). Residual (X.23): at p = 1 the art is a
   NEAREST 2:1 reduction (the 3D world shares the non-mip texture path, so its MIN filter was left).
 - **A density floor keeps small windows usable.** `ui_scale` alone gives a fixed point space, i.e. a
   UI that is a fixed *fraction* of the canvas — so shrinking the window shrinks every HUD icon with

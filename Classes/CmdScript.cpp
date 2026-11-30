@@ -1,5 +1,5 @@
 //
-//  CmdScript.mm
+//  CmdScript.cpp
 //  Eden — Stage D / D.4c. See CmdScript.h.
 //
 #include "CmdScript.h"
@@ -100,7 +100,6 @@ bool coord(const std::string& t, int* out, bool* isAbs, bool absOK) {
 
 // The block names (stock canonical `eden:*`, the console aliases, mod `ns:path`) live in BlockRegistry
 // since K.1-3; CmdScript::blockByName reads them.
-const char* const kCreatures[NUM_CREATURES] = {"moof", "batty", "green", "nergle", "stumpy", "charger", "stalker"};
 
 // The built-in verbs (CmdScript::verbs). The wording of every "X needs ..." error comes from here.
 #define C_ CmdScript::ARG_COORD
@@ -330,7 +329,7 @@ int CmdScript::creatureByName(const char* name) {
     const std::string t = lower(name ? name : "");
     double v;
     if (number(t, &v)) return (v == std::floor(v) && v >= 0 && v < NUM_CREATURES) ? (int)v : -1;
-    for (int i = 0; i < NUM_CREATURES; ++i) if (t == kCreatures[i]) return i;
+    for (int i = 0; i < NUM_CREATURES; ++i) if (t == kCreatureDefs[i].name) return i;
     return -1;
 }
 
@@ -339,7 +338,9 @@ std::vector<std::string> CmdScript::blockNames() {
 }
 
 std::vector<std::string> CmdScript::creatureNames() {
-    return std::vector<std::string>(kCreatures, kCreatures + NUM_CREATURES);
+    std::vector<std::string> names;
+    for (const CreatureDef& d : kCreatureDefs) names.push_back(d.name);
+    return names;
 }
 
 CmdScript::ParseOptions CmdScript::consoleOptions(const Ext* ext) {

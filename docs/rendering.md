@@ -12,7 +12,7 @@ passes, special objects, sky, and the per-vertex data formats.
   The ES 1.1 translator that served it until then is history: [gl-shim.md](../port/docs/history/gl-shim.md).)*
 - Lighting effects are baked into vertex colors. GL lighting (`GL_LIGHT0`/`GL_LIGHT1`) is used only
   for immediate-mode objects: doors and the golden cube's env-mapped specular highlight
-  (`Terrain.cpp`), creatures (`Model.cpp`), block-break debris (`BlockBreak.cpp`) and the rising
+  (`TerrainRender.cpp`), creatures (`Model.cpp`), block-break debris (`BlockBreak.cpp`) and the rising
   firework cube (`Firework.cpp`).
   *(Port, G.5b-4: debris and the firework cube are `R::drawLit` draws with an `R::LightSet`, lit per
   vertex as 2.1 did only while Settings › Video › *Original lighting* is on (default); off, they draw
@@ -43,16 +43,16 @@ passes, special objects, sky, and the per-vertex data formats.
   state, kept engine-side as the **pen** (`Pen::` in `Graphics.h`); `port/docs/renderer.md`.
 - `Classes/TerrainChunk.cpp` — mesh generation (`rebuild2`), VBO upload (`prepareVBO`),
   chunk draw (`render`, `render2`).
-- `Classes/Terrain.cpp` — frame-level terrain passes, object batches, sky.
+- `Classes/TerrainRender.cpp` — frame-level terrain passes, object batches, sky.
 - `Classes/Geometry.cpp` — the canonical cube/ramp/side/liquid vertex+UV tables and the
-  shared `allIndices[32768]` identity index array.
+  canonical tables (the `allIndices` identity array is gone since FIX.2).
 - `Classes/Frustum.cpp` — plane extraction + AABB test (`ViewTestAABB`).
 - `Classes/Camera.cpp` — view matrix from player state.
 - `Classes/glu.h`, `project.c` — GLU port used for `gluPerspective`/`gluUnProject`.
 
 ## Vertex formats (`Graphics.h`; `vertexObject` is in `Vector.h`)
 - `vertexStructSmall` — terrain: `GLshort position[3]` + pad, `GLubyte colors[4]`,
-  `GLshort texs[2]`. Positions are **premultiplied by 4** (quarter-block units) and
+  `GLshort texs[2]` (**stored ×4**: `TerrainChunk::render`/`render2` push a ×¼ uv scale around their draws, so a small-block face can crop a tile in ¼ steps). Positions are **premultiplied by 4** (quarter-block units) and
   chunk-local; the chunk's `render()` translates by `(pbounds - chunkOffset*16)*4`
   (`chunkOffset` follows every window shift since B.5b-1a; any value works because meshes are
   chunk-local, as long as it changes between frames, never mid-frame. The window's outer ring of
@@ -87,22 +87,25 @@ texture), `setFogColor`/`applyWorldFog` (G.5b-6: the fog colour Terrain sets, ke
 `beginHud/endHud` and `prepareMenu/endMenu` (ortho 2D, on `R::begin2D`/`R::end2D` since G.5b-1), `setZFAR` (also re-derives the
 linear fog band: start `ZFAR-ZFAR/1.6`, end `ZFAR-30`). Fog color tracks sky color
 (`Terrain::update`). `setZFAR` ignores its argument: it picks a per-tier value (`LOW_MEM_DEVICE` 90,
-`LOW_GRAPHICS` 115, else 145) and passes it through `Graphics::viewDistanceZFAR`, which applies the user's
-**View distance** setting (B.5a; `view_distance` enum, `eden_view_distance` global in `Settings.cpp`:
-0 = Auto = the tier value, 1..6 = 4..9 chunks). The far plane is `ZFAR-25`, so ZFAR = blocks + 25, and blocks
-are capped at `eden_meshed_radius_blocks()` = `(T_RADIUS−1)·16−8`, the meshed radius (120 at the default radius 9 —
-the old `VIEW_DISTANCE_MAX_BLOCKS` literal — not the 144-block resident window). **B.5b-2:** with a larger window
-(the *Render distance* setting, [world-and-terrain.md](world-and-terrain.md) "Runtime window radius") Auto follows
-it out: ZFAR = meshed radius + 25 (161 / 193 / 257 at radius 10 / 12 / 16), so the far plane sits on the meshed edge
-and the fog ends 5 blocks short of it, as 145 does at radius 9; at radius 9 Auto is the tier value exactly as
-before. **Draw-culling only**: meshing and streaming are unchanged. Changing the setting re-calls `setZFAR`
-immediately.
+`LOW_GRAPHICS` 115, else 145; the port never sets either flag, so it is 145 on every device) and passes it
+through `Graphics::viewDistanceZFAR`, which follows the **Render distance** setting (`render_radius`,
+[world-and-terrain.md](world-and-terrain.md) "Runtime window radius"). The far plane is `ZFAR-25`, so ZFAR =
+blocks + 25, and blocks are capped at the meshed radius `(R−1)·16−8` (120 at the default radius 9: the old
+`VIEW_DISTANCE_MAX_BLOCKS` literal, not the 144-block resident window). Above radius 9 the far plane follows the
+window out: ZFAR = meshed radius + 25 (161 / 193 / 257 at radius 10 / 12 / 16), so it sits on the meshed edge and
+the fog ends 5 blocks short of it, as 145 does at radius 9; at radius 9 it is the tier value; below 9 the meshed
+edge clamps it. `R` is the *setting*, read live, held to the current window `T_RADIUS`: a lower radius picked
+inside a world culls at once (the window itself shrinks at the next world entry), a higher one waits for that
+entry. The binding re-calls `setZFAR` on every change. **Draw-culling only**: meshing and streaming follow the
+window, not this. (Until SIM.T3 a separate *View distance* knob, `view_distance`, Auto/4–9 chunks, set the cull;
+it was merged into *Render distance*: `eden_settings_init` reads a stored 4–7 once, marker
+`view_distance_merged`, and lowers the radius to chunks + 1 if it was larger. At radius 9 its Auto, 8 and 9
+were all ZFAR 145, so nothing else moved.)
 **Graphics preset** (B.8; `graphics_preset` row, `kPresets[]` in `Settings.cpp`): Custom / Low / Default / High is a
-shortcut that writes `view_distance` and `render_scale` — Low = 4 chunks + 75% (50% on iOS since FT.16),
-Default = Auto + 100% (the pre-B.8 look; shots match within animation noise; on iOS the device default, 75% on
-Air 2-class hardware). High = Default plus `render_radius` (and 100% render scale)
-(B.5b-2): radius 16 on desktop, 10 on iOS (P.4 decision 6; T.B16 measured R10/R12 on the Air 2). Moving any of
-the three knobs by hand sets the preset to Custom. It does not touch `LOW_MEM_DEVICE`/`LOW_GRAPHICS`: those pick resources at
+shortcut that writes `render_radius`, `render_scale` and `atmosphere` — Low = radius 5 + 75% (50% on iOS since
+FT.16), Default = radius 9 + 100% (the pre-B.8 look; on iOS the device default, 75% on Air 2-class hardware),
+High = radius 16 on desktop, 10 on iOS (P.4 decision 6; T.B16 measured R10/R12 on the Air 2), 100%. Moving any
+knob by hand sets the preset to Custom. It does not touch `LOW_MEM_DEVICE`/`LOW_GRAPHICS`: those pick resources at
 load time and are not switchable mid-session.
 
 ## Chunk meshing — `TerrainChunk::rebuild2()` ("here be dragons")
@@ -122,15 +125,15 @@ CPU-side, runs on the main thread inside `prepareAndLoadGeometry`. Stages:
    under "The per-chunk empty bit". Gates: `eden_debug_chunk_state()` (state hash + bit audit),
    `--empty-bit-selftest`, and `--empty-selfcheck`, which runs the scan anyway and counts a bit
    that was wrong.
-1. **Scan pass** over `pblocks`: find lightboxes (`has_light`), clamp corrupt types to
-   stone, note whether the chunk contains any `IS_ATLAS2` (transparent) blocks,
+1. **Scan pass** over `pblocks`: find lightboxes (`has_light`), note whether the chunk contains any `IS_ATLAS2` (transparent) blocks,
    count `StaticObject`s (doors/golden cubes/flowers/portal tops), and fill the
    `hasBlocky[y]` row-skip table.
 2. **Face visibility**: for each block, 6-bit mask of faces exposed to a
    `IS_NOTSOLID` neighbour (fast path when no transparent blocks; a slower variant
    handles liquid-level and same-type-same-color suppression so adjacent water
    surfaces don't z-fight). Bottom faces at y=0 are culled; top faces at the world
-   ceiling are forced visible.
+   ceiling are forced visible. A neighbour of type 80 (a small-block host) never hides a face
+   (`NB_OPEN`), and every host in `hosts` gets the mask `FACE_ALL` so both passes visit it.
 3. **Counting pass**: vertices are bucketed **per face direction** into 7 buckets
    (6 axis directions + bucket 6 for the "angled" face of ramps/sides, which can't be
    directionally culled). Two independent mesh streams: stream 1 (opaque, atlas 1)
@@ -176,7 +179,7 @@ never recycling a chunk or re-homing a column with a job in flight.
 Mallocs the per-chunk index scratch `indices`, uploads the two vertex streams and (re)creates
 `elementBuffer`, then frees the staging arrays. The mesh fields (`n_vertices`, `num_vertices[]`,
 `face_idx[]`, `objects`, …) are single copies: `rebuild2()` fills them and `prepareVBO()` runs later in the
-same `World::update` (`Terrain::update` meshes, `updateAllImportantChunks` uploads), always before
+same `World::update` (`Terrain::prepareAndLoadGeometry` meshes and uploads each chunk), always before
 `render()`. Until SM.8 there was a second `rt*`-prefixed set that `prepareVBO()` copied them into, left over
 from the removed background meshing thread. Never let a frame render between `rebuild2()` and `prepareVBO()`:
 the counts would describe the new mesh while the buffers still hold the old one.
@@ -187,7 +190,7 @@ full-window reload burst did ~1,500 buffer create/delete calls in a couple of se
 `chunkUploadArray()` keeps each name, tracks its byte capacity (`vbCapacity`/`vb2Capacity`,
 never shrinks) and re-uploads with `glBufferSubData` when the new geometry fits, `glBufferData`
 only to grow — the same pattern row E3 gave the object batches. The names are still deleted for
-real in `unbuild()`, the destructor, and the `clearOldVerticesOnly` clear path. `render()`
+real in the destructor, and the `clearOldVerticesOnly` clear path. `render()`
 early-returns on `n_vertices==0` and `render2()` only runs for chunks with `n_vertices2>0`,
 so a name left allocated with stale contents is never drawn. Done for driver/CPU churn, not
 memory — on the web build, where this was done, the buffers lived in the browser's GPU process
@@ -211,20 +214,21 @@ native target must match the pair pinned in `.github/scripts/check-stage1.py`.
 say "empty" from construction, not from the first `prepareVBO()`.** The constructor did not
 initialise them until 2026-08-27: a chunk is allocated out of a heap that has just held vertex and
 colour data, so `n_vertices` came up garbage-nonzero, `render()` sailed past the guard, and the
-index re-pack `memcpy`'d from `allIndices + face_idx[i]` with `face_idx[i]` in the tens of
-millions (into a NULL `indices`) — an out-of-bounds trap inside the frame tick. Stock never
+index re-pack read `face_idx[i]` in the tens of
+millions (into a NULL index buffer) — an out-of-bounds trap inside the frame tick. Stock never
 reached it because a chunk was always meshed before it could be drawn. **Anything that lets a
 resident chunk be drawn before its first mesh — the bulk reload's neighbourhood deferral
-([world-and-terrain.md](world-and-terrain.md)) — depends on that initialisation.** Note the re-pack still bounds only its
-*destination* cursor against `INDICES_MAX`, not `face_idx[i]+num_vertices[i]`; that is fine
-while a chunk cannot exceed 32768 vertices, and is the guard to revisit if one ever can.
+([world-and-terrain.md](world-and-terrain.md)) — depends on that initialisation.** Since FIX.2 `render` fills indices arithmetically
+(`face_idx[i]+k`) into one shared scratch buffer, u16 when `n_vertices`≤65,536 and u32 above
+(`idx32`), so a chunk of any size draws every face (before, `allIndices[32768]` was over-read
+past 32,768 vertices).
 
 ## Frame passes
 
 ```mermaid
 flowchart TD
     A[Terrain::render — pass 1] --> A1[renderTree: one linear scan, one frustum test per chunk<br/>→ renderList AND renderList2 (P.7)]
-    A1 --> A2[chunk render: directional face culling —<br/>camera-vs-bounds picks visible buckets,<br/>indices memcpy'd from allIndices, glDrawElements]
+    A1 --> A2[chunk render: directional face culling —<br/>camera-vs-bounds picks visible buckets,<br/>indices filled arithmetically into the scratch buffer, glDrawElements]
     A2 --> A3[Doors: rebuilt as float verts per frame,<br/>swing animation by player proximity, GL_LIGHT0]
     A3 --> A4[Golden cubes: tessellated, rotating,<br/>spheremap texture + specular GL_LIGHT1]
     A4 --> A5[Sky: ortho pass — colored skybox and/or BW skybox<br/>tinted skycolor, alpha-blended transitions]
@@ -239,7 +243,7 @@ flowchart TD
 Pass-1 directional culling detail (`TerrainChunk::render`): for each of the 6 buckets,
 `curVis[f]` compares camera position against chunk bounds (you can't see the +X faces
 if you're at lower X than the chunk, etc.). When visibility changes, the chunk's index
-buffer is re-packed by memcpy-ing runs of the identity `allIndices` array — cheap
+buffer is re-filled arithmetically (`face_idx[i]+k`, shared scratch, u16/u32) — cheap
 because vertices are already grouped by face. Pass 1 already submits all 6 visible
 buckets in **one** `glDrawElements` call against the re-packed index buffer, so it never
 had the row-#20 problem below — only pass 2's `glDrawArrays` path did.
@@ -338,14 +342,6 @@ is unaffected (it unprojects against the fixed point-space viewport). Anything n
 the world must draw *before* `_end`, and anything that is UI must draw *after* it, or it renders at
 the wrong resolution.
 
-**The sun-shadow depth pass runs before the bracket** (SH.3, 2026-11-16): `World::renderFrame` calls
-`SunShadow::renderMap()` inside `P_RENDER` but before `R::beginScene()`, because switching framebuffers
-inside the scene pass costs a tile flush on iOS GPUs. It draws only on a frame where the map is dirty
-(`R::beginDepthPass`/`endDepthPass`, which restore the previous framebuffer, viewport and colour mask), so
-most frames run no depth pass at all. The terrain receivers get the lookup from `SunShadow::apply()` in
-`Graphics::beginTerrain` and `Terrain::render2`; `endTerrain` and the sky pass turn it off. Details:
-`lighting-liquids-effects.md` "Sun shadows".
-
 **iOS presents the BOUND renderbuffer** (N.4.12, 2026-10-08). SDL's UIKit swap is a bare
 `presentRenderbuffer:GL_RENDERBUFFER`, so GL code on native must never leave a renderbuffer other
 than SDL's view's bound at the end of a frame. The scene framebuffer's allocation once ended with
@@ -375,7 +371,7 @@ Doors, golden cubes, portal frames, portal swirls and flowers are still rebuilt 
 CPU every frame (animation — door swing, cube rotation, portal UV swirl, flower
 billboard yaw — is unavoidable), but each batch now owns a persistent
 `GL_DYNAMIC_DRAW` buffer (an `R::Buf` with `U_DYNAMIC` since G.5b-6, drawn with `R::drawWorld`, or
-`R::drawLit` for doors and golden cubes; `Terrain.cpp`: `ObjectBatch`/`objBatchStage`/`objBatchDraw`,
+`R::drawLit` for doors and golden cubes; `TerrainRender.cpp`: `ObjectBatch`/`objBatchStage`/`objBatchDraw`,
 `g_doorBatch`/`g_goldenBatch`/`g_portalBatch`/`g_swirlBatch`/`g_flowerBatch`) instead of
 filling a stack-local `vertexObject objVertices[]` and handing GL four client-side
 array pointers. The frame still fills a staging array exactly as before; the change is
@@ -407,8 +403,7 @@ geometry) is a separate future item (row 24/C2, ES3 instancing) — not done.
   load and on lighting changes — this is the main hitch source. Since QA.9 the day/night flip and the
   painted-sky re-meshes are spread at `BULK_RELOAD_CHUNK_BUDGET` chunks a frame (`window_remesh_owed`,
   `docs/lighting-liquids-effects.md`); a load and a Shadows-setting change are still one frame.
-- `INDICES_MAX = 32768` (`Geometry.h`) caps vertices per chunk stream; faces beyond it
-  are silently dropped (`render` guards with `continue`).
+- No per-chunk vertex cap since FIX.2 (`INDICES_MAX` is gone): indices go u32 above 65,536 vertices. `--render-selftest` pins it (mutant `--render-mutate=u16cap`).
 - `max_render_objects = 300` caps doors/cubes/portals per frame; `MAX_FLOWERS 10000`.
 - Non-mip textures upload no mip chain and sample `GL_NEAREST` (P.15, `Texture2D.cpp` `initData`).
   A texture that sets a mip filter must be loaded with mips, or it samples an incomplete texture
@@ -432,8 +427,6 @@ time becomes an upper bound that includes its own GPU work.
   `r_objects` and `r_sky`; `r_transparent` contains `r_tchunks` and the flower part of
   `r_objects`; `r_cull` covers the single `renderTree` walk (P.7; was two) and the back-to-front `qsort`. Sum only the
   leaves. `render` is the play branch only, so a GL dialog drawn over it is not counted.
-  `r_shadow` (SH.3) is the sun-shadow depth pass: inside `render`, before `r_setup`, and non-zero only on a
-  frame that re-renders the map (draw category `EDEN_RC_SHADOW`).
 - **One draw per chunk per pass, not six.** The opaque loop builds one index list per chunk from the
   face buckets the camera can see, so `r_chunks.draws` is the number of chunks drawn. On the Mac, at
   the three `--pass-probe` poses: 49–80 draws, 66k–110k vertices (`WORKING/low-end-perf-audit-2026-10-12.md` §4).
@@ -445,7 +438,7 @@ time becomes an upper bound that includes its own GPU work.
   that draws anything a tile store/reload of ≥ ~2.7 ms (one 4-vertex quad reads 7 ms). Use it to
   compare a pass against itself, never as that pass's GPU cost.
   `WORKING/low-end-perf-audit-2026-10-12.md` §5.1 has the evidence.
-- Harness: `--pass-probe` and `--stage1 --walk … --pass-timers` (native/README.md). Each pass reports `p50`, `p90`, `max` (2026-10-16) and `mean` ms.
+- Harness: `--pass-probe` and `--stage1 --walk … --pass-timers` (`port/docs/harness-modes.md`). Each pass reports `p50`, `p90`, `max` (2026-10-16) and `mean` ms.
 - **`g_pass.track` (G.5b-0, 2026-10-25)** makes every `pass_begin`/`pass_end` also report to the renderer's
   pass tracker (`eden_render_pass_mark`, `port/src/render/render_passes.cpp`), so a draw knows its innermost
   pass: `--scene-shot` captures each pass alone with it, `--state-trace` names it, and `--render-selftest`
@@ -471,11 +464,43 @@ time becomes an upper bound that includes its own GPU work.
 - **Caution:** `rebuild2` (counting and fill passes must stay exactly consistent or
   you'll write past `verticesbg`), bucket/`face_idx` bookkeeping, `prepareVBO`
   swap ordering, anything shared with the old threading design.
+- **The count/fill guard (FIX.1, 2026-11-25).** The fill pass never writes a face past its
+  bucket's counted end (`face_end[]`), and after the fill every bucket must sit exactly on its
+  end. A miss drops the chunk's mesh (as an empty chunk: `clearOldVerticesOnly`), prints
+  `rebuild2: count/fill mismatch` to stderr, bumps `g_mesh_fill_mismatch`, and aborts under ASan.
+  It is a backstop, not a licence: the passes must still agree. Stock had one disagreement:
+  **type 80 (`TYPE_CUSTOM`)** kept its face mask in the counting pass (whose custom branch is
+  commented out) and the fill drew its faces through the generic path, a heap overrun from any
+  world file or multiplayer peer carrying an 80. The counting pass now clears the mask of an 80 that
+  has no host entry, so it draws nothing (and hides no neighbour face, as before).
+- **Small-block hosts (MB.3, 2026-11-29)** — *modified from stock*. A host (a type-80 voxel with a
+  `SmallHost` entry, world-and-terrain.md "Small blocks") is meshed by one function, `emitHost`, which
+  both passes call with a different sink: `HostCount` adds 6 to the face's bucket, `HostFill` writes the
+  6 vertices. The count and fill run in one synchronous `rebuild2`, so the two calls see the same world
+  and make the same decisions (rule 7). Per cell face: a cell in the same host hides it when it is opaque
+  (not `IS_NOTSOLID`, not `IS_ATLAS2`) or the same see-through type and paint; across the voxel boundary a
+  host of either size hides it only when every touching cell (checked at ¼ resolution) does; a full voxel
+  hides it when it is an opaque cube, the same see-through block, or a ramp/side whose face toward it is
+  solid (`isRampFaceSolid`/`isSideFaceSolid`); nothing hides it from above the world, and below y 0 hides
+  it. A host walled in by six opaque cubes emits nothing. Geometry is exact in quarter units
+  (`4·offset + (4/n)·(cell + cube corner)`); the texture is the cell's crop of the full face, world-aligned
+  (`texAxis`/`texFlip`, derived once from `cubeShortVertices`/`cubeTexture`, give each face's u and v as a
+  position axis), so a ½ face shows 16×16 px of its tile and a ¼ face 8×8. Colour is the full-block math for
+  the cell's type and paint with the host voxel's light; top faces take the face's shadow (Smooth: the mean
+  of its four corners). See-through cells go to stream 2 at alpha 255. Counts: an isolated ½ slab is 16
+  faces (96 vertices), a ½ checkerboard 24, a ¼ checkerboard 192 (1,152 vertices); a chunk at the
+  256-host cap of ¼ checkerboards is 294,912 vertices (4.5 MB) and rebuilds in about 2 ms on an M-series
+  Mac. Gates: `--smallblocks-selftest` (exact counts, culling, uv against a full block, count == fill;
+  mutation `--mesh-mutate=hostcount`); `--smallblocks-selftest=budget` writes the vertex-budget fixture.
+- **Portal tops (FIX.1).** A `TYPE_PORTAL_TOP` registers a portal (`StaticObject` + `addPortal`)
+  only when a portal bottom (75–78) is below it; a lone top still meshes. Stock computed
+  `dir = below - TYPE_PORTAL1` unchecked (−75 over air), and `Portal::enterPortal` then read
+  `dx[-2]`. Doors already normalise with `ABS(dir)%4`.
 
 ### Q.1a notes (2026-10-21)
 - **F9 (object batches):** the golden cube's rotated corners/normals (`gcV`/`gcN`, 144 each) are built once per frame, not per cube. **F10 (signs):** `SignRenderer::render` orphans its VBO (`glBufferData(NULL)`) every frame before the sub-uploads. **F18:** `CalcEnvMap`'s sphere-map V is `*ATLAS_TILES` (was 32), next to X.8's sky note; changes the golden cube's look.
 
 ### Q.1b notes (2026-10-21)
-- **F6 (object array ownership):** `objects` is freed on the pointer, never on `num_objects` (`clearMeshes()`, which `rebuild2`, `unbuild`, `dropGeometry` and `~TerrainChunk` all call, plus `resetForReuse`). Stock zeroed the count first, so every chunk drop and world exit leaked the array (measured 54–56 root leaks a warp, `TESTERS/perf-audit/leakobj3.*.leaks`; 0 after, `TESTERS/q1b/`). Since SM.8 `objects` is the one published array (there is no `rtobjects`), so `clearMeshes` frees it; `prepareVBO` zeroes `num_objects` when `objects` is NULL.
+- **F6 (object array ownership):** `objects` is freed on the pointer, never on `num_objects` (`clearMeshes()`, which `rebuild2`, `dropGeometry` and `~TerrainChunk` all call, plus `resetForReuse`). Stock zeroed the count first, so every chunk drop and world exit leaked the array (measured 54–56 root leaks a warp, `TESTERS/perf-audit/leakobj3.*.leaks`; 0 after, `TESTERS/q1b/`). Since SM.8 `objects` is the one published array (there is no `rtobjects`), so `clearMeshes` frees it; `prepareVBO` zeroes `num_objects` when `objects` is NULL.
 - **F7 (objects-only chunks):** `rebuild2` returns early (`clearOldVerticesOnly`) when a chunk has objects but no faces (a lone golden cube, door top or flower in air). `prepareVBO` keeps `objects` there and zeroes `num_objects` when it is NULL (the earlier early returns count objects without allocating them). Stock never drew these.
-- **F19 (cull/sort eye):** `TerrainChunk::render`/`render2`'s per-direction face culling and `compare_back2front` read `g_cullEye` (`Terrain.cpp`), set at the top of `Terrain::render` from `Camera::viewPoints`. In third person that is the real eye, not the pivot `cam->px/py/pz`. First-person culling is unchanged; the transparent sort now measures from the eye (`player->pos` + 0.3·boxheight), not the feet.
+- **F19 (cull/sort eye):** `TerrainChunk::render`/`render2`'s per-direction face culling and `compare_back2front` read `g_cullEye` (`TerrainRender.cpp`), set at the top of `Terrain::render` from `Camera::viewPoints`. In third person that is the real eye, not the pivot `cam->px/py/pz`. First-person culling is unchanged; the transparent sort now measures from the eye (`player->pos` + 0.3·boxheight), not the feet.

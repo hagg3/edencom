@@ -30,38 +30,14 @@ load-bearing (save-before-stream, edit-before-mesh, mesh-before-upload).
 
 ## Rules specific to this port
 
-0. **Prefer the smallest lever that fits, but don't contort to avoid `Classes/`.** A link-time
-   wrap or a seam file standing in for a one-line engine edit is the *worse* option — the
-   indirection hides intent (the web build's `--wrap=` levers are gone, W.1). Seam/shim remain
-   correct for anything platform-shaped.
-1. **A seam replacement owes the side effects of what it replaced, not just its return value.**
-   Grep the original for global assignments before writing a replacement. Bitten 4×: the
-   `FileManager` ctor, `ShareUtil`, the screen-metric globals, `SettingsMenu::update`'s inline
-   music toggle.
-2. **Any `hud->` input flag is re-derived from touches every frame.** Never write the flag
-   directly from host code — it gets silently overwritten next frame. Drive the HUD through
-   synthetic touches (`eden_tap_hud_button_begin/end`). Bitten 3×.
-3. **Measure the ABI/behaviour, don't reason about it.** A `clang -S -emit-llvm` dump, an
-   `fprintf` probe in a real run, a `--*-selftest` mode, or a grep — never recall or extrapolate
-   it. Every serious bug in this port was mis-diagnosed at least once by reasoning instead of
-   measuring (point sprites, `BUILD_OGLES`, ivar layout, an "X-mirror" bug that was actually a
-   V-flip).
-4. **On the GNU ObjC ABI (Linux/Windows), a send that crashes in dispatch almost always means a
-   missing `@implementation`** (it links fine and dispatches into nothing), not a bad prototype —
-   check that first ([objc-runtime.md](history/objc-runtime.md)).
-5. **Headless is the fast loop for logic questions; a window or a human is for pixels and feel.**
-   `eden_native --headless …` with a fresh `--docs=` (port/CLAUDE.md "Headless driving"). Before
-   trusting a screenshot, prove the loop is stepping.
-6. **Settings and keybinds each live in exactly one place, both C tables:**
-   `src/seam/Settings.cpp`'s `kSettings[]` and `kKeybinds[]` (a binding is a USB HID usage ID —
-   the number SDL3 scancodes use). The GL Settings screen renders both; add a row there, nowhere
-   else. See [ui.md](ui.md).
+- **Prefer the smallest lever that fits, but don't contort to avoid `Classes/`.** A seam file standing in for a
+  one-line engine edit is the *worse* option: the indirection hides intent. Seam/shim remain correct for anything
+  platform-shaped.
+- A seam replacement owes its side effects, any `hud->` input flag is re-derived from touches every frame, and
+  measure the behaviour rather than reason about it: all in the port notes (`port/CLAUDE.md`, "Fast facts" and "The one method that has mattered most").
+- **Settings and keybinds** each live in exactly one C table (`kSettings[]`, `kKeybinds[]`); see [ui.md](ui.md).
 
 ## Where a root-doc rule needs a port amendment
-- **Threading**: root says "all GL work on the main thread; the only other thread is the
-  world-load pthread." Still true for engine code. The port adds one detached thread per HTTP
-  request (`Net_native.cpp`) and SDL's audio device thread; neither runs engine code. There is no meshing
-  or column-decode worker (`MeshPool` was deleted in SM.8). The web build's
-  single-threaded default (`build-st`) is history.
+- **Threading**: [`../../docs/execution-flow.md`](../../docs/execution-flow.md) "Threading model" is the full list.
 - **On-disk structs**: still raw-memcpy'd, still must never be reordered/resized — and a world is
   now an `.emod` whose records carry them ([emod-file-format.md](../../docs/emod-file-format.md)).

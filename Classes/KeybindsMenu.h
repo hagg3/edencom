@@ -11,7 +11,7 @@
 //  SettingsMenu's Keys tab — SettingsMenu owns the panel, the titlebar (Back, title, Defaults), the
 //  rail, the touch claim and the scroll gestures, and hands this the content rect, the scrollbar
 //  rect and the touches that land on a row. What lives here is only what is keybind-shaped: the
-//  rows (group headings + TwoLineRows of action · "also X" · key button), the capture modal, and
+//  rows (group headings + RowList rows of action, "also X", key button), the capture modal, and
 //  refreshing button text when a capture resolves. Web --wrap's SettingsMenu::update/render to
 //  no-ops on the retired web build, so it never drew there.
 //
@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-// Array capacity for items (rows + group headings). The model has 26 rows in 4 groups today.
+// Array capacity for rows (rows + group headings). The model has 26 rows in 4 groups today.
 #define KB_MAX_ITEMS 40
 
 class KeybindsMenu {
@@ -35,18 +35,16 @@ public:
     KeybindsMenu();
     ~KeybindsMenu();
 
-    // Every label, once (on entering the tab, or a u() change) — a label is a texture upload.
+    // The rows, once (the first time the tab is entered): a SECTION per group, then a TEXT row per action
+    // whose button is its key. UI.7: they are a GLW::RowList, so the screen's row tokens land here too.
     void build();
     void refresh();                    // every key button's text from the model (Defaults, capture)
-    // Per frame: row heights into the scroll view, rows placed from its first() row.
     void layout(CGRect content, CGRect bar);
-    GLW::ScrollView& scroll()          { return m_scroll; }
+    GLW::RowList& list()               { return m_list; }
 
-    // Input, under SettingsMenu's touch claim. down() presses the key button under the point and
-    // says whether it took the touch; up() arms a capture if the release is on that button.
-    bool down(float mx, float my);
-    void up(float mx, float my);
-    void clearPressed();
+    // Input, under SettingsMenu's touch claim: the screen feeds the list's touches, then pump() arms a
+    // capture for a key button that was tapped.
+    void pump();
     void poll();                       // a capture that resolved since last frame -> refresh()
 
     bool capturing() const;
@@ -58,27 +56,15 @@ public:
     void renderCapture(CGRect panel);  // the "Press a key" modal, over the whole screen
 
 private:
-    // A row (mi = model index) or a group heading (mi < 0, `group` names it).
-    struct Item { int mi; const char* group; };
-
     KeybindsMenu(const KeybindsMenu&);
     KeybindsMenu& operator=(const KeybindsMenu&);
-    bool shown(int k) const;
-    float headingHeight() const;
 
-    std::vector<Item> m_items;
+    std::vector<int> m_mi;             // per list row: the model index, -1 for a group heading
     bool  m_built;
     bool  m_wasCapturing;
-    float m_builtU;
-    int   m_pressed;                   // item whose key button is held, -1 none
-
-    GLW::TwoLineRow m_row[KB_MAX_ITEMS];
-    GLW::Label      m_head[KB_MAX_ITEMS];
-    GLW::Button     m_key[KB_MAX_ITEMS];
-    std::vector<std::string> m_hint;   // "also Up", or empty
-    GLW::Label      m_capture;
-    GLW::ScrollView m_scroll;
-    CGRect m_content;
+    CGRect m_content, m_bar;
+    GLW::RowList m_list;
+    GLW::Label   m_capture;
 };
 
 #endif

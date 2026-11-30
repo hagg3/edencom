@@ -2,8 +2,7 @@
 //  ContentPack.cpp
 //  Emod — K.2-3. See ContentPack.h and docs/content-packs.md.
 //
-//  The validator below and port/tools/pack.py's compile_pack() check the same rules in the same order and
-//  print the same lines; change both together (`pack.py fixtures` + `--pack-selftest` read one fixture set).
+//  The validator below is the only one (`--pack-selftest` reads the fixture set, `--check-pack` is the modder's CLI).
 //
 #include "ContentPack.h"
 #include "BlockRegistry.h"
@@ -56,7 +55,7 @@ struct Stock {
 
 namespace {
 
-// ---- The vocabulary (docs/content-packs.md; pack.py holds the same lists).
+// ---- The vocabulary (docs/content-packs.md).
 struct NameBits { const char* name; int bits; };
 // "solid" is the absence of IS_NOTSOLID, "paint_art" sets every blockPaintArt site.
 const NameBits kTraits[] = {
@@ -141,6 +140,56 @@ int64_t intIn(const Json::Value* v, int64_t lo, int64_t hi, bool* ok) {
 }
 
 struct Tile { int atlas, index; const Json::Value* v; };
+
+// ---- The block fields both packs share (compileStock and compileMod; the stock-only and mod-only
+// fields stay with their compiler).
+
+// "traits": kTraits names into info (which starts IS_NOTSOLID; "solid" clears it) and art ("paint_art"
+// = every site); `seen` keeps the names for the checks after. "usable" is a mod-block trait.
+void parseTraits(const Json::Value* tr, const char* ctx, Errors& err, bool stock, int* info, int* art,
+                 std::set<std::string>* seen) {
+    if (!tr) return;
+    if (!tr->isArray()) { err(tr->offset, "%s\"traits\" must be an array of names", ctx); return; }
+    for (const Json::Value& t : tr->arr) {
+        const NameBits* nb = t.isString() ? findBits(kTraits, t.str) : NULL;
+        if (!nb) err(t.offset, "%sunknown trait \"%s\"", ctx, textOr(t));
+        else if (!seen->insert(t.str).second) err(t.offset, "%strait \"%s\" listed twice", ctx, t.str.c_str());
+        else if (stock && t.str == "usable") err(t.offset, "%strait \"usable\" is for mod blocks only", ctx);
+        else if (t.str == "solid") *info &= ~IS_NOTSOLID;
+        else if (t.str == "paint_art") *art = ART_ALL;
+        else *info |= nb->bits;
+    }
+}
+
+struct FaceSlot { const char* key; int first, count; };   // faces[first..first+count) take key's tile
+// "faces" is {"all"}, {"sides","top","bottom"} or the six kFaceKeys; anything else is a line and no slots.
+std::vector<FaceSlot> faceSlots(const Json::Value& fv, const char* ctx, Errors& err) {
+    std::vector<std::string> keys;
+    if (fv.isObject()) for (const auto& k : fv.obj) keys.push_back(k.first);
+    std::sort(keys.begin(), keys.end());
+    std::vector<std::string> six(kFaceKeys, kFaceKeys + 6);
+    std::sort(six.begin(), six.end());
+    std::vector<FaceSlot> slots;
+    if (fv.isObject() && keys == std::vector<std::string>{"all"}) slots = {{"all", 0, 6}};
+    else if (fv.isObject() && keys == std::vector<std::string>{"bottom", "sides", "top"})
+        slots = {{"sides", 0, 4}, {"bottom", 4, 1}, {"top", 5, 1}};
+    else if (fv.isObject() && keys == six)
+        for (int i = 0; i < 6; ++i) slots.push_back({kFaceKeys[i], i, 1});
+    else
+        err(fv.offset, "%s\"faces\" must be {\"all\"}, {\"sides\",\"top\",\"bottom\"} or the six "
+                       "\"front\",\"back\",\"left\",\"right\",\"bottom\",\"top\"", ctx);
+    return slots;
+}
+
+// "color" (required): [r, g, b], each 0..255. False, black and a line otherwise.
+bool parseColor(const Json::Value& b, const char* ctx, Errors& err, uint8_t rgb[3]) {
+    const Json::Value* cv = b.get("color");
+    if (!cv) { err(b.offset, "%smissing \"color\"", ctx); return false; }
+    bool good = cv->isArray() && cv->arr.size() == 3, ok = false;
+    for (int i = 0; good && i < 3; ++i) { rgb[i] = (uint8_t)intIn(&cv->arr[i], 0, 255, &ok); good = ok; }
+    if (!good) { err(cv->offset, "%s\"color\" must be [r, g, b] with each 0..255", ctx); rgb[0] = rgb[1] = rgb[2] = 0; }
+    return good;
+}
 
 }  // namespace
 
@@ -319,19 +368,7 @@ Stock* compileStock(const char* data, size_t len, const char* label, std::vector
             if (kind && (!kind->isString() || indexOf(kKinds, kind->str) < 0)) err(kind->offset, "%sunknown kind \"%s\"", ctx, textOr(*kind));
             int info = IS_NOTSOLID, art = 0;
             std::set<std::string> seen;
-            const Json::Value* tr = b.get("traits");
-            if (tr) {
-                if (!tr->isArray()) err(tr->offset, "%s\"traits\" must be an array of names", ctx);
-                else for (const Json::Value& t : tr->arr) {
-                    const NameBits* nb = t.isString() ? findBits(kTraits, t.str) : NULL;
-                    if (!nb) err(t.offset, "%sunknown trait \"%s\"", ctx, textOr(t));
-                    else if (!seen.insert(t.str).second) err(t.offset, "%strait \"%s\" listed twice", ctx, t.str.c_str());
-                    else if (t.str == "usable") err(t.offset, "%strait \"usable\" is for mod blocks only", ctx);
-                    else if (t.str == "solid") info &= ~IS_NOTSOLID;
-                    else if (t.str == "paint_art") art = ART_ALL;
-                    else info |= nb->bits;
-                }
-            }
+            parseTraits(b.get("traits"), ctx, err, true, &info, &art, &seen);
             const Json::Value* fl = b.get("flags");
             if (fl) {
                 if (!fl->isArray()) err(fl->offset, "%s\"flags\" must be an array of names", ctx);
@@ -357,22 +394,7 @@ Stock* compileStock(const char* data, size_t len, const char* label, std::vector
             int faces[6] = {0, 0, 0, 0, 0, 0};
             const Json::Value* fv = b.get("faces");
             if (fv) {
-                std::vector<std::string> keys;
-                if (fv->isObject()) for (const auto& k : fv->obj) keys.push_back(k.first);
-                std::sort(keys.begin(), keys.end());
-                std::vector<std::string> six(kFaceKeys, kFaceKeys + 6);
-                std::sort(six.begin(), six.end());
-                struct Want { const char* key; int first, count; };   // faces[first..first+count)
-                std::vector<Want> want;
-                if (fv->isObject() && keys == std::vector<std::string>{"all"}) want = {{"all", 0, 6}};
-                else if (fv->isObject() && keys == std::vector<std::string>{"bottom", "sides", "top"})
-                    want = {{"sides", 0, 4}, {"bottom", 4, 1}, {"top", 5, 1}};
-                else if (fv->isObject() && keys == six)
-                    for (int i = 0; i < 6; ++i) want.push_back({kFaceKeys[i], i, 1});
-                else
-                    err(fv->offset, "%s\"faces\" must be {\"all\"}, {\"sides\",\"top\",\"bottom\"} or the six "
-                                    "\"front\",\"back\",\"left\",\"right\",\"bottom\",\"top\"", ctx);
-                for (const Want& w : want) {
+                for (const FaceSlot& w : faceSlots(*fv, ctx, err)) {
                     const Json::Value* v = fv->get(w.key);
                     const Tile* t = v->isString() ? tileRef(v->str) : NULL;
                     if (!t) { err(v->offset, "%sunknown tile \"%s\"", ctx, textOr(*v)); continue; }
@@ -383,14 +405,8 @@ Stock* compileStock(const char* data, size_t len, const char* label, std::vector
                     for (int i = w.first; i < w.first + w.count; ++i) faces[i] = t->index;
                 }
             }
-            const Json::Value* cv = b.get("color");
             uint8_t rgb[3] = {0, 0, 0};
-            if (!cv) err(b.offset, "%smissing \"color\"", ctx);
-            else {
-                bool good = cv->isArray() && cv->arr.size() == 3;
-                for (int i = 0; good && i < 3; ++i) { rgb[i] = (uint8_t)intIn(&cv->arr[i], 0, 255, &ok); good = ok; }
-                if (!good) { err(cv->offset, "%s\"color\" must be [r, g, b] with each 0..255", ctx); rgb[0] = rgb[1] = rgb[2] = 0; }
-            }
+            parseColor(b, ctx, err, rgb);
             int ss = 0;
             const Json::Value* sn = b.get("sounds");
             if (sn) {
@@ -567,8 +583,8 @@ bool loadStock(const std::string& bundleRoot, std::vector<std::string>* errors) 
 }
 
 // =============================================================================================
-// K.2-4: mod packs. compileMod() and port/tools/pack.py's compile_mod() check the same rules in the same
-// order and print the same lines (the `mod-*` fixtures in port/tools/fixtures/content/packs).
+// K.2-4: mod packs. compileMod() checks a mod pack's rules in a fixed order (the `mod-*`
+// fixtures in port/tools/fixtures/content/packs).
 
 namespace {
 
@@ -650,6 +666,41 @@ bool pngSize(const std::string& b, int* w, int* h) {
     *w = ww > 100000 ? 100000 : (int)ww;
     *h = hh > 100000 ? 100000 : (int)hh;
     return true;
+}
+
+// A tile's or icon's PNG (`rel` is the pack-relative path value): read under PNG_MAX_BYTES, hashed
+// (the path and its NUL, then the bytes) whatever it holds, then checked to be px x px and decoded.
+// NULL and a "<what> "<nm>": ..." line on any failure.
+EdenImage* loadPackPng(const std::string& dir, const Json::Value& rel, const char* what, const char* nm, int px,
+                       const char* sizeRule, emod::Sha256& sha, Errors& err) {
+    const char* pp = rel.str.c_str();
+    std::string bytes;
+    FILE* f = fopen((dir + "/" + rel.str).c_str(), "rb");
+    bool readOk = f != NULL;
+    if (f) {
+        char buf[65536];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+            bytes.append(buf, n);
+            if (bytes.size() > PNG_MAX_BYTES) break;
+        }
+        readOk = !ferror(f);
+        fclose(f);
+    }
+    if (!readOk) { err(rel.offset, "%s \"%s\": cannot read \"%s\"", what, nm, pp); return NULL; }
+    sha.update(rel.str.data(), rel.str.size() + 1);
+    sha.update(bytes.data(), bytes.size());
+    if (bytes.size() > PNG_MAX_BYTES) { err(rel.offset, "%s \"%s\": \"%s\" is larger than 1 MiB", what, nm, pp); return NULL; }
+    int w = 0, h = 0;
+    if (!pngSize(bytes, &w, &h)) { err(rel.offset, "%s \"%s\": \"%s\" is not a PNG", what, nm, pp); return NULL; }
+    if (w != px || h != px) { err(rel.offset, "%s \"%s\": \"%s\" is %dx%d (%s)", what, nm, pp, w, h, sizeRule); return NULL; }
+    EdenImage* img = eden_image_decode(bytes.data(), bytes.size());
+    if (!img || img->width != px || img->height != px) {
+        eden_image_free(img);
+        err(rel.offset, "%s \"%s\": \"%s\" does not decode", what, nm, pp);
+        return NULL;
+    }
+    return img;
 }
 
 }  // namespace
@@ -763,33 +814,8 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
             const Json::Value* png = t.get("png");
             if (!png) { err(t.offset, "tile \"%s\": missing \"png\"", nm); continue; }
             if (!png->isString() || !relPathOk(png->str)) { err(png->offset, "tile \"%s\": \"png\" must be a relative path inside the pack", nm); continue; }
-            const char* pp = png->str.c_str();
-            std::string bytes;
-            FILE* f = fopen((dir + "/" + png->str).c_str(), "rb");
-            bool readOk = f != NULL;
-            if (f) {
-                char buf[65536];
-                size_t n;
-                while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
-                    bytes.append(buf, n);
-                    if (bytes.size() > PNG_MAX_BYTES) break;
-                }
-                readOk = !ferror(f);
-                fclose(f);
-            }
-            if (!readOk) { err(png->offset, "tile \"%s\": cannot read \"%s\"", nm, pp); continue; }
-            sha.update(png->str.data(), png->str.size() + 1);   // the path and its NUL, then the bytes
-            sha.update(bytes.data(), bytes.size());
-            if (bytes.size() > PNG_MAX_BYTES) { err(png->offset, "tile \"%s\": \"%s\" is larger than 1 MiB", nm, pp); continue; }
-            int w = 0, h = 0;
-            if (!pngSize(bytes, &w, &h)) { err(png->offset, "tile \"%s\": \"%s\" is not a PNG", nm, pp); continue; }
-            if (w != TILE_PX || h != TILE_PX) { err(png->offset, "tile \"%s\": \"%s\" is %dx%d (a tile is 32x32)", nm, pp, w, h); continue; }
-            EdenImage* img = eden_image_decode(bytes.data(), bytes.size());
-            if (!img || img->width != TILE_PX || img->height != TILE_PX) {
-                eden_image_free(img);
-                err(png->offset, "tile \"%s\": \"%s\" does not decode", nm, pp);
-                continue;
-            }
+            EdenImage* img = loadPackPng(dir, *png, "tile", nm, TILE_PX, "a tile is 32x32", sha, err);
+            if (!img) continue;
             ModTileSrc src;
             src.name = name;
             src.rgba.assign(img->rgba, img->rgba + TILE_PX * TILE_PX * 4);
@@ -829,33 +855,8 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
             if (!localOk(name)) { err(e.offset, "icon \"%s\": the name must match [a-z0-9_]{1,24}", nm); continue; }
             if (!e.isString() || !relPathOk(e.str)) { err(e.offset, "icon \"%s\": must be a relative path inside the pack", nm); continue; }
             if (pk->icons.size() >= (size_t)ICONS_PER_PACK) { err(e.offset, "icon \"%s\": a pack has at most %d icons (skipped)", nm, (int)ICONS_PER_PACK); continue; }
-            const char* pp = e.str.c_str();
-            std::string bytes;
-            FILE* f = fopen((dir + "/" + e.str).c_str(), "rb");
-            bool readOk = f != NULL;
-            if (f) {
-                char buf[65536];
-                size_t n;
-                while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
-                    bytes.append(buf, n);
-                    if (bytes.size() > PNG_MAX_BYTES) break;
-                }
-                readOk = !ferror(f);
-                fclose(f);
-            }
-            if (!readOk) { err(e.offset, "icon \"%s\": cannot read \"%s\"", nm, pp); continue; }
-            sha.update(e.str.data(), e.str.size() + 1);
-            sha.update(bytes.data(), bytes.size());
-            if (bytes.size() > PNG_MAX_BYTES) { err(e.offset, "icon \"%s\": \"%s\" is larger than 1 MiB", nm, pp); continue; }
-            int w = 0, h = 0;
-            if (!pngSize(bytes, &w, &h)) { err(e.offset, "icon \"%s\": \"%s\" is not a PNG", nm, pp); continue; }
-            if (w != ICON_PX || h != ICON_PX) { err(e.offset, "icon \"%s\": \"%s\" is %dx%d (an icon is 64x64)", nm, pp, w, h); continue; }
-            EdenImage* img = eden_image_decode(bytes.data(), bytes.size());
-            if (!img || img->width != ICON_PX || img->height != ICON_PX) {
-                eden_image_free(img);
-                err(e.offset, "icon \"%s\": \"%s\" does not decode", nm, pp);
-                continue;
-            }
+            EdenImage* img = loadPackPng(dir, e, "icon", nm, ICON_PX, "an icon is 64x64", sha, err);
+            if (!img) continue;
             ModIconSrc src;
             src.name = name;
             src.rgba.assign(img->rgba, img->rgba + ICON_PX * ICON_PX * 4);
@@ -888,39 +889,13 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
         mb.id = idv->str;
         int info = IS_NOTSOLID, art = 0;
         std::set<std::string> seen;
-        const Json::Value* tr = b.get("traits");
-        if (tr) {
-            if (!tr->isArray()) err(tr->offset, "%s\"traits\" must be an array of names", ctx);
-            else for (const Json::Value& t : tr->arr) {
-                const NameBits* nb = t.isString() ? findBits(kTraits, t.str) : NULL;
-                if (!nb) err(t.offset, "%sunknown trait \"%s\"", ctx, textOr(t));
-                else if (!seen.insert(t.str).second) err(t.offset, "%strait \"%s\" listed twice", ctx, t.str.c_str());
-                else if (t.str == "solid") info &= ~IS_NOTSOLID;
-                else if (t.str == "paint_art") art = ART_ALL;
-                else info |= nb->bits;
-            }
-        }
+        parseTraits(b.get("traits"), ctx, err, false, &info, &art, &seen);
         const int atlas = (info & IS_ATLAS2) ? 2 : 1;
         for (ModFace& f : mb.faces) { f.eden = 0; f.local = -1; }
         const Json::Value* fv = b.get("faces");
         if (!fv) err(b.offset, "%smissing \"faces\"", ctx);
         else {
-            std::vector<std::string> keys;
-            if (fv->isObject()) for (const auto& k : fv->obj) keys.push_back(k.first);
-            std::sort(keys.begin(), keys.end());
-            std::vector<std::string> six(kFaceKeys, kFaceKeys + 6);
-            std::sort(six.begin(), six.end());
-            struct Want { const char* key; int first, count; };
-            std::vector<Want> want;
-            if (fv->isObject() && keys == std::vector<std::string>{"all"}) want = {{"all", 0, 6}};
-            else if (fv->isObject() && keys == std::vector<std::string>{"bottom", "sides", "top"})
-                want = {{"sides", 0, 4}, {"bottom", 4, 1}, {"top", 5, 1}};
-            else if (fv->isObject() && keys == six)
-                for (int i = 0; i < 6; ++i) want.push_back({kFaceKeys[i], i, 1});
-            else
-                err(fv->offset, "%s\"faces\" must be {\"all\"}, {\"sides\",\"top\",\"bottom\"} or the six "
-                                "\"front\",\"back\",\"left\",\"right\",\"bottom\",\"top\"", ctx);
-            for (const Want& w : want) {
+            for (const FaceSlot& w : faceSlots(*fv, ctx, err)) {
                 const Json::Value* v = fv->get(w.key);
                 ModFace face = {0, -1};
                 bool found = false;
@@ -942,13 +917,7 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
                 for (int i = w.first; i < w.first + w.count; ++i) mb.faces[i] = face;
             }
         }
-        const Json::Value* cv = b.get("color");
-        if (!cv) err(b.offset, "%smissing \"color\"", ctx);
-        else {
-            bool good = cv->isArray() && cv->arr.size() == 3;
-            for (int i = 0; good && i < 3; ++i) { mb.color[i] = (uint8_t)intIn(&cv->arr[i], 0, 255, &ok); good = ok; }
-            if (!good) err(cv->offset, "%s\"color\" must be [r, g, b] with each 0..255", ctx);
-        }
+        parseColor(b, ctx, err, mb.color);
         mb.soundSet = 0;
         const Json::Value* sn = b.get("sounds");
         if (sn) {
@@ -1126,8 +1095,7 @@ int findLoaded(const std::vector<ModPack>& v, const std::string& id) {
     return -1;
 }
 
-// M3: requirements to a fixpoint (a skipped pack can break the packs that need it). port/tools/pack.py
-// resolve_mods() is the same walk with the same lines.
+// M3: requirements to a fixpoint (a skipped pack can break the packs that need it).
 void resolveRequires(std::vector<ModPack>& v, std::vector<std::string>* lines) {
     for (bool changed = true; changed;) {
         changed = false;

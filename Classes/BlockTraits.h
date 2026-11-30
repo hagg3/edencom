@@ -9,8 +9,8 @@
 // Every function takes a plain int and bounds it: some callers pass -1 (getLandc's "invalid"),
 // Model.cpp's 999999 box sentinel, or a HUD tool cell (1000+); out of range answers "no trait" and
 // sound set 0.
-// D9 (deliberate change): the sounds no longer read IS_FLAMMABLE live, so Settings > Experiments >
-// Fire melts ice leaves ice sounding like ice (it used to build and break like wood).
+// D9 (deliberate change): the sounds no longer read IS_FLAMMABLE live, so a block made flammable at run
+// time keeps its own sounds (stock built and broke it like wood).
 #ifndef EDEN_BLOCK_TRAITS_H
 #define EDEN_BLOCK_TRAITS_H
 
@@ -51,6 +51,9 @@ static inline bool trait_bouncy(int t) { return trait_info(t) & IS_BOUNCY; }
 static inline bool trait_slippery(int t) { return trait_info(t) & IS_SLIPPERY; }        // Player + Model collision
 static inline bool trait_blastproof(int t) { return trait_info(t) & IS_BLASTPROOF; }    // Terrain::explode
 static inline bool trait_unbreakable(int t) { return trait_info(t) & IS_UNBREAKABLE; }  // mine + destroyBlock
+// MB.2: may a small-block cell hold type t (not air)? Plain cubes and grasses, stock or palette; never objects, ramps,
+// sides, liquids, fire, TNT, lamps, vines, algae or 80 itself (plan D9).
+bool trait_smallCellAllowed(int t);
 static inline bool trait_noShadow(int t) { return trait_info(t) & IS_NOSHADOW; }        // shadow_buildCasterTable
 
 // ---- "Draws its own art when unpainted" (the face draws white and the tile swaps to its unpainted

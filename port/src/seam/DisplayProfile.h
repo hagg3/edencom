@@ -129,6 +129,10 @@ void  eden_display_debug_ignore_safe_area(int on);
 // 1.0 when there is no drawable (headless), so no headless hash can move; clamped to [0.5, 4]
 // (X.20: it was [1, 4], which minified text on a 1x monitor).
 float eden_ui_raster_density(void);
+// UI.2: bumped whenever eden_ui_raster_density() differs from the last call's answer (a monitor
+// move, a resize off the snap, a profile flip). A text raster built at an older generation is stale:
+// GLW::Label and statusbar compare it before they measure or draw and re-raster once. Starts at 1.
+unsigned eden_ui_raster_generation(void);
 
 // Does the active profile want the on-screen joystick / jump / crouch chrome? A profile FIELD, so
 // there is one answer rather than a `use_joystick` here and a CSS rule there.

@@ -99,17 +99,6 @@ int g_save_journal_columns=1;
 // the missing block's (below) and the world's palette (BlockRegistry::resolve).
 extern "C" int blockinfo[BLOCK_IDS]={};
 
-extern "C" const uint8_t creatureColor[NUM_CREATURES+1][3]={
-    [M_MOOF]={70,70,255},
-    [M_GREEN]={115,206,74},
-    [M_NERGLE]={255,70,255},
-    [M_BATTY]={255,70,255},
-    [M_STUMPY]={255,165,0},
-    [M_STALKER]={235,20,0},
-    [M_CHARGER]={235,20,0},
-   
-    
-};
 extern "C" uint8_t blockColor[BLOCK_IDS][3]={};
 
 extern "C" int blockTypeFaces[BLOCK_IDS][6]={};
@@ -137,6 +126,6 @@ void eden_set_missing_block_row(int t){
 void eden_fill_missing_block_rows(){
     for(int t=STOCK_BLOCK_MAX+1;t<BLOCK_IDS;t++)eden_set_missing_block_row(t);
 }
-// Dynamic initialisation: every table above (and in Hud.cpp/Terrain.cpp) is constant-initialised,
+// Dynamic initialisation: every table above (and in Hud.cpp/Terrain*.cpp) is constant-initialised,
 // which happens before any dynamic initialiser in any translation unit.
 [[maybe_unused]] static const bool g_missing_block_rows_filled=(eden_fill_missing_block_rows(),true);

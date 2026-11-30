@@ -452,9 +452,10 @@ bool parseMatchLine(const std::string& line, MatchRow& out) {
     }
     if (f.size() < 4) return false;
     out = MatchRow();
-    out.name = f[0];
+    out.name = cleanRemote(f[0], 48);   // FX-18: control bytes / length, like INFO
     out.host = f[1];
     out.port = std::atoi(f[2].c_str());
+    { std::string h; int pp; if (!parseAddress(out.host, h, pp, nullptr)) return false; }
     if (out.host.empty() || out.port < 1 || out.port > 65535) return false;
     out.locked = f[3] == "1" ? 1 : f[3] == "0" ? 0 : -1;
     if (f.size() > 4) { const int p = std::atoi(f[4].c_str()); out.players = p < 0 ? -1 : p; }

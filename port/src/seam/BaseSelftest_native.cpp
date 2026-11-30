@@ -137,6 +137,31 @@ void test_files(const std::string& dir) {
     CHECK(eden_fs_remove_tree(t) && !eden_fs_exists(t) && eden_fs_remove_tree(t));       // a missing path is already gone
 }
 
+#if defined(_WIN32)
+extern "C" __declspec(dllimport) unsigned int __stdcall GetACP(void);   // by hand: windows.h stays out (BOOL clash)
+#endif
+
+// FX-3: non-ASCII paths go through every eden_fs call as UTF-8, and a path that is not UTF-8 is a miss,
+// never std::terminate (fs::u8path throws on Windows).
+void test_utf8_paths(const std::string& dir) {
+#if defined(_WIN32)
+    CHECK(GetACP() == 65001);   // the embedded manifest (native/windows/eden_native.manifest) made the ANSI code page UTF-8
+#endif
+    const std::string name = "caf\xc3\xa9-\xe4\xb8\x96\xe7\x95\x8c", f = dir + "/" + name + ".bin";
+    CHECK(eden_fs_create_empty(f) && eden_fs_exists(f) && eden_fs_size(f) == 0 && eden_fs_mtime(f) > 0);
+    if (FILE* a = eden_fs_fopen(f, "ab")) { CHECK(fwrite("abc", 1, 3, a) == 3); fclose(a); } else CHECK(!"eden_fs_fopen ab");
+    CHECK(eden_fs_size(f) == 3);
+    bool listed = false;
+    for (const std::string& n : eden_fs_list(dir)) listed = listed || n == name + ".bin";
+    CHECK(listed);
+    CHECK(eden_fs_make_dirs(dir + "/" + name + "/sub") && eden_fs_is_dir(dir + "/" + name + "/sub"));
+    CHECK(eden_fs_remove_tree(dir + "/" + name) && !eden_fs_exists(dir + "/" + name));
+    CHECK(eden_fs_remove(f) && !eden_fs_exists(f));
+    const std::string bad = dir + "/\xff\xfe-not-utf8";
+    CHECK(!eden_fs_exists(bad) && eden_fs_size(bad) == -1 && eden_fs_mtime(bad) == -1);
+    CHECK(EdenFile::openRead(bad) == nullptr && eden_fs_fopen(bad, "rb") == nullptr);
+}
+
 void test_bundle() {
     CHECK(eden_bundle_path("no-such-asset.zzz").empty());           // Apple: nil on a miss, not a guess
     CHECK(eden_bundle_path("").empty());
@@ -267,6 +292,7 @@ extern "C" int eden_base_selftest_run(const char* workDir) {
     eden_fs_make_dir(dir);
     test_strings();
     test_files(dir);
+    test_utf8_paths(dir);
     test_bundle();
     test_prefs(dir);
     test_window_prefs(dir);

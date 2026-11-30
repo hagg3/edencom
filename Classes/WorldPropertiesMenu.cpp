@@ -1,10 +1,10 @@
 //
-//  WorldPropertiesMenu.mm
+//  WorldPropertiesMenu.cpp
 //  Eden
 //
 //  Stage H / H.15: the world list's Properties screen. See WorldPropertiesMenu.h for what it is;
 //  the shape (RailFrame panel, IconRail, TwoLineRows in a variable-height ScrollView, the usage_id
-//  touch claim) is NewWorldMenu.mm's, which is the one to compare against.
+//  touch claim) is NewWorldMenu.cpp's, which is the one to compare against.
 //
 
 #include "WorldPropertiesMenu.h"
@@ -33,8 +33,8 @@ static const NWOption kLamp[]={ { "Legacy", LIGHT_MODE_LEGACY }, { "New Dawn", L
 
 enum { WPK_PHOTO=0, WPK_TEXT=1, WPK_VALUE=2, WPK_CHOICE=3, WPK_SLIDER=4, WPK_TOGGLE=5 };
 
-static const int usage_id=14;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), Keybinds (11), WorldBrowser (12), NewWorld (13)
-static const int kNameBytes=48; // New World's name rule (NewWorldMenu.mm kRows "name")
+static const int usage_id=TOUCH_PROPS;
+static const int kNameBytes=48; // New World's name rule (NewWorldMenu.cpp kRows "name")
 
 static WorldPropertiesMenu* s_confirming=NULL;   // the screen a confirm dialog answers to
 static WorldPropertiesMenu* s_discarding=NULL;   // the screen whose Discard changes? is up (UX.9)
@@ -96,27 +96,22 @@ WorldPropertiesMenu::WorldPropertiesMenu(){
     m_tab=TAB_WORLD;
     m_node=NULL;
     m_lastResult=-2;
-    m_nAll=m_nRows=0;
-    m_heldRow=m_heldOpt=-1;
+    m_nAll=0;
     m_labelsBuilt=false;
     m_builtU=0;
     m_builtTab=-1;
-    m_sliderRow=m_sliderTouch=-1;
     m_photo=NULL;
     m_photoAspect=1.5f;
     m_photoRect=CGRectMake(0,0,0,0);
     m_photoRowTop=0;
     m_panel=m_content=CGRectMake(0,0,0,0);
     m_titleY=0;
-    m_scrollTouch=m_railTouch=-1;
-    m_barDrag=false;
+    m_railTouch=-1;
     m_props.kind=WP_KIND_EMOD; m_props.type=WP_TYPE_NORMAL; m_props.genSource=WP_GEN_RECORD;
     std::memset(&m_props.gen,0,sizeof(m_props.gen));
-    for(int r=0;r<WP_MAX_ROWS;r++){ m_choice[r]=0; m_rowIdx[r]=-1; m_rows[r].kind=WPK_VALUE; m_rows[r].key=""; m_rows[r].opts=NULL; m_rows[r].nOpts=0; m_rows[r].tab=0; }
+    for(int r=0;r<WP_MAX_ROWS;r++){ m_rows[r].kind=WPK_VALUE; m_rows[r].key=""; m_rows[r].opts=NULL; m_rows[r].nOpts=0; m_rows[r].tab=0; }
     static const int icons[TABS]={ UIICON_INFO, UIICON_MOUNTAIN };
     m_rail.setTiles(icons,TABS);
-    m_name.setMaxBytes(kNameBytes);
-    m_name.setWorldNameOnly(true);   // FT.3
 }
 
 WorldPropertiesMenu::~WorldPropertiesMenu(){
@@ -132,7 +127,17 @@ int WorldPropertiesMenu::rowOf(const char* key) const{
     return -1;
 }
 
-void WorldPropertiesMenu::blurFields(){ m_name.blur(); }
+void WorldPropertiesMenu::blurFields(){ m_rl.blurFields(); }
+
+const GLW::TextField* WorldPropertiesMenu::nameField() const{
+    const int r=rowOf("name");
+    return r>=0&&m_rows[r].kind==WPK_TEXT?m_rl.field(r):NULL;
+}
+
+// A CHOICE row's selected option; a SLIDER row's detent.
+int WorldPropertiesMenu::choiceOf(int r) const{
+    return m_rows[r].kind==WPK_SLIDER?(int)(m_rl.row(r).value+0.5f):m_rl.row(r).choice;
+}
 
 void WorldPropertiesMenu::addRow(int tab,int kind,const char* key,const char* title,const char* hint,
                                  const char* value,const NWOption* opts,int nOpts){
@@ -162,9 +167,7 @@ void WorldPropertiesMenu::buildRows(){
         std::snprintf(buf,sizeof(buf),"%d",p.seed);
         addRow(TAB_WORLD,WPK_VALUE,"seed","Seed","A new seed is a new world: make one with New.",buf);
     }
-    addRow(TAB_WORLD,WPK_VALUE,"height","Height",
-           p.height>=T_HEIGHT_MAX?"Change it with Settings > Storage > Convert to 64z.":"Set when the world was made.",
-           wp_heightName(p.height));
+    addRow(TAB_WORLD,WPK_VALUE,"height","Height","Set when the world was made.",wp_heightName(p.height));
     if(p.columns>=0){
         std::string v=wp_thousands(p.columns)+(p.columns==1?" column":" columns");
         addRow(TAB_WORLD,WPK_VALUE,"land","Saved land","The columns you've changed; the rest is generated as you go.",v.c_str());
@@ -249,36 +252,13 @@ bool WorldPropertiesMenu::open(WorldNode* node){
     m_fileName=node->file_name;
     m_lastResult=-2;
     buildRows();
-    // The controls start at the world's values.
-    const ClassicGen& g=p.gen;
-    for(int r=0;r<m_nAll;r++){
-        const Row& R=m_rows[r];
-        m_choice[r]=0;
-        if(!std::strcmp(R.key,"hills")) m_choice[r]=classic_option_index(kHills,5,g.hilliness);
-        if(!std::strcmp(R.key,"lamplight")) m_choice[r]=classic_option_index(kLamp,2,p.lampMode);
-        if(!std::strcmp(R.key,"caves")) m_choice[r]=classic_option_index(kCaves,3,g.caves);
-        if(!std::strcmp(R.key,"trees")) m_choice[r]=classic_option_index(kTrees,4,g.trees);
-        if(!std::strcmp(R.key,"size"))  m_choice[r]=classic_option_index(kSizes,2,g.size);
-        if(!std::strcmp(R.key,"flowers")) m_toggle[r].setOn(g.flowers!=0);
-        if(!std::strcmp(R.key,"clouds"))  m_toggle[r].setOn(g.clouds!=0);
-        if(!std::strcmp(R.key,"locktime")) m_toggle[r].setOn(p.skyLocked);
-        if(!std::strcmp(R.key,"lockweather")) m_toggle[r].setOn(p.weatherLocked);
-        if(R.kind==WPK_SLIDER){
-            m_slider[r].setRange(0,(float)(R.nOpts-1),1);
-            m_slider[r].setValue((float)classic_option_index(kScales,5,g.scale4));
-        }
-    }
-    // The field holds the name; blank (cleared) keeps it, so the placeholder shows it too.
-    m_name.setText(p.name.c_str());
-    m_name.setPlaceholder(p.name.c_str());
+    buildList();   // the controls start at the world's values
     loadPhoto();
     m_open=true;
     m_tab=TAB_WORLD;
-    m_scroll.setFirst(0);
-    m_scrollTouch=m_railTouch=-1;
-    m_barDrag=false;
-    m_heldRow=m_heldOpt=-1;
-    m_sliderRow=m_sliderTouch=-1;
+    m_rl.setFirst(0);
+    m_rl.cancelTouches();
+    m_railTouch=-1;
     m_labelsBuilt=false;
     layout();
     return true;
@@ -336,7 +316,7 @@ void WorldPropertiesMenu::back(){
 void WorldPropertiesMenu::selectTab(int t){
     if(t<0||t>=TABS||t==m_tab) return;
     m_tab=t;
-    m_scroll.setFirst(0);
+    m_rl.setFirst(0);
     m_builtTab=-1;
 }
 
@@ -344,7 +324,8 @@ void WorldPropertiesMenu::selectTab(int t){
 // what changed
 // ---------------------------------------------------------------------------------------------
 std::string WorldPropertiesMenu::trimmedName() const{
-    const std::string& n=m_name.text();
+    const GLW::TextField* nf=nameField();
+    const std::string n=nf?nf->text():std::string();
     const size_t a=n.find_first_not_of(" \t"), b=n.find_last_not_of(" \t");
     return a==std::string::npos?std::string():n.substr(a,b-a+1);
 }
@@ -360,16 +341,16 @@ void WorldPropertiesMenu::editedGenerator(ClassicGen* g) const{
     for(int r=0;r<m_nAll;r++){
         const Row& R=m_rows[r];
         if(R.kind==WPK_CHOICE){
-            const int v=R.opts[m_choice[r]].value;
+            const int v=R.opts[choiceOf(r)].value;
             if(!std::strcmp(R.key,"hills")) g->hilliness=(unsigned char)v;
             if(!std::strcmp(R.key,"caves")) g->caves=(unsigned char)v;
             if(!std::strcmp(R.key,"trees")) g->trees=(unsigned char)v;
             if(!std::strcmp(R.key,"size"))  g->size=(unsigned char)v;
         }else if(R.kind==WPK_TOGGLE){
-            if(!std::strcmp(R.key,"flowers")) g->flowers=m_toggle[r].on()?1:0;
-            if(!std::strcmp(R.key,"clouds"))  g->clouds=m_toggle[r].on()?1:0;
+            if(!std::strcmp(R.key,"flowers")) g->flowers=m_rl.row(r).on?1:0;
+            if(!std::strcmp(R.key,"clouds"))  g->clouds=m_rl.row(r).on?1:0;
         }else if(R.kind==WPK_SLIDER){
-            g->scale4=(unsigned char)R.opts[(int)(m_slider[r].value()+0.5f)].value;
+            g->scale4=(unsigned char)R.opts[choiceOf(r)].value;
         }
     }
     if(g->caves!=m_props.gen.caves) g->flags&=~1;   // no longer the detected caves
@@ -387,17 +368,17 @@ bool WorldPropertiesMenu::terrainChanged() const{
 
 bool WorldPropertiesMenu::skyLockChanged() const{
     const int r=rowOf("locktime");
-    return r>=0&&m_toggle[r].on()!=m_props.skyLocked;
+    return r>=0&&m_rl.row(r).on!=m_props.skyLocked;
 }
 
 bool WorldPropertiesMenu::weatherLockChanged() const{
     const int r=rowOf("lockweather");
-    return r>=0&&m_toggle[r].on()!=m_props.weatherLocked;
+    return r>=0&&m_rl.row(r).on!=m_props.weatherLocked;
 }
 
 int WorldPropertiesMenu::editedLampMode() const{
     const int r=rowOf("lamplight");
-    return r>=0?kLamp[m_choice[r]].value:m_props.lampMode;
+    return r>=0?kLamp[choiceOf(r)].value:m_props.lampMode;
 }
 
 bool WorldPropertiesMenu::lampLightChanged() const{ return editedLampMode()!=m_props.lampMode; }
@@ -433,8 +414,8 @@ void WorldPropertiesMenu::commit(){
     const std::string n=trimmedName();
     if(!n.empty()) e.name=n;
     editedGenerator(&e.gen);
-    {const int lr=rowOf("locktime"); if(lr>=0) e.skyLocked=m_toggle[lr].on();}
-    {const int wr=rowOf("lockweather"); if(wr>=0) e.weatherLocked=m_toggle[wr].on();}
+    {const int lr=rowOf("locktime"); if(lr>=0) e.skyLocked=m_rl.row(lr).on;}
+    {const int wr=rowOf("lockweather"); if(wr>=0) e.weatherLocked=m_rl.row(wr).on;}
     e.lampMode=editedLampMode();   // LM.2
     const int r=fm->applyWorldProperties(m_fileName,e);
     m_lastResult=r;
@@ -446,7 +427,6 @@ void WorldPropertiesMenu::commit(){
     Menu* menu=World::getWorld->menu;
     if((r&WP_WROTE_NAME)&&m_node){
         m_node->display_name=e.name;
-        if(menu&&m_node==menu->selected_world) menu->fnbar->setStatus(m_node->display_name,9999);
     }
     if(menu) menu->sbar->setStatus("Saved",2);
     close();
@@ -455,6 +435,64 @@ void WorldPropertiesMenu::commit(){
 // ---------------------------------------------------------------------------------------------
 // layout
 // ---------------------------------------------------------------------------------------------
+// The RowList's rows, one per m_rows entry, with the controls at the world's values. Both tabs' rows live in
+// the one list (the other tab's are hidden), so a control keeps its edit when the tab changes.
+void WorldPropertiesMenu::buildList(){
+    const WorldProps& p=m_props;
+    const ClassicGen& g=p.gen;
+    std::vector<GLW::RowList::Row> rows;
+    for(int r=0;r<m_nAll;r++){
+        const Row& R=m_rows[r];
+        GLW::RowList::Row row;
+        row.title=R.title;
+        row.hint=R.hint;
+        switch(R.kind){
+        case WPK_PHOTO:   // its own drawing, in a row 110u of picture and 8u above and below
+            row.kind=GLW::RowList::CUSTOM;
+            row.fixedH=110+2*8;
+            break;
+        case WPK_TEXT:
+            row.kind=GLW::RowList::FIELD;
+            row.maxBytes=kNameBytes;
+            row.worldName=true;   // FT.3
+            row.text=p.name;      // the field holds the name; blank (cleared) keeps it, so the placeholder shows it too
+            row.placeholder=p.name;
+            break;
+        case WPK_VALUE:
+            row.kind=GLW::RowList::VALUE;
+            row.value_text=R.value;
+            break;
+        case WPK_CHOICE: {
+            row.kind=GLW::RowList::SEGMENT;
+            for(int j=0;j<R.nOpts;j++) row.options.push_back(R.opts[j].label);
+            int c=0;
+            if(!std::strcmp(R.key,"hills")) c=classic_option_index(kHills,5,g.hilliness);
+            if(!std::strcmp(R.key,"lamplight")) c=classic_option_index(kLamp,2,p.lampMode);
+            if(!std::strcmp(R.key,"caves")) c=classic_option_index(kCaves,3,g.caves);
+            if(!std::strcmp(R.key,"trees")) c=classic_option_index(kTrees,4,g.trees);
+            if(!std::strcmp(R.key,"size"))  c=classic_option_index(kSizes,2,g.size);
+            row.choice=c;
+            break;
+        }
+        case WPK_SLIDER:
+            row.kind=GLW::RowList::SLIDER;
+            row.min=0; row.max=(float)(R.nOpts-1); row.step=1;
+            row.value=(float)classic_option_index(kScales,5,g.scale4);
+            row.trackW=260; row.readoutW=0;
+            break;
+        default:   // WPK_TOGGLE
+            row.kind=GLW::RowList::TOGGLE;
+            if(!std::strcmp(R.key,"flowers")) row.on=g.flowers!=0;
+            if(!std::strcmp(R.key,"clouds"))  row.on=g.clouds!=0;
+            if(!std::strcmp(R.key,"locktime")) row.on=p.skyLocked;
+            if(!std::strcmp(R.key,"lockweather")) row.on=p.weatherLocked;
+            break;
+        }
+        rows.push_back(row);
+    }
+    m_rl.setRows(rows);
+}
+
 void WorldPropertiesMenu::buildLabels(){
     using namespace GLW;
     m_labelsBuilt=true;
@@ -467,49 +505,12 @@ void WorldPropertiesMenu::buildLabels(){
     m_save.setLabel("Save",du(20));
     m_save.setTone(GLW::Button::TONE_POSITIVE);
     m_save.sizeToFit();
-    m_name.setPointSize(du(20));
-    m_nRows=0;
-    for(int r=0;r<m_nAll&&m_nRows<WP_MAX_ROWS;r++){
-        const Row& R=m_rows[r];
-        if(R.tab!=m_tab) continue;
-        m_rowIdx[m_nRows++]=r;
-        if(R.kind==WPK_VALUE){
-            if(R.value.empty()) m_value[r].clear();
-            else m_value[r].set(R.value.c_str(),du(20),UITextAlignmentLeft);
-            if(!R.value.empty()&&m_value[r].width()>railFrame().content.size.width*0.45f)   // UX.2 (B4): wrap inside a column share
-                m_value[r].set(R.value.c_str(),du(20),UITextAlignmentLeft,railFrame().content.size.width*0.45f);
-        }
-        for(int j=0;j<R.nOpts&&j<WP_MAX_OPTS&&R.kind==WPK_CHOICE;j++){
-            m_opt[r][j].setLabel(R.opts[j].label,du(20));
-            m_opt[r][j].sizeToFit();
-        }
-    }
     // The photo row's text: the name, then height, type and file size.
     m_photoName.set(wp_clip(m_props.name,28).c_str(),du(26),UITextAlignmentLeft);
     m_photoLine[0].set(wp_heightName(m_props.height),du(16),UITextAlignmentLeft,0,FACE_BODY);
     m_photoLine[1].set(wp_typeName(m_props).c_str(),du(16),UITextAlignmentLeft,0,FACE_BODY);
     m_photoLine[2].set(wp_bytes(m_props.fileBytes).c_str(),du(16),UITextAlignmentLeft,0,FACE_BODY);
-    m_noPhoto.set("No picture yet. Take one in camera mode.",du(14),UITextAlignmentCenter,du(150),FACE_BODY);
-}
-
-void WorldPropertiesMenu::controlSize(int r,float* w,float* h) const{
-    using namespace GLW;
-    const Row& R=m_rows[r];
-    if(R.kind==WPK_TEXT){ *w=du(320); *h=du(34); return; }
-    if(R.kind==WPK_SLIDER){ *w=du(260); *h=du(29); return; }
-    if(R.kind==WPK_TOGGLE){ *w=Toggle::designW(); *h=Toggle::designH(); return; }
-    if(R.kind==WPK_VALUE){
-        *w=m_value[r].empty()?0.0f:m_value[r].width()+du(4);
-        *h=std::max(du(29),m_value[r].empty()?0.0f:m_value[r].height());
-        return;
-    }
-    float cw=0;
-    for(int j=0;j<R.nOpts&&j<WP_MAX_OPTS;j++) cw+=m_opt[r][j].fitWidth()+(j?du(5):0.0f);
-    *w=cw; *h=du(29);
-}
-
-bool WorldPropertiesMenu::rowShown(int k) const{
-    return k>=m_scroll.first()&&k<m_scroll.first()+m_scroll.visible()&&k<m_nRows;
+    m_noPhoto.set("No picture yet. Take one in camera mode.",textPt(14,FACE_BODY),UITextAlignmentCenter,du(150),FACE_BODY);
 }
 
 void WorldPropertiesMenu::layout(){
@@ -518,64 +519,27 @@ void WorldPropertiesMenu::layout(){
     const RailFrame f=railFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
-    m_back.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
+    m_back.setRect(f.barButton(T.origin.x));
     titlebarHit(m_back);
-    m_save.setRect(CGRectMake(T.origin.x+T.size.width-m_save.fitWidth(),T.origin.y,0,T.size.height));
+    m_save.setRect(f.barButton(T.origin.x+T.size.width-m_save.fitWidth()));
     titlebarHit(m_save);
     m_save.setEnabled(saveEnabled());
     m_titleY=f.titleY(m_title);
     m_rail.setRect(f.rail);
     m_rail.setSelected(m_tab);
-    m_scroll.setBarRect(f.bar);
     m_content=f.content;
-    const CGRect& C=m_content;
-    const float photoH=du(110), photoPad=du(8);
+    for(int r=0;r<m_nAll;r++) m_rl.setHidden(r,m_rows[r].tab!=m_tab);
+    m_rl.setKeepVisible(m_panel);
+    m_rl.layout(m_content,f.bar);
 
-    float heights[WP_MAX_ROWS];
-    for(int k=0;k<m_nRows;k++){
-        const int r=m_rowIdx[k];
-        if(m_rows[r].kind==WPK_PHOTO){ heights[k]=photoH+2*photoPad; continue; }
-        float cw,ch;
-        controlSize(r,&cw,&ch);
-        m_row[k].build(m_rows[r].title.c_str(),m_rows[r].hint.c_str(),C.size.width,cw,ch);
-        m_row[k].setLast(k==m_nRows-1);
-        heights[k]=m_row[k].height();
-    }
-    m_scroll.setRowHeights(heights,m_nRows,C.size.height);
-
+    // The photo at the fixed 3:2 frame (H.16's aspect), full row height, at the row's left.
     m_photoRect=CGRectMake(0,0,0,0);
-    for(int k=0;k<m_nRows;k++){
-        if(!rowShown(k)) continue;
-        const int r=m_rowIdx[k];
-        const float yTop=C.origin.y+C.size.height-m_scroll.rowOffset(k);
-        if(m_rows[r].kind==WPK_PHOTO){
-            // The photo at the fixed 3:2 frame (H.16's aspect), full row height, at the row's left.
-            m_photoRowTop=yTop;
-            m_photoRect=CGRectMake(C.origin.x+du(12),yTop-photoPad-photoH,photoH*1.5f,photoH);
-            continue;
-        }
-        m_row[k].setOrigin(C.origin.x,yTop);
-        float cw,ch;
-        controlSize(r,&cw,&ch);
-        const CGRect cr=m_row[k].controlRect(cw,ch);
-        const int kind=m_rows[r].kind;
-        if(kind==WPK_TEXT){
-            m_name.setRect(cr);
-            m_name.setKeepVisible(m_panel);
-        }else if(kind==WPK_SLIDER){
-            const CGRect rr=m_row[k].rect();
-            m_slider[r].setRect(cr);
-            m_slider[r].setHitRect(CGRectMake(cr.origin.x-du(8),rr.origin.y,cr.size.width+du(16),rr.size.height));
-        }else if(kind==WPK_TOGGLE){
-            m_toggle[r].setRect(cr);
-            m_toggle[r].setHitRect(touchFloor()>0.0f?m_row[k].rect():CGRectMake(0,0,0,0));
-        }else if(kind==WPK_CHOICE){
-            float x=cr.origin.x;
-            for(int j=0;j<m_rows[r].nOpts&&j<WP_MAX_OPTS;j++){
-                m_opt[r][j].setRect(CGRectMake(x,cr.origin.y,0,cr.size.height));
-                x+=m_opt[r][j].fitWidth()+du(5);
-            }
-        }
+    const float photoH=du(110), photoPad=du(8);
+    for(int r=0;r<m_nAll;r++){
+        CGRect rr;
+        if(m_rows[r].kind!=WPK_PHOTO||!m_rl.rowRect(r,&rr)) continue;
+        m_photoRowTop=rr.origin.y+rr.size.height;
+        m_photoRect=CGRectMake(m_content.origin.x+du(12),m_photoRowTop-photoPad-photoH,photoH*1.5f,photoH);
     }
 }
 
@@ -588,15 +552,16 @@ void WorldPropertiesMenu::update(float etime){
     layout();
     using namespace GLW;
 
-    if(rowVisible("name")&&m_rows[rowOf("name")].kind==WPK_TEXT){
-        // Return in the name field is Save (when there is something to save). Escape only leaves it.
-        if(m_name.update()==TextField::EV_COMMIT){ save(); return; }
+    // Return in the name field is Save (when there is something to save). Escape only leaves it.
+    m_rl.update();
+    {
+        int k; RowList::Event ev;
+        while(m_rl.takeChange(&k,&ev)) if(ev==RowList::EV_COMMIT){ save(); return; }
     }
-    if(int wheel=eden_ui_take_wheel()) m_scroll.scrollBy(-wheel);
+    if(int wheel=eden_ui_take_wheel()) m_rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
-    const bool touch=touchFloor()>0.0f;
     for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
             touches[i].inuse=usage_id;
@@ -609,40 +574,11 @@ void WorldPropertiesMenu::update(float etime){
                 m_rail.beginDrag(my);
                 continue;
             }
-            if(m_scroll.hitBar(mx,my)&&m_scrollTouch<0){
-                m_scrollTouch=i; m_barDrag=true;
-                m_scroll.barBegin(my);
-                continue;
-            }
-            bool grabbed=false;
-            for(int k=0;k<m_nRows;k++){
-                if(!rowShown(k)) continue;
-                const int r=m_rowIdx[k];
-                if(m_rows[r].kind==WPK_SLIDER){
-                    if(m_sliderTouch<0&&m_slider[r].hit(mx,my)){
-                        m_sliderRow=r; m_sliderTouch=i; grabbed=true;
-                        m_slider[r].beginDrag(mx);
-                    }
-                    continue;
-                }
-                if(m_rows[r].kind!=WPK_CHOICE) continue;
-                for(int j=0;j<m_rows[r].nOpts&&j<WP_MAX_OPTS;j++)
-                    if(m_opt[r][j].hit(mx,my)){ m_heldRow=r; m_heldOpt=j; }
-            }
-            if(grabbed) continue;
-            if(m_scrollTouch<0&&mx>=m_content.origin.x&&mx<=m_content.origin.x+m_content.size.width&&
-               my>=m_content.origin.y&&my<=m_content.origin.y+m_content.size.height){
-                m_scrollTouch=i; m_barDrag=false;
-                m_scroll.beginContentDrag(my);
-            }
+            m_rl.touchDown(i,mx,my);
         }
         if(touches[i].inuse==usage_id&&touches[i].down==M_DOWN){
             const float mx=touches[i].mx, my=touches[i].my;
-            if(i==m_sliderTouch&&m_sliderRow>=0) m_slider[m_sliderRow].dragTo(mx);
-            if(i==m_scrollTouch){
-                if(m_barDrag) m_scroll.barDragTo(my);
-                else if(m_scroll.contentDragTo(my)) m_heldRow=m_heldOpt=-1;
-            }
+            m_rl.touchHeld(i,mx,my);
             if(i==m_railTouch&&m_rail.dragTo(my)) m_rail.setHeld(-1);
         }
         if(touches[i].inuse==usage_id&&touches[i].down==M_RELEASE){
@@ -653,23 +589,9 @@ void WorldPropertiesMenu::update(float etime){
             const bool saveHit=m_save.pressed()&&m_save.hit(mx,my);
             m_back.setPressed(false);
             m_save.setPressed(false);
-            const int heldRow=m_heldRow, heldOpt=m_heldOpt;
-            m_heldRow=m_heldOpt=-1;
-            if(i==m_sliderTouch){
-                if(m_sliderRow>=0){ m_slider[m_sliderRow].dragTo(mx); m_slider[m_sliderRow].endDrag(); }
-                m_sliderRow=m_sliderTouch=-1;
-                continue;
-            }
-            // A tap on the name row focuses its field (on touch anywhere on the row); any other
-            // release leaves it, as New World does.
-            bool focus=false;
-            for(int k=0;k<m_nRows;k++){
-                if(!rowShown(k)) continue;
-                const int r=m_rowIdx[k];
-                if(m_rows[r].kind==WPK_TEXT&&(m_name.hit(mx,my)||(touch&&m_row[k].hit(mx,my)))) focus=true;
-            }
-            if(!focus) blurFields();
-
+            // Every release goes to the list: a tap on the name row focuses its field (on touch anywhere on the
+            // row), any other release leaves it, as New World does.
+            m_rl.touchUp(i,mx,my);
             if(i==m_railTouch){
                 const bool scrolled=m_rail.scrolling();
                 m_rail.endDrag();
@@ -680,23 +602,8 @@ void WorldPropertiesMenu::update(float etime){
                 if(t>=0) selectTab(t);
                 continue;
             }
-            if(i==m_scrollTouch){
-                const bool scrolled=m_barDrag||m_scroll.scrolling();
-                m_scroll.endDrag();
-                m_scrollTouch=-1; m_barDrag=false;
-                if(scrolled) continue;
-            }
             if(backHit){ back(); return; }
             if(saveHit){ save(); return; }
-            if(heldRow>=0&&m_opt[heldRow][heldOpt].hit(mx,my)){ m_choice[heldRow]=heldOpt; continue; }
-            bool toggled=false;
-            for(int k=0;k<m_nRows&&!toggled;k++){
-                if(!rowShown(k)) continue;
-                const int r=m_rowIdx[k];
-                if(m_rows[r].kind==WPK_TOGGLE&&m_toggle[r].hit(mx,my)){ m_toggle[r].setOn(!m_toggle[r].on()); toggled=true; }
-            }
-            if(toggled) continue;
-            if(focus) m_name.focus();
         }
     }
 }
@@ -719,53 +626,29 @@ void WorldPropertiesMenu::render(){
     m_title.drawCentered(m_panel.origin.x+m_panel.size.width*0.5f, m_titleY, kText);
     m_rail.render();
 
-    bevel(m_content, BEVEL_CONTENT);
-    for(int k=0;k<m_nRows;k++){
-        if(!rowShown(k)) continue;
-        const int r=m_rowIdx[k];
-        const int kind=m_rows[r].kind;
-        if(kind==WPK_PHOTO){
-            const CGRect& P=m_photoRect;
-            bevel(P,BEVEL_SUNKEN);
-            const float in=du(3);
-            const CGRect I=CGRectMake(P.origin.x+in,P.origin.y+in,P.size.width-2*in,P.size.height-2*in);
-            if(m_photo){
-                // Aspect-fit inside the frame (a photo at H.16's 3:2 fills it exactly).
-                float w=I.size.width, h=w/m_photoAspect;
-                if(h>I.size.height){ h=I.size.height; w=h*m_photoAspect; }
-                fill(I,kBlack);
-                Pen::textured(true);
-                Pen::color(1,1,1,1);
-                m_photo->drawInRect(CGRectMake(I.origin.x+(I.size.width-w)*0.5f,I.origin.y+(I.size.height-h)*0.5f,w,h));
-            }else{
-                fill(I,kKeyline);
-                m_noPhoto.drawCentered(I.origin.x+I.size.width*0.5f,I.origin.y+(I.size.height+m_noPhoto.height())*0.5f,kWhite);
-            }
-            float x=P.origin.x+P.size.width+du(14), y=P.origin.y+P.size.height;
-            m_photoName.draw(x,y,kText);
-            y-=m_photoName.height()+du(4);
-            for(int i=0;i<3;i++){ m_photoLine[i].draw(x,y,kTextSecondary); y-=m_photoLine[i].height()+du(2); }
-            continue;
+    m_rl.render();
+    if(m_photoRect.size.width>0){
+        const CGRect& P=m_photoRect;
+        bevel(P,BEVEL_SUNKEN);
+        const float in=du(3);
+        const CGRect I=CGRectMake(P.origin.x+in,P.origin.y+in,P.size.width-2*in,P.size.height-2*in);
+        if(m_photo){
+            // Aspect-fit inside the frame (a photo at H.16's 3:2 fills it exactly).
+            float w=I.size.width, h=w/m_photoAspect;
+            if(h>I.size.height){ h=I.size.height; w=h*m_photoAspect; }
+            fill(I,kBlack);
+            Pen::textured(true);
+            Pen::color(1,1,1,1);
+            m_photo->drawInRect(CGRectMake(I.origin.x+(I.size.width-w)*0.5f,I.origin.y+(I.size.height-h)*0.5f,w,h));
+        }else{
+            fill(I,kKeyline);
+            m_noPhoto.drawCentered(I.origin.x+I.size.width*0.5f,I.origin.y+(I.size.height+m_noPhoto.height())*0.5f,kWhite);
         }
-        m_row[k].render();
-        if(kind==WPK_TEXT){ m_name.render(); continue; }
-        if(kind==WPK_SLIDER){ m_slider[r].render(); continue; }
-        if(kind==WPK_TOGGLE){ m_toggle[r].render(); continue; }
-        if(kind==WPK_VALUE){
-            if(!m_value[r].empty()){
-                float cw,ch;
-                controlSize(r,&cw,&ch);
-                const CGRect cr=m_row[k].controlRect(cw,ch);
-                m_value[r].draw(cr.origin.x,cr.origin.y+(cr.size.height+m_value[r].height())*0.5f,kText);
-            }
-            continue;
-        }
-        for(int j=0;j<m_rows[r].nOpts&&j<WP_MAX_OPTS;j++){
-            m_opt[r][j].setPressed(j==m_choice[r]||(r==m_heldRow&&j==m_heldOpt));
-            m_opt[r][j].render();
-        }
+        float x=P.origin.x+P.size.width+du(14), y=P.origin.y+P.size.height;
+        m_photoName.draw(x,y,kText);
+        y-=m_photoName.height()+du(4);
+        for(int i=0;i<3;i++){ m_photoLine[i].draw(x,y,kTextSecondary); y-=m_photoLine[i].height()+du(2); }
     }
-    m_scroll.render();
 
     GLW::end2D();
 }
@@ -779,8 +662,9 @@ CGRect WorldPropertiesMenu::controlRect(const char* which){
     if(!std::strcmp(which,"back")) return m_back.rect();
     if(!std::strcmp(which,"save")) return m_save.rect();
     if(!std::strcmp(which,"photo")) return m_photoRect;
-    if(!std::strcmp(which,"name")&&rowVisible("name")&&m_rows[rowOf("name")].kind==WPK_TEXT) return m_name.rect();
-    return CGRectMake(0,0,0,0);
+    CGRect r=CGRectMake(0,0,0,0);
+    if(!std::strcmp(which,"name")&&rowVisible("name")&&m_rows[rowOf("name")].kind==WPK_TEXT) m_rl.controlRect(rowOf("name"),&r);
+    return r;
 }
 
 CGRect WorldPropertiesMenu::tabRect(int t){ layout(); return m_rail.tileRect(t); }
@@ -788,8 +672,7 @@ void WorldPropertiesMenu::showTab(int t){ selectTab(t); layout(); }
 
 bool WorldPropertiesMenu::rowVisible(const char* key) const{
     const int r=rowOf(key);
-    for(int k=0;k<m_nRows&&r>=0;k++) if(m_rowIdx[k]==r) return true;
-    return false;
+    return r>=0&&m_rows[r].tab==m_tab;
 }
 
 bool WorldPropertiesMenu::rowEditable(const char* key) const{
@@ -800,43 +683,47 @@ bool WorldPropertiesMenu::rowEditable(const char* key) const{
 // Scrolls row r into view (the harness taps what it can see); false when r is not in this tab.
 bool WorldPropertiesMenu::reveal(int r){
     layout();
-    for(int k=0;k<m_nRows;k++){
-        if(m_rowIdx[k]!=r) continue;
-        if(!rowShown(k)){ m_scroll.ensureVisible(k); layout(); }
-        return true;
-    }
-    return false;
+    if(r<0||m_rows[r].tab!=m_tab) return false;
+    m_rl.showRow(r);
+    layout();
+    return true;
 }
 
 bool WorldPropertiesMenu::choiceRect(const char* key,int option,CGRect* rect){
     const int r=rowOf(key);
     if(r<0||m_rows[r].kind!=WPK_CHOICE||option<0||option>=m_rows[r].nOpts) return false;
     if(!reveal(r)) return false;
-    if(rect) *rect=m_opt[r][option].rect();
+    CGRect c;
+    if(!m_rl.optionRect(r,option,&c)) return false;
+    if(rect) *rect=c;
     return true;
 }
 
 int WorldPropertiesMenu::choice(const char* key) const{
     const int r=rowOf(key);
-    return (r>=0&&m_rows[r].kind==WPK_CHOICE)?m_rows[r].opts[m_choice[r]].value:-1;
+    return (r>=0&&m_rows[r].kind==WPK_CHOICE)?m_rows[r].opts[choiceOf(r)].value:-1;
 }
 
 bool WorldPropertiesMenu::toggleRect(const char* key,CGRect* rect){
     const int r=rowOf(key);
     if(r<0||m_rows[r].kind!=WPK_TOGGLE||!reveal(r)) return false;
-    if(rect) *rect=m_toggle[r].rect();
+    CGRect c;
+    if(!m_rl.controlRect(r,&c)) return false;
+    if(rect) *rect=c;
     return true;
 }
 
 bool WorldPropertiesMenu::toggle(const char* key) const{
     const int r=rowOf(key);
-    return r>=0&&m_rows[r].kind==WPK_TOGGLE&&m_toggle[r].on();
+    return r>=0&&m_rows[r].kind==WPK_TOGGLE&&m_rl.row(r).on;
 }
 
 bool WorldPropertiesMenu::sliderRect(const char* key,CGRect* rect){
     const int r=rowOf(key);
     if(r<0||m_rows[r].kind!=WPK_SLIDER||!reveal(r)) return false;
-    if(rect) *rect=m_slider[r].rect();
+    CGRect c;
+    if(!m_rl.controlRect(r,&c)) return false;
+    if(rect) *rect=c;
     return true;
 }
 
@@ -846,9 +733,11 @@ const char* WorldPropertiesMenu::value(const char* key) const{
 }
 
 const char* WorldPropertiesMenu::text(const char* key) const{
-    return (key&&!std::strcmp(key,"name"))?m_name.text().c_str():"";
+    const GLW::TextField* nf=(key&&!std::strcmp(key,"name"))?nameField():NULL;
+    return nf?nf->text().c_str():"";
 }
 
 bool WorldPropertiesMenu::focused(const char* key) const{
-    return key&&!std::strcmp(key,"name")&&m_name.focused();
+    const GLW::TextField* nf=(key&&!std::strcmp(key,"name"))?nameField():NULL;
+    return nf&&nf->focused();
 }

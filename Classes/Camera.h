@@ -19,7 +19,6 @@ public:
     Camera();
     ~Camera();
     void reset();
-    bool update(float etime);
     void render();
     void render2();
     // H.12: the one place the (eye, target) pair is derived from px/py/pz/yaw/pitch/mode/dist,

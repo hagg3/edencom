@@ -14,9 +14,6 @@
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 #include "SkyCycle.h"
 #include "Weather.h"     // AT.2a: overcast greys the stock fog colour
-#include "Clouds.h"      // AT.6: cloud shadows on the terrain passes
-#include "SunShadow.h"   // SH.3: sun shadows on them too
-#include "Ambient.h"     // AT.11: the water sparkle clock
 #include "World.h"       // AT.8: the camera in a liquid (Hud::underLiquid)
 #include "Hud.h"
 
@@ -276,10 +273,9 @@ void Graphics::setFogColor(const float clr[4]){
     s_fogColor.r=clr[0]; s_fogColor.g=clr[1]; s_fogColor.b=clr[2]; s_fogColor.a=clr[3];
 }
 extern "C" int eden_atmo_tier(void);      // port/src/seam/Settings.cpp (AT.1a): 0 Off, 1 Low, 2 High
-extern "C" int eden_atmo_element(int e);  // AT_HEIGHT_FOG, AT_WATER_TINT, AT_GLINT (Weather.h)
+extern "C" int eden_atmo_element(int e);  // AT_HEIGHT_FOG, AT_WATER_TINT (Weather.h)
 // AT.8: the camera is in a liquid and Video > Atmosphere is on (Off = the stock look: only the HUD fill).
 static const float UNDERWATER_FOG_END=24.0f;   // AT.11: 24 (was 28)
-static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
 static bool underwaterFog(){
     World* w=World::getWorld;
     return eden_atmo_tier()>0&&w&&w->hud&&w->hud->underLiquid;
@@ -330,41 +326,14 @@ void Graphics::applyHeightFog(){
     const float plane[4]={cx/n2,cy/n2,cz/n2,-(cx*m[12]+cy*m[13]+cz*m[14])/n2};
     R::setHeightFog(plane,params);
 }
-// AT.8: water's colour pulled toward the sky/fog colour by the day and the weather (Low and High), plus the High
-// tier's sun glint (AT.11: texel sparkles along the sun's path, the EDEN_WATER_GLINT twins), as R::setWaterTint on the transparent chunk draws. Call with the camera's view on the stack
-// (before the blocks' x0.25 push). Off under water (the fog covers it) and with the element off.
+// AT.8: water's colour pulled toward the sky/fog colour by the day and the weather (Low and High), as R::setWaterTint
+// on the transparent chunk draws. Call with the camera's view on the stack (before the blocks' x0.25 push). Off under water (the fog covers it) and with the element off.
 void Graphics::applyWaterTint(){
     if(!eden_atmo_element(AT_WATER_TINT)||underwaterFog()){ R::waterTintOff(); return; }
-    const float* m=R::mv().top().m;
-    float up[3]={m[4],m[5],m[6]};
-    const float un=sqrtf(up[0]*up[0]+up[1]*up[1]+up[2]*up[2]);
-    if(!(un>1e-6f)){ R::waterTintOff(); return; }
     float rgb[3]={s_fogColor.r,s_fogColor.g,s_fogColor.b};
     if(Weather::active()&&!SkyCycle::enabled())Weather::greySky(rgb);
     const float tint[4]={rgb[0],rgb[1],rgb[2],0.30f};
-    float sun[4]={0,0,0,0};
-    if(eden_atmo_tier()>=2&&eden_atmo_element(AT_GLINT)){
-        Vector s;
-        float day;
-        if(SkyCycle::enabled()){
-            const float t=clampf((SkyCycle::sunElevationDeg()-2.0f)/13.0f,0.0f,1.0f);
-            day=t*t*(3.0f-2.0f*t);
-            s=SkyCycle::sunDir();
-        }else{
-            day=sky_isNight()?0.0f:1.0f;
-            s=MakeVector(0.28f,0.94f,0.18f);
-        }
-        const float strength=0.55f*day*Weather::clearSky();
-        if(strength>0.01f){
-            // world -> eye: the view's 3x3 (column-major m), then unit length
-            float e[3];
-            for(int i=0;i<3;i++)e[i]=m[0*4+i]*s.x+m[1*4+i]*s.y+m[2*4+i]*s.z;
-            const float en=sqrtf(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]);
-            if(en>1e-6f){ sun[0]=e[0]/en; sun[1]=e[1]/en; sun[2]=e[2]/en; sun[3]=strength; }
-        }
-    }
-    const float upv[4]={up[0]/un,up[1]/un,up[2]/un,sun[3]>0?Ambient::clock()*0.7f:0.0f};   // AT.11: w = the sparkle clock
-    R::setWaterTint(tint,sun,upv);
+    R::setWaterTint(tint);
 }
 float Graphics::mistCullDistance(){
     const float s=Weather::fogScale();
@@ -376,23 +345,19 @@ void Graphics::setCameraFog(float zfar){
      changedFog=true;
      P_ZFAR=zfar;
 }
-// B.5a: user view distance. eden_view_distance is the Settings enum index (0 = Auto = the per-tier value
-// below, 1..6 = 4..9 chunks of radius). The far plane is ZFAR-25, so ZFAR = blocks + 25. Draw-culling only:
-// meshing and streaming are untouched. The cap is the meshed radius (~120 blocks), not the resident window.
-// B.5b-2: the cap is eden_meshed_radius_blocks() (120 at the default radius 9, the old literal), and
-// Auto follows a larger window out to it: at radius R the far plane sits at the meshed edge and the
-// fog ends 5 blocks short of it, as the tier value 145 does at R9. A smaller window clamps it.
-extern float eden_view_distance;
+// The far plane follows Settings > Video > Render distance (SIM.T3 merged the old B.5a View distance
+// knob into it). At radius R the cap is the meshed edge, (R-1)*CHUNK_SIZE-CHUNK_SIZE/2 (120 at the
+// default 9); a window larger than 9 draws out to it, a smaller one clamps the per-tier value, which at
+// R9 equals the cap (145 = 120+25; LOW_MEM_DEVICE/LOW_GRAPHICS are never set by the port, so the tier is
+// 145 on every device). The setting is read live: a lower radius picked inside a world culls now, the
+// window itself shrinks at the next world entry; a higher one waits for that entry.
+extern "C" int eden_window_radius_for_world(int height);   // Settings.cpp (B.5b-2)
 float Graphics::viewDistanceZFAR(float tierZfar){
-    const int cap=eden_meshed_radius_blocks();
-    int idx=(int)(eden_view_distance+.5f);
-    if(idx<=0){
-        if(T_RADIUS>T_RADIUS_DEFAULT)return cap+25>tierZfar?cap+25:tierZfar;
-        return cap+25<tierZfar?cap+25:tierZfar;
-    }
-    int blocks=(idx+3)*CHUNK_SIZE;
-    if(blocks>cap)blocks=cap;
-    return blocks+25;
+    int r=eden_window_radius_for_world(0);
+    if(r>T_RADIUS)r=T_RADIUS;
+    const int cap=eden_meshed_radius_blocks()-(T_RADIUS-r)*CHUNK_SIZE;   // the meshed edge at radius r
+    if(r>T_RADIUS_DEFAULT)return cap+25>tierZfar?cap+25:tierZfar;
+    return cap+25<tierZfar?cap+25:tierZfar;
 }
 void Graphics::setZFAR(float zfar){
 
@@ -462,8 +427,6 @@ void Graphics::beginTerrain(){
     changedFog=false;
     applyWorldFog();
     applyHeightFog();   // AT.5: before the x0.25 below (the plane is the camera's view)
-    Clouds::applyShadow();   // AT.6: likewise (R::setCloudShadow maps eye space through the camera's view)
-    SunShadow::apply();      // SH.3: likewise (R::setSunShadow maps eye space through the camera's view)
 	R::mv().push();
 	R::mv().scale(.25f,.25f,.25f);
     //glDisable(GL_DEPTH_TEST); 
@@ -479,8 +442,6 @@ void Graphics::endTerrain(){
     R::mv().pop();
     R::fogOff();
     R::heightFogOff();   // AT.5
-    R::cloudShadowOff(); // AT.6
-    R::sunShadowOff();   // SH.3
     R::waterTintOff();   // AT.8
     Pen::blend(false);
 	
@@ -577,23 +538,8 @@ void Graphics::prepareScene(){
 	
 	
 }*/
-void Graphics::drawRect(float x1,float y1,float x2,float y2){
-	float rectVertices[] = {
-		x1	  ,y1	 ,-.5   ,
-		x2    ,y1    ,-.5   ,		
-		x1	  ,y2    ,-.5   ,
-        x2 	  ,y2    ,-.5       
-    };   
-    // G.5b-7: TerrainGen2's dev view, inside World::renderFrame's JUST_TERRAIN_GEN bracket (texturing
-    // off): an untextured pen draw.
-    static const R::VertexFormat fmt = { 12, R::Attr{ R::A_F32, 3, 0 }, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{} };
-    R::setState(Pen::state());
-    R::Geometry g_ = {};
-    g_.fmt = &fmt; g_.vmem = rectVertices; g_.itype = R::I_NONE; g_.first = 0; g_.count = 4; g_.prim = R::TRIANGLE_STRIP;
-    R::draw2D(g_, 0, Pen::rgba());
-}
 // Untextured filled rect on R::draw2D, stating everything it needs (R4): alpha blend, no depth, no cull.
-// Same quad as drawRect (z -.5, strip order); the colour is the tint, not the shim's current colour.
+// z -.5, strip order; the colour is the tint, not the shim's current colour.
 void Graphics::fillRect(float x1,float y1,float x2,float y2,float r,float g,float b,float a){
     static const R::VertexFormat fmt = { 12, R::Attr{ R::A_F32, 3, 0 }, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{} };
     const float v[] = { x1,y1,-.5f,  x2,y1,-.5f,  x1,y2,-.5f,  x2,y2,-.5f };
@@ -623,70 +569,6 @@ void Graphics::startPreview(){
 }
 void Graphics::endPreview(){
 }
-void Graphics::drawSkybox(){
-	
-	Pen::color(1.0, 1.0, 1.0, 1.0f);
-	Pen::depthTest(false);
-	
-	Pen::cull(false);
-	/*Resources* res=[Resources getResources];
-	//front face
-	//back face
-	//left face
-	//right face
-	//bot face
-	//top face
-	//glBufferSubData(GL_ARRAY_BUFFER,0,sizeof(vertexStruct)*CUBE_VERTICES,vertices);
-	glEnable(GL_TEXTURE_2D);
-	 glTranslatef(-0.5f, -0.5f, -0.5f);	
-	
-	for(int f=0;f<6;f++){	
-		if(f==0)
-			//glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYFRONT].name);
-			glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYSIDE].name);
-		if(f==1)
-			//glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYBACK].name);
-			glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYSIDE].name);
-		if(f==2)
-			//glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYRIGHT].name);
-			glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYSIDE].name);
-		if(f==3)
-			//glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYLEFT].name);
-			glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYSIDE].name);
-		if(f==4)
-			glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYBOT].name);
-		if(f==5)
-			glBindTexture(GL_TEXTURE_2D, [res getTex:ICO_SKYTOP].name);
-						  
-			
-						  
-		glVertexPointer(3, GL_FLOAT, sizeof(vertexStruct), (void*)offsetof(vertexStruct,position)
-						);	
-						  
-						  
-						  
-		glTexCoordPointer(2, GL_FLOAT,  sizeof(vertexStruct),  (void*)offsetof(vertexStruct,texs)
-						 );
-						  
-						  
-						  
-						  
-						
-						  
-						  
-						 
-					  
-		 glDrawArrays(GL_TRIANGLES, f*6, 6);	
-						  
-						  			
-	}*/
-	
-	
-	Pen::cull(true);
-	Pen::depthTest(true);
-	
-}
-
 extern uint8_t blockColor[BLOCK_IDS][3];
 extern int blockTypeFaces[BLOCK_IDS][6];
 extern Vector colorTable[256];
@@ -773,6 +655,7 @@ void Graphics::drawFirework(float x,float y,float z, int color, float scale, flo
 	R::mv().pop();
     
 }
+// size: the box's grid divisor (1 whole voxel, 2 or 4 a small cell; x, y, z is its corner); -1 is Player::render's fallback body.
 void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
     // printg("drawCube: %f, %f, %f\n",x,y,z);
     // G.5b-4: an R::drawWorld inside Graphics::startPreview's state (the caller may turn culling off).
@@ -812,7 +695,6 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
         coloring=true;
     }
     int btype=World::getWorld->terrain->getLand(x,z,y);
-  //  if(buildsize==0)btype=getCustomc(x,z,y);
     if(btype!=TYPE_NONE){
        
        // type=btype;
@@ -937,13 +819,10 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
 	
 	
 	
-	if(buildsize==0){
-        R::mv().scale(.5f,.5f,.5f);
-    }
 	R::mv().translate(x, y, z); 
-   // printg("working tanslate: %f,%f,%f\n",x,y,z);
-    if(buildsize==2){
-        R::mv().scale(2,2,2);
+    if(buildsize>1){
+        const float f=1.0f/buildsize;
+        R::mv().scale(f,f,f);
     }
     x=(int)x;
     y=(int)y;

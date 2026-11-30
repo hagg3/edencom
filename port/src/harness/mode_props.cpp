@@ -1,6 +1,5 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "props".
 #include "harness.h"
-#include "../../../Classes/SrclikeMove.h"   // QA.19 --settings-selftest targets
 #include "../../../Classes/SkyCycle.h"
 #include "../../../Classes/Weather.h"
 
@@ -1257,34 +1256,38 @@ int run_sign_shot() {
 //   readback: the captured prefs file (stock rows under their stock names, port rows in thousandths) loaded
 //             as a boot would -> the dump equals dump.txt.
 extern "C" void  eden_prefs_reset_for_test(const char* path);
+extern "C" int   eden_settings_index_of(const char* key);
 extern "C" int   eden_get_crouch_enabled(void);
 extern "C" int   eden_get_block_preview(void);
 extern "C" int   eden_get_fly_allowed(void);
 }  // namespace g_props
 }  // namespace harness
-extern float eden_look_sensitivity, eden_srclike_sens, eden_fov_degrees, eden_view_distance, eden_render_distance,
-    eden_fps_normalize, eden_mouse_sensitivity_y, eden_hold_to_act, eden_hotbar_shown, eden_crosshair,
+extern float eden_look_sensitivity, eden_fov_degrees, eden_render_distance,
+    eden_mouse_sensitivity_y, eden_hold_to_act, eden_hotbar_shown, eden_crosshair,
     eden_render_scale, eden_fps_cap, eden_ui_scale, eden_display_layout,
     eden_gamepad_enabled, eden_gamepad_look_sensitivity, eden_gamepad_deadzone,
-    eden_save_backup, eden_upgrade_256z, eden_auto_lamp_light;
+    eden_upgrade_256z, eden_auto_lamp_light;
 extern float FLY_ACCEL_MULT, FLY_MAX_SPEED, FLY_BRAKING, FLY_VERTICAL_MULT, NOCLIP_SPEED;
 extern float TOUCH_LOOK_SENS_X, TOUCH_LOOK_SENS_Y, TOUCH_LOOK_SMOOTH, TOUCH_LOOK_GLIDE;
-extern bool CREATURE_WALK_VOICES, DOUBLE_BRUSH, DEV_CONSOLE_ALLOWED, FIRE_MELTS_ICE, FIRE_CHARS_VINES;
+extern bool CREATURE_WALK_VOICES, DEV_TOOLS_ALLOWED;
 extern bool touchControlsSoundEnabled, nightAmbienceEnabled;
 namespace harness {
 namespace g_props {
 static void settings_set_all() {
-    int toggles = 0;   // every other toggle keeps its default, so a swapped pair of rows cannot read alike
+    // Half the toggles (by FNV-1a of the key, so adding or removing a row never shifts the others) keep
+    // their default, so a swapped pair of rows cannot read alike.
+    auto keep_default = [](const char* key) {
+        unsigned h = 2166136261u;
+        for (; *key; ++key) h = (h ^ (unsigned char)*key) * 16777619u;
+        return (h & 1) != 0;
+    };
     for (int i = 0; i < eden_settings_count(); ++i) {
         const int k = eden_settings_kind(i);
         if (k != 0 && k != 1 && k != 2) continue;   // toggle, range, enum
-        if (!std::strcmp(eden_settings_key(i), "debug_menu")) continue;   // added after the capture: stays at its default (off) in both legs, alternation unchanged; --ui-selftest drives it
         if (!std::strcmp(eden_settings_key(i), "sharp_ui")) continue;   // PW.4b: read at window creation; stays at its device default
-        if (!std::strcmp(eden_settings_key(i), "sun_shadows")) continue;   // SH.3, the same: stays at its device default in both legs; --sunshadow-selftest drives it
         const float d = eden_settings_def(i), lo = eden_settings_min(i), hi = eden_settings_max(i);
-        const float v = k == 0 ? ((toggles++ % 2) ? d : (d != 0.0f ? 0.0f : 1.0f)) : (d != hi ? hi : lo);
+        const float v = k == 0 ? (keep_default(eden_settings_key(i)) ? d : (d != 0.0f ? 0.0f : 1.0f)) : (d != hi ? hi : lo);
         eden_settings_set(i, v);
-        if (!std::strcmp(eden_settings_key(i), "display_layout")) ++toggles;   // QA.21: the deleted legacy_menu toggle sat here; keeps the alternation (and dump.txt) unchanged
     }
 }
 static std::string settings_dump() {
@@ -1297,36 +1300,31 @@ static std::string settings_dump() {
         o += b;
     }
     World* w = World::getWorld;
-    SrclikeMove::Tunables& t = SrclikeMove::tunables();
     CocosDenshion::SimpleAudioEngine* ae = CocosDenshion::SimpleAudioEngine::sharedEngine();
     struct { const char* n; double v; } tg[] = {
-        {"eden_look_sensitivity", eden_look_sensitivity}, {"eden_srclike_sens", eden_srclike_sens},
-        {"eden_fov_degrees", eden_fov_degrees}, {"eden_view_distance", eden_view_distance},
-        {"eden_render_distance", eden_render_distance}, {"eden_fps_normalize", eden_fps_normalize},
+        {"eden_look_sensitivity", eden_look_sensitivity},
+        {"eden_fov_degrees", eden_fov_degrees},
+        {"eden_render_distance", eden_render_distance},
         {"eden_mouse_sensitivity_y", eden_mouse_sensitivity_y}, {"eden_hold_to_act", eden_hold_to_act},
         {"eden_hotbar_shown", eden_hotbar_shown}, {"eden_crosshair", eden_crosshair},
         {"eden_render_scale", eden_render_scale},
         {"eden_fps_cap", eden_fps_cap}, {"eden_ui_scale", eden_ui_scale},
         {"eden_display_layout", eden_display_layout},
         {"eden_gamepad_enabled", eden_gamepad_enabled}, {"eden_gamepad_look_sensitivity", eden_gamepad_look_sensitivity},
-        {"eden_gamepad_deadzone", eden_gamepad_deadzone}, {"eden_save_backup", eden_save_backup},
+        {"eden_gamepad_deadzone", eden_gamepad_deadzone},
         {"eden_upgrade_256z", eden_upgrade_256z},
         {"eden_auto_lamp_light", eden_auto_lamp_light},
         {"FLY_ACCEL_MULT", FLY_ACCEL_MULT}, {"FLY_MAX_SPEED", FLY_MAX_SPEED}, {"FLY_BRAKING", FLY_BRAKING},
         {"FLY_VERTICAL_MULT", FLY_VERTICAL_MULT}, {"NOCLIP_SPEED", NOCLIP_SPEED},
         {"TOUCH_LOOK_SENS_X", TOUCH_LOOK_SENS_X}, {"TOUCH_LOOK_SENS_Y", TOUCH_LOOK_SENS_Y},
         {"TOUCH_LOOK_SMOOTH", TOUCH_LOOK_SMOOTH}, {"TOUCH_LOOK_GLIDE", TOUCH_LOOK_GLIDE},
-        {"CREATURE_WALK_VOICES", CREATURE_WALK_VOICES}, {"DOUBLE_BRUSH", DOUBLE_BRUSH},
-        {"DEV_CONSOLE_ALLOWED", DEV_CONSOLE_ALLOWED}, {"FIRE_MELTS_ICE", FIRE_MELTS_ICE},
-        {"FIRE_CHARS_VINES", FIRE_CHARS_VINES}, {"touchControlsSoundEnabled", touchControlsSoundEnabled},
+        {"CREATURE_WALK_VOICES", CREATURE_WALK_VOICES},
+        {"DEV_TOOLS_ALLOWED", DEV_TOOLS_ALLOWED},
+        {"touchControlsSoundEnabled", touchControlsSoundEnabled},
         {"nightAmbienceEnabled", nightAmbienceEnabled},
         {"g_autosave_seconds", g_autosave_seconds}, {"g_shadow_mode", (double)g_shadow_mode},
         {"crouch", (double)eden_get_crouch_enabled()}, {"block_preview", (double)eden_get_block_preview()},
         {"fly_allowed", (double)eden_get_fly_allowed()}, {"camera_view", (double)eden_get_camera_view()},
-        {"srclike.enabled", (double)SrclikeMove::enabled()}, {"srclike.autobhop", (double)SrclikeMove::autoBhop()},
-        {"move.accelerate", t.accelerate}, {"move.airaccelerate", t.airaccelerate}, {"move.friction", t.friction},
-        {"move.stopspeed", t.stopspeed}, {"move.gravity", t.gravity}, {"move.maxvelocity", t.maxvelocity},
-        {"move.tickrate", t.tickrate},
         {"sky.enabled", (double)SkyCycle::enabled()}, {"sky.daylength", SkyCycle::dayLengthSeconds()},
         {"weather.mistheight", Weather::mistHeight()}, {"R::originalLighting", (double)R::originalLighting()},
         {"atmo.tier", (double)eden_atmo_tier()}, {"weather.enabled", (double)eden_weather_enabled()},
@@ -1412,6 +1410,113 @@ int run_settings_selftest() {
         got = settings_dump();
         std::snprintf(d, sizeof(d), "%s", got == want ? "" : settings_first_diff(got, want).c_str());
         check(got == want, "readback: a pre-QA.19 prefs file loads to the same values and targets", d);
+        // leg 3 (SIM.6): "dev_console" + "debug_menu" merged into "developer_tools": on when either old key was stored
+        // on, read once; the old keys are never written again; a stored developer_tools wins over them.
+        {
+            const int ti = eden_settings_index_of("developer_tools");
+            check(ti >= 0 && eden_settings_index_of("dev_console") < 0 && eden_settings_index_of("debug_menu") < 0 &&
+                      eden_settings_index_of("fps_normalize") < 0 && eden_settings_index_of("fire_melts_ice") < 0 &&
+                      eden_settings_index_of("fire_chars_vines") < 0,
+                  "SIM.6: developer_tools exists; the old dev, frame-rate and fire rows are gone", "");
+            struct Case { const char* name; const char* prefs; int want; };
+            const Case cases[] = {
+                {"neither old key", "dev_console\tn:0\ndebug_menu\tn:0\nfps_normalize\tn:0\nfire_melts_ice\tn:1000\n", 0},
+                {"no old key at all", "fly\tn:0\n", 0},
+                {"dev_console only", "dev_console\tn:1000\ndebug_menu\tn:0\n", 1},
+                {"debug_menu only", "dev_console\tn:0\ndebug_menu\tn:1000\n", 1},
+                {"both old keys", "dev_console\tn:1000\ndebug_menu\tn:1000\n", 1},
+                {"stored developer_tools off beats an old key on", "developer_tools\tn:0\ndev_console\tn:1000\n", 0},
+                {"stored developer_tools on, old keys off", "developer_tools\tn:1000\ndev_console\tn:0\n", 1},
+            };
+            for (const Case& c : cases) {
+                const std::string pf = g_opt.docs + "/prefs-devtools";
+                settings_write(pf, c.prefs);
+                eden_prefs_reset_for_test(pf.c_str());
+                eden_settings_test_reinit();
+                tick(2);
+                const int v = (int)eden_settings_get(ti);
+                std::snprintf(d, sizeof(d), "%s: developer_tools=%d want %d, tools=%d", c.name, v, c.want,
+                              (int)DEV_TOOLS_ALLOWED);
+                check(v == c.want && DEV_TOOLS_ALLOWED == (c.want != 0),
+                      "SIM.6: Developer tools migration drives the console button and the Debug menu", d);
+            }
+            // The migration persisted the new key; switching it off sticks across a reload, and no old key is written back.
+            const std::string pf = g_opt.docs + "/prefs-devtools";
+            settings_write(pf, "dev_console\tn:0\ndebug_menu\tn:1000\n");
+            eden_prefs_reset_for_test(pf.c_str());
+            eden_settings_test_reinit();
+            check(eden_settings_get(ti) == 1.0f, "SIM.6: debug_menu alone turns Developer tools on", "");
+            eden_settings_set(ti, 0.0f);
+            eden_prefs_reset_for_test(pf.c_str());
+            eden_settings_test_reinit();
+            const std::string after = settings_read(pf);
+            check(eden_settings_get(ti) == 0.0f && !DEV_TOOLS_ALLOWED,
+                  "SIM.6: Developer tools off stays off after a reload (not re-migrated)", "");
+            check(after.find("debug_menu\tn:1000") != std::string::npos && after.find("dev_console\tn:0") != std::string::npos,
+                  "SIM.6: the old dev keys are left as they were, never written", "");
+            std::remove(pf.c_str());
+        }
+        // leg 3b (SIM.T3): "view_distance" merged into "render_radius". A stored view 4..7 chunks caps the radius at
+        // chunks+1 (read once, marker view_distance_merged); Auto/8/9 change nothing; a smaller stored radius wins;
+        // the old key is never written; raising the radius afterwards sticks.
+        {
+            const int di = eden_settings_index_of("render_radius");
+            check(di >= 0 && eden_settings_index_of("view_distance") < 0, "SIM.T3: render_radius exists; view_distance is gone", "");
+            struct Case { const char* name; const char* prefs; int want; };
+            const Case cases[] = {
+                {"no old key", "fly\tn:0\n", 5},
+                {"view Auto", "view_distance\tn:0\n", 5},
+                {"view 4 -> R5", "view_distance\tn:1000\n", 1},
+                {"view 7 -> R8", "view_distance\tn:4000\n", 4},
+                {"view 8 -> no change", "view_distance\tn:5000\n", 5},
+                {"view 9 at R16 -> no change", "view_distance\tn:6000\nrender_radius\tn:8000\n", 8},
+                {"view 5 at R16 -> R6", "view_distance\tn:2000\nrender_radius\tn:8000\n", 2},
+                {"view 6 at R4 -> R4 kept", "view_distance\tn:3000\nrender_radius\tn:0\n", 0},
+                {"already merged", "view_distance\tn:1000\nview_distance_merged\tn:1000\n", 5},
+            };
+            const std::string pf = g_opt.docs + "/prefs-viewdist";
+            for (const Case& c : cases) {
+                settings_write(pf, c.prefs);
+                eden_prefs_reset_for_test(pf.c_str());
+                eden_settings_test_reinit();
+                tick(2);
+                const int v = (int)eden_settings_get(di);
+                std::snprintf(d, sizeof(d), "%s: render_radius=%d want %d", c.name, v, c.want);
+                check(v == c.want, "SIM.T3: View distance migrates into Render distance once", d);
+            }
+            settings_write(pf, "view_distance\tn:1000\n");
+            eden_prefs_reset_for_test(pf.c_str());
+            eden_settings_test_reinit();
+            eden_settings_set(di, 5.0f);
+            eden_prefs_reset_for_test(pf.c_str());
+            eden_settings_test_reinit();
+            const std::string after = settings_read(pf);
+            check(eden_settings_get(di) == 5.0f, "SIM.T3: a radius raised after the migration stays raised", "");
+            check(after.find("view_distance\tn:1000") != std::string::npos, "SIM.T3: the old view_distance key is left as it was", "");
+            std::remove(pf.c_str());
+        }
+        // leg 4 (SIM.7): the shelved Srclike movement rows (srclike_*, the seven move_* sliders) are gone; their stored
+        // keys load and are ignored, and are never written back.
+        {
+            bool gone = true;
+            for (const char* k : {"srclike_movement", "srclike_settings_open", "srclike_autobhop", "srclike_sens", "move_accelerate",
+                                  "move_airaccelerate", "move_friction", "move_stopspeed", "move_gravity", "move_maxvelocity",
+                                  "move_tickrate"})
+                if (eden_settings_index_of(k) >= 0) gone = false;
+            check(gone, "SIM.7: the Srclike movement and Movement tuning rows are gone", "");
+            const std::string pf = g_opt.docs + "/prefs-srclike";
+            const char* kOld = "srclike_movement\tn:1000\nsrclike_autobhop\tn:1000\nsrclike_sens\tn:5000\nmove_gravity\tn:1500000\n";
+            settings_write(pf, kOld);
+            eden_prefs_reset_for_test(pf.c_str());
+            eden_settings_test_reinit();
+            tick(2);
+            const int fi = eden_settings_index_of("fov");
+            if (fi >= 0) eden_settings_set(fi, eden_settings_get(fi));   // a write
+            const std::string after = settings_read(pf);
+            check(after.find("srclike_movement\tn:1000") != std::string::npos && after.find("move_gravity\tn:1500000") != std::string::npos,
+                  "SIM.7: the old Srclike keys are left as they were, never written", after.c_str());
+            std::remove(pf.c_str());
+        }
         eden_prefs_reset_for_test(nullptr);
         if (g_opt.settingsDump) std::fputs(got.c_str(), stdout);
     }

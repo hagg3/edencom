@@ -1,10 +1,10 @@
 //
-//  NewWorldMenu.mm
+//  NewWorldMenu.cpp
 //  Eden
 //
 //  Stage U.5: the New World screen. See NewWorldMenu.h for what it replaced and how Stage H
 //  extends it; the shape (fixed RailFrame panel, IconRail, TwoLineRows in a variable-height
-//  ScrollView, the usage_id touch claim) is SettingsMenu.mm's, which is the one to compare against.
+//  ScrollView, the usage_id touch claim) is SettingsMenu.cpp's, which is the one to compare against.
 //
 
 #include "NewWorldMenu.h"
@@ -75,7 +75,7 @@ static const NWRow kRows[]={
 enum { NW_ROWS=(int)(sizeof(kRows)/sizeof(kRows[0])) };
 
 // The pending-choice seam (port/src/seam/Menu.cpp): one-shot values that showAlertWorldType()
-// and FileManager::probeWorldHeight() take instead of asking. Declared here, as SettingsMenu.mm
+// and FileManager::probeWorldHeight() take instead of asking. Declared here, as SettingsMenu.cpp
 // declares the settings accessors.
 extern "C" {
     void eden_menu_set_pending_world_type(int flat);
@@ -83,7 +83,7 @@ extern "C" {
     void eden_menu_set_pending_generator(const unsigned char* rec28);   // H.4: NULL = none
 }
 
-static const int usage_id=13;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), Keybinds (11), WorldBrowser (12)
+static const int usage_id=TOUCH_NEWWORLD;
 
 // ---------------------------------------------------------------------------------------------
 NewWorldMenu::NewWorldMenu(){
@@ -91,30 +91,50 @@ NewWorldMenu::NewWorldMenu(){
     m_type=NW_DEFAULT_TYPE;
     m_builtType=-1;
     m_builtU=0;
-    m_heldRow=m_heldOpt=-1;
-    m_nRows=0;
     m_titleY=0;
-    m_scrollTouch=m_railTouch=-1;
-    m_barDrag=false;
+    m_railTouch=-1;
     m_panel=m_content=CGRectMake(0,0,0,0);
     m_previewRect=CGRectMake(0,0,0,0);
-    m_sliderRow=m_sliderTouch=-1;
-    m_diceHeld=false;
     m_randomSeed=1;
     m_preview=NULL;
     for(int i=0;i<4;i++) m_previewKey[i]=-1;
-    for(int r=0;r<NW_MAX_ROWS;r++){ m_choice[r]=0; m_rowIdx[r]=-1; }
     int icons[NW_TYPES];
     for(int t=0;t<NW_TYPES;t++) icons[t]=kTypes[t].icon;
     m_rail.setTiles(icons,NW_TYPES);
-    for(int r=0;r<NW_ROWS&&r<NW_MAX_ROWS;r++){
+    // One RowList row per kRows entry, same index, built once: a type switch only hides the rows it has no use
+    // for, so every control keeps its value across tabs (the name typed on Flat is still there on Classic).
+    std::vector<GLW::RowList::Row> rows;
+    for(int r=0;r<NW_ROWS;r++){
         const NWRow& R=kRows[r];
-        if(R.kind==NW_TEXT||R.kind==NW_SEED) m_field[r].setMaxBytes(R.maxBytes);
-        if(R.kind==NW_TEXT) m_field[r].setWorldNameOnly(true);   // FT.3
-        if(R.kind==NW_CHOICE) m_choice[r]=R.def;
-        if(R.kind==NW_TOGGLE) m_toggle[r].setOn(R.def!=0);
-        if(R.kind==NW_SLIDER){ m_slider[r].setRange(0,(float)(R.nOpts-1),1); m_slider[r].setValue((float)R.def); }
+        GLW::RowList::Row row;
+        row.title=R.title;
+        row.hint=R.hint;
+        switch(R.kind){
+        case NW_TEXT: case NW_SEED:
+            row.kind=GLW::RowList::FIELD;
+            row.maxBytes=R.maxBytes;
+            row.worldName=R.kind==NW_TEXT;   // FT.3
+            if(R.kind==NW_SEED) row.detail="Random";
+            break;
+        case NW_CHOICE:
+            row.kind=GLW::RowList::SEGMENT;
+            for(int j=0;j<R.nOpts;j++) row.options.push_back(R.opts[j].label);
+            row.choice=R.def;
+            break;
+        case NW_SLIDER:   // detented over `opts`, no readout: the hint names the level
+            row.kind=GLW::RowList::SLIDER;
+            row.min=0; row.max=(float)(R.nOpts-1); row.step=1; row.value=(float)R.def;
+            row.trackW=260; row.readoutW=0;
+            break;
+        case NW_TOGGLE: row.kind=GLW::RowList::TOGGLE; row.on=R.def!=0; break;
+        default:
+            row.kind=GLW::RowList::CUSTOM;   // NW_PREVIEW: the top-down image is drawn over the box
+            row.boxW=150; row.boxH=150;
+            break;
+        }
+        rows.push_back(row);
     }
+    m_rl.setRows(rows);
 }
 
 NewWorldMenu::~NewWorldMenu(){ blurFields(); delete m_preview; }
@@ -125,8 +145,21 @@ int NewWorldMenu::rowOf(const char* key) const{
     return -1;
 }
 
-void NewWorldMenu::blurFields(){
-    for(int r=0;r<NW_ROWS;r++) if(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED) m_field[r].blur();
+void NewWorldMenu::blurFields(){ m_rl.blurFields(); }
+
+// The selected option of a NW_CHOICE row, or a NW_SLIDER row's detent.
+int NewWorldMenu::choiceOf(int r) const{
+    const GLW::RowList::Row& row=m_rl.row(r);
+    return kRows[r].kind==NW_SLIDER?(int)(row.value+0.5f):row.choice;
+}
+
+bool NewWorldMenu::rowActive(int r) const{
+    if(!(kRows[r].types&(1u<<m_type))) return false;
+    if(!std::strcmp(kRows[r].key,"scale")){   // H.4: scale is 256z only (hidden, not greyed)
+        const int hr=rowOf("height");
+        if(hr>=0&&kRows[hr].opts[choiceOf(hr)].value!=256) return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -156,26 +189,26 @@ void NewWorldMenu::rollSeed(){
     char buf[16];
     std::snprintf(buf,sizeof(buf),"%d",m_randomSeed);
     const int sr=rowOf("seed");
-    if(sr>=0){ m_field[sr].setText(""); m_field[sr].setPlaceholder(buf); }
+    if(sr>=0){ m_rl.setText(sr,""); m_rl.field(sr)->setPlaceholder(buf); }
 }
 int NewWorldMenu::seed() const{
     const int sr=rowOf("seed");
-    const int v=sr>=0?seedFromText(m_field[sr].text().c_str()):0;
+    const int v=sr>=0?seedFromText(m_rl.field(sr)->text().c_str()):0;
     return v?v:m_randomSeed;
 }
 void NewWorldMenu::classicSettings(ClassicGen* g) const{
     classic_default_params(g,seed());
     const int hr=rowOf("height");
-    const bool tall=hr<0||kRows[hr].opts[m_choice[hr]].value==256;
+    const bool tall=hr<0||kRows[hr].opts[choiceOf(hr)].value==256;
     const int sc=rowOf("scale");
-    if(sc>=0&&tall) g->scale4=(unsigned char)kRows[sc].opts[(int)(m_slider[sc].value()+0.5f)].value;
+    if(sc>=0&&tall) g->scale4=(unsigned char)kRows[sc].opts[choiceOf(sc)].value;
     int r;
-    if((r=rowOf("hills"))>=0) g->hilliness=(unsigned char)kRows[r].opts[m_choice[r]].value;
-    if((r=rowOf("caves"))>=0) g->caves=(unsigned char)kRows[r].opts[m_choice[r]].value;
-    if((r=rowOf("trees"))>=0) g->trees=(unsigned char)kRows[r].opts[m_choice[r]].value;
-    if((r=rowOf("size"))>=0)  g->size=(unsigned char)kRows[r].opts[m_choice[r]].value;
-    if((r=rowOf("flowers"))>=0) g->flowers=m_toggle[r].on()?1:0;
-    if((r=rowOf("clouds"))>=0)  g->clouds=m_toggle[r].on()?1:0;
+    if((r=rowOf("hills"))>=0) g->hilliness=(unsigned char)kRows[r].opts[choiceOf(r)].value;
+    if((r=rowOf("caves"))>=0) g->caves=(unsigned char)kRows[r].opts[choiceOf(r)].value;
+    if((r=rowOf("trees"))>=0) g->trees=(unsigned char)kRows[r].opts[choiceOf(r)].value;
+    if((r=rowOf("size"))>=0)  g->size=(unsigned char)kRows[r].opts[choiceOf(r)].value;
+    if((r=rowOf("flowers"))>=0) g->flowers=m_rl.row(r).on?1:0;
+    if((r=rowOf("clouds"))>=0)  g->clouds=m_rl.row(r).on?1:0;
 }
 
 // The Classic preview (generator-plan.md §5.3): the heightmap only, 128x128 samples one every
@@ -187,7 +220,7 @@ void NewWorldMenu::updatePreview(){
     ClassicGen g;
     classicSettings(&g);
     const int hr=rowOf("height");
-    const int height=hr>=0?kRows[hr].opts[m_choice[hr]].value:256;
+    const int height=hr>=0?kRows[hr].opts[choiceOf(hr)].value:256;
     const int key[4]={g.seed,g.scale4,g.hilliness,height};
     if(m_preview&&!std::memcmp(key,m_previewKey,sizeof(key))) return;
     std::memcpy(m_previewKey,key,sizeof(key));
@@ -235,7 +268,7 @@ const char* NewWorldMenu::hintFor(int r){
     const NWRow& R=kRows[r];
     char buf[160];
     if(!std::strcmp(R.key,"scale")){
-        const int v=(int)(m_slider[r].value()+0.5f);
+        const int v=choiceOf(r);
         std::snprintf(buf,sizeof(buf),"%s: the landscape %s. New Dawn 256 only.",R.opts[v].label,
                       v==0?"of the original game":"taller and wider");
         m_hint[r]=buf;
@@ -254,7 +287,7 @@ const char* NewWorldMenu::hintFor(int r){
 // not taken, so Back does not burn a "World N".
 void NewWorldMenu::open(){
     m_open=true;
-    for(int r=0;r<NW_ROWS;r++) if(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED) m_field[r].setText("");
+    for(int r=0;r<NW_ROWS;r++) if(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED) m_rl.setText(r,"");
     rollSeed();                          // H.4: a fresh seed per visit (shown as the placeholder)
     m_autoName.clear();
     Menu* menu=World::getWorld?World::getWorld->menu:NULL;
@@ -264,18 +297,15 @@ void NewWorldMenu::open(){
         m_autoName=buf;
     }
     const int nr=rowOf("name");
-    if(nr>=0) m_field[nr].setPlaceholder(m_autoName.c_str());
-    m_scroll.setFirst(0);
-    m_scrollTouch=m_railTouch=-1;
-    m_barDrag=false;
-    m_heldRow=m_heldOpt=-1;
-    m_sliderRow=m_sliderTouch=-1;
-    m_diceHeld=false;
+    if(nr>=0) m_rl.field(nr)->setPlaceholder(m_autoName.c_str());
+    m_rl.setFirst(0);
+    m_rl.cancelTouches();
+    m_railTouch=-1;
     m_builtType=-1;
     layout();
     // With a keyboard the name is one keystroke away; on touch, raising the system keyboard
     // unasked would cover the screen before the player has seen it.
-    if(nr>=0&&GLW::touchFloor()==0.0f) m_field[nr].focus();
+    if(nr>=0&&GLW::touchFloor()==0.0f) m_rl.field(nr)->focus();
 }
 
 void NewWorldMenu::close(){
@@ -291,7 +321,7 @@ void NewWorldMenu::back(){ close(); }
 void NewWorldMenu::selectType(int t){
     if(t<0||t>=NW_TYPES||t==m_type) return;
     m_type=t;
-    m_scroll.setFirst(0);
+    m_rl.setFirst(0);
     m_builtType=-1;
 }
 
@@ -311,38 +341,6 @@ void NewWorldMenu::buildLabels(){
     m_play.setIcon(UIICON_PLAY);
     m_play.setTone(GLW::Button::TONE_POSITIVE);
     m_play.sizeToFit();
-    m_dice.setLabel("Random",du(20));
-    m_dice.sizeToFit();
-    m_nRows=0;
-    const int hr=rowOf("height");
-    const bool tall=hr<0||kRows[hr].opts[m_choice[hr]].value==256;
-    for(int r=0;r<NW_ROWS&&m_nRows<NW_MAX_ROWS;r++){
-        if(!(kRows[r].types&(1u<<m_type))) continue;
-        if(!std::strcmp(kRows[r].key,"scale")&&!tall) continue;   // H.4: scale is 256z only (hidden, not greyed)
-        m_rowIdx[m_nRows++]=r;
-        if(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED) m_field[r].setPointSize(du(20));
-        for(int j=0;j<kRows[r].nOpts&&j<NW_MAX_OPTS;j++){
-            m_opt[r][j].setLabel(kRows[r].opts[j].label,du(20));
-            m_opt[r][j].sizeToFit();
-        }
-    }
-}
-
-void NewWorldMenu::controlSize(int r,float* w,float* h) const{
-    using namespace GLW;
-    const NWRow& R=kRows[r];
-    if(R.kind==NW_TEXT){ *w=du(320); *h=du(34); return; }
-    if(R.kind==NW_SEED){ *w=du(200)+du(5)+m_dice.fitWidth(); *h=du(34); return; }
-    if(R.kind==NW_SLIDER){ *w=du(260); *h=du(29); return; }
-    if(R.kind==NW_TOGGLE){ *w=Toggle::designW(); *h=Toggle::designH(); return; }
-    if(R.kind==NW_PREVIEW){ *w=du(150); *h=du(150); return; }
-    float cw=0;
-    for(int j=0;j<R.nOpts&&j<NW_MAX_OPTS;j++) cw+=m_opt[r][j].fitWidth()+(j?du(5):0.0f);
-    *w=cw; *h=du(29);
-}
-
-bool NewWorldMenu::rowShown(int k) const{
-    return k>=m_scroll.first()&&k<m_scroll.first()+m_scroll.visible()&&k<m_nRows;
 }
 
 void NewWorldMenu::layout(){
@@ -351,67 +349,24 @@ void NewWorldMenu::layout(){
     const RailFrame f=railFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
-    m_back.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
+    m_back.setRect(f.barButton(T.origin.x));
     titlebarHit(m_back);
-    m_play.setRect(CGRectMake(T.origin.x+T.size.width-m_play.fitWidth(),T.origin.y,0,T.size.height));
+    m_play.setRect(f.barButton(T.origin.x+T.size.width-m_play.fitWidth()));
     titlebarHit(m_play);
     m_titleY=f.titleY(m_title);
     m_rail.setRect(f.rail);
     m_rail.setSelected(m_type);
-    m_scroll.setBarRect(f.bar);
     m_content=f.content;
-    const CGRect& C=m_content;
-
-    float heights[NW_MAX_ROWS];
-    for(int k=0;k<m_nRows;k++){
-        const int r=m_rowIdx[k];
-        if(kRows[r].kind==NW_CHOICE){
-            // UX.2 (B1): the option group lives in the control column (at most 60 % of the row), so
-            // FT.9's fit rule shrinks the labels instead of the group running past the row.
-            const int n=std::min(kRows[r].nOpts,(int)NW_MAX_OPTS);
-            const float colW=C.size.width*0.6f-du(10)-du(5)*(n-1);
-            for(int j=0;j<n;j++){ m_opt[r][j].setMaxWidth(std::max(colW/n,du(64))); }
-        }
-        float cw,ch;
-        controlSize(r,&cw,&ch);
-        m_row[k].build(kRows[r].title,hintFor(r),C.size.width,cw,ch);
-        m_row[k].setLast(k==m_nRows-1);
-        heights[k]=m_row[k].height();
+    for(int r=0;r<NW_ROWS;r++){
+        m_rl.setHidden(r,!rowActive(r));
+        const char* h=hintFor(r);
+        if(m_rl.row(r).hint!=h) m_rl.setHint(r,h);
     }
-    m_scroll.setRowHeights(heights,m_nRows,C.size.height);
-
-    for(int k=0;k<m_nRows;k++){
-        if(!rowShown(k)) continue;
-        const int r=m_rowIdx[k];
-        m_row[k].setOrigin(C.origin.x,C.origin.y+C.size.height-m_scroll.rowOffset(k));
-        float cw,ch;
-        controlSize(r,&cw,&ch);
-        const CGRect cr=m_row[k].controlRect(cw,ch);
-        if(kRows[r].kind==NW_TEXT){
-            m_field[r].setRect(cr);
-            m_field[r].setKeepVisible(m_panel);   // the iOS keyboard leaves Play and the rows visible
-        }else if(kRows[r].kind==NW_SEED){
-            const float bw=m_dice.fitWidth();
-            m_field[r].setRect(CGRectMake(cr.origin.x,cr.origin.y,cr.size.width-bw-du(5),cr.size.height));
-            m_field[r].setKeepVisible(m_panel);
-            m_dice.setRect(CGRectMake(cr.origin.x+cr.size.width-bw,cr.origin.y,0,cr.size.height));
-        }else if(kRows[r].kind==NW_SLIDER){
-            const CGRect rr=m_row[k].rect();
-            m_slider[r].setRect(cr);
-            m_slider[r].setHitRect(CGRectMake(cr.origin.x-du(8),rr.origin.y,cr.size.width+du(16),rr.size.height));
-        }else if(kRows[r].kind==NW_TOGGLE){
-            m_toggle[r].setRect(cr);
-            m_toggle[r].setHitRect(touchFloor()>0.0f?m_row[k].rect():CGRectMake(0,0,0,0));
-        }else if(kRows[r].kind==NW_PREVIEW){
-            m_previewRect=cr;
-        }else{
-            float x=cr.origin.x;
-            for(int j=0;j<kRows[r].nOpts&&j<NW_MAX_OPTS;j++){
-                m_opt[r][j].setRect(CGRectMake(x,cr.origin.y,0,cr.size.height));
-                x+=m_opt[r][j].fitWidth()+du(5);
-            }
-        }
-    }
+    m_rl.setKeepVisible(m_panel);   // the iOS keyboard leaves Play and the rows visible
+    m_rl.layout(m_content,f.bar);
+    const int pr=rowOf("preview");
+    CGRect pc;
+    m_previewRect=pr>=0&&m_rl.controlRect(pr,&pc)?pc:CGRectMake(0,0,0,0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -423,11 +378,11 @@ void NewWorldMenu::play(){
     Menu* menu=World::getWorld?World::getWorld->menu:NULL;
     if(!menu||menu->loading) return;
     const int nr=rowOf("name");
-    std::string name=nr>=0?m_field[nr].text():std::string();
+    std::string name=nr>=0?m_rl.field(nr)->text():std::string();
     const size_t a=name.find_first_not_of(" \t"), b=name.find_last_not_of(" \t");
     name=(a==std::string::npos)?std::string():name.substr(a,b-a+1);
     const int hr=rowOf("height");
-    const int height=hr>=0?kRows[hr].opts[m_choice[hr]].value:256;
+    const int height=hr>=0?kRows[hr].opts[choiceOf(hr)].value:256;
     const int flat=kTypes[m_type].flat;
     const int playType=m_type;
     close();
@@ -453,17 +408,19 @@ void NewWorldMenu::update(float etime){
     layout();
     using namespace GLW;
 
-    for(int r=0;r<NW_ROWS;r++){
-        if(kRows[r].kind!=NW_TEXT&&kRows[r].kind!=NW_SEED) continue;
-        if(kRows[r].kind==NW_SEED&&m_type!=NW_CLASSIC_TYPE) continue;
-        // Return in the name field is Play: the form's default action. Escape only leaves the field.
-        if(m_field[r].update()==TextField::EV_COMMIT){ play(); return; }
+    // Return in a field is Play: the form's default action. Escape only leaves the field.
+    m_rl.update();
+    {
+        int k; RowList::Event ev;
+        while(m_rl.takeChange(&k,&ev)){
+            if(ev==RowList::EV_COMMIT){ play(); return; }
+            if(ev==RowList::EV_ACTIVATE&&!std::strcmp(kRows[k].key,"seed")) rollSeed();   // the Random button
+        }
     }
-    if(int wheel=eden_ui_take_wheel()) m_scroll.scrollBy(-wheel);
+    if(int wheel=eden_ui_take_wheel()) m_rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
-    const bool touch=touchFloor()>0.0f;
     for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
             touches[i].inuse=usage_id;
@@ -476,42 +433,11 @@ void NewWorldMenu::update(float etime){
                 m_rail.beginDrag(my);
                 continue;
             }
-            if(m_scroll.hitBar(mx,my)&&m_scrollTouch<0){
-                m_scrollTouch=i; m_barDrag=true;
-                m_scroll.barBegin(my);
-                continue;
-            }
-            bool grabbed=false;
-            for(int k=0;k<m_nRows;k++){
-                if(!rowShown(k)) continue;
-                const int r=m_rowIdx[k];
-                if(kRows[r].kind==NW_SLIDER){
-                    // H.4: the down edge moves the thumb (a tap on the track jumps there), as Settings.
-                    if(m_sliderTouch<0&&m_slider[r].hit(mx,my)){
-                        m_sliderRow=r; m_sliderTouch=i; grabbed=true;
-                        m_slider[r].beginDrag(mx);
-                    }
-                    continue;
-                }
-                if(kRows[r].kind==NW_SEED){ m_diceHeld=m_dice.hit(mx,my); m_dice.setPressed(m_diceHeld); continue; }
-                if(kRows[r].kind!=NW_CHOICE) continue;
-                for(int j=0;j<kRows[r].nOpts&&j<NW_MAX_OPTS;j++)
-                    if(m_opt[r][j].hit(mx,my)){ m_heldRow=r; m_heldOpt=j; }
-            }
-            if(grabbed) continue;
-            if(m_scrollTouch<0&&mx>=m_content.origin.x&&mx<=m_content.origin.x+m_content.size.width&&
-               my>=m_content.origin.y&&my<=m_content.origin.y+m_content.size.height){
-                m_scrollTouch=i; m_barDrag=false;
-                m_scroll.beginContentDrag(my);
-            }
+            m_rl.touchDown(i,mx,my);   // the scrollbar, a slider's thumb, a button; else a content drag (still a tap)
         }
         if(touches[i].inuse==usage_id&&touches[i].down==M_DOWN){
             const float mx=touches[i].mx, my=touches[i].my;
-            if(i==m_sliderTouch&&m_sliderRow>=0) m_slider[m_sliderRow].dragTo(mx);
-            if(i==m_scrollTouch){
-                if(m_barDrag) m_scroll.barDragTo(my);
-                else if(m_scroll.contentDragTo(my)){ m_heldRow=m_heldOpt=-1; m_diceHeld=false; m_dice.setPressed(false); }
-            }
+            m_rl.touchHeld(i,mx,my);
             if(i==m_railTouch&&m_rail.dragTo(my)) m_rail.setHeld(-1);
         }
         if(touches[i].inuse==usage_id&&touches[i].down==M_RELEASE){
@@ -522,27 +448,13 @@ void NewWorldMenu::update(float etime){
             const bool playHit=m_play.pressed()&&m_play.hit(mx,my);
             m_back.setPressed(false);
             m_play.setPressed(false);
-            const int heldRow=m_heldRow, heldOpt=m_heldOpt;
-            m_heldRow=m_heldOpt=-1;
-            const bool diceHit=m_diceHeld&&m_dice.hit(mx,my);
-            m_diceHeld=false;
-            m_dice.setPressed(false);
-            if(i==m_sliderTouch){
-                if(m_sliderRow>=0){ m_slider[m_sliderRow].dragTo(mx); m_slider[m_sliderRow].endDrag(); }
-                m_sliderRow=m_sliderTouch=-1;
-                continue;                     // a drag that ends over a button does not press it
+            // Every release goes to the list: a tap on a field row focuses its field, any other release leaves it.
+            m_rl.touchUp(i,mx,my);
+            {
+                int k; RowList::Event ev;
+                while(m_rl.takeChange(&k,&ev))
+                    if(ev==RowList::EV_ACTIVATE&&!std::strcmp(kRows[k].key,"seed")) rollSeed();
             }
-            // A tap on a text row focuses its field — on touch anywhere on the row (the floor raises
-            // the hit box, not the art) — and any other release leaves it, as a desktop form does.
-            int focus=-1;
-            for(int k=0;k<m_nRows;k++){
-                if(!rowShown(k)) continue;
-                const int r=m_rowIdx[k];
-                if(kRows[r].kind==NW_TEXT&&(m_field[r].hit(mx,my)||(touch&&m_row[k].hit(mx,my)))) focus=r;
-                if(kRows[r].kind==NW_SEED&&!m_dice.hit(mx,my)&&(m_field[r].hit(mx,my)||(touch&&m_row[k].hit(mx,my)))) focus=r;
-            }
-            if(focus<0) blurFields();
-
             if(i==m_railTouch){
                 const bool scrolled=m_rail.scrolling();
                 m_rail.endDrag();
@@ -553,28 +465,8 @@ void NewWorldMenu::update(float etime){
                 if(t>=0) selectType(t);
                 continue;
             }
-            if(i==m_scrollTouch){
-                const bool scrolled=m_barDrag||m_scroll.scrolling();
-                m_scroll.endDrag();
-                m_scrollTouch=-1; m_barDrag=false;
-                if(scrolled) continue;        // a scroll is not a tap on what it ended over
-            }
             if(backHit){ close(); return; }
             if(playHit){ play(); return; }
-            if(heldRow>=0&&m_opt[heldRow][heldOpt].hit(mx,my)){
-                m_choice[heldRow]=heldOpt;
-                if(!std::strcmp(kRows[heldRow].key,"height")) m_builtType=-1;   // Scale shows at 256 only
-                continue;
-            }
-            if(diceHit){ rollSeed(); continue; }
-            bool toggled=false;
-            for(int k=0;k<m_nRows&&!toggled;k++){
-                if(!rowShown(k)) continue;
-                const int r=m_rowIdx[k];
-                if(kRows[r].kind==NW_TOGGLE&&m_toggle[r].hit(mx,my)){ m_toggle[r].setOn(!m_toggle[r].on()); toggled=true; }
-            }
-            if(toggled) continue;
-            if(focus>=0) m_field[focus].focus();
         }
     }
 }
@@ -597,34 +489,19 @@ void NewWorldMenu::render(){
     m_title.drawCentered(m_panel.origin.x+m_panel.size.width*0.5f, m_titleY, kText);
     m_rail.render();
 
-    bevel(m_content, BEVEL_CONTENT);
-    for(int k=0;k<m_nRows;k++){
-        if(!rowShown(k)) continue;
-        const int r=m_rowIdx[k];
-        m_row[k].render();
-        if(kRows[r].kind==NW_TEXT){ m_field[r].render(); continue; }
-        if(kRows[r].kind==NW_SEED){ m_field[r].render(); m_dice.render(); continue; }
-        if(kRows[r].kind==NW_SLIDER){ m_slider[r].render(); continue; }
-        if(kRows[r].kind==NW_TOGGLE){ m_toggle[r].render(); continue; }
-        if(kRows[r].kind==NW_PREVIEW){
-            updatePreview();
-            bevel(m_previewRect,BEVEL_SUNKEN);
-            if(m_preview){
-                const float in=du(3);
-                Pen::textured(true);
-                Pen::color(1,1,1,1);
-                m_preview->drawInRect(CGRectMake(m_previewRect.origin.x+in,m_previewRect.origin.y+in,
-                                                 m_previewRect.size.width-2*in,m_previewRect.size.height-2*in));
-            }
-            continue;
-        }
-        // A choice is a segmented pair: pressed == selected (design-system.md), and the held one.
-        for(int j=0;j<kRows[r].nOpts&&j<NW_MAX_OPTS;j++){
-            m_opt[r][j].setPressed(j==m_choice[r]||(r==m_heldRow&&j==m_heldOpt));
-            m_opt[r][j].render();
+    m_rl.render();
+    const int pr=rowOf("preview");
+    if(pr>=0&&m_previewRect.size.width>0){
+        updatePreview();
+        bevel(m_previewRect,BEVEL_SUNKEN);
+        if(m_preview){
+            const float in=du(3);
+            Pen::textured(true);
+            Pen::color(1,1,1,1);
+            m_preview->drawInRect(CGRectMake(m_previewRect.origin.x+in,m_previewRect.origin.y+in,
+                                             m_previewRect.size.width-2*in,m_previewRect.size.height-2*in));
         }
     }
-    m_scroll.render();
 
     GLW::end2D();
 }
@@ -637,51 +514,45 @@ CGRect NewWorldMenu::controlRect(const char* which){
     if(!which) return CGRectMake(0,0,0,0);
     if(!std::strcmp(which,"back")) return m_back.rect();
     if(!std::strcmp(which,"play")) return m_play.rect();
-    if(!std::strcmp(which,"dice")) return m_dice.rect();
-    const int r=rowOf(which);
-    if(r>=0&&(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED)) return m_field[r].rect();
-    if(r>=0&&kRows[r].kind==NW_PREVIEW) return m_previewRect;
-    return CGRectMake(0,0,0,0);
+    CGRect r=CGRectMake(0,0,0,0);
+    if(!std::strcmp(which,"dice")){ const int sr=rowOf("seed"); if(sr>=0) m_rl.buttonRect(sr,&r); return r; }
+    const int row=rowOf(which);
+    if(row>=0&&(kRows[row].kind==NW_TEXT||kRows[row].kind==NW_SEED||kRows[row].kind==NW_PREVIEW)) m_rl.controlRect(row,&r);
+    return r;
 }
 
 bool NewWorldMenu::rowVisible(const char* key) const{
     const int r=rowOf(key);
-    for(int k=0;k<m_nRows&&r>=0;k++) if(m_rowIdx[k]==r) return true;
-    return false;
+    return r>=0&&rowActive(r);
 }
 
-// Scrolls row r into view (the harness taps what it can see); false when r is not in this list.
-static bool nw_reveal(int r,int nRows,const int* rowIdx,GLW::ScrollView& scroll){
-    for(int k=0;k<nRows;k++){
-        if(rowIdx[k]!=r) continue;
-        if(!(k>=scroll.first()&&k<scroll.first()+scroll.visible())) scroll.ensureVisible(k);
-        return true;
-    }
-    return false;
-}
-
+// Scrolls row r into view (the harness taps what it can see); false when r is not in this type's list.
 bool NewWorldMenu::toggleRect(const char* key,CGRect* rect){
     const int r=rowOf(key);
-    if(r<0||kRows[r].kind!=NW_TOGGLE) return false;
+    if(r<0||kRows[r].kind!=NW_TOGGLE||!rowActive(r)) return false;
     layout();
-    if(!nw_reveal(r,m_nRows,m_rowIdx,m_scroll)) return false;
+    m_rl.showRow(r);
     layout();
-    if(rect) *rect=m_toggle[r].rect();
+    CGRect c;
+    if(!m_rl.controlRect(r,&c)) return false;
+    if(rect) *rect=c;
     return true;
 }
 
 bool NewWorldMenu::toggle(const char* key) const{
     const int r=rowOf(key);
-    return r>=0&&kRows[r].kind==NW_TOGGLE&&m_toggle[r].on();
+    return r>=0&&kRows[r].kind==NW_TOGGLE&&m_rl.row(r).on;
 }
 
 bool NewWorldMenu::sliderRect(const char* key,CGRect* rect){
     const int r=rowOf(key);
-    if(r<0||kRows[r].kind!=NW_SLIDER) return false;
+    if(r<0||kRows[r].kind!=NW_SLIDER||!rowActive(r)) return false;
     layout();
-    if(!nw_reveal(r,m_nRows,m_rowIdx,m_scroll)) return false;
+    m_rl.showRow(r);
     layout();
-    if(rect) *rect=m_slider[r].rect();
+    CGRect c;
+    if(!m_rl.controlRect(r,&c)) return false;
+    if(rect) *rect=c;
     return true;
 }
 
@@ -693,28 +564,27 @@ void NewWorldMenu::showType(int t){ selectType(t); layout(); }
 
 bool NewWorldMenu::choiceRect(const char* key,int option,CGRect* rect){
     const int r=rowOf(key);
-    if(r<0||kRows[r].kind!=NW_CHOICE||option<0||option>=kRows[r].nOpts) return false;
+    if(r<0||kRows[r].kind!=NW_CHOICE||option<0||option>=kRows[r].nOpts||!rowActive(r)) return false;
     layout();
-    for(int k=0;k<m_nRows;k++){
-        if(m_rowIdx[k]!=r) continue;
-        if(!rowShown(k)){ m_scroll.ensureVisible(k); layout(); }
-        if(rect) *rect=m_opt[r][option].rect();
-        return true;
-    }
-    return false;
+    m_rl.showRow(r);
+    layout();
+    CGRect c;
+    if(!m_rl.optionRect(r,option,&c)) return false;
+    if(rect) *rect=c;
+    return true;
 }
 
 int NewWorldMenu::choice(const char* key) const{
     const int r=rowOf(key);
-    return (r>=0&&kRows[r].kind==NW_CHOICE)?kRows[r].opts[m_choice[r]].value:-1;
+    return (r>=0&&kRows[r].kind==NW_CHOICE)?kRows[r].opts[choiceOf(r)].value:-1;
 }
 
 const char* NewWorldMenu::text(const char* key) const{
     const int r=rowOf(key);
-    return (r>=0&&(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED))?m_field[r].text().c_str():"";
+    return (r>=0&&(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED))?m_rl.field(r)->text().c_str():"";
 }
 
 bool NewWorldMenu::focused(const char* key) const{
     const int r=rowOf(key);
-    return r>=0&&(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED)&&m_field[r].focused();
+    return r>=0&&(kRows[r].kind==NW_TEXT||kRows[r].kind==NW_SEED)&&m_rl.field(r)->focused();
 }

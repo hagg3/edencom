@@ -65,7 +65,7 @@ static int           g_drawable_h = 0;
 // classic 16:9 layout. Web has always handled that — `public/eden-viewport.js` fits the CANVAS to
 // the engine's aspect and letterboxes the rest — and native had no equivalent, so it stretched a
 // 16:9 layout across a 4:3 screen. That is not a cosmetic bug: `gluPerspective(..., P_ASPECT_RATIO,
-// ...)` and `Util.mm`'s findWorldCoords raycast both assume the RENDERED BOX IS THE ENGINE'S
+// ...)` and `Util.cpp`'s findWorldCoords raycast both assume the RENDERED BOX IS THE ENGINE'S
 // ASPECT, so a distorted box stretches the scene *and misaims every touch*. Reported from an
 // iPad Air 2 as "HUD slightly squashed, switches don't respond, mine does nothing" — one cause.
 //
@@ -212,7 +212,7 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
     // letterboxed one. SDL_WINDOW_FULLSCREEN with a zero-ish size lets UIKit hand back the real
     // device bounds, and HIGH_PIXEL_DENSITY is what makes that a RETINA drawable rather than a
     // point-sized one — the same distinction EAGLView.mm's contentScaleFactor made in 2010 and
-    // the same one IS_IPAD encodes (CLAUDE.md convention 3). RESIZABLE is meaningless there.
+    // the same one IS_IPAD encodes (always true on the port). RESIZABLE is meaningless there.
     const SDL_WindowFlags kFlags = SDL_WINDOW_OPENGL |
                                    (g_drawable_1x ? (SDL_WindowFlags)0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) |
 #if defined(EDEN_PLATFORM_IOS)
@@ -310,7 +310,7 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
     SDL_GetWindowSizeInPixels(g_window, &g_drawable_w, &g_drawable_h);
 
     // Seed the viewport mirror before the engine's first draw, for the same reason the web twin
-    // does: Util.mm's unproject reads GL_VIEWPORT, and an all-zeros rect there is a silent wrong
+    // does: Util.cpp's unproject reads GL_VIEWPORT, and an all-zeros rect there is a silent wrong
     // answer rather than an error.
     eden_apply_viewport();
 
@@ -420,11 +420,11 @@ void eden_set_drawable_size(int width, int height) {
 // is why macOS never reproduced it. So the allocation saves GL_RENDERBUFFER_BINDING and puts it back.
 //
 // WHAT ELSE A SCALED PASS CHANGES, and what was checked:
-//   * picking: Util.mm's findWorldCoords unprojects against R::pickViewport, the engine's POINT
+//   * picking: Util.cpp's findWorldCoords unprojects against R::pickViewport, the engine's POINT
 //     space, never the real viewport, so a smaller framebuffer cannot misaim a tap;
 //   * point sprites (smoke, fire, debris) are sized in framebuffer pixels, so the draw path scales
 //     them by g_point_px_scale (gl_renderer.cpp's sprite draw) to keep their size on screen;
-//   * the camera-mode screenshot (Util.mm glReadPixels) and --shot both read the window's
+//   * the camera-mode screenshot (Util.cpp glReadPixels) and --shot both read the window's
 //     framebuffer after the composite, so they see the composited frame;
 //   * the HUD runs with depth testing off (Graphics::beginHud), so the window framebuffer's depth
 //     no longer receiving the scene's depth changes nothing it draws.

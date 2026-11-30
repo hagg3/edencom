@@ -1,9 +1,9 @@
 //
-//  TouchLook.mm
+//  TouchLook.cpp
 //  Emod — Stage L: the touch drag camera. See TouchLook.h and docs/player-input-camera.md.
 //
 //  Direct manipulation: the camera turns a fixed number of degrees per WINDOW point the finger
-//  moves, every event's motion counted (Input.mm accumulates t->ldx/ldy before its int
+//  moves, every event's motion counted (Input.cpp accumulates t->ldx/ldy before its int
 //  truncation). An optional One-Euro filter smooths the finger's POSITION, not its delta, so the
 //  total is conserved: when the finger stops the filtered position converges on the real one, and
 //  release flushes what is left. Smoothing 0 bypasses the filter, so 0 is raw exactly.

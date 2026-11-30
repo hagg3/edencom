@@ -22,7 +22,7 @@
 
 #include <string>
 
-extern bool DEBUG_MENU_ALLOWED;   // Settings > Experiments > Debug menu (port/src/seam/Settings.cpp)
+extern bool DEV_TOOLS_ALLOWED;   // Settings > Experiments > Developer tools (port/src/seam/Settings.cpp): the Debug menu AND the HUD console button (Hud.cpp)
 
 namespace DebugMenu {
 

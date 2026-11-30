@@ -1,7 +1,7 @@
 # Lighting, Liquids, Portals, Fireworks & Effects
 
 Grab-bag of the dynamic systems layered on the voxel grid. Fire/TNT propagation lives
-in `Terrain.cpp` and is documented in [world-and-terrain.md](world-and-terrain.md).
+in `TerrainOps.cpp` and is documented in [world-and-terrain.md](world-and-terrain.md).
 
 ## Lighting (root-level `Lighting.cpp` + `Lighting.h`)
 
@@ -9,7 +9,7 @@ in `Terrain.cpp` and is documented in [world-and-terrain.md](world-and-terrain.m
 root*, not `Classes/` (`Classes/Lighting.c` exists but is not in the build). **The same goes for the
 header:** the real one is the repo-root `Lighting.h` (the one `Eden.xcodeproj` lists).
 `Classes/Lighting.h` is an empty stock stub with the *same* include guard (`Eden_Lighting_h`), and a
-bare `#include "Lighting.h"` from a file in `Classes/` resolves to the stub first. `Terrain.cpp` did
+bare `#include "Lighting.h"` from a file in `Classes/` resolves to the stub first. `TerrainOps.cpp` did
 exactly that until R.3 and now imports `"../Lighting.h"`.
 
 - Data (**modified from stock, Stage R / R.3, 2026-10-03**): the light field is one RGB byte-triple
@@ -100,7 +100,7 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
     slots around S (`sweepLightingColumn` with a hit that splats into scratch, clipped by a slot
     mask), then published brick by brick: unchanged bricks are not touched, changed ones are copied
     in place (or taken from / returned to the pool) and their chunk marked for re-meshing
-    (`addToUpdateList2`). A mesh worker reading the live table therefore never sees a cleared brick
+    (`addToUpdateList`). A mesh worker reading the live table therefore never sees a cleared brick
     that did not change, and one that did is re-meshed anyway. Scratch is at most 9 columns of bricks.
   - **Byte-identical to the sweep.** The 5×5 is visited in ascending slot order, the order the sweep's
     cursor walks the window, so every voxel gets the same contributions in the same order. (Each
@@ -176,7 +176,7 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   `8f02…` / `349d…`. Use a world with lightboxes (Diane's home window has 6; `F3 W64` is its lossless
   `--to-64` copy, `--at=65408,30,66288`) and compare an FNV-1a hash of the light after the sweep
   completes, and run it once with the bug put back. Since R.3 that hash is permanent:
-  `eden_debug_light_state()` (`port/src/seam/DebugState.cpp`; `.light` on native `--stage1`) walks
+  `eden_debug_light_state()` (`port/src/harness/probes.cpp`; `.light` on native `--stage1`) walks
   every voxel in the dense order through `lightAtToroidal()`, so it reads the same for the dense array
   and the bricks (`580637df278f24c9` on W64, `7fd87220d15161e5` on W256, 2732 lit voxels, both).
   **`--stage1` alone does not exercise brick reuse:** a deliberately broken clear (bricks pooled
@@ -185,7 +185,7 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   `destroyBlock`, across the toroidal seam and both y clips, then a fresh sweep) caught it at once.
   `--light-selfcheck` keeps the stock dense array beside the bricks, written by the stock code, and
   reports voxels where they differ (`mismatch`, must be 0).
-- Consumption: `calcLight(x,z,y, skylight, channel)` (`Terrain.cpp`) adds
+- Consumption: `calcLight(x,z,y, skylight, channel)` (`TerrainOps.cpp`) adds
   `light/64` to the base skylight and clamps to 1.5; the mesher bakes this into
   vertex colors. Skylight is 1.0 by day, 0.35 at night: `sky_isNight()` (`Classes/SkyCycle`), which is the
   painted sky being the night palette entry (`colorTable[54]`, `sky_paintedNight()`) unless Experiments ›
@@ -195,7 +195,7 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   `R::setWorldLight(SkyCycle::worldLight(bakedNight))`: `L(t)` for a day bake, `L(t)/0.35` for a night one
   (times a warm/cool tint), so the two match away from lamps and the flip's re-mesh streams in without a
   patchwork (`--sky-shot` flip frames: ≤ 1 level). **It really streams since QA.9 (2026-11-13):** every
-  whole-window request (`sky_requestNightRemesh` → `terrain_requestWindowRemesh`, `Terrain.cpp`: the flip, a
+  whole-window request (`sky_requestNightRemesh` → `terrain_requestWindowRemesh`, `TerrainStream.cpp`: the flip, a
   cycle toggle at night, `paintSky`, the region walk) sets `window_remesh_owed`, which holds the mesh pass to
   `BULK_RELOAD_CHUNK_BUDGET` (96) non-empty chunks a frame until a pass defers nothing (about 7 frames at
   the default radius). Before that the pass was unbudgeted outside a bulk reload, so a flip meshed and
@@ -204,7 +204,7 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   count, and all re-baked within a bounded number of frames); `--console-mutate=flipburst` fails it. The
   Shadows setting's two whole-window re-meshes (`Shadow.cpp`) are still one frame. `L` is 1.0 above 15°, 0.35 at -4°, 0.2625 by -18°. Flowers
   take the current bit's light; door / golden-cube / creature LightSets blend the stock day and night values
-  (`SkyCycle::blendLight`). Cycle off, none of this runs (`--scene-shot` 0/66). There is no sun direction in the lighting; `getShadow` still returns a constant 1.0
+  (`SkyCycle::blendLight`). Cycle off, none of this runs (`--scene-shot` 0/66). There is no sun direction in the lighting; the 1.x `getShadow` (a constant 1.0) is deleted
   and the 1.x `shadowarray` code stays commented out as archaeology. The port's replacement is the
   baked top-face shadows below (H.2).
 
@@ -214,7 +214,7 @@ terms. Plan and gates: `WORKING/feature-archaeology-2026-10-13/shadows-plan.md`.
 - **Lamp tint:** Video › *Tinted lamp shadows* (`shadow_lamp_tint`, default off, `shadow_setLampTint`): by day (skylight 1) a shaded top face
   adds no brick-store (lamp) light in `shadow_lightTops`, so shadows are plain grey like any block's; on = the earlier behaviour (lamp colour tints shade).
 - **Setting:** Video › *Shadows* = Off / Classic / Smooth (`shadows` in `Settings.cpp`; engine
-  global `g_shadow_mode`). **Default Off** until the user's T look picks the shipped one. Not in
+  global `g_shadow_mode`). **Default Classic** (`kSettings[]` default 1). Not in
   the graphics presets (CPU meshing only). Native `--shadows=off|classic|smooth` is a
   **non-persisting override** (`shadow_setOverride`): native prefs are global, not per `--docs`, so
   a test must not write the player's setting.
@@ -223,9 +223,8 @@ terms. Plan and gates: `WORKING/feature-archaeology-2026-10-13/shadows-plan.md`.
   (a tester saw no shadows indoors/underground when only the topmost block counted). `shadow_gather(x0,z0,y0,out)`
   builds, per mesh, an 18×18-column × 16-y table of gaps (`SHADOW_GATHER_BYTES` = 5184 B) straight from
   `blockarray` (≤ 39 blocks scanned per column); 0 = no caster within reach. With a single layer above
-  a face it equals the old topmost-only value. `shadowTop[T_SIZE*T_SIZE]` (the y of each column's topmost
-  caster, toroidal like `GBLOCK`, 83 KB at R9) survives only as the diagnostic `--shadow-selftest` checks
-  (`stale`). Derived, never saved — no format change. Casters: everything except air, cloud, liquids (every level), glass, weave and `IS_OBJECT` blocks
+  a face it equals the old topmost-only value. No per-column top is stored: the harness probes scan
+  `blockarray` on demand. Derived, never saved — no format change. Casters: everything except air, cloud, liquids (every level), glass, weave and `IS_OBJECT` blocks
   (`g_shadow_caster[]`, built from `blockinfo` flags, so a new block type needs no table edit).
 - **Shade:** a covering column's weight is 16 when its nearest caster is 1–8 blocks above the face's block,
   fading to 0 at 24 (`SHADOW_REACH_FULL/END`), so deep caves keep today's brightness and the
@@ -237,10 +236,8 @@ terms. Plan and gates: `WORKING/feature-archaeology-2026-10-13/shadows-plan.md`.
   `f==5` (top) faces; side faces are not shaded (deferred to the T look). `top_shadow` in
   `rebuild2()` stays dead: it carries the ramp factor, and reviving it would darken ramp tops even
   with shadows Off. The light store itself is untouched (`--shadow-selftest` step 4 checks its hash).
-- **Upkeep (on or off):** `Terrain::addChunk` flags the column; `shadow_syncLandedColumns()` rescans
-  flagged columns right before the mesh pass in `prepareAndLoadGeometry`; `Terrain::setLand` calls
-  `shadow_onSetLand(x,z,y,oldtype,type)` after its `GBLOCK` write (keeps `shadowTop`; cheap).
-  Only with shadows on: a block **turning into or out of a caster** (any y, not just the top) dirties the
+- **Upkeep:** `Terrain::setLand` calls `shadow_onSetLand(x,z,y,oldtype,type)` after its `GBLOCK`
+  write; nothing runs on a landing (the mesher reads `blockarray` directly). Only with shadows on: a block **turning into or out of a caster** (any y, not just the top) dirties the
   chunks covering the 3×3 of columns × `[y−23, y−1]`,
   and `columnMeshable` also waits for the 4 diagonal columns. So **Off schedules and meshes
   byte-for-byte like stock** (same `geom`/`full`, same mesh-bench time).
@@ -249,65 +246,12 @@ terms. Plan and gates: `WORKING/feature-archaeology-2026-10-13/shadows-plan.md`.
 - **Cost (Mac, `--mesh-bench=31`, 3 interleaved runs):** Classic +2.2 % (64z) / +1.1 % (256z) per
   re-mesh, Smooth +3.9 % / +3.1 %; Off = stock.
 - **Gates:** `--shadow-selftest` (CI runs it at the default radius and at `--radius=16`; `--height=256`
-  is a manual leg; `--shadow-mutate=nohook|nodirty|
-  nolanding|nodiag` must each FAIL), and CI's "geometry 64z shadows" leg (`geom` unchanged, `full`
-  pinned in `check-stage1.py`). Probes: `eden_debug_shadow_state` (`stale` must be 0),
+  is a manual leg; `--shadow-mutate=nodirty|nodiag` must each FAIL), and CI's "geometry 64z shadows" leg (`geom` unchanged, `full`
+  pinned in `check-stage1.py`). Probes: `eden_debug_shadow_state`, `eden_debug_shadow_top` (an on-demand column scan),
   `eden_debug_top_shade`, `eden_debug_chunk_mesh_hash`.
 
-### Sun shadows (`Classes/SunShadow.{h,cpp}`) — *new (SH.3, 2026-11-16)*
-A GPU shadow map cast along the sun's angle by terrain near the player: crisp 1/8-block texels, no soft
-edges. The renderer half (depth target, `P_DEPTH`/`P_DEPTH_ALPHA`, the `EDEN_SUN_SHADOW` program twin) is
-`Classes/Renderer.h` and `port/docs/renderer.md`.
-- **Setting:** Experiments › *Sun shadows* (`sun_shadows`, `video.sun_shadows`; the console name keeps the Video
-  group). An Experiment, default **off** on every platform; on the Air 2 class the row is hidden and the value
-  reads as off (`eden_sun_shadows_offered()`). The graphics presets set it off too (the High preset no longer
-  turns it on). Native `--sunshadows=off|on` is a non-persisting override; **every scripted harness mode forces it off** unless
-  the flag is given, so no selftest, shot or `--stage1` pin moves.
-- **Replaces the baked shadows:** while sun shadows are on, the mesher runs with H.2 Off
-  (`shadow_setSunReplace`, which beats both the *Shadows* setting and `--shadows=`). Switching costs one
-  whole-window re-mesh each way, counted by `g_shadow_remeshes`. The *Shadows* row stays and shows "Off while
-  Sun shadows is on." (`eden_settings_inactive_hint`).
-- **The map:** one orthographic depth map looking down the sun, 2048 texels a side on desktop and 1024 on iOS
-  (`TF_DEPTH16`: 8 / 2 MiB; 256 / 128 blocks across). The light basis is right-handed: right = normalize(+z ×
-  −sun), up = sun × right. The centre is the eye's `shadow.snap` cell, then nudged across the sun to whole
-  texels, so a world point keeps its texel from one re-render to the next. Shaded distance = min(half-width
-  − 1.75 snaps, `shadow.distance`, render radius × 16), fading out over its last 8 blocks.
-- **Sun:** `SkyCycle::shadowSun(dir, day, quantDeg)` is shared with the cloud shadows (`Clouds::applyShadow`
-  calls it with a step of 0, so their pixels are unchanged). The map's sun is quantised to `shadow.sun_step`
-  degrees of arc (0.5°: shadows tick, never swim); `day` is not. Strength = `shadow.strength` × day × (1 −
-  `Clouds::weatherShare()`): at night and under an overcast sky it is 0, so there is no pass and no lookup, and
-  the map is kept for the morning.
-- **Re-rendered only when dirty** (`SunShadow::renderMap`, from `World::renderFrame` before `R::beginScene`,
-  pass `P_R_SHADOW`): the map was created; a `shadow.*` tunable changed; the eye is **more than a snap from
-  the map's centre on any axis** (hysteresis: standing or jumping across a cell edge costs nothing, a walk
-  re-renders about once a snap); the quantised sun moved; a re-uploaded or dropped chunk overlaps the map's
-  light-space box (`noteChunk` from `prepareVBO`/`dropGeometry`; a column landing far away does not count); or
-  the window changed (`reset` from `allocateMemory`/`deallocateMemory`/`clearBlocks`). `EDEN_SUNSHADOW_TRACE=1`
-  logs why each re-render happened.
-- **Casters:** a walk over `chunkTablec` (not the camera's render list: chunks behind the camera cast), each
-  chunk's box tested against the map's in light space. Per chunk: the opaque stream's sun-facing face buckets
-  plus the angled bucket 6, and the same buckets of stream 2 alpha-tested on atlas2 (leaves and glass cast
-  their texture's shape; water vertices collapse, so water casts nothing). **Bucket directions are 0 −z, 1 +z,
-  2 −x, 3 +x, 4 −y, 5 +y** (the mesher's `dz2`/`dx2`/`dy2` tables). Pass state: polygon offset 2 / 4, no cull.
-  Creatures, the player, doors, golden cubes, portals and flowers neither cast nor (creatures) receive.
-- **Lookup:** `apply()` (in `Graphics::beginTerrain` and `Terrain::render2`, before the blocks' ×0.25) states
-  `R::setSunShadow` with ssMat = bias × light ortho × light view × inverse(camera view); `endTerrain` and the
-  sky pass call `R::sunShadowOff()`. The shader shades a fragment whose gap behind the map's first surface is
-  more than 1/16 block, fully up to `shadow.reach_full` (24) blocks along the ray and fading to none at
-  `shadow.reach_end` (48), so deep caves keep their own light. Where a cloud shadow already falls, the sun
-  shadow is not stacked on it.
-- **Off = absent:** setting off, the Air 2 class, a refused depth framebuffer (logged once; behaves off for the
-  rest of the run) or a scripted mode: no texture, no framebuffer, no depth program, no caster walk, no
-  uniforms. Turning it off frees the map at the next frame.
-- **Tunables (console, not stored):** `shadow.distance`, `shadow.strength`, `shadow.reach_full`,
-  `shadow.reach_end`, `shadow.sun_step`, `shadow.snap` (`Console.cpp` `bridgeShadow`; see
-  `console-reference.md`).
-- **Gate:** `--sunshadow-selftest` (headless, null backend, a 512-texel map): off = absent; idle 600 frames =
-  no re-render; 1 block walked = none, past a snap = one; a sun step = one; an edit inside the box = one, far
-  outside = none; a chunk behind the camera casts; night and a storm = no pass and no lookup; the *Shadows*
-  replace (one re-mesh each way); the Air 2 class. Pixels (the sign of ssMat, acne, the look) need a window.
-
 ## Liquids (`Classes/Liquids.cpp`)
+A small-block host (type 80) is solid to liquids: a source beside one spreads around it and never into it (`--smallblocks-selftest` section 7).
 
 Water and lava are voxels with the fill level encoded in the type
 (`TYPE_WATER` full=4 → `WATER3/2/1`; same for lava). Helpers: `getLevel(type)`,
@@ -332,8 +276,8 @@ Water and lava are voxels with the fill level encoded in the type
 - Player/creature interaction: `inLiquid`, `getFlowDirection` (push), lava damage.
 - Surface rendering (slopes, animated texture) is in the mesher — see
   [rendering.md](rendering.md).
-- Note: the `WetNode`/`wetmap` machinery in the header is a dead earlier design;
-  `updateHeights` returns FALSE immediately.
+- The earlier `WetNode`/`wetmap` height design (`updateHeights`, `addVert`/`addHoriz`) is deleted;
+  only its commented-out remains inside `updateNode`.
 
 ## Portals (`Classes/Portal.cpp`)
 
@@ -367,7 +311,7 @@ then explodes into particles colored by the block's paint
 - `clearAllEffects()` from `endDynamics`/world load.
 Buffer cap: `pbuffer_size 10000` particles.
 
-## Sky color system (partly in `TerrainGen2.cpp`)
+## Sky color system (`updateSkyColor1/2`, `paintSky` in `SkyLook.cpp`)
 
 Per-world 4×4 grid of sky palette indices (`regionSkyColors`, persisted in the header
 as `skycolors[16]`). `updateSkyColor1/2` map the player's position in the default
@@ -426,7 +370,7 @@ nothing is saved. On (with or without the day/night cycle):
   multiplayer session resets it at `MpWorld::beginSession` and never saves it.
 - **Overcast look (AT.2a).** No re-mesh ever (a dark storm never flips to the night bake). With weather on:
   - *Light:* `SkyCycle::worldLight` is multiplied by `lightMul()` (cycle off: the base is (1,1,1)), and the
-    `dnLight` gate at all three `Terrain.cpp` sites (opaque chunks + doors/golden cubes, transparent chunks,
+    `dnLight` gate at all three `TerrainRender.cpp` sites (opaque chunks + doors/golden cubes, transparent chunks,
     flowers) is `SkyCycle::lightActive()` = cycle **or** weather. Portals stay (1,1,1). The LightSet-lit doors
     and golden cubes (Original lighting) get the same multiplier on their ambient/diffuse; the stock day/night
     pick for those LightSets stays keyed on the cycle alone (`SkyCycle::enabled()`).
@@ -459,7 +403,7 @@ nothing is saved. On (with or without the day/night cycle):
     Alpha fades toward the box edges and top; colour × `SkyCycle::worldLight` (night and overcast rain is dim).
     Blended, depth-tested, no depth write, no discard, no fog.
   - *Shelter:* a 32 × 32 column-top cache (`TF_L8` texture, by world `(x & 31, z & 31)`; value = the y above
-    the column's highest **non-air** block, so glass, water, leaves and objects stop rain too: `shadowTop[]`
+    the column's highest **non-air** block, so glass, water, leaves and objects stop rain too: the baked-shadow caster table
     excludes glass, liquids and cloud, which is why it is not reused). A head below its column's top collapses
     the streak outside the clip volume. A column is scanned (from the top, skipping empty bands) only when it
     enters the box, when its chunk column lands (`Terrain::addChunk` → `Precip::onLanded`) or when
@@ -531,22 +475,13 @@ nothing is saved. On (with or without the day/night cycle):
     500, 2000) blocks of horizontal distance. *Wind:* `Clouds::update` (after `Precip::update`, stops under the
     pause menu) drifts the map 1.2 blocks/s (+2.8 in a storm) toward +x/+z; the offsets are kept wrapped in
     doubles so no float grows.
-  - *Cloud shadows, High + `atmo.cloud_shadows` only (plan P3):* `Clouds::applyShadow` (from `beginTerrain` and
-    `Terrain::render2`, before the ×0.25 push; the sky pass and `endTerrain` turn it off) states
-    `R::setCloudShadow(map, u, v, params)`: from the inverse view matrix, the sun direction and the chunk offset it
-    builds the affine map eye position → map uv of the point where the ray toward the sun meets the plane (large
-    constants wrapped in doubles). `drawWorld` then uses the `EDEN_CLOUD_SHADOW` twins (a **vertex**-stage fetch
-    on texture unit 1: block-corner granularity), darkening a vertex by `strength` under a cloud texel. Strength
-    0.32 × day (sun elevation 2° → 15°; cycle off: a fixed high sun, none on a painted night) × (1 − cover), so it
-    fades as the sky closes over (overcast is already dark); < 0.01 states nothing (plain programs). Water and
-    glass in `render2` take it too; portals, doors/golden cubes on `drawLit`, creatures and sprites do not.
-  - *Off = absent:* tier Off, or `atmo.clouds` and `atmo.cloud_shadows` both off, frees the map and the quad at
+  - *Off = absent:* tier Off, or `atmo.clouds` off, frees the map and the quad at
     the next sky pass; `Terrain::deallocateMemory` frees them too; programs built on first use.
-  - Gates: `--weather-selftest=clouds` (off = absent, Low = layer at 0.30 without shadows, High shadows by day
-    only, storm coverage 0.95 with no shadow, G3: 600 frames upload/allocate/re-mesh nothing, Off frees);
-    `--render-selftest-gl` (17 programs; a ray up hits a full texel, a ray down misses, the shadow twin halves a
-    quad, a threshold no texel reaches = off). G1: plain `--sky-shot` byte-identical to the pre-AT.6 build (24/24).
-    References `TESTERS/atmosphere/at6/shots/` (`--sky-shot --atmo=low|high`).
+  - Gates: `--weather-selftest=clouds` (off = absent, Low = the layer at 0.30, High the layer and the plane above the
+    world, storm coverage 0.95, G3: 600 frames upload/allocate/re-mesh nothing, Off frees); `--render-selftest-gl`
+    (a ray up hits a full texel, a ray down misses). G1: plain `--sky-shot` byte-identical to the pre-AT.6 build (24/24).
+    References `TESTERS/atmosphere/at6/shots/` (`--sky-shot --atmo=low|high`). Cloud shadows on the terrain (AT.6's
+    second half) are shelved (SIM.4).
 - **Ambient particles (AT.7, `Classes/Ambient.{h,cpp}`).** Video › *Atmosphere* Low/High with `atmo.ambient` on; needs no weather.
   An own fixed pool (`POOL` 256; cap Low 96 / High 256, never `pbuffer`), CPU-simulated in `Ambient::update` (after
   `Clouds::update`; stops under the pause menu), drawn by `Ambient::render` (beside `Precip::render`, render-local
@@ -576,17 +511,12 @@ nothing is saved. On (with or without the day/night cycle):
   G3: 600 frames bounded with no R resource of its own, night spawns no new motes). *Firefly glows* (AT.11) are
   drawn by `renderHalos` (below) with the lamp halos.
 
-- **Water and light polish (AT.8).** Video › *Atmosphere* with the element switches `atmo.water_tint` (Low, High),
-  `atmo.glint` and `atmo.halos` (High). (a) *Water tint*: `Graphics::applyWaterTint` (called from `Terrain::render2` before
-  the x0.25 push, off after the chunk loop) states `R::setWaterTint(tint, sun, up)`; the `EDEN_WATER_TINT` vertex twins pull
+- **Water and light polish (AT.8).** Video › *Atmosphere* with the element switches `atmo.water_tint` (Low, High)
+  and `atmo.halos` (High). (a) *Water tint*: `Graphics::applyWaterTint` (called from `Terrain::render2` before
+  the x0.25 push, off after the chunk loop) states `R::setWaterTint(tint)`; the `EDEN_WATER_TINT` vertex twins pull
   only vertices whose colour alpha is 145/255 (the mesher's `IS_WATER` mark; nothing else meshes 145) 30 % toward the
-  sky/fog colour (greyed by weather). (b) *Glint* (AT.11, High + `atmo.glint`: the `EDEN_WATER_GLINT` twins of the four
-  water-tint twins, chosen only while the glint strength `0.55 x day x clearSky` is > 0, so Low and night keep the plain
-  tint twins): **texel sparkles**. The vertex stage passes the surface's 1/16-block cell (`a_position.xz` × 4) and the
-  sun-path weight `(r.sun)^16` (r the view ray mirrored in the surface; 0 off water) and adds a faint sheen of 0.3 ×
-  `(r.sun)^32`; the fragment stage hashes the cell and lights it near white where the hash is in the top 10 % × the
-  weight and its own twinkle phase (`u_wup.w` = `Ambient::clock()` × 0.7) is in the first 30 % of a cycle. It replaced
-  AT.8's per-vertex `(r.sun)^32` highlight, which smeared into one soft blob over a pool (user: "pixel sparkles").
+  sky/fog colour (greyed by weather). (b) *Glint* (AT.11 sparkles toward the sun) is shelved (SIM.2): water has the
+  tint and nothing else on it.
   (c) *Underwater fog* (any tier above Off): while `Hud::underLiquid`, `applyWorldFog`
   uses 0.7 × the liquid's colour (in the clock's light; AT.11: was 1.0, a flat bright tint), start 1, end 24 (was 28), and height fog is off; the HUD's 0.5 fill is unchanged.
   `Graphics::worldFogRange` (AT.11) returns the start/end applyWorldFog states (under water, mist) for draws that
@@ -636,9 +566,9 @@ nothing is saved. On (with or without the day/night cycle):
 - **Caution:** liquid queue processing order (spread-vs-drain interleaving prevents
   infinite loops), the mesher→portal registry coupling, lighting rebuild triggers.
 
-## `startDynamics()` is a stub
-`Terrain::startDynamics()` (`Terrain.cpp`) has an empty body: the original full-window liquid rescan is
-commented out. So liquids that were flowing when a world was saved stay still after it loads until
+## `startDynamics()` is gone
+`Terrain::startDynamics()` was an empty stub (its Hud calls too; the original full-window liquid rescan was
+commented out and is deleted). So liquids that were flowing when a world was saved stay still after it loads until
 something disturbs them. Restoring the rescan re-floods worlds (every source in the window restarts),
 so it was parked on purpose (ROADMAP Stage H, report item 8).
 

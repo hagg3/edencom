@@ -8,8 +8,6 @@
 #include <string>
 #include <cstring>
 
-extern "C" int eden_gl_tex_experiments(void);   // gl_textures.cpp, --tex-exp=
-enum { EDEN_TEX_EXP_FP16UV = 4 };
 
 namespace rgl {
 
@@ -101,27 +99,8 @@ static const char* kWorldVS =
     "uniform vec4 u_hfogPlane;\n"
     "out float v_wy;\n"
     "#endif\n"
-    "#ifdef EDEN_CLOUD_SHADOW\n"   // AT.6 (plan P3): the High tier's cloud shadows, per vertex (block corners)
-    "uniform vec4 u_csU;\n"
-    "uniform vec4 u_csV;\n"
-    "uniform vec4 u_cshadow;\n"   // threshold, strength
-    "uniform sampler2D u_cloudTex;\n"   // texture unit 1
-    "#endif\n"
     "#ifdef EDEN_WATER_TINT\n"   // AT.8: water's vertices only (alpha 145/255), tinted
     "uniform vec4 u_wtint;\n"    // rgb: the colour water is pulled toward, w: how far
-    "#endif\n"
-    "#ifdef EDEN_WATER_GLINT\n"  // AT.11: + the High tier's sun glint (a faint sheen here, sparkles in the fragment stage)
-    "uniform vec4 u_wsun;\n"     // xyz: eye-space direction to the sun, w: glint strength
-    "uniform vec4 u_wup;\n"      // xyz: world up in eye space (unit), w: the sparkle clock
-    "out highp vec2 v_sp;\n"     // the sparkle cell (1/16 block) of the surface
-    "out float v_glint;\n"       // how near the mirror direction (0 off water)
-    "#endif\n"
-    "#ifdef EDEN_SUN_SHADOW\n"   // SH.2: eye space -> the shadow map's [0,1]^3 (an ortho light: affine, exact per fragment)
-    "uniform highp mat4 u_ssMat;\n"
-    "out highp vec3 v_sc;\n"
-    "#ifdef EDEN_CLOUD_SHADOW\n"
-    "out float v_cs;\n"          // 1 under a casting cloud texel: the sun is already taken
-    "#endif\n"
     "#endif\n"
     "void main() {\n"
     "  gl_Position = u_mvp * a_position;\n"
@@ -132,32 +111,9 @@ static const char* kWorldVS =
     "#ifdef EDEN_HEIGHT_FOG\n"
     "  v_wy = dot(u_hfogPlane.xyz, eye.xyz) + u_hfogPlane.w;\n"
     "#endif\n"
-    "#ifdef EDEN_CLOUD_SHADOW\n"
-    "  vec2 cuv = vec2(dot(u_csU.xyz, eye.xyz) + u_csU.w, dot(u_csV.xyz, eye.xyz) + u_csV.w);\n"
-    "  float cv = textureLod(u_cloudTex, cuv, 0.0).r;\n"
-    "  v_color.rgb *= 1.0 - u_cshadow.y * step(u_cshadow.x, cv);\n"
-    "#ifdef EDEN_SUN_SHADOW\n"
-    "  v_cs = step(u_cshadow.x, cv) * step(0.001, u_cshadow.y);\n"
-    "#endif\n"
-    "#endif\n"
-    "#ifdef EDEN_SUN_SHADOW\n"
-    "  v_sc = (u_ssMat * eye).xyz;\n"
-    "#endif\n"
     "#ifdef EDEN_WATER_TINT\n"
     "  bool water = abs(a_color.a - 0.5686) < 0.004;\n"
     "  if (water) v_color.rgb = mix(v_color.rgb, u_wtint.rgb, u_wtint.w);\n"
-    "#ifdef EDEN_WATER_GLINT\n"
-    "  v_sp = a_position.xz * 4.0;\n"   // terrain positions are in quarter blocks: cells of 1/16 block
-    "  v_glint = 0.0;\n"
-    "  if (water) {\n"
-    "    vec3 r = reflect(normalize(eye.xyz), u_wup.xyz);\n"
-    "    float gl = max(dot(r, u_wsun.xyz), 0.0);\n"
-    "    gl *= gl; gl *= gl; gl *= gl; gl *= gl;\n"  // ^16: the sun's path on the water
-    "    v_glint = gl;\n"
-    "    gl *= gl;\n"                                // ^32
-    "    v_color.rgb += u_wsun.w * 0.3 * gl;\n"      // a faint sheen right at the mirror direction
-    "  }\n"
-    "#endif\n"
     "#endif\n"
     "}\n";
 static const char* kWorldFS =
@@ -175,45 +131,10 @@ static const char* kWorldFS =
     "uniform vec4 u_hfog;\n"     // AT.5: mist top y, 1 / thickness, 1 / distance to full, strength
     "in float v_wy;\n"
     "#endif\n"
-    "#ifdef EDEN_WATER_GLINT\n"
-    "uniform vec4 u_wsun;\n"
-    "uniform vec4 u_wup;\n"
-    "in highp vec2 v_sp;\n"
-    "in float v_glint;\n"
-    "#endif\n"
-    "#ifdef EDEN_SUN_SHADOW\n"   // SH.2: the map on unit 2, one nearest texel (compare mode off): the occluder's depth
-    "uniform highp sampler2D u_ssMap;\n"
-    "uniform highp vec4 u_ssParam;\n"   // strength, depth range (blocks), bias (blocks)
-    "uniform highp vec4 u_ssFade;\n"    // reach full, reach end (blocks of gap); eye distance fade start, end
-    "in highp vec3 v_sc;\n"
-    "#ifdef EDEN_CLOUD_SHADOW\n"
-    "in float v_cs;\n"
-    "#endif\n"
-    "#endif\n"
     "void main() {\n"
     "  vec4 c = v_color * texture(u_tex, EDEN_UV(v_texcoord));\n"
-    "#ifdef EDEN_WATER_GLINT\n"   // AT.11: texel-sized sparkles along the sun's path, each twinkling on its own phase
-    "  highp vec2 cell = floor(v_sp);\n"
-    "  highp float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);\n"
-    "  float tw = fract(h * 13.7 + u_wup.w);\n"
-    "  float sp = step(1.0 - 0.1 * v_glint, h) * step(tw, 0.3);\n"
-    "  c.rgb = mix(c.rgb, vec3(1.0, 0.97, 0.86), clamp(sp * u_wsun.w * 1.8, 0.0, 1.0));\n"
-    "#endif\n"
     "#ifndef EDEN_NO_DISCARD\n"   // PW.3: the opaque variants never discard, so the GPU keeps early-Z/HSR
     "  if (c.a <= u_alphaRef) discard;\n"
-    "#endif\n"
-    "#ifdef EDEN_SUN_SHADOW\n"   // gap: blocks along the sun ray behind the first surface it hit
-    "  {\n"
-    "    highp float gap = (v_sc.z - texture(u_ssMap, v_sc.xy).r) * u_ssParam.y;\n"
-    "    highp vec3 in3 = step(vec3(0.0), v_sc) * step(v_sc, vec3(1.0));\n"
-    "    float amt = in3.x * in3.y * in3.z * step(u_ssParam.z, gap)\n"
-    "              * (1.0 - clamp((gap - u_ssFade.x) / max(u_ssFade.y - u_ssFade.x, 1e-3), 0.0, 1.0))\n"
-    "              * (1.0 - clamp((v_eyedist - u_ssFade.z) / max(u_ssFade.w - u_ssFade.z, 1e-3), 0.0, 1.0));\n"
-    "#ifdef EDEN_CLOUD_SHADOW\n"
-    "    amt *= 1.0 - v_cs;\n"
-    "#endif\n"
-    "    c.rgb *= 1.0 - u_ssParam.x * amt;\n"
-    "  }\n"
     "#endif\n"
     "  float f = clamp((u_fogEnd - v_eyedist) / u_fogRange, 0.0, 1.0);\n"
     "#ifdef EDEN_HEIGHT_FOG\n"   // denser the deeper below the mist top, and the farther away
@@ -507,58 +428,14 @@ static const char* kPrecipFS =
     "  fragColor = vec4(v_color.rgb, v_color.a * mix(soft, ring, v_side.z));\n"
     "}\n";
 
-// SH.2: the sun-shadow depth pass. Position only into a depth-only framebuffer (no colour buffer: the output is
-// discarded by glDrawBuffers(GL_NONE)). EDEN_DEPTH_ALPHA is stream 2 (leaves, glass, water): the atlas alpha test
-// gives leaves and glass their texture's shape, and a vertex with the mesher's water mark (alpha 145/255) leaves the
-// clip volume, so water's triangles collapse and cast nothing.
-static const char* kDepthVS =
-    "uniform mat4 u_mvp;\n"
-    "uniform vec4 u_uvso;\n"
-    "in vec4 a_position;\n"
-    "#ifdef EDEN_DEPTH_ALPHA\n"
-    "in vec4 a_color;\n"
-    "in vec2 a_texcoord;\n"
-    "out vec2 v_texcoord;\n"
-    "#endif\n"
-    "void main() {\n"
-    "  gl_Position = u_mvp * a_position;\n"
-    "#ifdef EDEN_DEPTH_ALPHA\n"
-    "  v_texcoord = a_texcoord * u_uvso.xy + u_uvso.zw;\n"
-    "  if (abs(a_color.a - 0.5686) < 0.004) gl_Position = vec4(0.0, 0.0, -2.0, 1.0);\n"
-    "#endif\n"
-    "}\n";
-static const char* kDepthFS =
-    "precision mediump float;\n"
-    "#ifdef EDEN_DEPTH_ALPHA\n"
-    "uniform sampler2D u_tex;\n"
-    "uniform float u_alphaRef;\n"
-    "in highp vec2 v_texcoord;\n"
-    "#endif\n"
-    "out vec4 fragColor;\n"
-    "void main() {\n"
-    "#ifdef EDEN_DEPTH_ALPHA\n"
-    "  if (texture(u_tex, EDEN_UV(v_texcoord)).a <= u_alphaRef) discard;\n"
-    "#endif\n"
-    "  fragColor = vec4(1.0);\n"
-    "}\n";
-
 // I.1/FT.8: the texcoord varyings are `highp` in every fragment stage. Under `precision mediump`
 // they were fp16 on Apple GPUs (A18 measured by eye: iPhone 16 Pro Max), and the block atlas is
 // 32x4096 (128 tiles of 32 rows) whose tile UVs are inset only 1e-5 (0.04 row): fp16 rounds v by up
 // to 0.25 row at tile 25 (cloud) and 1 row past v = 0.5, so a tile's edge sampled its neighbour's
 // row = a 1 px strip of another block. Desktop GL is fp32 either way, so the Mac never showed it.
-// --tex-exp=fp16uv defines EDEN_UV_FP16, which rounds the texcoord to fp16 (10-bit mantissa) the
-// way the mediump varying did: the Mac repro of the old iOS look.
+// (The Mac repro of the old fp16 look, --tex-exp=fp16uv, is shelved: shelved/tex-exp.)
 static const char* kUvFS =
-    "#ifdef EDEN_UV_FP16\n"
-    "highp vec2 eden_fp16(highp vec2 t) {\n"
-    "  highp vec2 e = exp2(floor(log2(max(abs(t), vec2(6.103515625e-5)))));\n"
-    "  return floor(t / e * 1024.0 + 0.5) / 1024.0 * e;\n"
-    "}\n"
-    "#define EDEN_UV(t) eden_fp16(t)\n"
-    "#else\n"
-    "#define EDEN_UV(t) (t)\n"
-    "#endif\n";
+    "#define EDEN_UV(t) (t)\n";
 
 // `defs` follows the preamble: EDEN_COLOR_QUAL is the colour varying's interpolation qualifier.
 struct ProgSrc { const char* name; const char* vs; const char* fs; const char* defs; };
@@ -574,11 +451,9 @@ static const ProgSrc kProgSrc[P_WORLD_BASE] = {
     {"lit-flat-opaque", kLitVS, kWorldFS, "#define EDEN_COLOR_QUAL flat\n#define EDEN_NO_DISCARD\n"},
     {"precip", kPrecipVS, kPrecipFS, kSmooth},   // AT.2b
     {"clouds", kCloudsVS, kCloudsFS, kSmooth},   // AT.6
-    {"depth", kDepthVS, kDepthFS, kSmooth},      // SH.2
-    {"depth-alpha", kDepthVS, kDepthFS, "#define EDEN_COLOR_QUAL\n#define EDEN_DEPTH_ALPHA\n"},
 };
 
-// SH.1: the world program for a feature key: defines in WorldFeat bit order, name "world[-opaque][-hfog][-cs][-wt|-wg][-ss]".
+// SH.1: the world program for a feature key: defines in WorldFeat bit order, name "world[-opaque][-hfog][-wt]".
 static const char* worldDefs(unsigned key) {
     static std::string s[WF_KEYS];
     std::string& d = s[key];
@@ -586,10 +461,7 @@ static const char* worldDefs(unsigned key) {
         d = "#define EDEN_COLOR_QUAL\n";
         if (key & WF_NO_DISCARD) d += "#define EDEN_NO_DISCARD\n";
         if (key & WF_HEIGHT_FOG) d += "#define EDEN_HEIGHT_FOG\n";
-        if (key & WF_CLOUD_SHADOW) d += "#define EDEN_CLOUD_SHADOW\n";
         if (key & WF_WATER_TINT) d += "#define EDEN_WATER_TINT\n";
-        if (key & WF_WATER_GLINT) d += "#define EDEN_WATER_GLINT\n";
-        if (key & WF_SUN_SHADOW) d += "#define EDEN_SUN_SHADOW\n";
     }
     return d.c_str();
 }
@@ -600,10 +472,7 @@ static const char* worldName(unsigned key) {
         n = "world";
         if (key & WF_NO_DISCARD) n += "-opaque";
         if (key & WF_HEIGHT_FOG) n += "-hfog";
-        if (key & WF_CLOUD_SHADOW) n += "-cs";
-        if (key & WF_WATER_GLINT) n += "-wg";
-        else if (key & WF_WATER_TINT) n += "-wt";
-        if (key & WF_SUN_SHADOW) n += "-ss";
+        if (key & WF_WATER_TINT) n += "-wt";
     }
     return n.c_str();
 }
@@ -615,7 +484,6 @@ static ProgSrc srcFor(ProgId id) {
 bool worldKeyValid(unsigned key) {
     if (key >= WF_KEYS) return false;
     if ((key & WF_WATER_TINT) && !(key & WF_NO_DISCARD)) return false;
-    if ((key & WF_WATER_GLINT) && !(key & WF_WATER_TINT)) return false;
     return true;
 }
 static bool idValid(int id) { return id >= 0 && id < P_PROG_COUNT && (id < P_WORLD_BASE || worldKeyValid(id - P_WORLD_BASE)); }
@@ -635,9 +503,7 @@ static const char* const kUniName[U_COUNT] = {
     "u_pbox0", "u_pbox1", "u_pmove", "u_pslant", "u_pcolor", "u_ptops",
     "u_hfogPlane", "u_hfog",
     "u_cray0", "u_cray1", "u_cray2", "u_cpos", "u_cparam", "u_ccolor", "u_cshade",
-    "u_csU", "u_csV", "u_cshadow", "u_cloudTex",
-    "u_wtint", "u_wsun", "u_wup",
-    "u_ssMat", "u_ssParam", "u_ssFade", "u_ssMap",
+    "u_wtint",
 };
 
 static Program g_progs[P_PROG_COUNT];
@@ -648,7 +514,6 @@ static bool build(ProgId id, std::string* log) {
     p.tried = true;
     const ProgSrc s = srcFor(id);
     std::string fsDefs = s.defs;
-    if (eden_gl_tex_experiments() & EDEN_TEX_EXP_FP16UV) fsDefs += "#define EDEN_UV_FP16\n";
     fsDefs += kUvFS;
     GLuint vs = compileShader(GL_VERTEX_SHADER, s.vs, true, s.defs);
     GLuint fs = vs ? compileShader(GL_FRAGMENT_SHADER, s.fs, true, fsDefs.c_str()) : 0;
@@ -679,7 +544,7 @@ ProgId alphaVariant(ProgId id, float alphaRef) {
 bool built(ProgId id) { return g_progs[id].id != 0; }
 
 Program* program(ProgId id) {
-    if (!idValid(id)) return nullptr;   // an unreachable world key (e.g. glint without tint) is never built
+    if (!idValid(id)) return nullptr;   // an unreachable world key (e.g. tint without NO_DISCARD) is never built
     Program& p = g_progs[id];
     if (!p.tried) build(id, nullptr);
     return p.id ? &p : nullptr;

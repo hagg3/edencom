@@ -36,7 +36,6 @@ public:
 	float speed,hspeed,vspeed;	
 	bool move_back;
 	bool jumping;
-    bool doublejump;
 	World* world;
     
 	int invertcam;
@@ -49,17 +48,17 @@ public:
     bool autojump_option;
     bool health_option;
     float life;
-    bool crouching;  // web port crouch key (CROUCH_HELD, Player.mm) halves boxheight to fit 1x1 gaps
+    bool crouching;  // web port crouch key (CROUCH_HELD, Player.cpp) halves boxheight to fit 1x1 gaps
     
     void groundPlayer();
     void reset();
-    void horizc();
     bool preupdate(float etime);
     bool vertc();
     void processInput(float etime);
     bool update(float etime);
     Player(World* world);
-    bool test(int x,int y,int z,float r);
+    bool test(float x,float y,float z,float r);   // does a box of edge r at (x, y, z) overlap the player (MB.4: r < 1 for a small cell)
+    void smallEdit(int mode,const Point3D& point,const struct FwcCell& fc);   // MB.4
     bool canFit(float testHeight);
     void move(float etime);
     void takeDamage(float damage,int cause=DEATH_NONE);
@@ -68,14 +67,8 @@ public:
     bool checkCollision();
     bool postMove(float etime);       // FM.2: update()'s tail after move(), shared with noclip
     void noclipUpdate(float etime);   // FM.2
-    void srclikeEffects(float etime,bool wasOnground,float preVelY);   // SRC.8: move()'s side effects for the Srclike path
-    bool boxBlocked();                // FM.2: box overlaps a block vertc() treats as solid
+    bool boxBlocked(float pad=0);                // FM.2: box overlaps a block vertc() treats as solid
     void unstick();                   // FM.2: pop up out of solid on leaving noclip
-    Vector lol[50];
-    
-    Vector lol1[50];
-   // Polyhedra testbox;
-    Vector lol2[50];
 };
 
 

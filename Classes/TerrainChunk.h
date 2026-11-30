@@ -17,6 +17,7 @@
 #include "Util.h"
 #include "Globals.h"
 #include "Renderer.h"   // G.5b-6: the chunk buffers are R::Buf
+#include "SmallHost.h"  // MB.2
 
 class Terrain;
 typedef struct _static_object{
@@ -29,37 +30,22 @@ typedef struct _static_object{
     float rot;
 }StaticObject;
 
-typedef struct _small_block{
-    block8 blocks[8];
-    color8 colors[8];
-    
-}SmallBlock;
 #define CC(x,z,y) ((int)(x)*(CHUNK_SIZE*CHUNK_SIZE)+(int)(z)*(CHUNK_SIZE)+(int)(y))
 
 class TerrainChunk {
 	
 public:
 	
-	//block8 blocks[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-    
-   
     block8 pblocks[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-    //block8 blocks2[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
     color8 pcolors[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-    //float lightsf[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-    
-   
-  //  block8* pblocks2;
-   
-   // SmallBlock* sblocks[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-   // SmallBlock** psblocks;
-   // float test[100];
-    
+    // MB.2 (SmallHost.h): the cells of every type-80 voxel in this chunk, sorted by CC index; empty for almost every
+    // chunk. Written by the load (FileManager::readColumn), the host API (Terrain::setCell / clearHost) and the choke
+    // in Terrain::setLand (a non-80 write onto a host erases its entry); emptied by setBounds and resetForReuse, so
+    // a column landing in the slot never inherits its predecessor's hosts. <= SMALL_MAX_PER_CHUNK entries.
+    std::vector<SmallHost> hosts;
+
     vertexStructSmall* verticesbg;
     vertexStructSmall* verticesbg2;
-    // float test2[100];
-    unsigned short* indices;
-    	int rcx,rcz;
    
     StaticObject* objects;   // the published door/portal/flower/golden-cube list, freed by clearMeshes()
     int num_objects;
@@ -73,8 +59,6 @@ public:
     int rebuildCounter;
     
     int idxn;
-    TreeNode* m_treenode;
-	ListNode* m_listnode;
     
     bool needsVBO;
     // Phase N Stage 1 (WORKING/native-migration-plan-2026-09-04.md): a content fingerprint of the
@@ -87,7 +71,7 @@ public:
     // so identical between any two runs over the same world at the same origin, on any platform);
     // `fullHash` adds the baked vertex colours, which carry incrementally-propagated lighting
     // and therefore only converge after the same number of settled frames. Read together by
-    // eden_debug_mesh_checksum(); see that export in port/src/seam/DebugState.cpp for why the
+    // eden_debug_mesh_checksum(); see that export in port/src/harness/probes.cpp for why the
     // split is the useful part.
     //
     // OFF BY DEFAULT and off the hot path: computing them costs a pass over every vertex, so
@@ -120,10 +104,8 @@ public:
     // (SkyCycle::worldLight). rebuild2 records it in pendingNight; prepareVBO publishes it with the
     // upload. Colours only: the counting/fill passes never see it.
     bool bakedNight,pendingNight;
-    int isTesting;
-    uint32_t query
-    ;
 	R::Buf    vertexBuffer,vertexBuffer2,elementBuffer;   // G.5b-6: renderer buffers (0 = none)
+    bool      idx32;   // FX-2: elementBuffer holds u32 indices (n_vertices > 65536), else u16
     // M3(a) (ROADMAP Phase M): byte capacity each GL buffer name is currently sized for, so
     // prepareVBO() can re-upload into a persistent name instead of delete/recreating it every
     // re-mesh. Never shrinks; reset to 0 wherever the name is actually deleted.
@@ -147,7 +129,6 @@ public:
     void clearMeshes();
     int render();
     void render2();
-    void unbuild();
     // B.5b-1a: forget the drawn mesh (CPU side and counts), keeping the GL buffer names for reuse
     // the way M3(a)'s prepareVBO does. For a chunk whose geometry belongs nowhere any more: a slot a
     // new column has just landed in, or one on the window's unmeshed outer ring. holdsGeometry()

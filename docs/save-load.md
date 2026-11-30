@@ -11,9 +11,9 @@
 > two save strategies, the journal and `convertFile` are historical** -- they document stock/early-fork
 > behaviour that no longer exists in `Classes/` (`git show 35ecf78:Classes/FileManager.mm` has it). What stays
 > in `FileManager.cpp` for `.eden` is read-only: `getName`/header peeks for the world list, `probeWorldHeight`,
-> the converter's source side, and the directory/`readColumn` machinery that `writeGenToDisk` (offline worldgen)
-> and the bundled-map reader still use. `convertWorldTo64` routes an `.emod` to
-> `convertEmodTo64` (X.9, 2026-10-12): Legacy64z export to a scratch `.eden`, `ImportJob` with upgrade off, one atomic replace.
+> the converter's source side. The `.eden` directory writer/reader (`fwriteDirectory`, `readDirectory`, `deriveColumnSpans`, `dir_trailer`),
+> `setName`, `compressLastPlayed` and `readColumn`'s `.eden`/RLE branches are deleted (their descriptions below are history).
+> `convertWorldTo64` only converts an `.emod` (its `.eden` branch is gone; an `.eden` is imported instead): `convertEmodTo64` (X.9, 2026-10-12): Legacy64z export to a scratch `.eden`, `ImportJob` with upgrade off, one atomic replace.
 > It has no native UI caller yet (the retired web Storage tab's "Convert to 64z" was the only one; a native
 > Storage page is ROADMAP W.6) — `--convert64-selftest` drives it.
 
@@ -25,7 +25,7 @@ format itself is specified in [eden-file-format.md](eden-file-format.md).
 - `Classes/FileManager.cpp/.h` — everything: `loadWorld` (routes to `loadEmodWorld`), `saveWorld` /
   `saveWorldKeepDynamics` (both end in `saveEmodWorld`), `readColumn`,
   `convertStep` (convert-on-play), `renameWorld`/`deleteWorld`, the read-only `.eden` directory
-  machinery, plus the offline `saveGenColumn`/`writeGenToDisk` used by the world generator.
+  machinery.
   (`saveColumn` and `convertFile` were deleted with S.8.)
   **Since G.2b-2 (2026-10-24) `FileManager.h` is plain C++:** every name/path parameter is a
   `const std::string&`, `documents` is a `std::string`, and a `std::string` return of `""` means what
@@ -34,15 +34,17 @@ format itself is specified in [eden-file-format.md](eden-file-format.md).
   instead of an `NSFileHandle*`; null still means "no `.eden` to read from".
   **Since G.2b-4 (2026-10-24) both files are plain C++ (`.cpp`), Foundation-free:** paths are
   `std::string`, directory work is `eden_fs_*` (`eden_fs_list` is sorted, where Foundation's order was
-  unspecified), the bundle lookup is `eden_bundle_path` (`""` on a miss) and every `.eden` read/write is
+  unspecified; since FX-3 `worldExists`, the size/mtime probes and the `.eden` header reads go through
+  `eden_fs_exists`/`eden_fs_size`/`eden_fs_mtime`/`eden_fs_fopen` too, so on Windows they read a path as
+  UTF-8 exactly as `EdenWorldStore` does: a narrow `fopen` that disagreed made `saveEmodWorld` take the
+  new-world branch over an existing world), the bundle lookup is `eden_bundle_path` (`""` on a miss) and every `.eden` read/write is
   an `EdenFile` (null on a missing file, no backups: D5). Rules the port kept, so the bytes did not move:
   the header's `name`/`hash` are written with `eden_cstr_copy(…, 49/33, …)` (`getCString:maxLength:`'s
   empty-on-overflow, D4); a display name or hash with no UTF-8 form is treated as the old `nil` (`fm_ns`:
   a nil display name leaves the header's name alone, a nil hash writes an empty one); the static
   `.eden` handle's calls go through `fh_*` wrappers that are no-ops on null, as messages to a nil
   handle were; a converted world's `.png` is moved only if the target name is free (Apple's
-  `moveItemAtPath:` never replaced). `loadGenFromDisk` (dead, `JUST_TERRAIN_GEN` 0) keeps its stock
-  UIImage/CoreGraphics body under `#if 0`. Proof: the save/format gates plus a byte A/B against the
+  `moveItemAtPath:` never replaced). Proof: the save/format gates plus a byte A/B against the
   pre-change binary (`.eden` → `.emod` conversion both answers, `.emod` → `.eden` export own and
   Legacy64z: identical; engine saves identical up to the creature records, which vary between two
   runs of one binary).
@@ -52,13 +54,13 @@ format itself is specified in [eden-file-format.md](eden-file-format.md).
   (repo root; 11.8 MB, 32,400 columns, 4 bands, zstd-19, baked from `Eden.eden` by
   `port/tools/emod.py bake-default` and checked by `verify-default`). `fmh_init()` opens it with
   `emod::EdenWorldStore` read-only, in place — on every target, iOS included — and falls back to the
-  RLE `Eden.eden` handle/directory only when the bundle has no `Eden.emod`. The zstd decode runs in
+  RLE `Eden.eden` handle/directory gone (the RLE fallback was deleted: no bundle ships `Eden.eden`). The zstd decode runs in
   `fmh_readColumnRawFromDefault` (main thread: the store is single-owner) and hands the worker's
   `fmh_decodeColumnBands` ready-made planar bands, flagged `FMH_LEN_PLANAR` in `lens[]`, so the
   decode step is a copy rather than an RLE expansion + `CC(y,z,x)` transpose. Stage 4.4's
   `Eden.eden.gz` and the 52.5 MiB `<documents>/Eden.eden.cache` it inflated are gone; `fmh_init()`
-  deletes a leftover cache once. Gate: `eden_native --bundled-map-selftest` decodes all columns both
-  ways through the engine (`fmh_selftestCompare`).
+  deletes a leftover cache once. Gate: `eden_native --bundled-map-selftest` reads all 32,400 columns
+  back from `Eden.emod` (`fmh_selftestReadAll`); `emod.py verify-default` checks the bake against `Eden.eden`.
 - `Classes/hashmap.cpp` — int-keyed hashmap holding `ColumnIndex*` records.
 - File-scope statics in `FileManager.cpp`: `saveFile` (an `EdenFile*` since G.2b-4), `sfh` (in-memory
   header), `indexes` (directory hashmap), `cur_dir_offset`, `file_version`,
@@ -283,7 +285,7 @@ callers is: whatever would overwrite or drop the window does not go ahead on a f
 | Save & Quit (`Hud`, `delayedaction==5`) | stays in the world; `GLDialog` "Could not save this world": **Try again** (the same Save & Quit), **Leave without saving** (`exit_to_menu`, logs `emod: left the world without saving`), **Stay** |
 | `warpToHome` / `warpToPoint` (now `bool`) | return `false` before `unloadTerrain`: no reload, the player stays put. The HUD warp keeps the status line; a death respawn waits out `saveHeld()` and retries |
 | Bulk reload (a jump) | starts only if the save committed or `anyChunkModified()` is false; else `hit_load_counter` stays 1 and it retries after the hold. Nothing streams meanwhile |
-| Ring evict-save (a walk) | the slot keeps its modified occupant and the incoming column waits (`g_ring_evict_held`); one failed attempt a frame |
+| Evict-save (a walk, or a bulk reload's slice: `Terrain::landColumn`) | the slot keeps its modified occupant and the incoming column waits (`g_ring_evict_held`); one failed attempt a frame |
 | Autosave, Save button, Set Home, console `save` | report only (the button no longer says "World Saved"; `save` prints the error) |
 | App background / terminate | can't stay: logs, and `eden_app_will_background` answers `EDEN_BG_FAILED` (3) |
 
@@ -385,6 +387,17 @@ The port's second world container: an append-only log of per-column zstd records
   `ModScript::worldEntered` (before the load) and `ModScript::reset` (after the exit save) drop the last world's.
   A record that breaks its framing rules is ignored and never overwritten until a pack stores something.
 
+**MB.2 (small blocks):** `readColumn` reads a column's `SMALL_BLOCKS` from the same store, in the same call, as
+its bytes, and hands each band its hosts (`TerrainChunk::hosts`, `Classes/SmallHost.h`), so a host is never
+resident without its cells; on the load pthread this is part of the per-column read it already did. A damaged
+record falls back like a column and raises the same damage notice. `Terrain::addChunk` then resolves the
+column (`resolveHosts`): an entry whose voxel is not 80 is dropped, and an 80 with no entry (an unflagged world,
+a damaged record) becomes air **without** `modified`, counted in `g_orphan80` and logged once per load.
+`saveEmodWorld` stages `SMALL_BLOCKS (x, z)` right after `COLUMN (x, z)` for every saved column that has hosts or
+whose live record has any (a count-0 record when the last one went), so the 80s and their cells commit
+together; a host in an unflagged file makes the save fail. The first host runs the small-blocks flag
+compaction first (`FileManager::prepareSmallBlocks`, refused in a session or on a damaged file).
+
 **K.1-3 (block palette):** `loadWorld` calls `BlockRegistry::resetWorld()` before any branch; `loadEmodWorld`
 reads a flagged file's `BLOCK_PALETTE` and resolves rows 128–255 before the first column read (an unreadable
 record locks the palette). The first mod-block allocation in an unflagged world runs the flag compaction
@@ -415,7 +428,7 @@ from. **Sidecars:** the 2026 game keeps a local world's records in `signs_<world
 `cmd_<world>.eden.dat` (one bare section each); a world loaded with them next to it and no section of
 that magic adopts them (dirty), and the save that writes them in renames them `*.adopted`, so deleting
 every sign later cannot resurrect them. Refused edits (over 1 MiB, an opaque trailer) toast through
-`fm->reportTrailerRefusal()`. Gate: `eden_native --trailer-selftest` (native/README.md).
+`fm->reportTrailerRefusal()`. Gate: `eden_native --trailer-selftest` (`port/docs/harness-modes.md`).
 - **Durability level (`F_BARRIERFSYNC` decision).** Every commit uses plain `fsync`
   (`eden_fs_sync_file`, `EdenWorldStore::fsyncFile`). On Apple platforms that reaches the drive but not
   its write cache, so a power cut (not an app crash or OS panic) can in theory lose the last commit; the
@@ -423,9 +436,15 @@ every sign later cannot resurrect them. Refused edits (over 1 MiB, an opaque tra
   an iPad Air 2 (`--save-bench=1,10,50,144`, plain fsync): 4 to 9 ms per save at 1 to 144 dirty columns,
   flat in the dirty count, so the fsync itself is the floor. Decision: **keep plain `fsync`**. The
   barrier variant was never measured on the device, so no data supports paying for it; if it is ever
-  added it goes behind `__APPLE__` in `eden_fs_sync_file` and `sync_file`, and is measured with the same
-  bench first.
-- **Rename / image hash / share-name** (`renameWorld`, `setImageHash`, `setName`): a new
+  added it goes behind `__APPLE__` in `eden_fs_sync_file` (the store's `emod::io::sync_file` forwards to it),
+  and is measured with the same bench first.
+- **One file-I/O layer (CX-10).** The `.emod` store's `emod::io` primitives (`fopen_utf8`, `sync_file`,
+  `replace_file`, `remove_file`, the first commit's no-replace rename) are thin forwards to `eden_fs`
+  (`eden_fs_fopen`, `eden_fs_sync_file`, `eden_fs_replace_atomic`, `eden_fs_remove`, `eden_fs_move_new`), so
+  the store, the exporter, prefs, downloads and the world folders share one set of UTF-8-path, fsync and rename
+  rules. `eden_fs_move_new` is an atomic no-replace on every target (`MoveFileExW` without `REPLACE_EXISTING`,
+  `RENAME_EXCL`, `RENAME_NOREPLACE` or link + unlink) and fsyncs the parent directory.
+- **Rename / image hash / share-name** (`renameWorld`, `setImageHash`): a new
   `WORLD_HEADER` record in its own batch. **World Properties** (H.15, `applyWorldProperties`, below) is the
   same idea with a `GENERATOR` beside it. **Delete** closes the store first (Windows) and removes the
   converter's temp names. **`convertWorldTo64`** on an `.emod` (X.9) exports Legacy64z to `<world>.64zsrc`,
@@ -485,7 +504,7 @@ every sign later cannot resurrect them. Refused edits (over 1 MiB, an opaque tra
   the default export on every target**: native writes `Documents/Exports/<name>.eden.gz` through a
   time-sliced `ExportFileJob` (`.exporting` temp, fsync, rename; free space checked up front and every
   64 MB). (The retired web build streamed 1 MB chunks into a Blob.) Test CLI: `eden_native --export=… [--export-target= --export-gz
-  --export-dry]`, `--import=…` (native/README.md).
+  --export-dry]`, `--import=…` (`port/docs/harness-modes.md`).
 - **Export's `.emod` copy and saved mod data (K.6-5b, U1).** Share › Export's last format, *World copy (.emod)*, writes
   `Exports/<name>.emod` (`emod::copy_emod_world`: `.exporting`, fsync, atomic rename; synchronous). When the world
   holds a usable `MOD_DATA` record (`emod::world_mod_data_packs`; one that breaks its framing names no pack) a dialog
@@ -505,7 +524,7 @@ Plan: `WORKING/world-folders-plan-2026-10-30.md` (§3 layout, §4 adoption). A l
 **Not yet (K.0w-3/4):** convert-on-play and Get Worlds still write a loose `.emod` into the root (the
 next scan adopts it); the shared lister and "last played first" order.
 
-`FileManager::adoptLooseWorlds()` runs at the top of every world-list scan (`Menu::loadWorlds`) and in the harness's `play_file`/`open_props`. It is a no-op while a conversion
+`FileManager::adoptLooseWorlds()` runs when the menu is built (`Menu::loadWorlds`, whose one game caller is the `Menu` constructor) and in the harness's `play_file`/`open_props`. It is a no-op while a conversion
 (`conversionActive`), a Get Worlds download (`WorldBrowser::anyBusy`, a static: `Menu`'s constructor scans before
 `World::menu` is set) runs, and it never touches the open world
 (`emodStore->path()` or `Terrain::world_name`).
@@ -581,9 +600,8 @@ more; convert-on-play reports progress through `convertStep`'s percent. A 1.x fi
   is one block above `home`, as the new-world branch sets them. Saved land is not touched; x/z never
   change; creatures are not moved. Returns `WP_WROTE_*`/`WP_LIFTED_*` bits, 0 (nothing differed) or -1
   (nothing written). `.eden`: the name only, through `renameWorld`; an archive: nothing. Gate:
-  `--props-selftest` (native/README.md).
-- `setName(file,display)` is stock's header-name rewrite (its only caller is the share flow) and
-  does not work — see the last bullet. **`renameWorld(file,display)` (N.4.5, 2026-10-04) is the
+  `--props-selftest` (`port/docs/harness-modes.md`).
+- (`setName(file,display)`, stock's header-name rewrite, never worked and is deleted.) **`renameWorld(file,display)` (N.4.5, 2026-10-04) is the
   one the port's menu rename uses**. On an `.emod` it appends a new `WORLD_HEADER` record
   (`emodSetHeaderName`); on a leftover `.eden` it opens `"r+b"`, reads the header first and refuses a
   short file, then writes ONLY the 50 bytes at `offsetof(WorldFileHeader,name)`
@@ -595,9 +613,14 @@ more; convert-on-play reports progress through `convertStep`'s percent. A 1.x fi
 - `deleteWorld` removes the file, its `.png`, and (for an `.emod`, after closing the store) its
   `.converting`/`.spill`/`.creating`/`.compact` temps. It still removes a stray `.savejrnl` from the
   pre-S.8 journal: a journal must never outlive the world it belongs to.
+- `cleanConversionTemps` (in `Menu::loadWorlds`, before `adoptLooseWorlds`) deletes those temps, except a
+  `.creating` that opens with a commit (FX-9: a new world's first save committed but its rename failed): loose
+  `<X>.emod.creating` or a folder's `Worlds/<id>/world.emod.creating` is moved to its final name with
+  `eden_fs_move_new` (never over a file that is there; then it is deleted as before). The open store's own
+  `.creating` (its rename is still being retried) is skipped. `--folders-selftest` covers both.
 - World *files* in Documents are the identity; the display name lives only in the
   header. `Menu::loadWorlds` lists Documents and reads each header for the name.
-- **The header is zeroed before it is filled** (`memset` in `writeGenToDisk`, and in `saveEmodWorld`
+- **The header is zeroed before it is filled** (`memset` in `saveEmodWorld`
   when there is no loaded header to start from). Before Phase N Stage 3 it was not, and the untouched bytes — the tails of
   `name[]`/`hash[]`, all of `reserved[]`, the struct padding — went to disk as uninitialised
   heap. Full reasoning and its consequences for `reserved[]` are in
@@ -608,14 +631,7 @@ more; convert-on-play reports progress through `convertStep`'s percent. A 1.x fi
   and treats an embedded 0x1A as end-of-file — so on Windows a text-mode `fread` of the 192-byte
   `WorldFileHeader` comes up short and every world lists as `error~`. POSIX ignores the flag, so
   this is portability only; nothing on macOS/Linux changed.
-- **`setName` has never worked, on any platform.** Its mode string is `"rw"`, which C parses as
-  plain `"r"` (the `w` is not a mode character, it is a *modifier* position), so the `fwrite` that
-  follows is a silent no-op on a read-only stream. Found while auditing the above; deliberately not
-  changed, because its only caller is `ShareMenu.mm` — the world-sharing feature, which is
-  seam-excluded on every port target and deferred to Stage 4.6 — and turning a no-op into a real
-  header rewrite is a behaviour change that wants its own verification, not a portability fix's
-  tail. The mode it means is `"r+b"`. If sharing ever ships, point it at `renameWorld` rather than
-  reviving this.
+- (`setName` never worked, on any platform: its `"rw"` mode is a read-only `"r"`. It had no caller and is deleted; a share flow should use `renameWorld`.)
 
 ## Where "Documents" is (Phase N Stage 2, 2026-09-05)
 `FileManager`'s constructor takes the save directory from `eden_platform_documents_root()` (QA.21 turned the
@@ -626,7 +642,8 @@ no caller since S.8, and `save_backup.cpp` went with it: an `.emod` save makes n
   `eden_platform_documents_root()` (G.2b-4; before that, the stock
   `NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES)` + `objectAtIndex:0`
   lookup, which the retired web build's Foundation shim answered with that same root). The native build installs it and points it at `~/Library/Application Support/Emod` on macOS, `%APPDATA%\Emod\
-  Documents` on Windows, `$XDG_DATA_HOME/emod/Documents` on Linux (**Emod, not Eden** — this is a
+  Documents` on Windows (read through narrow `getenv`, which is UTF-8 because the executable's manifest sets
+  the UTF-8 code page: `native/windows/eden_native.manifest`, FX-3), `$XDG_DATA_HOME/emod/Documents` on Linux (**Emod, not Eden** — this is a
   community fork and must not share a directory with the shipped game; it did until 2026-09-06,
   and on the development machine another application was writing in the same folder. The rule and
   the one-time migration are in `port/src/eden_app_identity.h`) — and, since Phase N Stage 4.1
@@ -706,27 +723,6 @@ folder worlds and loose `.emod` by `world.emod` mtime, newest first, ties by key
 `original_bytes` (a folder world reads its `original.*`). Skips: `Eden.eden.archive`, PNGs, `error~` names. Behaviour
 change: Storage now lists archives too (the menu always did). Delete, photo, share and trailer paths were already on
 `worldDirOf`/`photoPathOf`/`sidecarPathOf` (K.0w-1…3).
-
-## The tutorial world and its marker `Worlds/<id>/tutorial.json` (UX.10-2)
-The bundled `Tutorial.emod` (`media/`, built by `port/tools/tutorial.py`) is installed as an ordinary folder world by
-`Classes/TutorialInstall`. What makes a world "the tutorial" is the sidecar `tutorial.json`, `{"v":1,"done":[...],"hidden":true}`:
-`done` is the ids of the hint steps completed so far, in order (`Tutorial` appends each one as it completes); `hidden` is
-set only when the player picks *Hide* in the close prompt, and then no card shows in that world. Like `hotbar.json` it is not part
-of the save format, a rename keeps it, and export, upload and a Get Worlds copy move only `world.emod` and `photo.png`,
-so no other world ever carries it. A file that does not parse or has `"v"` above 1 is not a marker.
-- **Install** = read the bundle, write `Worlds/.<id>.partial/world.emod` and `tutorial.json` (both `eden_fs_write_atomic`),
-  then `FileManager::commitStaging` (the K.0w-3 no-replace rename; a fresh id on a clash). The staging steps are
-  `stageStep` kill points (`EDEN_TEST_STAGE_KILL_AFTER`). A failure removes the staging dir and lists nothing.
-- **Not automatic:** `Menu::loadWorlds` no longer calls `TutorialInstall::installOnce`; the world appears only through
-  Settings > Experiments > *Generate tutorial world*. The `installOnce` rules below still hold for the function itself. If prefs
-  has no `tutorial.installed`, no conversion/download is live (`FileManager::worldJobBusy`, the `adoptLooseWorlds` gate)
-  and the harness has not switched it off, it installs and sets the key **only after the commit rename**; a failure is
-  logged and retried at the next launch. A kill between the rename and the key leaves a marked world, and the next
-  launch only sets the key. Deleting the world is the normal My Worlds delete; the key stays, so it never returns by itself.
-- **Generate** (Settings > Experiments, `TutorialInstall::restore`) installs a fresh copy, then deletes every marked world
-  it replaces, so a failed install leaves the old one and the new marker starts with nothing done or hidden.
-- Gates: `--tutorial-selftest` (install, second scan, delete, restore, replace, failed install),
-  `port/tools/tutorial-crash-gate.sh` (the kill loop), mutation legs `nomarker` and `keyfirst`.
 
 ## The hotbar sidecar `Worlds/<id>/hotbar.json` (UX.8-3)
 Not part of the save format: a small JSON file beside `world.emod`, owned by `Classes/Hotbar` (model in `docs/ui.md`

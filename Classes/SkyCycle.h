@@ -55,11 +55,6 @@ namespace SkyCycle {
 
     // Unit vector toward the sun (y up); the moon is its negation. For DN.3/DN.4 and DN.F.
     Vector sunDir();
-    // SH.3: the sun the terrain's shadows use, one rule for cloud and sun shadows. Cycle on: sunDir(), and
-    // `day` 0..1 a smoothstep of the elevation from 2 to 15 degrees; with quantDeg > 0 the direction is the
-    // clock's quantised to that many degrees of arc (the sun-shadow map ticks instead of swimming; `day` is
-    // never quantised). Cycle off: a fixed high sun (0.28, 0.94, 0.18), `day` 1, or 0 at night.
-    void shadowSun(Vector* dir, float* day, float quantDeg = 0);
 
     // ---- DN.5: lighting (plan section 4) --------------------------------------------------------
     // Sun elevation in degrees (-70..70 with the 20-degree tilt).
@@ -74,7 +69,7 @@ namespace SkyCycle {
     // (1,1,1) while the cycle is off. AT.2a: times Weather::lightMul() while Gameplay > Weather is on
     // (exactly 1.0 in clear weather), so with the cycle off it is (1,1,1) x the weather.
     void worldLight(bool bakedNight, float out[3]);
-    // AT.2a: whether the world-light uniform is in use at all (the dnLight gate in Terrain.cpp): the
+    // AT.2a: whether the world-light uniform is in use at all (the dnLight gate in TerrainRender.cpp): the
     // cycle or the weather is on. Both off: never set, (1,1,1), exactly stock.
     bool lightActive();
     // A stock day/night light pair (door, golden cube, creature LightSets) for the clock: blended from

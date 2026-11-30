@@ -1,15 +1,14 @@
 // platform_shims.h — small platform primitives the engine gets from iOS's libc/Foundation but
-// that Emscripten's sysroot does not provide. Included from the <Foundation/Foundation.h>
+// that other targets (mingw, some libcs) do not provide. Included from the <Foundation/Foundation.h>
 // trampoline, because that is how engine files receive these on device (via the prefix header)
 // and this port does not edit engine sources.
 //
 // Two things live here, both named explicitly by web-port-plan.md's Stage P1 list of seams
 // ("Replace arc4random→arc4random-equivalent, CFAbsoluteTime→…"):
 //
-//   * arc4random  — BSD libc on Darwin, absent from Emscripten's libc entirely (checked: it
-//                   appears nowhere in the sysroot except libc++ internals). 17 call sites,
+//   * arc4random  — BSD libc on Darwin, absent from mingw and older glibc. 17 call sites,
 //                   all gameplay randomness (BlockBreak particle scatter, creature AI).
-//   * MAX / MIN   — Foundation's <NSObjCRuntime.h> macros, used by BlockBreak.mm and Model.mm.
+//   * MAX / MIN   — Foundation's <NSObjCRuntime.h> macros, used by BlockBreak.cpp and Model.cpp.
 //
 // (CFAbsoluteTimeGetCurrent, the third Stage P1 seam, is in framework/CoreFoundation/ instead,
 // since it is a genuine CF function rather than a libc gap.)
@@ -35,10 +34,10 @@ extern "C" {
 // declaration that the compiler tolerates — it is an exception-specification MISMATCH, and it
 // fails inside `<stdlib.h>` in every translation unit that reaches <string>, naming glibc's file
 // and pointing back here as "previous declaration". This header's opening premise, that
-// arc4random is what iOS provides and Emscripten does not, was true of the only two targets that
+// arc4random is what iOS provides and others do not, was true of the only two targets that
 // existed when it was written.
 //
-// The set that genuinely lacks it is Emscripten and mingw. Apple has it (it is BSD libc), glibc
+// The set that genuinely lacks it is mingw. Apple has it (it is BSD libc), glibc
 // 2.36+ has it, musl 1.2.3+ has it. Where the platform provides it, <stdlib.h> — already included
 // by the Foundation trampoline for every engine file — is the declaration, and
 // platform_shims.cpp compiles no definition.
@@ -49,7 +48,7 @@ uint32_t arc4random(void);
 uint32_t arc4random_uniform(uint32_t upper_bound);
 #endif
 
-// BSD's `random()`/`srandom()`, which Classes/TerrainGenerator.mm calls directly (four sites) and
+// BSD's `random()`/`srandom()`, which Classes/TerrainGenerator.cpp calls directly (four sites) and
 // which the mingw CRT does not have — it ships `rand()` only. Same shape as the block above and
 // found the same way, by a Windows build failing on it. glibc, musl and Apple all provide them, so
 // this is Windows-only; adding it unconditionally would be an exception-specification clash with
@@ -64,19 +63,13 @@ void srandom(unsigned seed);
 #endif
 
 // Phase N Stage 0.3 (WORKING/native-migration-plan-2026-09-04.md): a monotonic milliseconds
-// clock, portable between Emscripten (emscripten_get_now(), i.e. performance.now()) and native
-// (std::chrono::steady_clock). The four real emscripten_get_now() call sites in this port —
-// this file's own RNG seed, NSFileHandle.mm's opt-in I/O timing, CoreFoundation.mm's
-// CFAbsoluteTimeGetCurrent, and MeshTiming.cpp's mesh/upload timers — all only need
-// monotonicity, never wall time or sub-call overhead, so one implementation covers all four.
+// clock, (std::chrono::steady_clock). Callers need monotonicity,
+// never wall time or sub-call overhead.
 double eden_platform_now_ms(void);
 
 // Phase N Stage 1 (WORKING/native-migration-plan-2026-09-04.md): the two filesystem roots the
-// Foundation shim answers with. They were string literals — "/documents" and "/bundle" — which is
-// exactly right for Emscripten, where the virtual FS root is ours to lay out and the CMake
-// --preload-file rules put the assets at /bundle. A native process cannot write to /documents,
-// so the shim asks for them instead of hard-coding them, and the values stay byte-identical on
-// the web target (the defaults ARE the old literals).
+// Foundation shim answers with. They were string literals — "/documents" and "/bundle" — which a native
+// process cannot write to, so the shim asks for them instead of hard-coding them.
 //
 // `documents` is the engine's save directory: NSSearchPathForDirectoriesInDomains(NSDocumentDirectory)
 // answers with it, and FileManager.cpp builds every world path under it.
@@ -112,7 +105,7 @@ void eden_rng_unpin(void);
 // `fseeko`/`ftello` DO exist in the mingw CRT, which is what makes this quiet rather than a build
 // error: their `off_t` is `long`, i.e. 32 bits on LLP64, so they simply stop working above 2 GB.
 // The MS CRT's own 64-bit pair is _fseeki64/_ftelli64. Everywhere else the POSIX pair is already
-// 64-bit (Emscripten, macOS and Linux all have a 64-bit off_t here) and these are it verbatim.
+// 64-bit (macOS and Linux have a 64-bit off_t here) and these are it verbatim.
 //
 // Signed, deliberately: SEEK_CUR takes negative deltas and ftell reports -1 on error.
 #if defined(_WIN32)

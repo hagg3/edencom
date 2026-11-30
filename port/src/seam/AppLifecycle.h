@@ -1,8 +1,7 @@
 // AppLifecycle.h — status codes for eden_app_will_background(). See AppLifecycle.cpp.
 //
-// Kept in a header rather than inlined as bare integers because three callers agree on them: the
-// implementation, the host (public/eden-host.js mirrors them in a comment) and
-// tools/headless-save-on-background-test.js. Native's SDL lifecycle handler is the fourth.
+// Kept in a header rather than inlined as bare integers because the callers agree on them: the
+// implementation, the SDL lifecycle handler and `--background-selftest`.
 #ifndef EDEN_SEAM_APPLIFECYCLE_WEB_H
 #define EDEN_SEAM_APPLIFECYCLE_WEB_H
 

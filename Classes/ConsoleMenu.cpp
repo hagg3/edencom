@@ -1,5 +1,5 @@
 //
-//  ConsoleMenu.mm
+//  ConsoleMenu.cpp
 //  Eden
 //
 //  Stage C / C.3: see ConsoleMenu.h. The shape is SettingsMenu's (a railFrame panel, the kit's rail,
@@ -33,7 +33,7 @@
 #include <cstring>
 #include <strings.h>
 
-static const int usage_id=17;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), Player (10), Keybinds (11), WorldBrowser (12), NewWorld (13), WorldProperties (14), Hud (15, 16)
+static const int usage_id=TOUCH_CONSOLE;
 
 enum { CB_NONE=0, CB_BACK, CB_COLLAPSE, CB_RUN, CB_TAB, CB_UP, CB_DOWN, CB_PILL, CB_TABS };
 
@@ -456,18 +456,27 @@ void ConsoleMenu::buildLabels(){
     m_back.setLabel("Back",du(20));       m_back.sizeToFit();
     // C.11: "Menu" while collapsed says the rail (Chat/Console/Sessions...) is behind it.
     m_collapse.setLabel(m_collapsed?"Menu":"Collapse",du(20)); m_collapse.sizeToFit();
-    m_tabsChip.setLabel("Tabs",du(18));   m_tabsChip.sizeToFit(7.0f);
+    m_tabsChip.setLabel("Tabs",txt(TXT_BTN));   m_tabsChip.sizeToFit(7.0f);
     m_run.setLabel(m_tab==TAB_CHAT?"Send":"Run",du(20)); m_run.setTone(GLW::Button::TONE_POSITIVE); m_run.sizeToFit();
-    m_tabBtn.setLabel("Tab",du(18));      m_tabBtn.sizeToFit(7.0f);
-    m_up.setLabel("Up",du(18));           m_up.sizeToFit(7.0f);
-    m_down.setLabel("Down",du(18));       m_down.sizeToFit(7.0f);
-    m_newPill.setLabel("New lines",du(16)); m_newPill.sizeToFit(7.0f);
-    m_field.setPointSize(du(22));
+    m_tabBtn.setLabel("Tab",txt(TXT_BTN));      m_tabBtn.sizeToFit(7.0f);
+    m_up.setLabel("Up",txt(TXT_BTN));           m_up.sizeToFit(7.0f);
+    m_down.setLabel("Down",txt(TXT_BTN));       m_down.sizeToFit(7.0f);
+    m_newPill.setLabel("New lines",txt(TXT_BTN)); m_newPill.sizeToFit(7.0f);
 }
 
 // C.4: railFrame(), unless an on-screen keyboard reaches into it. Then the panel runs from just above
 // the keyboard to just below the screen top, and has no rail: the content takes the rail's width
 // (there is no room for tabs while typing; they come back with the keyboard's going).
+// UI.9: a control sits in a floor-sized slot (its hit box on touch); the art is the token height, centred.
+static CGRect centredIn(CGRect slot,float h){
+    h=std::min(h,(float)slot.size.height);
+    return CGRectMake(slot.origin.x,slot.origin.y+(slot.size.height-h)*0.5f,slot.size.width,h);
+}
+static void placeBtn(GLW::Button& b,CGRect slot,float artH){
+    b.setRect(centredIn(slot,artH));
+    b.setHitRect(GLW::hitFor(b.rect()));
+}
+
 RailFrame ConsoleMenu::frame(float kbTop){
     RailFrame f=railFrame();
     m_noRail=false;
@@ -492,7 +501,8 @@ void ConsoleMenu::layout(){
     syncRail();
     const float tf=touchFloor();
     const float pad=du(8);
-    const float toolH=controlH(30);
+    const float toolH=std::max(tok(TOK_BTN),tf);
+    m_field.setPointSize(txt(TXT_FIELD));
     const float lh=du(15)*1.28f+du(3);              // one unwrapped scrollback line
 
     // C.4: where the on-screen keyboard is (0: none). Only the views with the input care; the
@@ -510,9 +520,9 @@ void ConsoleMenu::layout(){
     }
     if(autoStrip!=m_autoStrip){
         m_autoStrip=autoStrip;
-        m_field.setLines(strip()?1:2);
         m_builtU=0;
     }
+    if(m_field.lines()!=(strip()?1:2)) m_field.setLines(strip()?1:2);
     const bool relabel=m_labelsU!=u()||m_labelsCollapsed!=m_collapsed||m_title.empty()||m_titleTab!=m_tab;
     if(relabel){ buildLabels(); m_labelsU=u(); m_labelsCollapsed=m_collapsed; }
 
@@ -544,15 +554,13 @@ void ConsoleMenu::layout(){
         const float bw=m_back.fitWidth(), cw=m_autoStrip?0.0f:m_collapse.fitWidth()+du(6);
         const float by=m_panel.origin.y+panelH-pad-std::max(du(29),tf);
         const float bh=std::max(du(29),tf);
-        m_back.setRect(CGRectMake(m_panel.origin.x+panelW-pad-bw,by,0,bh));
-        m_collapse.setRect(CGRectMake(m_panel.origin.x+panelW-pad-bw-cw,by,0,bh));
-        // FT.5: the full layout's titlebarHit() leaves a touch-sized hit box at the titlebar; clear it here
-        // (the strip rects are already touch-sized) or Back/Menu hit the old spot and are dead on touch.
-        titlebarHit(m_back); titlebarHit(m_collapse);
-        m_run.setRect(CGRectMake(m_panel.origin.x+panelW-pad-m_run.fitWidth(),m_panel.origin.y+pad,0,rowH));
+        placeBtn(m_back,CGRectMake(m_panel.origin.x+panelW-pad-bw,by,0,bh),tok(TOK_BAR_BTN));
+        placeBtn(m_collapse,CGRectMake(m_panel.origin.x+panelW-pad-bw-cw,by,0,bh),tok(TOK_BAR_BTN));
+        placeBtn(m_run,CGRectMake(m_panel.origin.x+panelW-pad-m_run.fitWidth(),m_panel.origin.y+pad,0,rowH),tok(TOK_BTN));
         m_inputRect=CGRectMake(m_panel.origin.x+pad,m_panel.origin.y+pad,
                                panelW-pad*2-m_run.fitWidth()-du(6),rowH);
-        m_field.setRect(m_inputRect);
+        m_field.setRect(centredIn(m_inputRect,fieldH));
+        m_field.setHitRect(hitFor(m_field.rect()));
         m_scrollArea=CGRectMake(m_panel.origin.x+pad,m_panel.origin.y+pad+rowH+pad,
                                 panelW-pad*2-bw-cw-du(12),textH);
         m_stripRect=m_scrollArea;
@@ -564,13 +572,10 @@ void ConsoleMenu::layout(){
     const RailFrame f=frame(inputTab()?kb:0.0f);
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
-    m_back.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
-    titlebarHit(m_back);
-    m_collapse.setRect(CGRectMake(T.origin.x+T.size.width-m_collapse.fitWidth(),T.origin.y,0,T.size.height));
-    titlebarHit(m_collapse);
+    placeBtn(m_back,CGRectMake(T.origin.x,T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
+    placeBtn(m_collapse,CGRectMake(T.origin.x+T.size.width-m_collapse.fitWidth(),T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
     // C.11: with the keyboard up there is no rail; a chip beside Back hints at it and a tap lowers the keyboard.
-    m_tabsChip.setRect(CGRectMake(T.origin.x+m_back.fitWidth()+du(6),T.origin.y,0,T.size.height));
-    titlebarHit(m_tabsChip);
+    placeBtn(m_tabsChip,CGRectMake(T.origin.x+m_back.fitWidth()+du(6),T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
     m_titleY=f.titleY(m_title);
     m_rail.setRect(f.rail);
     m_rail.setSelected(tileOfTab(m_tab));
@@ -611,14 +616,15 @@ void ConsoleMenu::layout(){
     const float inputRowH=std::max(fieldH,tf);
     const CGRect& C=f.content;
     m_inputRect=CGRectMake(C.origin.x+pad,C.origin.y+pad,C.size.width-pad*3-runW,inputRowH);
-    m_field.setRect(m_inputRect);
-    m_run.setRect(CGRectMake(C.origin.x+C.size.width-pad-runW,C.origin.y+pad,0,inputRowH));
+    m_field.setRect(centredIn(m_inputRect,fieldH));
+    m_field.setHitRect(hitFor(m_field.rect()));
+    placeBtn(m_run,CGRectMake(C.origin.x+C.size.width-pad-runW,C.origin.y+pad,0,inputRowH),tok(TOK_BTN));
     m_toolsRect=CGRectMake(C.origin.x+pad,C.origin.y+pad+inputRowH+pad*0.5f,C.size.width-pad*2,toolH);
     const float ty=m_toolsRect.origin.y;
     float right=m_toolsRect.origin.x+m_toolsRect.size.width;
-    m_down.setRect(CGRectMake(right-m_down.fitWidth(),ty,0,toolH)); right-=m_down.fitWidth()+du(6);
-    m_up.setRect(CGRectMake(right-m_up.fitWidth(),ty,0,toolH));     right-=m_up.fitWidth()+du(6);
-    m_tabBtn.setRect(CGRectMake(right-m_tabBtn.fitWidth(),ty,0,toolH)); right-=m_tabBtn.fitWidth()+du(10);
+    placeBtn(m_down,CGRectMake(right-m_down.fitWidth(),ty,0,toolH),tok(TOK_BTN)); right-=m_down.fitWidth()+du(6);
+    placeBtn(m_up,CGRectMake(right-m_up.fitWidth(),ty,0,toolH),tok(TOK_BTN));     right-=m_up.fitWidth()+du(6);
+    placeBtn(m_tabBtn,CGRectMake(right-m_tabBtn.fitWidth(),ty,0,toolH),tok(TOK_BTN)); right-=m_tabBtn.fitWidth()+du(10);
     // The anchor, then the completion candidates in what is left of the row.
     {
         char buf[64];
@@ -654,7 +660,7 @@ void ConsoleMenu::layout(){
         else m_matchLabel.set(m_matches.c_str(),du(15),UITextAlignmentLeft,m_toolsRect.size.width,FACE_BODY);
     }
     const CGRect sa=m_scrollArea;
-    m_newPill.setRect(CGRectMake(sa.origin.x+sa.size.width-m_newPill.fitWidth()-du(6),sa.origin.y+du(6),0,std::max(du(26),tf)));
+    placeBtn(m_newPill,CGRectMake(sa.origin.x+sa.size.width-m_newPill.fitWidth()-du(6),sa.origin.y+du(6),0,std::max(du(26),tf)),tok(TOK_BAR_BTN));
 }
 
 // ---------------------------------------------------------------------------------------------

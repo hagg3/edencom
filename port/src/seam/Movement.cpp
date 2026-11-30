@@ -1,10 +1,10 @@
 // Movement.cpp — Phase 1 of the PC controls audit (findings F1/F2).
 //
-// ROOT CAUSE (F1): Classes/Player.mm:940-958 damps velocity with a PER-FRAME multiplier
+// ROOT CAUSE (F1): Classes/Player.cpp damps velocity with a PER-FRAME multiplier
 // (vel *= .90 on ground, etc.), not one scaled by etime. Acceleration IS etime-scaled
 // (vel += accel*etime, accel = MOVE_SPEED*walk_force), so steady-state ground speed is
 // v = 9*a*dt — proportional to frame time. Below ~56 fps Player::update's own substep
-// (Classes/Player.mm:755-767) self-regulates to the iOS-era ~5.6 u/s; above that (this port
+// (Classes/Player.cpp) self-regulates to the iOS-era ~5.6 u/s; above that (this port
 // runs ~75-144 Hz in Chrome) there is no compensation and top speed falls as low as -61%.
 //
 // FIX: scale the walk_dir magnitude passed to Player::setSpeed by `k = clamp(DT_REF/dt_smoothed, 1, 4)`
@@ -43,9 +43,7 @@ double g_dtEMA = kDtRef;                // smoothed frame interval; seeded at th
 
 } // namespace
 
-// Port-owned setting (Settings.cpp's kSettings[] "fps_normalize" row), default ON. Defined in
-// Settings.cpp exactly like eden_look_sensitivity/eden_fov_degrees; this file just reads it.
-extern "C" float eden_fps_normalize;
+// Frame-rate normalisation is always on (the old Settings "fps_normalize" A/B row is gone; a stored value is ignored).
 
 extern "C" {
 
@@ -80,11 +78,8 @@ void eden_movement_tick(void) {
 // (see this file's header, F1/F2), so a caller handing it a unit vector produces a player who does
 // not move. Without this, keyboard movement is silently dead.
 void eden_movement_scale_walk_dir(float* x, float* y, float* z, float walk_speed) {
-    float k = 1.0f;
-    if (eden_fps_normalize != 0.0f) {
-        double raw_k = kDtRef / g_dtEMA;
-        k = (float)std::clamp(raw_k, (double)kMinK, (double)kMaxK);
-    }
+    const double raw_k = kDtRef / g_dtEMA;
+    const float k = (float)std::clamp(raw_k, (double)kMinK, (double)kMaxK);
     const float scale = k * walk_speed;
     if (x) *x *= scale;
     if (y) *y *= scale;

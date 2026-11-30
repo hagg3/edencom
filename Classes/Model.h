@@ -1,5 +1,17 @@
 #pragma once
 #include "Util.h"
+#include "Constants.h"   // NUM_CREATURES
+
+// MO-4: one row per creature type (index = M_*). Voices (Resources.cpp) and the model-space boxes stay
+// separate tables keyed by the same index.
+struct CreatureDef {
+    const char* name;         // console / script name
+    const char* file;         // .edm in the bundle
+    float shadow;             // blob shadow scale
+    uint8_t color[3];         // debris colour of an unpainted creature
+    const int (*frames)[2];   // [state][start,end] animation frames (indexed by the model's state enum)
+};
+extern const CreatureDef kCreatureDefs[NUM_CREATURES];
 
 
 
@@ -20,7 +32,7 @@ void SaveModels();
 void LoadModels2();
 void addMoreCreaturesIfNeeded();
 // Web port dev console (row F5, project-audit-2026-07-30): spawn a creature at an exact
-// position. See Model.mm's ResetModel/addMoreCreaturesIfNeeded for the fields this reuses.
+// position. See Model.cpp's ResetModel/addMoreCreaturesIfNeeded for the fields this reuses.
 bool SpawnCreatureAt(int type,Vector pos);
 int CountActiveCreatures();
 // K.6-4a: mod-script creature handles (ModScript.cpp; docs/entities-and-creatures.md "Script handles"). A handle is
@@ -38,7 +50,7 @@ bool CreatureSetVel(int slot,Vector vel);           // a launch the physics inte
 bool CreatureKnocked(int slot);                     // a launch is still running (the AI is held off)
 uint32_t CreatureSpawns(int* lastSlot);             // SpawnCreatureAt's success count and its latest slot
 bool CreatureSlotFree();                            // SpawnCreatureAt would find a slot
-// H.12: the third-person player body (Model.mm's PLAYER_BODY slot, outside every creature loop).
+// H.12: the third-person player body (Model.cpp's PLAYER_BODY slot, outside every creature loop).
 enum { PB_IDLE = 0, PB_WALK, PB_JUMP };
 void UpdatePlayerBody(int type,Vector feet,float yaw,int motion,float etime);
 void HidePlayerBody(void);

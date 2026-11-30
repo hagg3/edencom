@@ -200,15 +200,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `experiments.crouch` | on / off | off | at once | Adds a crouch key for 1-block gaps. |
-| `experiments.srclike_movement` | on / off | off | at once | Strafing, bunnyhopping and surfing. Keyboard and mouse. |
-| `experiments.fps_normalize` | on / off | on | at once | Same walk speed at any refresh rate. |
-| `experiments.srclike_autobhop` | on / off | off | at once | Holding jump hops again on landing. Off: time each hop. |
-| `experiments.srclike_sens` | 0 to 10 | 0 | at once | Counter-Strike value (degrees per count = value x 0.022). 0 = use Mouse sensitivity. |
-| `experiments.fire_melts_ice` | on / off | off | at once | Burning ice turns to water. |
-| `experiments.fire_chars_vines` | on / off | off | at once | Burning vines turn to dark stone. |
-| `experiments.dev_console` | on / off | off | at once | Adds a console button next to the settings icon in singleplayer. |
-| `experiments.double_brush` | on / off | off | at once | A key builds 2x2x2 blocks at a time. |
-| `experiments.debug_menu` | on / off | off | at once | Adds Debug to the pause menu: clean screenshots, time, weather, fly, view. |
+| `experiments.developer_tools` | on / off | off | at once | Adds a console button next to the settings icon and Debug to the pause menu (singleplayer). |
 
 #### `weather.`
 
@@ -257,13 +249,11 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets view distance, render scale, atmosphere and sun shadows. |
-| `video.view_distance` | Auto, 4, 5, 6, 7, 8, 9 | Auto | at once | How far terrain is drawn. Lower is faster. |
-| `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 9 | when a world opens | Applies when a world opens. |
+| `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, render scale and atmosphere. |
+| `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 9 | when a world opens | How far the world reaches. Lower is faster; the full change applies when a world opens. |
 | `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Below 100% is softer but cooler and faster. |
 | `video.sharp_ui` | on / off | on | at once | Full-resolution drawing. Off is cooler and softer. Applies on relaunch. |
 | `video.shadows` | Off, Classic, Smooth | Classic | at once | Soft shading under overhangs. Smooth costs a little more meshing. |
-| `video.sun_shadows` | on / off | off | at once | Shadows cast by the sun near you. Replaces Shadows while on. |
 | `video.shadow_lamp_tint` | on / off | off | at once | Lamp light colours shadows, even by day. |
 | `video.atmosphere` | Off, Low, High, Custom | High | at once | Clouds, precipitation and ambient particles. |
 | `video.fps_cap` | Uncapped, 30, 45, 60 | Uncapped | at once | 30 or 60 saves battery and heat. |
@@ -289,31 +279,16 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `atmo.precip` | on / off | on | at once | Rain and snow |
 | `atmo.splash` | on / off | on | at once | Rain splashes |
 | `atmo.clouds` | on / off | on | at once | Clouds |
-| `atmo.cloud_shadows` | on / off | off | at once | Cloud shadows |
 | `atmo.height_fog` | on / off | on | at once | Height fog |
 | `atmo.ambient` | on / off | on | at once | Ambient particles |
 | `atmo.water_tint` | on / off | on | at once | Water tint |
-| `atmo.glint` | on / off | on | at once | Water glint |
 | `atmo.halos` | on / off | on | at once | Lamp halos |
-
-#### `move.`
-
-| Variable | Values | Default | Applies | What |
-|---|---|---|---|---|
-| `move.accelerate` | 1 to 20 | 5 | at once | How fast you reach walking speed (sv_accelerate). |
-| `move.airaccelerate` | 1 to 1000 | 100 | at once | Air steering. 100 is the surf/bhop value. |
-| `move.friction` | 0 to 20 | 4 | at once | How fast you slow on the ground. |
-| `move.stopspeed` | 0 to 300 | 75 | at once | Below this speed, friction stops you at a fixed rate. |
-| `move.gravity` | 100 to 2000 | 800 | at once | Units/s^2. 800 is stock. |
-| `move.maxvelocity` | 500 to 10000 | 3500 | at once | Speed cap per axis. |
-| `move.tickrate` | 30 to 128 | 66.67 | at once | Movement ticks per second. 66.67 is CS:S. |
 
 #### `saves.`
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `saves.autosave` | Off, 1 min, 2 min, 5 min | 5 min | at once | Off still saves on exit and warp. |
-| `saves.save_backup` | on / off | off | at once | Keep the previous save as a .bak. |
 | `saves.upgrade_256z` | on / off | on | at the next conversion | Upgrade 64z worlds to 256z when converting: room to build up to y 255. Uses more memory. |
 | `saves.auto_lamp_light` | on / off | on | when a world opens | Imported 256z worlds that have no lamp-light choice yet open in New Dawn. Change it per world in World Properties. |
 
@@ -334,11 +309,11 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `keys.flyToggle` | a key name, or none | - | at once | Cycle fly mode |
 | `keys.blockPicker` | a key name, or none | - | at once | Block picker |
 | `keys.colorPicker` | a key name, or none | - | at once | Colour picker |
-| `keys.buildSize` | a key name, or none | - | at once | Build brush size |
 | `keys.menu` | a key name, or none | - | at once | Menu / pause |
 | `keys.console` | a key name, or none | - | at once | Console |
 | `keys.chat` | a key name, or none | - | at once | Chat |
 | `keys.chatCommand` | a key name, or none | - | at once | Chat command |
+| `keys.buildSize` | a key name, or none | - | at once | Cycle block size |
 | `keys.blockPreview` | a key name, or none | - | at once | Toggle block preview |
 | `keys.hideHud` | a key name, or none | - | at once | Hide HUD |
 | `keys.screenshot` | a key name, or none | - | at once | Screenshot |
@@ -380,17 +355,6 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `gen.clouds` | text | - | read-only in game | Clouds |
 | `gen.size` | text | - | read-only in game | World size |
 | `gen.scale` | text | - | read-only in game | Scale |
-
-#### `shadow.`
-
-| Variable | Values | Default | Applies | What |
-|---|---|---|---|---|
-| `shadow.distance` | 16 to 256 | 128 | at once | Blocks from you that sun shadows reach (the map limits it: about 120 on desktop, 56 on iOS). |
-| `shadow.strength` | 0 to 1 | 0.35 | at once | How dark a sun shadow is (0 none, 1 black). |
-| `shadow.reach_full` | 1 to 128 | 24 | at once | Blocks behind the first sunlit surface, along the sun, that are fully shaded. |
-| `shadow.reach_end` | 1 to 256 | 48 | at once | Blocks behind it where shading ends: deeper caves keep their own light. |
-| `shadow.sun_step` | 0.05 to 5 | 0.5 | at once | Degrees the sun moves between shadow updates. Lower is smoother and costs more. |
-| `shadow.snap` | 1 to 16 | 4 | at once | Blocks you move between shadow updates. |
 
 <!-- END generated:variables -->
 

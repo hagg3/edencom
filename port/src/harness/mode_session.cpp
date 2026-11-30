@@ -161,14 +161,14 @@ int run_input_selftest() {
     // The obvious version of this check — descend to the ground, look down, click — was written
     // first and was FLAKY, and the reason is worth recording because it is a real property of the
     // input path rather than test scaffolding. This fork ships FLY_MODE=true
-    // (Classes/Player.mm:32), so a teleported player HOVERS instead of falling; whether a
+    // (Classes/Player.cpp), so a teleported player HOVERS instead of falling; whether a
     // fly-down descent actually reached the ground varied run to run, and when it did not, the
     // raycast missed. **A miss is sticky**: eden_click_begin() responds to a miss by setting
     // hud->mode = MODE_NONE, and every subsequent click then returns early on that same test. So
     // one unlucky frame turned into a permanently dead mouse button for the rest of the session.
     //
     // Placing a block two below the player's own feet (Terrain's argument order is (x, z, y) with
-    // y vertical — CLAUDE.md convention #1) and pitching straight down removes the terrain from
+    // y vertical) and pitching straight down removes the terrain from
     // the equation entirely, and leaves the check testing what it is for: does a held left button
     // reach the engine as a mine.
     {
@@ -282,7 +282,7 @@ int run_background_selftest() {
 
     // Without a real edit there is nothing for saveWorld() to write (saveColumn skips any column
     // whose `modified` flag is FALSE), so the size assertion below would pass on an empty file.
-    // (x, z, y) with y vertical -- CLAUDE.md convention #1, same as --save-roundtrip.
+    // (x, z, y) with y vertical, same as --save-roundtrip.
     eden_console_setblock((int)g_opt.at[0] + 2, (int)g_opt.at[2] + 2, (int)g_opt.at[1], 1);
     tick(60);
 
@@ -402,7 +402,7 @@ int run_save_roundtrip() {
 
     // One deliberate edit, at a coordinate derived from the fixed origin, so the round-trip is
     // proving that WRITTEN data comes back rather than that an untouched file is unchanged.
-    // Terrain's own argument order is (x, z, y) with y vertical — CLAUDE.md convention #1.
+    // Terrain's own argument order is (x, z, y) with y vertical.
     const int bx = (int)g_opt.at[0] + 2, bz = (int)g_opt.at[2] + 2, by = (int)g_opt.at[1];
     eden_console_setblock(bx, bz, by, 1);
     tick(60);

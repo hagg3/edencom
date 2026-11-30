@@ -23,7 +23,7 @@ using namespace GLW;
 namespace ModMenuScreen {
 namespace {
 
-const int usage_id = 23;   // distinct from Menu (7), SettingsMenu (3), GLDialog (9), Player (10), Keybinds (11), WorldBrowser (12), NewWorld (13), WorldProperties (14), Hud (15, 16), Console (17)
+const int usage_id = TOUCH_MODSCREEN;
 
 struct State {
     bool open = false;
@@ -102,7 +102,7 @@ void buildTabs() {
     if (s.tabsOn) {
         const char* labels[GLW_MAX_TABS];
         for (int i = 0; i < n && i < GLW_MAX_TABS; ++i) labels[i] = s.spec.tabs[(size_t)i].label.c_str();
-        s.tabs.setTabs(labels, std::min(n, (int)GLW_MAX_TABS), du(18));
+        s.tabs.setTabs(labels, std::min(n, (int)GLW_MAX_TABS), textPt(18, FACE_DISPLAY));
     }
 }
 
@@ -119,7 +119,7 @@ void layout() {
     const RailFrame f = railFrame();
     s.panel = f.panel;
     const CGRect& T = f.titlebar;
-    s.back.setRect(CGRectMake(T.origin.x, T.origin.y, 0, T.size.height));
+    s.back.setRect(f.barButton(T.origin.x));
     titlebarHit(s.back);
     const std::string foot = s.spec.pack.empty() ? std::string() : "Mod: " + s.spec.pack;   // K.7-3b: the pause menu's Mods page is the game's own
     if (foot != s.shownFooter) { s.shownFooter = foot; s.footer.set(foot.c_str(), du(15), UITextAlignmentLeft, 0.0f, FACE_BODY); }
@@ -141,10 +141,13 @@ void layout() {
         C.origin.x = f.rail.origin.x;
         C.size.width = right - C.origin.x;
         if (s.tabsOn) {
-            const float h = controlH(29);
-            s.tabs.setRect(CGRectMake(C.origin.x, C.origin.y + C.size.height - h, C.size.width, h));
+            // The tabs are a second bar under the titlebar: their hit boxes keep centres a touch floor apart (the
+            // pitch rule), so on touch they sit a little lower than the body's inset puts them.
+            const float h = tok(TOK_BAR_BTN);
+            const float lower = std::max(0.0f, touchFloor() - tok(TOK_BAR) * 0.5f - tok(TOK_INSET) - h * 0.5f);
+            s.tabs.setRect(CGRectMake(C.origin.x, C.origin.y + C.size.height - lower - h, C.size.width, h));
             s.tabs.setSelected(s.tab);
-            C.size.height -= h + du(6);
+            C.size.height -= lower + h + du(6);
         }
     }
     s.content = C;

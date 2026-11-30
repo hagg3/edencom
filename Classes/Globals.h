@@ -50,9 +50,9 @@ extern bool LOW_GRAPHICS;
 // fills one, it holds the "missing" block's rows (eden_fill_missing_block_rows, Globals.cpp).
 extern int blockTypeFaces[BLOCK_IDS][6];
 extern uint8_t blockColor[BLOCK_IDS][3];
-// non-const since H.8: Terrain.mm toggles IS_FLAMMABLE on ice/vine at runtime
+// non-const since H.8 (TerrainOps.cpp toggled IS_FLAMMABLE at runtime; shelved by SIM.6)
 extern int blockinfo[BLOCK_IDS];
-// The other per-type tables (defined in Hud.cpp, Terrain.cpp); non-const since K.1-1 so rows
+// The other per-type tables (defined in Hud.cpp, Terrain*.cpp); non-const since K.1-1 so rows
 // 128..255 can be filled at run time (K.1-3 rebuilds them from the world's palette).
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +69,5 @@ void eden_fill_missing_block_rows();
 
 
 
-#define SYSTEM_VERSION_GREATER_THAN_OR_EQUAL_TO(v)  ([[[UIDevice currentDevice] systemVersion] compare:v options:NSNumericSearch] != NSOrderedAscending)
 
 #endif

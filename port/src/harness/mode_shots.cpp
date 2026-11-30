@@ -1,15 +1,17 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "shots".
 #include "harness.h"
+#include <cmath>
 #include "eden_fs.h"
+#include "eden_text_raster.h"
 #include "../../../Classes/BlockIcon.h"
 #include "../../../Classes/BlockRegistry.h"
 #include "../../../Classes/Graphics.h"
 #include "../../../Classes/DebugMenu.h"
 #include "../../../Classes/ModMenuScreen.h"
 #include "../../../Classes/UIIcons.h"
-#include "../../../Classes/Tutorial.h"
-extern "C" int eden_profile_touch_chrome(void);
-#include "../../../Classes/TutorialInstall.h"
+#include "../../../Classes/Hud.h"
+#include "../../../Classes/statusbar.h"
+extern "C" float eden_ui_raster_density(void);   // seam/DisplayProfile.cpp
 extern "C" { int eden_settings_count(void); const char* eden_settings_key(int i); void eden_settings_set_text(int, const char*); }   // K.3-6
 
 using namespace harness;
@@ -616,51 +618,20 @@ int run_shot() {
     eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
     tick(g_opt.frames);
     capture("hud");
-    {   // UX.10-3: the tutorial hint card (a -hud-tutorial page); in the fit gate it also clears the hotbar strip and the touch chrome
-        const std::string key = World::getWorld->terrain->world_name;
-        const std::string rel = FileManager::worldDirOf(key);
-        std::string dir = rel.empty() ? std::string() : std::string(eden_platform_documents_root()) + "/" + rel;
-        TutorialInstall::Marker mk;
-        const bool marked = !dir.empty() && TutorialInstall::writeMarker(dir, mk);
-        check(marked, "the fit world takes a tutorial marker", dir.c_str());
-        if (marked) {
-            Tutorial::worldLoaded(dir, key);
-            for (int i = 0; i < 90 && !Tutorial::cardShown(); ++i) tick(1);
-            CGRect card, close;
-            char d[300];
-            const bool shown = Tutorial::cardRect(&card, &close);
-            check(shown, "the hint card is up", Tutorial::cardText().c_str());
-            if (shown) {
-                Hud* h = World::getWorld->hud;
-                std::vector<CGRect> others;
-                for (int i = 0; i < 11; ++i) {
-                    const Button b = h->hotbarButton(i);
-                    if (b.size.width > 0) others.push_back(CGRectMake(b.origin.x, b.origin.y, b.size.width, b.size.height));
-                }
-                CGRect chrome[16];
-                const int n = h->touchChromeRects(chrome, 16);
-                const bool touchChrome = eden_profile_touch_chrome() != 0;
-                for (int i = 0; touchChrome && i < n; ++i) others.push_back(chrome[i]);
-                int hit = 0;
-                for (const CGRect& o : others)
-                    if (card.origin.x < o.origin.x + o.size.width && o.origin.x < card.origin.x + card.size.width &&
-                        card.origin.y < o.origin.y + o.size.height && o.origin.y < card.origin.y + card.size.height) ++hit;
-                float sx = 0, sy = 0, sw = 0, sh = 0;
-                eden_safe_rect(&sx, &sy, &sw, &sh);
-                const bool inside = card.origin.x >= sx && card.origin.y >= sy && card.origin.x + card.size.width <= sx + sw &&
-                                    card.origin.y + card.size.height <= sy + sh;
-                std::snprintf(d, sizeof d, "card %.0f,%.0f %.0fx%.0f vs %d rects (%d overlap), safe %.0f,%.0f %.0fx%.0f, %s",
-                              card.origin.x, card.origin.y, card.size.width, card.size.height, (int)others.size(), hit, sx, sy, sw, sh,
-                              touchChrome ? "touch" : "desktop");
-                check(hit == 0 && inside, "the hint card overlaps no hotbar cell, touch control or fly button, and sits in the safe rect", d);
-                capture("hud-tutorial");
-            }
-            Tutorial::worldLoaded("", key);   // the rest of the tour is a plain world again
-        }
+    {   // MB.4: the size badge on Build, Mine and Paint, at 1/2 and at 1/4
+        Hud* hud = World::getWorld->hud;
+        hud->buildDiv = 2;
+        tick(3);
+        capture("hud-small2");
+        hud->buildDiv = 4;
+        tick(3);
+        capture("hud-small4");
+        hud->buildDiv = 1;
+        tick(2);
     }
     shoot_icon_pages();   // UX.8-2: in a world, where the HUD's flat icons (flower, door, portal, golden cube) are loaded
 
-    // The HUD's status line (statusbar.mm, the full-width box). It printed two and a bit copies
+    // The HUD's status line (statusbar.cpp, the full-width box). It printed two and a bit copies
     // side by side until Stage 5.6 (Texture2D.cpp's text-texture cap); this is the artefact.
     // N.5.11: it is the GL kit's toast now, which fades in over 0.2 s of etime — and etime is
     // wall clock here, so a fixed tick count catches it part-way. Wait out the fade in real time.
@@ -752,7 +723,7 @@ int run_shot() {
     // real "Shot now" (a windowed run is the only one with pixels: the PNG lands in <docs>/Screenshots).
     {
         Hud* hud = World::getWorld->hud;
-        ::DEBUG_MENU_ALLOWED = true;
+        ::DEV_TOOLS_ALLOWED = true;
         tick(5);
         capture("pausemenu-debug");
         const Button rd = hud->rdebug;
@@ -768,7 +739,7 @@ int run_shot() {
         const std::string& shot = DebugMenu::lastShot();
         std::printf("[eden-shot] debug screenshot %s (%lld bytes)\n", shot.empty() ? "(none)" : shot.c_str(),
                     shot.empty() ? -1LL : eden_fs_size(shot));
-        ::DEBUG_MENU_ALLOWED = false;
+        ::DEV_TOOLS_ALLOWED = false;
         eden_tap_hud_button_begin(0); tick(6); eden_tap_hud_button_end(0); tick(10);   // the pause menu, as before
     }
 
@@ -1014,9 +985,9 @@ int run_preset_probe() {
     struct Step { const char* label; const char* key; float v; };
     const Step steps[] = {
         {"preset Default", "graphics_preset", 2}, {"preset Low", "graphics_preset", 1},
-        {"preset High", "graphics_preset", 3},    {"view Auto", "view_distance", 0},
-        {"view 4", "view_distance", 1}, {"view 5", "view_distance", 2}, {"view 6", "view_distance", 3},
-        {"view 7", "view_distance", 4}, {"preset Default", "graphics_preset", 2},
+        {"preset High", "graphics_preset", 3},    {"radius 9", "render_radius", 5},
+        {"radius 4", "render_radius", 0}, {"radius 5", "render_radius", 1}, {"radius 6", "render_radius", 2},
+        {"radius 7", "render_radius", 3}, {"preset Default", "graphics_preset", 2},   // SIM.T3: a lower radius culls live
     };
     const int kTimed = 240;
     for (const Step& st : steps) {
@@ -1103,28 +1074,48 @@ int run_pass_probe() {
     SDL_GL_SetSwapInterval(1);
     return rc;
 }
+// UI.4b: the density gates (text at the floor, touch hit boxes, chrome at token size) hold on every screen.
+static void density_check(const char* label, const char* what, int bad, const char* detail) {
+    char w[160];
+    std::snprintf(w, sizeof(w), "%s: %s", label, what);
+    check(bad == 0, w, detail);
+}
+
 void fit_check(const char* label) {
     float sx = 0, sy = 0, sw = 0, sh = 0;
     eden_safe_rect(&sx, &sy, &sw, &sh);
     char who[400], detail[600], what[96];
     int total = 0;
-    // The pause column is drawn under the Settings/dialog screens opened from it, so wherever it
-    // overflows, its buttons are excused on every screen but its own.
+    // UI.5: Get Worlds shows at least six rows on every touch device, an iPhone SE and an iPhone 16 included.
+    if (!std::strcmp(label, "browser") && GLW::touchFloor() > 0.0f && World::getWorld && World::getWorld->menu &&
+        World::getWorld->menu->browser && World::getWorld->menu->browser->entryCount() >= 6) {
+        WorldBrowser* wb = World::getWorld->menu->browser;
+        int n = 0;
+        CGRect rr;
+        while (wb->rowRect(n, &rr)) n++;
+        char w[96], dd[48];
+        std::snprintf(w, sizeof(w), "%s: at least 6 list rows", label);
+        std::snprintf(dd, sizeof(dd), "%d rows", n);
+        check(n >= 6, w, dd);
+    }
+    // The pause column is drawn under the Settings/dialog screens opened from it, so its buttons (the
+    // art rects) are excused on every screen but its own.
     std::vector<CGRect> pause;
     bool overflow = false;
     if (World::getWorld && World::getWorld->hud && eden_hud_in_menu() == 1) {
         const Hud* h = World::getWorld->hud;
-        const Button* pm[] = { &h->rresume, &h->rsave, &h->rhome, &h->rcam, &h->rsettings, &h->rconsole, &h->rdebug, &h->rexit };
+        const Button* pm[] = { &h->rresume, &h->rsave, &h->rhome, &h->rcam, &h->rsettings, &h->rdebug, &h->rexit };
         for (const Button* b : pm) {
             if (b->size.width <= 0) continue;
-            pause.push_back(CGRectMake(b->origin.x, b->origin.y, b->size.width, b->size.height));
+            const float ah = std::min<float>(GLW::tok(GLW::TOK_BTN), b->size.height);   // the art renderMenuScreen draws
+            pause.push_back(CGRectMake(b->origin.x, b->origin.y + (b->size.height - ah) * 0.5f, b->size.width, ah));
             if (b->origin.y < sy || b->origin.y + b->size.height > sy + sh) overflow = true;
         }
     }
     const bool own = !std::strcmp(label, "pausemenu");
     const std::vector<CGRect> none;
     const int bad = GLW::debugControlsOutside(CGRectMake(sx, sy, sw, sh), who, sizeof(who), &total,
-                                              overflow && !own ? pause : none);
+                                              !own ? pause : none);
     std::snprintf(detail, sizeof(detail), "%d of %d outside %.0f,%.0f %.0fx%.0f%s%s", bad, total,
                   sx, sy, sw, sh, bad ? ": " : "", who);
     if (own) {
@@ -1140,12 +1131,92 @@ void fit_check(const char* label) {
     const int over = (std::strcmp(label, "rename") && std::strcmp(label, "sign-prompt")) ? GLW::debugControlsOverlap(ov, sizeof(ov), pause) : 0;
     std::snprintf(what, sizeof(what), "%s: no controls overlap", label);
     check(over == 0, what, ov);
+    // UI.1: every display-face (Jersey) raster built since the last screen draws its glyphs at the
+    // size asked: ink rows within the snap tolerance (15%) of the font's own boxes, +1.5 px for the
+    // whole-pixel edges. A cell under 1 px (< 20 px a line) is drawn at 1 px by design: not checked.
+    std::string worst;
+    int n = 0, off = 0, small = 0;
+    for (const EdenRasterRecord& r : eden_text_raster_take_records()) {
+        if (r.fontPx < 20.0f) { small++; continue; }
+        n++;
+        if (std::fabs(r.inkRows - r.idealRows) <= 0.15f * r.idealRows + 1.5f) continue;
+        if (++off <= 4) {
+            char one[128];
+            std::snprintf(one, sizeof(one), "%s'%s' %.1fpx ink %.0f want %.1f", off > 1 ? "; " : "",
+                          r.text.c_str(), r.fontPx, r.inkRows, r.idealRows);
+            worst += one;
+        }
+    }
+    std::snprintf(what, sizeof(what), "%s: display text drawn at its size", label);
+    std::snprintf(ov, sizeof(ov), "%d of %d off (%d under 1 px a cell)%s%s", off, n, small, off ? ": " : "", worst.c_str());
+    check(off == 0, what, ov);
+    // UI.4b: the density gates (ratchet above). 1: no text asked under the floor.
+    char dn[400];
+    int total2 = 0;
+    int low = GLW::debugTextUnderFloor(dn, sizeof(dn), &total2);
+    density_check(label, "text at or above the floor", low, dn);
+    // 2 and 3 are touch-only (both return 0 on a pointer).
+    if (GLW::touchFloor() > 0.0f) {
+        const int hb = GLW::debugHitsBad(CGRectMake(sx, sy, sw, sh), dn, sizeof(dn), &total2, pause);
+        density_check(label, "touch hit boxes 44 pt and apart", hb, dn);
+        const int oc = GLW::debugChromeOverToken(dn, sizeof(dn), &total2);
+        density_check(label, "chrome at token size", oc, dn);
+    }
+}
+
+// UI.2: the window changes monitor. The point space stays (as on a 1080p <-> 4K move at 1136x640), only
+// the drawable's density moves, so nothing re-lays-out: every label drawn after the move must have
+// re-rastered at the new density (no blit of a stale raster). Faked by scaling the drawable 2x (or 0.5x from 2x and up) with no
+// display-mode pass, which is what a move looks like to the engine until the next resize.
+static void fit_density_leg() {
+    Menu* m = World::getWorld ? World::getWorld->menu : NULL;
+    if (!m) { check(false, "density: a menu to draw", "no menu"); return; }
+    m->showHome(true);
+    tick(3);
+    m->openMods();
+    tick(4);
+    int w = 0, h = 0;
+    eden_gl_context_get_drawable_size(&w, &h);
+    const float k0 = eden_ui_raster_density();
+    GLW::debugRasterStats(NULL, NULL, true);
+    const bool up = k0 < 2.0f;
+    eden_gl_context_set_drawable_size(up ? w * 2 : w / 2, up ? h * 2 : h / 2);
+    const float k1 = eden_ui_raster_density();
+    eden_native_gl_set_present(0);
+    tick(2);
+    eden_native_gl_set_present(1);
+    int rer = 0, stale = 0;
+    GLW::debugRasterStats(&rer, &stale, true);
+    eden_gl_context_set_drawable_size(w, h);
+    eden_native_apply_display_mode();
+    char what[200];
+    std::snprintf(what, sizeof(what), "density %.2f -> %.2f, %d label(s) re-rastered, %d stale blit(s)",
+                  (double)k0, (double)k1, rer, stale);
+    check(k1 != k0, "density: the faked monitor move changes the raster density", what);
+    check(rer > 0 && stale == 0, "density: every label drawn after a monitor move is rastered at the new density", what);
+    m->mods->back();
+    m->showmods = false;
+    m->showHome(false);
+    tick(3);
 }
 
 int run_fit_selftest() {
     g_selftestTag = "eden-fit";
     g_fitGate = true;
+    {   // UI.1: Jersey's raster tracks its size at every px a 1-4 px/pt desktop asks for, whatever this
+        // window's snap is (CI's dummy video driver has none).
+        char worst[96];
+        const int bad = eden_text_raster_ink_sweep(20.0f, 80.0f, 0.2f, worst, sizeof(worst));
+        char detail[160];
+        std::snprintf(detail, sizeof(detail), "%d size(s) off%s%s", bad, bad > 0 ? ", worst " : "", bad > 0 ? worst : "");
+        check(bad == 0, "display face: ink height tracks the size, 20-80 px", bad < 0 ? "no font" : detail);
+    }
+    if (!mutation_known("eden-fit", "--fit-mutate", g_opt.fitMutate, {"noreraster"})) return 2;
+    GLW::debugNoReraster(g_opt.fitMutate == "noreraster");
+    eden_text_raster_record(1);
     const int rc = run_shot();
+    eden_text_raster_record(0);
+    if (rc == 0) fit_density_leg();
     std::printf("[eden-fit] %s (%d failure(s)) at %.0fx%.0f points, touch floor %.0f\n",
                 (rc || g_selftestFailures) ? "FAILURES" : "ALL PASS", g_selftestFailures,
                 SCREEN_WIDTH, SCREEN_HEIGHT, GLW::touchFloor());

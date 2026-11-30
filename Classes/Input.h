@@ -38,7 +38,8 @@ typedef struct{
    
     float scalex;
     float scaley;
-    int build_size;
+    int previewDiv;        // MB.4: 1 = the preview is a whole voxel; 2 or 4 = the 1/m cell previewcell (x, y, z) of it
+    int previewcell[3];
     // Stage L (TouchLook.h): every event's motion, in float engine points, before the int
     // truncation above. Not on disk. mx/pmx/fx keep their stock meaning for every other consumer.
     float lfx,lfy;     // last raw position
@@ -47,6 +48,15 @@ typedef struct{
     bool looklatched;  // crossed the slop once: looks until release (D5)
 }itouch;
 #define MAX_TOUCHES 5
+// Who claimed a touch: itouch::inuse is 0 (free) or one of these. One screen, one owner; a new claimant adds a row.
+enum TouchOwner {
+    TOUCH_FREE=0,
+    TOUCH_SETTINGS=3, TOUCH_MENU=7, TOUCH_DIALOG=9, TOUCH_PLAYER=10, TOUCH_BROWSER=12, TOUCH_NEWWORLD=13,
+    TOUCH_PROPS=14, TOUCH_HUD=15, TOUCH_HUD2=16, TOUCH_CONSOLE=17, TOUCH_SERVERFORM=18, TOUCH_SERVERLIST=19,
+    TOUCH_MODS=20, TOUCH_HUD_BUILD=30,
+    TOUCH_HOTBAR=17,   // shares the Console's value: the console owns the screen while it is open and the hotbar is not live
+    TOUCH_MODSCREEN=23, TOUCH_JOYSTICK=999
+};
 enum MSTATE {
 	M_DOWN=1,
 	M_RELEASE=2,

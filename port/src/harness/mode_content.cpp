@@ -4,7 +4,7 @@
 //   --content-dump   every per-type table (blockinfo, blockColor, blockTypeFaces, hudBlocksMap, blockTntMap,
 //                    g_shadow_caster, the stock names), the console aliases, the two picker pages, and the
 //                    *oracle*: what each Classes/BlockTraits.h decision answers for all 256 type values (and the
-//                    tile swaps for every atlas tile), with both fire toggles off. Canonical text between
+//                    tile swaps for every atlas tile). Canonical text between
 //                    BEGIN/END lines, then `[content-dump] sha256=<hex>` of that text.
 //                    .github/scripts/check-content-dump.py pins the SHA and diffs against
 //                    port/tools/fixtures/content/stock-dump.txt. K.2-2 appended the sound sets and the
@@ -31,8 +31,6 @@
 
 extern "C" int hudBlocksMap[BLOCK_IDS];
 extern "C" int blockTntMap[BLOCK_IDS];
-extern "C" void eden_set_fire_melts_ice(int on);
-extern "C" void eden_set_fire_chars_vines(int on);
 
 using namespace harness;
 
@@ -53,9 +51,6 @@ void line(std::string* o, const char* fmt, ...) {
 }
 
 std::string dumpText() {
-    // The oracle is taken with the Experiments fire toggles off (plan D9): they flip IS_FLAMMABLE live.
-    eden_set_fire_melts_ice(0);
-    eden_set_fire_chars_vines(0);
     shadow_buildCasterTable();
     std::string o;
     line(&o, "# eden content dump v2 (K.2-2)");
@@ -153,29 +148,8 @@ std::string modDumpText() {
     return o;
 }
 
-// D9 (K.2-2): the sound tables do not read IS_FLAMMABLE, so the fire toggles cannot move a sound.
-// Outside the pinned text; a mismatch fails the run.
-int fireToggleSoundDiffs() {
-    int bad = 0;
-    int was[BLOCK_IDS][5];
-    for (int t = 0; t < BLOCK_IDS; ++t) {
-        const int v[5] = {trait_buildSound(t), trait_breakSound(t), trait_landSound(t), trait_stepSound(t), trait_tntGroup(t)};
-        std::memcpy(was[t], v, sizeof v);
-    }
-    eden_set_fire_melts_ice(1);
-    eden_set_fire_chars_vines(1);
-    for (int t = 0; t < BLOCK_IDS; ++t) {
-        const int v[5] = {trait_buildSound(t), trait_breakSound(t), trait_landSound(t), trait_stepSound(t), trait_tntGroup(t)};
-        if (std::memcmp(was[t], v, sizeof v)) ++bad;
-    }
-    eden_set_fire_melts_ice(0);
-    eden_set_fire_chars_vines(0);
-    return bad;
-}
-
 int run_content_dump() {
     const std::string text = dumpText();
-    const int fireDiffs = fireToggleSoundDiffs();
     emod::Sha256 s;
     s.update(text.data(), text.size());
     uint8_t h[32];
@@ -184,14 +158,13 @@ int run_content_dump() {
     for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", h[i]);
     std::printf("[content-dump] BEGIN\n%s[content-dump] END\n", text.c_str());
     std::printf("[content-dump] sha256=%s bytes=%zu\n", hex, text.size());
-    std::printf("[content-dump] fire toggles on: %d type(s) change a sound (D9: must be 0)\n", fireDiffs);
     if (!g_opt.packs.empty()) {
         std::fflush(stdout);   // the loader's stderr lines must not land inside the pinned text (2>&1 logs)
         ContentPack::loadMods("", false);
         std::fflush(stderr);
         std::printf("[content-dump] mods BEGIN\n%s[content-dump] mods END\n", modDumpText().c_str());
     }
-    return fireDiffs ? 1 : 0;
+    return 0;
 }
 
 // K.8-8: the LuaLS stubs on stdout. Exit 1 when the API table and its doc lines disagree.

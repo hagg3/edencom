@@ -49,9 +49,11 @@ enum : uint32_t {
     SKY_CLOCK_LEN = 16,          // DN.2: the SKY_CLOCK record (Classes/SkyCycle.h)
     WEATHER_LEN = 32,            // AT.1b: the WEATHER record (Classes/Weather.h)
     LIGHTING_LEN = 8,            // LM.2: the LIGHTING record (Lighting.h light_recordDecode)
-    // K.1-2 (WORKING/block-registry-plan-2026-10-31.md §3): FileHeader flags bit 0 = type bytes 128-255 are
-    // defined by the live BLOCK_PALETTE. Any other bit is still "written by a newer build".
+    // K.1-2: FileHeader flags bit 0 = type bytes 128-255 are defined by the live BLOCK_PALETTE. MB.1: bit 1 = a type
+    // byte 80 is a small-block host whose cells are in its column's live SMALL_BLOCKS. Any other bit is still "written
+    // by a newer build".
     FH_FLAG_BLOCK_PALETTE = 1,
+    FH_FLAG_SMALL_BLOCKS = 2,
     PALETTE_VERSION = 1,
     PALETTE_HEAD = 8,            // u32 version, u32 count
     PALETTE_ENTRY = 68,          // u8 id, u8 fallback_type, u8 fallback_paint, u8 flags, char name[64]
@@ -67,6 +69,15 @@ enum : uint32_t {
     MOD_DATA_MAX_PACKS = 64,
     MOD_DATA_ENTRY_MAX = 64u << 10,
     MOD_DATA_MAX = 1u << 20,     // decoded, the whole record
+    // MB.1: SMALL_BLOCKS (docs/emod-file-format.md "SMALL_BLOCKS"): u16 version, u16 count, then `count` entries
+    // ascending by pos: u16 pos (lx << 12 | lz << 8 | y), u8 n (2 or 4), u8 flags 0, n^3 cell types, n^3 cell paints.
+    SMALL_VERSION = 1,
+    SMALL_HEAD = 4,
+    SMALL_HOST_TYPE = 80,        // the host voxel's type byte (TYPE_CUSTOM); its paint byte is 0
+    SMALL_MAX_HOSTS = 4096,      // per column record
+    SMALL_MAX_PER_CHUNK = 256,   // per 16^3 chunk (the mesher's vertex budget)
+    SMALL_RAW_MAX = 64,          // a payload up to this many bytes is stored codec 0, a larger one compressed
+    SMALL_DECODED_MAX = SMALL_HEAD + SMALL_MAX_HOSTS * (4 + 2 * 64),   // 540,676
 };
 enum RecordType : uint8_t {
     T_COLUMN = 1, T_WORLD_HEADER = 2, T_CREATURES = 3, T_SIGN_TRAILER = 4,
@@ -77,9 +88,12 @@ enum RecordType : uint8_t {
     T_WEATHER = 12,              // AT.1b: the weather state, 32 B, codec 0 (Classes/Weather.h)
     T_MOD_DATA = 13,             // K.6-5: per-pack saved script data (eden.store), any codec, <= 1 MiB decoded
     T_LIGHTING = 14,             // LM.2: the lamp light mode (Legacy / New Dawn), 8 B, codec 0 (Lighting.h)
+    // MB.1: a column's small-block hosts, keyed by (x, z) like COLUMN (needs flags bit 1). 16, not 15: 15 stays the
+    // fixtures' and the self-tests' example of a reserved type a newer build might write.
+    T_SMALL_BLOCKS = 16,
 };
-// A type this build reads (the rest of 1..255 is reserved: a member of its batch, otherwise ignored).
-inline bool known_record_type(int t) { return t >= 1 && t <= T_LIGHTING; }
+// A type this build reads (15 and 17..255 are reserved: a member of its batch, otherwise ignored).
+inline bool known_record_type(int t) { return (t >= 1 && t <= T_LIGHTING) || t == T_SMALL_BLOCKS; }
 enum Codec : uint8_t { C_NONE = 0, C_ZSTD = 1, C_ZLIB = 2 };
 // QA.4 (A3-03): the most a record of `type` may declare it decodes to (RecordHeader `aux`; a COLUMN's
 // is popcount(mask) x BAND <= 128 KiB). A reader refuses a larger one as "does not decode" (damage)
@@ -99,6 +113,7 @@ inline uint32_t record_decoded_max(int type) {
     case T_WEATHER: return WEATHER_LEN;
     case T_MOD_DATA: return MOD_DATA_MAX;
     case T_LIGHTING: return LIGHTING_LEN;
+    case T_SMALL_BLOCKS: return SMALL_DECODED_MAX;
     default: return MAX_PAYLOAD;   // PROVENANCE (its lists grow with the source's directory), INDEX, reserved
     }
 }
@@ -163,6 +178,29 @@ bool mod_data_parse(const uint8_t* p, size_t n, std::vector<ModDataEntry>* out, 
 // The record's bytes for `entries` (sorted by id here; not checked: mod_data_parse the result).
 void mod_data_build(std::vector<ModDataEntry> entries, std::vector<uint8_t>& out);
 
+// ---- SMALL_BLOCKS (MB.1; docs/emod-file-format.md "SMALL_BLOCKS"; emod.py parse_small_blocks) ------------------
+struct SmallBlockEntry {
+    uint16_t pos;                // lx << 12 | lz << 8 | y (lx, lz 0-15 in the column; y absolute)
+    uint8_t n;                   // 2 (1/2 blocks) or 4 (1/4 blocks)
+    std::vector<uint8_t> cells;  // n^3 types then n^3 paints, index (cx * n + cz) * n + cy (y fastest, like CC)
+    int lx() const { return pos >> 12; }
+    int lz() const { return (pos >> 8) & 15; }
+    int y() const { return pos & 255; }
+};
+// The structural rules of one record (S3): version 1, count <= 4,096, entries strictly ascending by pos, y below
+// `bands` x 16, n 2 or 4, flags 0, <= 256 entries per 16^3 chunk, the payload ending exactly after the last entry.
+// False: the first broken rule in `why` (may be null), `out` cleared. A reader treats such a record as one that does
+// not decode. Cell contents are verify's (small_cells_problem).
+bool small_blocks_parse(const uint8_t* p, size_t n, int bands, std::vector<SmallBlockEntry>* out, std::string* why);
+// The record's bytes for `entries` (sorted by pos here; not checked: small_blocks_parse the result).
+void small_blocks_build(std::vector<SmallBlockEntry> entries, std::vector<uint8_t>& out);
+// D9, stock ids: what a cell may hold besides air and any byte >= 128 (whose meaning only the pack knows): the plain
+// cubes and grasses. Not TNT, fireworks, block TNT, vines, algae, objects, lamps, ramps, sides, liquids or 80.
+bool small_cell_type_ok(int type);
+// S5 for one entry: empty when its cells are legal; else the first problem. `warn` (may be null) gets a
+// non-canonical form's description (every cell the same, or a 1/4 host that could be stored as 1/2).
+std::string small_cells_problem(const SmallBlockEntry& e, std::string* warn);
+
 // ---- the `.eden` trailer section BPL1 (K.1-4; docs/eden-file-format.md "BPL1"; emod.py trailer_find_palette) ----
 // A section like SGN1/CMB1: `BPL1 | u32 inner_len | u32 w3`, then `BPL1` + a BLOCK_PALETTE record's bytes
 // (`u32 version | u32 count | count x 68 B`), so inner_len = 12 + 68 * count. Read by the trailer model's walk
@@ -224,7 +262,8 @@ bool eden_read_layout(const uint8_t header[EDEN_HEADER], uint64_t fileSize, cons
                       EdenLayout& out);
 
 // The store's portable file primitives (UTF-8 paths on Windows, 64-bit offsets, fsync, atomic
-// replace), for the S.5 exporter so the two never disagree about durability.
+// replace), for the S.5 exporter so the two never disagree about durability. Since CX-10 each is a
+// thin forward to eden_fs (port/src/shim/foundation/eden_fs.h), the one file-I/O layer.
 namespace io {
 FILE* fopen_utf8(const char* path, const char* mode);
 bool seek_to(FILE* f, uint64_t off);
@@ -253,6 +292,9 @@ public:
     // rebuild2() keeps every byte >= 128); --emod-selftest turns it off for its old-reader case.
     // Process-wide; set it before any store is opened.
     static bool acceptPaletteFlag;
+    // MB.1: the same for FileHeader flags bit 1 (small blocks). ON since MB.2 (the engine loads and saves hosts);
+    // --emod-selftest turns it off for its old-reader case.
+    static bool acceptSmallFlag;
 
     // Open and scan per the spec's reading rules. Returns false (and error()) when the file must
     // be refused: unreadable, bad file header, or no valid commit. `writable` opens r+b; nothing
@@ -264,16 +306,19 @@ public:
     bool open(const char* path, bool writable, bool checkCrc = true, bool headerOnly = false);
     // A brand-new world: writes a 64-byte file header to `path`.creating. The first
     // commitBatch() (which must carry WORLD_HEADER and CREATURES) fsyncs and renames it to
-    // `path`, so a world never appears on disk without a committed batch.
+    // `path`, so a world never appears on disk without a committed batch. If that rename fails, the
+    // store stays open on `path`.creating (creating() true) and every later commit retries it (FX-9).
     bool create(const char* path, int bands, uint64_t createdUnix);
     void close();
     bool isOpen() const { return f_ != nullptr; }
+    bool creating() const { return creating_; }
 
     const std::string& error() const { return error_; }
     const std::string& path() const { return path_; }
     int bands() const { return bands_; }
     uint32_t fileFlags() const { return fileFlags_; }
     bool paletteFlag() const { return (fileFlags_ & FH_FLAG_BLOCK_PALETTE) != 0; }
+    bool smallFlag() const { return (fileFlags_ & FH_FLAG_SMALL_BLOCKS) != 0; }
     uint64_t createdUnix() const { return created_; }
     uint64_t fileSize() const { return size_; }
     uint32_t lastSeq() const { return lastSeq_; }
@@ -305,6 +350,17 @@ public:
     bool hasRecord(int type) const { return type > 0 && type < 256 && latestT_[type] >= 0; }
     // Newest decodable committed version of a singleton type (WORLD_HEADER, CREATURES, ...).
     ReadResult readRecord(int type, std::vector<uint8_t>& out);
+    // MB.1: the live SMALL_BLOCKS of (x, z): the newest applied version that decodes AND small_blocks_parse()s (an
+    // earlier one is READ_FALLBACK, none READ_AIR_DAMAGED: both damage). READ_ABSENT without flags bit 1 (a type-16
+    // record in an unflagged file is ignored) or without a record. A count-0 record reads as READ_OK, no entries.
+    ReadResult readSmallBlocks(int32_t x, int32_t z, std::vector<SmallBlockEntry>& out);
+    // Keys with a live SMALL_BLOCKS of any count, ascending (x, z); empty without flags bit 1.
+    std::vector<std::pair<int32_t, int32_t> > smallBlockKeys() const;
+    // The entries in the live records (the export report's count). -1 if one does not decode.
+    int64_t smallHostCount();
+    // MB.2: does (x, z) have a live SMALL_BLOCKS that is not count 0 (by its decoded length; nothing is decoded)? The
+    // save writes a column's record when the column has hosts or this is true, so a removed last host is recorded.
+    bool hasSmallHosts(int32_t x, int32_t z) const;
     Summary summary() const;
     // Bytes no live record uses (superseded versions + record overhead of dead ones); the
     // compaction policy's input.
@@ -322,6 +378,10 @@ public:
     void beginBatch();
     bool putColumn(int32_t x, int32_t z, const uint8_t* column);
     bool putRecord(int type, const void* data, size_t len);
+    // MB.1: SMALL_BLOCKS (x, z) with `entries` (sorted here; empty = the column has no hosts now). Refused without
+    // flags bit 1 (compact(..., setSmallFlag) first) and for entries small_blocks_parse would refuse. Stored codec 0 up
+    // to 64 B, else with the store's codec. The caller writes it in the batch of the COLUMN whose hosts it describes.
+    bool putSmallBlocks(int32_t x, int32_t z, const std::vector<SmallBlockEntry>& entries);
     size_t batchRecords() const { return batchRecs_.size(); }
     // Truncates to the truncation point, appends the batch + SUMMARY + COMMIT in ONE write,
     // flushes and fsyncs. On failure the file is truncated back to the last commit and the
@@ -336,7 +396,7 @@ public:
     // when read-only, or mid-batch. zstd payloads are copied verbatim after a successful decode;
     // other codecs are re-encoded with the store's codec. Order: WORLD_HEADER, CREATURES,
     // SIGN_TRAILER (if non-empty), PROVENANCE, GENERATOR, SKY_CLOCK, WEATHER, then MOD_DATA and the newest
-    // record of each reserved type (15-255, ascending; K.6-5a), COLUMNs by ord, BLOCK_PALETTE, SUMMARY,
+    // record of each reserved type (15, 17-255, ascending; K.6-5a), COLUMNs by ord, SMALL_BLOCKS (MB.1), BLOCK_PALETTE, SUMMARY,
     // COMMIT — conversion's order, so compacting a fresh conversion reproduces it byte for byte.
     // MOD_DATA, LIGHTING (LM.2, a malformed one included) and a reserved-type record are copied verbatim (codec, band_mask, x, z, aux and the stored
     // bytes) after they decode (a MOD_DATA that breaks its framing rules too: the game ignores it, never rewrites it): a world a newer build saved keeps that build's records through this one's
@@ -350,7 +410,13 @@ public:
     // says which). On a flagged file the flag is kept and the palette copied; `palette` must be null.
     // There is no instant at which the path holds a flagged file without its record: the rename is
     // the commit point.
-    bool compact(bool setPaletteFlag = false, const std::vector<uint8_t>* palette = nullptr);
+    //
+    // MB.1, the small-blocks flag compaction (`setSmallFlag` on a file without bit 1): the same, with bit 1 set in the
+    // new header. A type-16 record in a file without bit 1 (no conforming writer makes one) is dropped. With bit 1, the
+    // live SMALL_BLOCKS whose key has a live COLUMN and whose count is not 0 follow the COLUMNs in the same (ord, x, z)
+    // order, before BLOCK_PALETTE: zstd copied verbatim after it decodes and parses, anything else re-encoded by
+    // putSmallBlocks' rule.
+    bool compact(bool setPaletteFlag = false, const std::vector<uint8_t>* palette = nullptr, bool setSmallFlag = false);
     // K.6-5b (U1 "Leave out"): compact() with the MOD_DATA record left out of the new file; everything else is
     // copied as compact() does. For a scratch copy only: never call it on a player's world.
     bool compactWithoutModData() { dropModData_ = true; const bool ok = compact(); dropModData_ = false; return ok; }
@@ -372,8 +438,8 @@ public:
     // ... and, when true, extends the file with zeros to the batch's full length (a filesystem
     // that persisted the size but not the data).
     bool testCrashZeroFill;
-    // ... and, when true, putRecord() skips its per-type length checks (the corrupt-length cases:
-    // a record a buggy or foreign writer produced).
+    // ... and, when true, putRecord() skips its per-type length checks and putSmallBlocks() its record rules (the
+    // corrupt-length cases: a record a buggy or foreign writer produced).
     bool testUncheckedPut;
     // compact() writes only the first `n` bytes of `path`.compact, closes the store and returns
     // false: the process died mid-compaction (the rename never happened). SIZE_MAX disables.
@@ -381,6 +447,19 @@ public:
     // K.6-5a: `--emod-mutate=dropunknown` puts C-4 back: compact() drops the reserved types again,
     // as builds up to 0.5 did. Process-wide; the self-test's old-build leg must FAIL with it.
     static bool testDropUnknown;
+    // FX-3: `--emod-mutate=createover` puts the bug back: create() does not check its target and the first
+    // commit replaces whatever is at the final name. Process-wide; the create-over section must FAIL with it.
+    static bool testCreateOver;
+    // FX-9: the first commit's rename fails this many more times (each one decrements it); the batch is
+    // committed in `.creating` and the next commit retries. `--emod-mutate=norenameretry` (testNoRenameRetry)
+    // puts the bug back: a failed rename leaves the store closed, so every later save fails.
+    size_t testRenameFails;
+    static bool testNoRenameRetry;
+    // MB.1: `--emod-mutate=smallnewest`: compaction treats type 16 as a reserved type again (keeps only the newest
+    // record of the type, so every other column loses its hosts). `--emod-mutate=smallnoflag`: putSmallBlocks skips
+    // its flag check and compact() ignores setSmallFlag (the first host written without the flag compaction).
+    static bool testSmallNewest;
+    static bool testSmallNoFlag;
 
 private:
     bool dropModData_ = false;   // K.6-5b: compactWithoutModData's switch
@@ -426,6 +505,8 @@ private:
     std::vector<std::pair<uint64_t, uint64_t> > spans_;        // damaged spans [p, q)
     std::vector<Entry> entries_;
     std::unordered_map<uint64_t, int32_t> colIndex_;           // key -> newest entry
+    std::unordered_map<uint64_t, int32_t> smallIndex_;         // MB.1: SMALL_BLOCKS key -> newest entry
+    int decodeSmall(int32_t idx, std::vector<uint8_t>& raw, std::vector<SmallBlockEntry>* out, int* back);
     int32_t latestT_[256];
     std::vector<std::string> damage_, warnings_, errors_;
     bool torn_;

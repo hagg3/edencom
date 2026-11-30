@@ -50,7 +50,7 @@ everything is creature-specific.
   POD's second, unskinned mesh (Green's and Nergle's) has no bone batches and so never draws, and the
   bone-array test is `n != 0` (the SDK tested `pData != NULL`, i.e. a nonzero interleaved offset;
   `pod2edm` checks the two agree).
-- **Gate: `--creature-selftest`** (`Classes/CreatureModelSelftest.cpp`): every creature posed at every
+- **Gate: `--creature-selftest`** (`port/src/harness/CreatureModelSelftest.cpp`): every creature posed at every
   quarter frame as `DrawModel` poses it, CPU-skinned like the palette shader, hashed. LG.7 ran it with the
   SDK still linked and every bone matrix and skinned float was byte-identical to `CPVRTModelPOD`'s (and
   `VecMath.h` to `PVRTVector`'s); the hashes are pinned for macOS arm64 (libm and FMA move the last bit
@@ -66,8 +66,10 @@ everything is creature-specific.
   (`cmin/cmax`, collision polyhedra `mpolys`), builds VBOs.
 - `LoadModels2()` — after `LoadCreatures` filled `creatureData` from the save file:
   instantiates entities from the saved slots (`type == -1` ⇒ empty).
-- `addMoreCreaturesIfNeeded()` — called after every streaming event: keeps the area
-  around the player populated by spawning new creatures at valid surface positions
+- `addMoreCreaturesIfNeeded()` — called from `LoadModels2` and when the streaming window settles (a bulk
+  reload's end, a ring step's `ring_creatures_owed`): keeps the area
+  around the player populated by spawning new creatures at valid surface positions; it does nothing in a
+  multiplayer session (`MpWorld::active()`), so a session has no live creature slot at all
   (species chosen per biome/height — verify specifics in the function before relying
   on them; confidence medium on the exact spawn rules).
 - `SaveModels()` — writes the nearest/active entities back into `creatureData` before
@@ -105,7 +107,9 @@ everything is creature-specific.
 
 ## Interaction entry points
 The raycast (`findWorldCoords`) tests creatures first via
-`PointTestModels(x,y,z)` → index into `guys`; the HUD mode then dispatches:
+`PointTestModels(x,y,z)` → index into `guys` (always -1 while `CREATURES_ON` is off, as it is in every
+multiplayer session: creatures that are not drawn are never picked; `ExplodeModels` skips them the same way);
+the HUD mode then dispatches:
 pick up (`PickupModel` → held in `Hud::holding_creature`, placed with `PlaceModel`),
 paint (`ColorModel`), hit (`HitModel` with knockback), burn (`BurnModel`).
 

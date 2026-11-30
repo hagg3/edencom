@@ -8,11 +8,9 @@
 //
 //  The shade of a top face comes from the NEAREST caster above it (within SHADOW_REACH_END), read
 //  from blockarray when a chunk is meshed (shadow_gather), so it works under any ceiling, not just
-//  the column's topmost block. shadowTop[] (the y of each column's topmost caster, 0 = none, by the
-//  toroidal slot like GBLOCK) is now only a diagnostic the self-test checks; it is kept current
-//  whether shadows are on or off (shadow_syncLandedColumns, shadow_onSetLand). Only the dirtying
-//  of what a caster change re-shades, the mesher's 8-neighbour wait and the colours themselves
-//  depend on g_shadow_mode, so Off meshes and schedules exactly like stock.
+//  the column's topmost block. Only the dirtying of what a caster change re-shades
+//  (shadow_onSetLand), the mesher's 8-neighbour wait and the colours themselves depend on
+//  g_shadow_mode, so Off meshes and schedules exactly like stock.
 //
 //  The shade multiplies only the SKY term of a top face's light: calcLight(x,z,y,skylight*s,c),
 //  capped at 1.0 by day. It never touches top_shadow (rebuild2's ramp factor, which nothing reads:
@@ -42,33 +40,19 @@
 enum { SHADOW_OFF=0, SHADOW_CLASSIC=1, SHADOW_SMOOTH=2 };
 
 extern int g_shadow_mode;                 // what the mesher uses: the setting, or the --shadows= override
-extern unsigned char* shadowTop;          // T_SIZE*T_SIZE, NULL with no world
 extern unsigned char g_shadow_caster[256];   // by (unsigned char)type: 1 = casts
 
-// --shadow-mutate= (native, diagnostics): the bug put back. 1 nohook = setLand never updates the
-// top (G1's behaviour); 2 nodirty = it updates but re-meshes nothing; 3 nolanding = addChunk never
-// flags the column; 4 nodiag = the mesher waits on the 4 laterals only. 0 = off.
+// --shadow-mutate= (native, diagnostics): the bug put back. 2 nodirty = setLand re-meshes nothing;
+// 4 nodiag = the mesher waits on the 4 laterals only. 0 = off.
 extern int g_shadow_test_mutation;
 extern int g_shadow_dirtied;              // diagnostics: chunks the edit hook marked dirty
 
 void shadow_buildCasterTable();           // K.1-3: g_shadow_caster from blockinfo (BlockRegistry::resolve)
-void shadow_allocate();                   // Terrain::allocateMemory, after the window is sized
-void shadow_free();                       // Terrain::deallocateMemory
-void shadow_clear();                      // Terrain::clearBlocks: every top 0, every column stale
-void shadow_markLanded(int cx,int cz);    // Terrain::addChunk (world chunk coordinates)
-void shadow_markAllStale();               // diagnostics: what a reload would cause
-int  shadow_pendingColumns();
-bool shadow_slotPending(int colslot);     // by getColIndex slot (diagnostics)
-int  shadow_syncLandedColumns();          // prepareAndLoadGeometry, right before the mesh pass
 void shadow_onSetLand(int x,int z,int y,int oldtype,int type);   // Terrain::setLand, after the GBLOCK write
 // The setting (0/1/2) and the native --shadows= override (-1 = none). Changing the effective
-// mode re-meshes the window; shadowTop is already current.
+// mode re-meshes the window.
 void shadow_setSetting(int mode);
 void shadow_setOverride(int mode);
-// SH.3: Video > Sun shadows on = the mesher runs Off (they replace these); off = the setting again. Each
-// change of the effective mode is one whole-window re-mesh, counted in g_shadow_remeshes (diagnostics).
-void shadow_setSunReplace(bool on);
-int  shadow_setting();                    // the mode the setting (or --shadows=) asks for, replaced or not
 extern int g_shadow_remeshes;
 // Settings > Tinted lamp shadows (default off): when off, a shaded top face by day (skylight 1) gets no
 // brick-store (lamp) light, so shadows are not tinted by lamp colour. Re-meshes the window on change.
@@ -120,7 +104,7 @@ static inline int shadow_corners(const unsigned char* gaps,int lx,int lz,int y,i
 }
 // A shaded top face's light (block at world x,z,y). `light` is what the face gets unshaded
 // (rebuild2's light[]). Night: the sky term is scaled; day: capped at 1.0, so a shaded face beside
-// a lightbox never outshines an unshaded one. calcLight's arithmetic exactly, out of line (Shadow.mm)
+// a lightbox never outshines an unshaded one. calcLight's arithmetic exactly, out of line (Shadow.cpp)
 // so `skylight*s` stays its own statement and cannot be fused into the add on any target.
 void shadow_lightTop(int x,int z,int y,float skylight,int shade,const float light[3],float out[3]);
 // The same for n shades of one face (Smooth's 4 corners), fetching the light once.

@@ -1,17 +1,17 @@
 # Terrain Generation
 
 ## Purpose
-Where world geometry comes from. There are **three distinct generators**, and the most
-important one runs offline — understanding this split explains why "the generator"
-seems to do so little at runtime.
+Where world geometry comes from. There are **two runtime generators** and a pre-generated map streamed
+from the bundle — understanding this split explains why "the generator"
+seems to do so little at runtime. (Stock's third, offline generator `TerrainGen2.cpp` was deleted from this
+tree; `git show pristine-engine:Classes/TerrainGen2.cpp` has it.)
 
-## The three paths
+## The paths
 
 | Path | File | When it runs | Output |
 |---|---|---|---|
-| Offline default-world generator | `TerrainGen2.cpp` | Only in `JUST_TERRAIN_GEN` builds, on the developer's machine | The 2880×2880-block `Eden.eden` (RLE, repo root), baked to the shipped `Eden.emod` by `port/tools/emod.py bake-default` (checked by `verify-default`) |
 | Runtime generator | `TerrainGenerator.cpp` | Any column missing from both the save file and the bundle: seed 0 → flat, any other seed but 333333 → **Classic** (H.4) | Layered flat columns / the seeded 1.x terrain / air columns |
-| Bundle streaming | `FileManagerHelper.cpp` | Seed 333333 (`DEFAULT_LEVEL_SEED`) worlds — i.e. every normal world | columns copied out of the bundled map — `Eden.emod` since S.6 (the zstd bake of `Eden.eden`; the RLE original is the fallback) |
+| Bundle streaming | `FileManagerHelper.cpp` | Seed 333333 (`DEFAULT_LEVEL_SEED`) worlds — i.e. every normal world | columns copied out of the bundled map — `Eden.emod` since S.6 (the zstd bake of `Eden.eden`; the RLE original is not bundled) |
 
 So at runtime, a normal world's "terrain generation" is *file decompression*: every
 default world starts as a byte-identical copy-on-write view of the same pre-generated
@@ -19,36 +19,16 @@ default world starts as a byte-identical copy-on-write view of the same pre-gene
 file. This is why all default worlds share the same landscape and the same 10
 hand-picked spawn points (the `spx`/`spz`/`spy` tables in `FileManager::loadWorld`).
 
-## Offline generator — `TerrainGen2.cpp`
+## The default map
 
-Activated by setting `JUST_TERRAIN_GEN` to 1 in `World.h` (then run it once and set it back to 0); `World::World()` then
-short-circuits into: `fm->loadGenFromDisk()` (optional biome-map PNG — currently
-mostly disabled), `tg2_init()`, `fm->writeGenToDisk()`, and renders a 2D debug map
-(`tg2_render`) instead of the game.
-
-Working buffers: `block8* blockz`, `color8* colorz` sized
-`GSIZE×GSIZE×T_HEIGHT` where `GSIZE = 2880` (literal since B.5g; was `T_SIZE*10`) (~1 GB total — desktop/
-simulator only). Access macros `BLOCK(x,z,y)` / `COLOR(x,z,y)` in `TerrainGen2.h`.
-
-`tg2_init()` orchestrates the biome recipes (all in this file, grep-able by name):
-`makeGreenHills`, `makeMountains`, `makeRiverTrees`, `makeDesert`, `makeBeach`,
-`makeMars`, `makePonies` (unicorn/rainbow biome), `makeMix`, `makeOcean`,
-`makeTransition` (biome edge blending), plus feature placers: `makeVolcano`,
-`makePyramid`/`makePyramid2`, `makeWorm` (cave worms, `WORM_FREQ 300`), `makeCave`,
-`makeSkyIsland`, `makeTree`/`makeTree2`/`makePalmTree`, `floodFill` (water filling),
-`genTemperatureMap`, and the `colorCycle*` helpers that paint gradient color schemes.
-Perlin-style noise comes from `noise2`/`noise3` (implementation shared with
-`TerrainGenerator.cpp`).
-
-`FileManager::writeGenToDisk()` then emits `Eden.eden`: standard header
-(seed 0 in the file — the *loader* keys off the world's own seed, not the bundle's),
-RLE columns via `saveGenColumn` (transposed voxel order for better runs — see
-[eden-file-format.md](eden-file-format.md)), directory at the end. Replace the repo-root `Eden.eden`
-with it, then re-bake the shipped bundle with `emod.py bake-default`.
+The 2880×2880-block map is the repo-root `Eden.eden` (RLE), baked to the shipped `Eden.emod` by
+`port/tools/emod.py bake-default` (checked by `verify-default`). The generator that produced it
+(`TerrainGen2.cpp`: `tg2_init`, the biome recipes, `writeGenToDisk`) was deleted; the map is data now.
+`GSIZE` (the literal 2880) and `DEFAULT_LEVEL_SEED` live in `TerrainGen2.h`.
 
 Region sky colors: the 4×4 `defaultRegionSkyColors` grid (`FileManager.cpp`) maps
 quadrants of the default world to sky palette entries; `updateSkyColor1/2`
-(`TerrainGen2.cpp`) pick the region under the player and drive the sky crossfade.
+(`SkyLook.cpp`) pick the region under the player and drive the sky crossfade.
 Painting the sky (paint tool aimed at the sky) calls `paintSky` which edits
 `regionSkyColors` — a per-world-region, persisted-in-header effect.
 
@@ -125,25 +105,15 @@ window equals the 16 columns it covers. Design and every constant: `generator-pl
 
 ## Runtime bundle streaming — `FileManagerHelper.cpp`
 Opened once at app start (`fmh_init` from the FileManager constructor): opens the bundled
-`Eden.emod` read-only through `emod::EdenWorldStore` (S.6). Only a bundle without `Eden.emod` falls
-back to an NSFileHandle + directory hashmap over an RLE `Eden.eden` — and the native bundle ships no
-`Eden.eden`, so on a shipped build that path is unreachable (`--bundled-map-selftest` covers the
-bake). `fmh_readColumnFromDefault(cx,cz)` decodes a column into the reusable chunks (details in
+`Eden.emod` read-only through `emod::EdenWorldStore` (S.6). The RLE `Eden.eden` fallback (a file handle plus a
+directory hashmap) was deleted: the bundle ships no `Eden.eden`. `--bundled-map-selftest` reads every column back
+from the bake. `fmh_readColumnFromDefault(cx,cz)` decodes a column into the reusable chunks (details in
 [save-load.md](save-load.md)). Thread-consideration: this is called from
-the loading pthread during initial load and from the main thread during streaming —
-the shared file handle's seek/read pairs are the point of fragility if you ever
-parallelize loading.
+the loading pthread during initial load and from the main thread during streaming.
 
-Since B3/B6 it is three functions rather than one — a main-thread
-`fmh_readColumnRawFromDefault` (the store's zstd read, or the RLE fallback's seek + read), a pure
-`fmh_decodeColumnBands` (run-expansion + the `CC(x,z,y)`↔`CC(y,z,x)` band transpose) and a main-thread
-`fmh_publishColumnFromDefault`. *RLE fallback only (history since S.6):* the raw read pulls the **whole column record in one `readDataOfLength:`** of
-`FMH_RECORD_HINT` (4 KB), slicing the four bands' 2-byte length prefixes and payloads
-out of memory, with a top-up read for the rare record that runs past the hint. It used
-to issue eight reads per column (a prefix and a payload per band); a record averages
-~1.2 KB in the bundled map, so those eight reads were mostly per-call overhead. Do not
-size the hint from the worst record seen — that makes every small column pull the big
-one's bytes, and it measured worse than the occasional top-up.
+It is three functions rather than one: a main-thread `fmh_readColumnRawFromDefault` (the store's zstd read, planar
+bands flagged `FMH_LEN_PLANAR`), a pure `fmh_decodeColumnBands` (a copy since S.6) and a main-thread
+`fmh_publishColumnFromDefault`.
 
 ## Seeds
 - `LEVEL_SEED == 0` — flat world. New World's Flat / Normal tiles (U.5, `NewWorldMenu.cpp` `kTypes`)
@@ -178,19 +148,14 @@ one's bytes, and it measured worse than the occasional top-up.
     new surface (save-load.md).
 
 ## Common pitfalls
-- Don't call anything in `TerrainGen2.cpp` at runtime on device — the buffers are
-  sized for desktops.
-- `GSIZE` and the `BLOCK/COLOR` macros silently truncate/alias if you pass world
-  coordinates instead of gen-buffer coordinates (gen space is 0..2879; world space is
-  offset by `centerChunk−r` = chunk 4006... specifically `centerChunk=4096`,
-  `r=GSIZE/CHUNK_SIZE/2=90`).
+- `GSIZE` is the bundled map's side: gen space is 0..2879 and world space is offset by `centerChunk−r`
+  (`centerChunk=4096`, `r=GSIZE/CHUNK_SIZE/2=90`).
 - The repo-root `Eden.eden` is the source of the shipped `Eden.emod` and the reference specimen for
   the `.eden` format — don't regenerate either casually; every default world's unmodified terrain
   comes from them.
 
 ## Safe vs. risky to modify
-- **Safe:** biome recipes and feature placers in `TerrainGen2.cpp` (then regenerate the
-  bundle in a `JUST_TERRAIN_GEN` build and re-bake `Eden.emod`), the flat-world layer heights.
+- **Safe:** the flat-world layer heights.
 - **Caution:** `DEFAULT_LEVEL_SEED` handling, spawn-point tables, anything about how
   missing columns resolve (the three-way fallback in `readColumn` is subtle and
   ordering-dependent).
@@ -198,8 +163,8 @@ one's bytes, and it measured worse than the occasional top-up.
 ## 2.0 in-app world types, and 1.x seed worlds
 The 2.0 New-World menu named "Normal", "Mountains", "Red planet", "River Trees", "Desert" and "Ponies"; each
 set `g_terrain_type`, and `FileManager::loadWorld` ran the matching `TerrainGen2` recipe over a
-`T_SIZE` (288²) region with a random `LEVEL_SEED`. The code is still in `FileManager.cpp` but is dead: the
-RLE default world commit (2014-05-22) forces `g_terrain_type=9` on the line after the switch is read.
+`T_SIZE` (288²) region with a random `LEVEL_SEED`. That code was dead (the RLE default world commit
+(2014-05-22) forced `g_terrain_type=9` right after the switch) and is deleted; a new world is always the default map.
 Whether a released build ever exposed the menu is unverified. Separately, 1.x seed worlds (the per-column
 `generateColumn` path in `TerrainGenerator.cpp`) now fill flat: the `TRUE||LEVEL_SEED==0` flat branch
 returns first. The Classic generator (H.4) is what brings the 1.x terrain back.

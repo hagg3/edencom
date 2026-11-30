@@ -1,5 +1,5 @@
 //
-//  SettingsMenu.mm
+//  SettingsMenu.cpp
 //  prototype
 //
 //  Created by Ari Ronen on 11/4/10.
@@ -14,7 +14,7 @@
 //  Stage 5.4 (WORKING/ROADMAP.md) reskinned it onto the GL widget kit: a WINDOW panel with a
 //  titlebar, CONTENT strips per row, and the kit's Toggle / Slider / Stepper as the three row
 //  controls — a real draggable slider for KIND_RANGE replacing the Stage 2.5 [-] [+] stepper.
-//  Every pixel is a GLW:: call; the shape is KeybindsMenu.mm's, which is the one to copy.
+//  Every pixel is a GLW:: call; the shape is KeybindsMenu.cpp's, which is the one to copy.
 //
 //  Stage U.3 (WORKING/ui-rework-plan-2026-10-11.md) replaced the paged list with the reference
 //  layout: a fixed panel, a 7-tab IconRail, two-line rows (title + hint) in a row-snapped
@@ -42,8 +42,8 @@
 #include "MpServers.h"   // MP.8: eden_mp_matchmakers_validate
 #include "GLDialog.h"
 #include "Menu.h"   // K.3-5: Settings > Mods opens the manager
-#include "Console.h"   // SX.6: KIND_CVAR rows read and write a console variable
-#include "TutorialInstall.h"   // UX.10-2: Restore tutorial world
+#include "Console.h"
+#include "SettingsKinds.h"   // SX.6: KIND_CVAR rows read and write a console variable
 #include "Terrain.h"   // SX.6: world-scoped rows need a world in play
 #include <string>
 #include "eden_prefs.h"   // G.2b-1: one flat prefs file on every target (de-ObjC plan D7)
@@ -56,8 +56,6 @@
 // The shared settings table, as scalars (Settings.cpp).
 #include "eden_settings.h"   // QA.19: one header for the accessors (port/src/seam/Settings.cpp)
 
-enum { SM_KIND_TOGGLE = 0, SM_KIND_RANGE = 1, SM_KIND_ENUM = 2, SM_KIND_TEXT = 4, SM_KIND_PAGE = 5, SM_KIND_HEADING = 6, SM_KIND_CVAR = 7, SM_KIND_ACTION = 8 };
-enum { SM_SCOPE_ALWAYS = 0, SM_SCOPE_WORLD = 1, SM_SCOPE_NO_WORLD = 2 };
 
 // ---------------------------------------------------------------------------------------------
 // SX.6 (WORKING/settings-ux-audit-2026-11-06.md §4.2): a KIND_CVAR row shows a console variable owned
@@ -67,7 +65,7 @@ enum { SM_SCOPE_ALWAYS = 0, SM_SCOPE_WORLD = 1, SM_SCOPE_NO_WORLD = 2 };
 // draws as a heading (no control) and says so once on stderr.
 // ---------------------------------------------------------------------------------------------
 static const Console::Cvar* sm_cvar(int si){
-    if(eden_settings_kind(si)!=SM_KIND_CVAR) return NULL;
+    if(eden_settings_kind(si)!=KIND_CVAR) return NULL;
     Console::init();   // idempotent; the registry is otherwise built on the console's first open
     static std::vector<int> idx;   // per row: cvar index + 1, 0 = not looked up yet
     if(idx.empty()) idx.assign(eden_settings_count(),0);
@@ -82,21 +80,21 @@ static const Console::Cvar* sm_cvar(int si){
 }
 static int sm_kind(int si){
     const int k=eden_settings_kind(si);
-    if(k!=SM_KIND_CVAR) return k;
+    if(k!=KIND_CVAR) return k;
     const Console::Cvar* c=sm_cvar(si);
-    return (c&&c->kind<=SM_KIND_ENUM)?c->kind:SM_KIND_HEADING;
+    return (c&&c->kind<=KIND_ENUM)?c->kind:KIND_HEADING;
 }
 static float sm_min(int si){ const Console::Cvar* c=sm_cvar(si); return c?c->min:eden_settings_min(si); }
 static float sm_max(int si){ const Console::Cvar* c=sm_cvar(si); return c?c->max:eden_settings_max(si); }
 static float sm_step(int si){ const Console::Cvar* c=sm_cvar(si); return c?c->step:eden_settings_step(si); }
 static float sm_def(int si){ const Console::Cvar* c=sm_cvar(si); return c?c->def:eden_settings_def(si); }
 static float sm_get(int si){
-    if(eden_settings_kind(si)!=SM_KIND_CVAR) return eden_settings_get(si);
+    if(eden_settings_kind(si)!=KIND_CVAR) return eden_settings_get(si);
     const Console::Cvar* c=sm_cvar(si);
     return (c&&c->get)?c->get(c->tag):0.0f;
 }
 static void sm_set(int si,float v){
-    if(eden_settings_kind(si)!=SM_KIND_CVAR){ eden_settings_set(si,v); return; }
+    if(eden_settings_kind(si)!=KIND_CVAR){ eden_settings_set(si,v); return; }
     const Console::Cvar* c=sm_cvar(si);
     if(!c||!c->set||c->apply==Console::APPLY_READONLY) return;
     if(v<c->min) v=c->min;
@@ -104,25 +102,19 @@ static void sm_set(int si,float v){
     c->set(c->tag,v);
 }
 static void sm_toggle(int si){
-    if(eden_settings_kind(si)!=SM_KIND_CVAR){ eden_settings_toggle(si); return; }
+    if(eden_settings_kind(si)!=KIND_CVAR){ eden_settings_toggle(si); return; }
     sm_set(si,sm_get(si)!=0.0f?0.0f:1.0f);
 }
 static int sm_enum_count(int si){
     const Console::Cvar* c=sm_cvar(si);
-    if(!c) return eden_settings_enum_count(si);
-    if(!c->options||!c->options[0]) return 0;
-    int n=1;
-    for(const char* p=c->options;*p;p++) if(*p==',') n++;
-    return n;
+    return c?(int)optionList(c->options).size():eden_settings_enum_count(si);
 }
 static const char* sm_enum_label(int si,int j){
     const Console::Cvar* c=sm_cvar(si);
     if(!c) return eden_settings_enum_label(si,j);
     static std::string lab;
-    lab.clear();
-    const char* p=c->options?c->options:"";
-    for(int k=0;*p&&k<j;p++) if(*p==',') k++;
-    while(*p&&*p!=',') lab+=*p++;
+    const std::vector<std::string> o=optionList(c->options);
+    lab=(j>=0&&j<(int)o.size())?o[j]:"";
     return lab.c_str();
 }
 // SX.6: is a world in play (the scope of the This world rows)? The same test the console's world() makes.
@@ -132,13 +124,12 @@ static bool sm_world_open(){
 }
 static bool sm_row_in_scope(int si,bool worldOpen){
     const int sc=eden_settings_scope(si);
-    return sc==SM_SCOPE_ALWAYS||(sc==SM_SCOPE_WORLD)==worldOpen;
+    return sc==SCOPE_ALWAYS||(sc==SCOPE_WORLD)==worldOpen;
 }
 // U3: in a multiplayer session the This world rows stay, and their heading says why they are temporary.
 static const char* sm_hint(int si){
-    if(eden_settings_kind(si)==SM_KIND_HEADING&&eden_settings_scope(si)==SM_SCOPE_WORLD&&MpWorld::active())
+    if(eden_settings_kind(si)==KIND_HEADING&&eden_settings_scope(si)==SCOPE_WORLD&&MpWorld::active())
         return "Temporary: this device only. Not shared with the server or saved.";
-    if(const char* h=eden_settings_inactive_hint(si)) return h;   // SH.3: Shadows while Sun shadows is on
     return eden_settings_hint(si);
 }
 
@@ -156,16 +147,13 @@ SettingsMenu::SettingsMenu(){
     m_built=false;
     m_builtWorld=-1;
     m_builtMp=-1;
+    m_builtTouch=-1;
     m_seeded=false;
     m_tab=0;
     m_builtTab=-1;
     m_nRows=0;
     m_titleY=0;
     m_builtU=0;
-    m_dragSlot=-1;
-    m_dragTouch=-1;
-    m_scrollTouch=-1;
-    m_barDrag=false;
     m_railTouch=-1;
     m_panel=m_content=CGRectMake(0,0,0,0);
     for(int k=0;k<SM_MAX_ROWS;k++) m_si[k]=-1;
@@ -205,7 +193,6 @@ enum { SM_TABS=(int)(sizeof(kTabs)/sizeof(kTabs[0])), SM_TAB_GAMEPLAY=0, SM_TAB_
 // page's titlebar Defaults action, as the Keys tab has. Views are indexed tabs first, then pages.
 struct SMPage { const char* id; const char* title; int parent; const char* shot; void (*reset)(void); };
 static const SMPage kPages[]={
-    { "srclike",  "Srclike settings", SM_TAB_EXPERIMENTS, "experiments-srclike", eden_move_tuning_reset },   // SRC.8b, renamed SX.4
     { "atmosphere", "Atmosphere details", SM_TAB_VIDEO, "video-atmosphere", NULL },                           // SX.5
     { "online",   "Online sources",  SM_TAB_EXPERIMENTS, "experiments-online",   NULL },                      // SX.4
     { "weathertune", "Weather tuning", SM_TAB_WORLD,     "world-weather",        eden_weather_tuning_reset },  // SX.6
@@ -245,12 +232,13 @@ void SettingsMenu::build(){
     m_built=true;
     m_builtWorld=sm_world_open()?1:0;
     m_builtMp=MpWorld::active()?1:0;
+    m_builtTouch=eden_effective_input_is_touch()?1:0;
     m_tabRows.assign(SM_VIEWS,std::vector<int>());
     const int count=eden_settings_count();
     for(int i=0;i<count;i++){
         if(eden_settings_native_hidden(i)) continue;
         if(!sm_row_in_scope(i,m_builtWorld!=0)) continue;   // SX.6: This world rows only with a world in play
-        if(sm_kind(i)==SM_KIND_PAGE&&sm_page_view(eden_settings_page_target(i))<0)
+        if(sm_kind(i)==KIND_PAGE&&sm_page_view(eden_settings_page_target(i))<0)
             std::fprintf(stderr,"[eden-settings] row '%s' opens page '%s', which kPages[] lacks\n",
                          eden_settings_key(i),eden_settings_page_target(i));
         int t=sm_view_of_row(i);
@@ -281,8 +269,8 @@ void SettingsMenu::selectTab(int t){
     if(t!=m_tab){
         if(m_keys) m_keys->cancelCapture();
         m_tab=t;
-        m_scroll.setFirst(0);
-        if(m_keys) m_keys->scroll().setFirst(0);
+        m_rl.setFirst(0);
+        if(m_keys) m_keys->list().setFirst(0);
         m_builtTab=-1;
     }
     m_rail.ensureVisible(sm_parent_tab(t));
@@ -298,107 +286,85 @@ bool SettingsMenu::upLevel(){
     layout();
     const std::vector<int>& rows=m_tabRows[parent];
     for(int k=0;k<(int)rows.size();k++)
-        if(sm_kind(rows[k])==SM_KIND_PAGE&&!std::strcmp(eden_settings_page_target(rows[k]),pg->id)){
-            m_scroll.ensureVisible(k);
+        if(sm_kind(rows[k])==KIND_PAGE&&!std::strcmp(eden_settings_page_target(rows[k]),pg->id)){
+            m_rl.showRow(k);
             layout();
             break;
         }
     return true;
 }
 
-// The control column a row reserves (plan §3.1): the 104x34u toggle, a ~200u slider with its 40u
-// readout beside it, or a stepper of two 29u buttons around a 110u well.
-void SettingsMenu::controlSize(int si,float* w,float* h) const{
-    using namespace GLW;
-    switch(sm_kind(si)){
-    case SM_KIND_TOGGLE: *w=Toggle::designW(); *h=Toggle::designH(); break;
-    case SM_KIND_ENUM:   *w=du(29)*2.0f+du(110); *h=du(29); break;
-    case SM_KIND_TEXT:
-    case SM_KIND_ACTION:
-    case SM_KIND_PAGE:   *w=du(190); *h=du(29); break;
-    case SM_KIND_HEADING: *w=0.0f; *h=0.0f; break;
-    default:             *w=du(200)+du(48); *h=du(29); break;
-    }
-}
-
 bool SettingsMenu::rowMuted(int k) const{
-    if(sm_kind(m_si[k])==SM_KIND_ACTION&&sm_world_open()) return true;   // UX.10-2: Restore tutorial world needs the title screen
-    if(eden_settings_inactive_hint(m_si[k])) return true;   // SH.3
     const int p=eden_settings_parent(m_si[k]);
     return p>=0&&sm_get(p)==0.0f;
 }
 
-bool SettingsMenu::rowShown(int k) const{
-    return m_seeded&&k>=m_scroll.first()&&k<m_scroll.first()+m_scroll.visible()&&k<m_nRows;
+// A slider's readout: a 0..1 range is a volume and reads as a percentage; anything else is a multiplier or a
+// count, printed in the precision its step implies. SX.6: world.time reads as a 24-hour clock.
+static void sm_readout(int si,float v,char* buf,size_t cap){
+    if(eden_settings_kind(si)==KIND_CVAR&&!std::strcmp(eden_settings_cvar(si),"world.time")){
+        const int mins=((int)lroundf(v*1440.0f))%1440;
+        std::snprintf(buf,cap,"%02d:%02d",mins/60,mins%60);
+    }else if(sm_min(si)==0.0f&&sm_max(si)==1.0f)
+        std::snprintf(buf,cap,"%d%%",(int)lroundf(v*100.0f));
+    else{   // SX.2: 2 decimals when the step is fractional OR the default is (66.67 would read "67")
+        const float d=sm_def(si);
+        const bool frac=sm_step(si)<1.0f||d!=floorf(d);
+        std::snprintf(buf,cap,frac?"%.2f":"%.0f",v);
+    }
 }
 
-void SettingsMenu::refreshValue(int k){
-    if(k<0||k>=m_nRows) return;
-    const int si=m_si[k];
+// A TEXT row's button label ("None, Add" / "2 addresses, Edit": the native raster is ASCII, no middle dot).
+static std::string sm_text_label(int si){
     char buf[64];
-    switch(sm_kind(si)){
-    case SM_KIND_TOGGLE:
-        m_toggle[k].setOn(sm_get(si)!=0.0f);
-        break;
-    case SM_KIND_ENUM:{
-        int idx=(int)lroundf(sm_get(si));
-        int n=sm_enum_count(si);
-        if(idx<0) idx=0; if(n>0&&idx>=n) idx=n-1;
-        const char* lab=sm_enum_label(si,idx);
-        if(m_valueText[k]!=lab){ m_valueText[k]=lab; m_stepper[k].setValueText(lab, GLW::du(20)); }
-        break;
-    }
-    case SM_KIND_PAGE:    // SX.1: opens a sub-page
-        m_textBtn[k].setLabel("Open", GLW::du(18));
-        break;
-    case SM_KIND_ACTION:  // UX.10-2: a button row; its label is its verb
-        m_textBtn[k].setLabel("Restore", GLW::du(18));
-        break;
-    case SM_KIND_HEADING:
-        break;
-    case SM_KIND_TEXT:{   // "None, Add" / "2 addresses, Edit" (the native raster is ASCII: no middle dot)
-        int n=0;
-        const char* t=eden_settings_text(si);
-        const char* key=eden_settings_key(si);
-        if(!std::strcmp(key,"mods_catalogue_url")){ std::snprintf(buf,sizeof(buf),*t?"Set, Edit":"None, Add"); m_textBtn[k].setLabel(buf, GLW::du(18)); break; }   // K.3-6
-        for(bool word=false;*t;t++){ if(*t==','){ word=false; } else if(*t!=' '&&!word){ word=true; n++; } }
-        if(n==0) std::snprintf(buf,sizeof(buf),"None, Add");
-        else std::snprintf(buf,sizeof(buf),"%d address%s, Edit",n,n==1?"":"es");
-        m_textBtn[k].setLabel(buf, GLW::du(18));
-        break;
-    }
-    default:{
-        const float v=sm_get(si);
-        if(!m_slider[k].dragging()) m_slider[k].setValue(v);
-        // A 0..1 range is a volume and reads as a percentage; anything else is a multiplier or a
-        // count, printed in the precision its step implies. SX.6: world.time reads as a 24-hour clock.
-        if(eden_settings_kind(si)==SM_KIND_CVAR&&!std::strcmp(eden_settings_cvar(si),"world.time")){
-            const int mins=((int)lroundf(v*1440.0f))%1440;
-            std::snprintf(buf,sizeof(buf),"%02d:%02d",mins/60,mins%60);
-        }else if(sm_min(si)==0.0f&&sm_max(si)==1.0f)
-            std::snprintf(buf,sizeof(buf),"%d%%",(int)lroundf(v*100.0f));
-        else{   // SX.2: 2 decimals when the step is fractional OR the default is (66.67 would read "67")
-            const float d=sm_def(si);
-            const bool frac=sm_step(si)<1.0f||d!=floorf(d);
-            std::snprintf(buf,sizeof(buf),frac?"%.2f":"%.0f",v);
+    int n=0;
+    const char* t=eden_settings_text(si);
+    const char* key=eden_settings_key(si);
+    if(!std::strcmp(key,"mods_catalogue_url")){ std::snprintf(buf,sizeof(buf),*t?"Set, Edit":"None, Add"); return buf; }   // K.3-6
+    for(bool word=false;*t;t++){ if(*t==','){ word=false; } else if(*t!=' '&&!word){ word=true; n++; } }
+    if(n==0) std::snprintf(buf,sizeof(buf),"None, Add");
+    else std::snprintf(buf,sizeof(buf),"%d address%s, Edit",n,n==1?"":"es");
+    return buf;
+}
+
+// Every row's value, readout, label and mute from the model, every frame: a KIND_CVAR row's value moves on
+// its own (the clock runs, a weather spell ends), an enum can drive others (the graphics preset sets render
+// distance), and a refused write must not leave the widget showing it. The list only re-rasters a text that
+// changed, and a slider being dragged keeps its thumb.
+void SettingsMenu::syncRows(){
+    char buf[64];
+    for(int k=0;k<m_nRows;k++){
+        const int si=m_si[k];
+        switch(sm_kind(si)){
+        case KIND_TOGGLE: m_rl.setOn(k,sm_get(si)!=0.0f); break;
+        case KIND_ENUM:{
+            int idx=(int)lroundf(sm_get(si));
+            const int n=sm_enum_count(si);
+            if(idx<0) idx=0; if(n>0&&idx>=n) idx=n-1;
+            m_rl.setChoice(k,idx);
+            break;
         }
-        // LEFT-aligned beside the track, not right-aligned in a box: Label aligns inside its POT
-        // texture, which is wider than the box, so "right" printed past the row's edge.
-        if(m_valueText[k]!=buf){ m_valueText[k]=buf; m_valueLabel[k].set(buf, GLW::du(20), UITextAlignmentLeft); }
-        break;
-    }
+        case KIND_PAGE: case KIND_ACTION: case KIND_HEADING: break;
+        case KIND_TEXT: m_rl.setTextLabel(k,sm_text_label(si)); break;
+        default:{
+            const float v=sm_get(si);
+            m_rl.setValue(k,v);
+            sm_readout(si,v,buf,sizeof(buf));
+            m_rl.setSliderReadout(k,buf);
+            break;
+        }
+        }
+        m_rl.setMuted(k,rowMuted(k));
     }
 }
 
 // Every label of the tab, built ONCE on a tab switch (or a u() change), never per frame: a label is
 // a texture upload per line, and the worst tab (Video) is ~15 rows of title + hint + value. The
-// TwoLineRows themselves are (re)built by layout(), which is free when nothing changed.
+// RowList keeps the widgets; syncRows() feeds them.
 void SettingsMenu::buildRows(){
     using namespace GLW;
     m_builtTab=m_tab;
     m_builtU=u();
-    m_dragSlot=-1;
-    m_dragTouch=-1;
     char buf[64];
     if(const SMPage* pg=sm_page(m_tab))   // SX.1: "Parent > Page" (ASCII: the UI fonts have no U+203A)
         std::snprintf(buf,sizeof(buf),"%s > %s",kTabs[pg->parent].title,pg->title);
@@ -412,20 +378,37 @@ void SettingsMenu::buildRows(){
     if(m_tab==SM_TAB_KEYS&&m_keys) m_keys->build();
     const std::vector<int>& rows=m_tabRows[m_tab];
     m_nRows=(int)rows.size();       // 0 on Keys: its rows are KeybindsMenu's
-    for(int k=0;k<SM_MAX_ROWS;k++){
-        m_valueLabel[k].clear();
-        m_valueText[k].clear();
-        m_slider[k].endDrag();
-        m_si[k]=k<m_nRows?rows[k]:-1;
-        if(k>=m_nRows) continue;
-        const int si=m_si[k];
-        const int kind=sm_kind(si);
-        if(kind==SM_KIND_RANGE)
-            m_slider[k].setRange(sm_min(si),sm_max(si),sm_step(si));
-        else if(kind==SM_KIND_ENUM)
-            m_stepper[k].setGlyphs("<",">");
-        refreshValue(k);
+    std::vector<RowList::Row> list;
+    for(int k=0;k<m_nRows;k++){
+        const int si=rows[k];
+        m_si[k]=si;
+        RowList::Row r;
+        r.title=eden_settings_label(si);
+        r.hint=sm_hint(si);
+        r.child=eden_settings_parent(si)>=0;
+        switch(sm_kind(si)){
+        case KIND_TOGGLE: r.kind=RowList::TOGGLE; break;
+        case KIND_ENUM:{
+            r.kind=RowList::CHOICE;
+            const int n=sm_enum_count(si);
+            for(int j=0;j<n;j++) r.options.push_back(sm_enum_label(si,j));
+            break;
+        }
+        case KIND_TEXT: case KIND_PAGE: case KIND_ACTION:   // PAGE: opens a sub-page; ACTION: a button row
+            r.kind=RowList::TEXT;
+            r.text=sm_kind(si)==KIND_PAGE?"Open":sm_kind(si)==KIND_ACTION?"Restore":sm_text_label(si);   // UX.10-2, SX.1
+            break;
+        case KIND_HEADING: r.kind=RowList::HEADING; break;
+        default:
+            r.kind=RowList::SLIDER;
+            r.min=sm_min(si); r.max=sm_max(si); r.step=sm_step(si);
+            break;
+        }
+        list.push_back(r);
     }
+    for(int k=m_nRows;k<SM_MAX_ROWS;k++) m_si[k]=-1;
+    m_rl.setRows(list);
+    syncRows();
 }
 
 void SettingsMenu::layout(){
@@ -433,7 +416,7 @@ void SettingsMenu::layout(){
     if(!m_seeded&&eden_settings_loaded()){ m_seeded=true; m_builtTab=-1; }
     // SX.6: a world opened or closed under the screen (Settings is reachable from both) re-sorts the rows by
     // scope; entering or leaving a session re-labels them (the This world heading's badge).
-    if(m_built&&(m_builtWorld!=(sm_world_open()?1:0)||m_builtMp!=(MpWorld::active()?1:0))){
+    if(m_built&&(m_builtWorld!=(sm_world_open()?1:0)||m_builtMp!=(MpWorld::active()?1:0)||m_builtTouch!=(eden_effective_input_is_touch()?1:0))){
         m_built=false;
         build();
     }
@@ -446,99 +429,38 @@ void SettingsMenu::layout(){
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
 
-    // Titlebar: Back shrink-wrapped at the left, the title centred on the WINDOW. 29u art; on touch
-    // the hit box grows to the 44pt floor, the art does not.
-    m_back.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
+    // Titlebar: Back shrink-wrapped at the left, the title centred on the WINDOW. On touch the hit box
+    // grows to the 44pt floor, the art does not.
+    m_back.setRect(f.barButton(T.origin.x));
     titlebarHit(m_back);
     // Defaults (Keys only), shrink-wrapped at the right: the tab's titlebar action (plan §3, U.4).
-    m_defaults.setRect(CGRectMake(T.origin.x+T.size.width-m_defaults.fitWidth(),T.origin.y,0,T.size.height));
+    m_defaults.setRect(f.barButton(T.origin.x+T.size.width-m_defaults.fitWidth()));
     titlebarHit(m_defaults);
     m_titleY=f.titleY(m_title);
 
     // Body: rail | content | scrollbar, 6u apart.
     m_rail.setRect(f.rail);
     m_rail.setSelected(sm_parent_tab(m_tab));
-    const CGRect barRect=f.bar;
-    m_scroll.setBarRect(barRect);
     m_content=f.content;
-    const CGRect& C=m_content;
-    const float tf=touchFloor();
     if(m_tab==SM_TAB_KEYS){
-        if(m_keys) m_keys->layout(C,barRect);
+        if(m_keys) m_keys->layout(m_content,f.bar);
         return;
     }
-
-    // Rows: heights from the BUILT labels (TwoLineRow::build re-wraps only when the width changed).
-    float heights[SM_MAX_ROWS];
-    for(int k=0;k<m_nRows;k++){
-        const int si=m_si[k];
-        float cw,ch;
-        controlSize(si,&cw,&ch);
-        const float indent=eden_settings_parent(si)>=0?du(14):0.0f;
-        m_row[k].build(eden_settings_label(si),sm_hint(si),C.size.width,cw,ch,indent);
-        m_row[k].setLast(k==m_nRows-1);
-        heights[k]=m_row[k].height();
-    }
-    m_scroll.setRowHeights(heights,m_nRows,C.size.height);
-
-    const bool touch=tf>0.0f;
-    for(int k=0;k<m_nRows;k++){
-        if(!rowShown(k)) continue;
-        m_row[k].setOrigin(C.origin.x,C.origin.y+C.size.height-m_scroll.rowOffset(k));
-        const CGRect rr=m_row[k].rect();
-        const int si=m_si[k];
-        float cw,ch;
-        controlSize(si,&cw,&ch);
-        const CGRect cr=m_row[k].controlRect(cw,ch);
-        // The CONTROLS stay compact at any profile; on touch the hit box grows to the row
-        // (design-system.md, "Touch floor": the floor raises the hit box, not the art).
-        switch(sm_kind(si)){
-        case SM_KIND_TOGGLE:
-            m_toggle[k].setRect(cr);
-            m_toggle[k].setHitRect(touch?rr:CGRectMake(0,0,0,0));
-            break;
-        case SM_KIND_ENUM:
-            m_stepper[k].setRect(cr);
-            m_stepper[k].setHitRect(CGRectMake(cr.origin.x,rr.origin.y,cr.size.width,rr.size.height));
-            break;
-        case SM_KIND_TEXT:
-        case SM_KIND_ACTION:
-        case SM_KIND_PAGE:
-            m_textBtn[k].setRect(cr);
-            m_textBtn[k].setHitRect(touch?CGRectMake(cr.origin.x,rr.origin.y,cr.size.width,rr.size.height):CGRectMake(0,0,0,0));
-            break;
-        case SM_KIND_HEADING:
-            break;
-        default:{
-            const CGRect sr=CGRectMake(cr.origin.x,cr.origin.y,du(200),cr.size.height);
-            m_slider[k].setRect(sr);
-            m_slider[k].setHitRect(CGRectMake(sr.origin.x-du(8),rr.origin.y,sr.size.width+du(16),rr.size.height));
-            break;
-        }
-        }
-    }
+    syncRows();
+    m_rl.layout(m_content,f.bar);
 }
 
-void SettingsMenu::commitSlider(int k){
-    sm_set(m_si[k],m_slider[k].value());   // set() clamps + commits + side effects
-    refreshValue(k);
-}
-
-void SettingsMenu::stepRow(int k,int dir){
+// What the player did to row k, written to the model (set() clamps + commits + side effects).
+void SettingsMenu::applyChange(int k,GLW::RowList::Event ev){
+    if(k<0||k>=m_nRows) return;
     const int si=m_si[k];
-    int kind=sm_kind(si);
-    if(kind==SM_KIND_ENUM){
-        int n=sm_enum_count(si); if(n<1) n=1;
-        int idx=(int)lroundf(sm_get(si))+dir;
-        if(idx<0) idx=n-1; if(idx>=n) idx=0;
-        sm_set(si,(float)idx);
-    }else{
-        float st=sm_step(si); if(st<=0.0f) st=0.05f;
-        sm_set(si, sm_get(si)+dir*st);   // set() clamps to [min,max]
+    switch(ev){
+    case GLW::RowList::EV_TOGGLE: sm_toggle(si); break;
+    case GLW::RowList::EV_SLIDER: sm_set(si,m_rl.row(k).value); break;
+    case GLW::RowList::EV_CHOICE: sm_set(si,(float)m_rl.row(k).choice); break;
+    case GLW::RowList::EV_TEXT:   editText(k); break;
+    default: break;
     }
-    // An enum can drive others (the graphics preset sets view distance): refresh the whole tab.
-    for(int j=0;j<m_nRows;j++) if(j==k||sm_kind(m_si[j])!=SM_KIND_TOGGLE) refreshValue(j);
-    layout();   // SH.3: a preset can switch Sun shadows, which changes the Shadows row's hint (free when nothing did)
 }
 
 // MP.8: Experiments > Matchmakers. A prompt over the current string; Save validates the whole list
@@ -550,15 +472,12 @@ static void sm_noop(int){}
 
 void SettingsMenu::editText(int k){
     const char* key=eden_settings_key(m_si[k]);
-    if(sm_kind(m_si[k])==SM_KIND_PAGE){   // SX.1
+    if(sm_kind(m_si[k])==KIND_PAGE){   // SX.1
         const int v=sm_page_view(eden_settings_page_target(m_si[k]));
         if(v>=0) selectTab(v);
         return;
     }
-    if(sm_kind(m_si[k])==SM_KIND_ACTION){   // UX.10-2: the only action row so far
-        if(!std::strcmp(key,"tutorial_restore")) restoreTutorial();
-        return;
-    }
+    if(sm_kind(m_si[k])==KIND_ACTION) return;   // no action rows now (KIND_ACTION stays reserved)
     if(!GLDialog::textEntryAvailable()) return;
     s_textOwner=this;
     s_textRow=k;
@@ -570,43 +489,6 @@ void SettingsMenu::editText(int k){
     }
     GLDialog::prompt("Matchmakers","Addresses of matchmakers, separated by commas (host or host:port, default port 27020). Empty turns it off.",
                      eden_settings_text(m_si[k]),512,kBtn,2,textPromptCb);
-}
-
-// UX.10-2: Settings > Gameplay > Restore tutorial world (docs/save-load.md "The tutorial world"). Needs the title
-// screen (the row is muted and does nothing while a world is open). A marked world already in My Worlds is
-// replaced after a danger-tone confirm; otherwise the install runs at once. The Menu rescans its list when it
-// is next shown (Menu::activate), so nothing else is refreshed here.
-static std::string sm_docs(){
-    World* w=World::getWorld;
-    return (w&&w->fm)?w->fm->documents:std::string();
-}
-static void sm_doRestore(SettingsMenu* s){
-    const std::string docs=sm_docs();
-    if(docs.empty()) return;
-    const std::string key=TutorialInstall::restore(docs);
-    static const char* const kOk[]={"OK"};
-    if(key.empty()){
-        GLDialog::show("Could not restore the tutorial world","The world could not be written. Try again.",kOk,1,sm_noop);
-        return;
-    }
-    s->showToast("Tutorial world added to My Worlds.");
-}
-static SettingsMenu* s_restoreOwner=NULL;
-static void sm_restoreCb(int chosen){
-    SettingsMenu* s=s_restoreOwner;
-    s_restoreOwner=NULL;
-    if(s&&chosen==0&&!sm_world_open()) sm_doRestore(s);
-}
-void SettingsMenu::showToast(const char* text){ m_toast.show(text,3.0f); }
-void SettingsMenu::restoreTutorial(){
-    if(sm_world_open()) return;
-    const std::string docs=sm_docs();
-    if(docs.empty()) return;
-    if(TutorialInstall::markedWorlds(docs).empty()){ sm_doRestore(this); return; }
-    s_restoreOwner=this;
-    static const char* const kBtn[]={"Replace","Cancel"};
-    GLDialog::show("Replace your tutorial world?","Changes you made there are lost.",kBtn,2,sm_restoreCb);
-    GLDialog::setDanger(0);
 }
 
 void SettingsMenu::textPromptCb(int chosen,const char* text){
@@ -622,7 +504,7 @@ void SettingsMenu::textPromptCb(int chosen,const char* text){
             return;
         }
         eden_settings_set_text(s->m_si[s_textRow],u.c_str());
-        s->refreshValue(s_textRow);
+        s->syncRows();
         return;
     }
     char clean[600], err[160];
@@ -632,17 +514,16 @@ void SettingsMenu::textPromptCb(int chosen,const char* text){
         return;
     }
     eden_settings_set_text(s->m_si[s_textRow],clean);
-    s->refreshValue(s_textRow);
+    s->syncRows();
 }
 
-static const int usage_id=3;
+static const int usage_id=TOUCH_SETTINGS;
 
 void SettingsMenu::update(float etime){
-    m_toast.update(etime);
     build();
     layout();
     const bool keysTab=m_tab==SM_TAB_KEYS&&m_keys;
-    GLW::ScrollView& scroll=keysTab?m_keys->scroll():m_scroll;
+    GLW::RowList& rl=keysTab?m_keys->list():m_rl;
     if(keysTab) m_keys->poll();
     // While a key capture is armed the screen is inert: a touch cancels it and does nothing else.
     // Letting the tap that gets you out of "press a key" also act on what is under it would rebind
@@ -653,11 +534,7 @@ void SettingsMenu::update(float etime){
 
     // The wheel scrolls the rows (wheel away = earlier rows). The settings rail fits its seven
     // tiles at any u (plan §3.1), so it has no wheel of its own here.
-    if(int wheel=eden_ui_take_wheel()) if(!capturing) scroll.scrollBy(-wheel);
-
-    // SX.6: a KIND_CVAR row's value moves on its own (the clock runs, a weather spell ends): re-read the shown
-    // ones each frame. refreshValue only re-rasters a readout whose text changed.
-    for(int k=0;k<m_nRows;k++) if(rowShown(k)&&eden_settings_kind(m_si[k])==SM_KIND_CVAR) refreshValue(k);
+    if(int wheel=eden_ui_take_wheel()) if(!capturing) rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
@@ -675,49 +552,17 @@ void SettingsMenu::update(float etime){
                 m_rail.beginDrag(my);
                 continue;
             }
-            if(scroll.hitBar(mx,my)&&m_scrollTouch<0){
-                m_scrollTouch=i; m_barDrag=true;
-                scroll.barBegin(my);
-                continue;
-            }
-            // A key button is pressed on the down edge but armed only on release (up() below),
-            // so a drag that starts on one still scrolls.
-            if(keysTab) m_keys->down(mx,my);
-            bool grabbed=false;
-            for(int k=0;k<m_nRows&&!grabbed;k++){
-                if(!rowShown(k)) continue;
-                const int kind=sm_kind(m_si[k]);
-                if(kind==SM_KIND_RANGE&&m_dragSlot<0&&m_slider[k].hit(mx,my)){
-                    // The down edge already moves the thumb — a tap on the track is a jump there.
-                    m_dragSlot=k; m_dragTouch=i; grabbed=true;
-                    if(m_slider[k].beginDrag(mx)) commitSlider(k);
-                }else if(kind==SM_KIND_ENUM){
-                    m_stepper[k].setPressed(m_stepper[k].hitDec(mx,my),m_stepper[k].hitInc(mx,my));
-                }else if(kind==SM_KIND_TEXT||kind==SM_KIND_PAGE||kind==SM_KIND_ACTION){
-                    m_textBtn[k].setPressed(m_textBtn[k].hit(mx,my));
-                }
-            }
-            // Anywhere else in the content may become a scroll (a touch drag); until it travels
-            // past the slop it is still a tap, and the release below acts on it.
-            if(!grabbed&&m_scrollTouch<0&&mx>=m_content.origin.x&&mx<=m_content.origin.x+m_content.size.width&&
-               my>=m_content.origin.y&&my<=m_content.origin.y+m_content.size.height){
-                m_scrollTouch=i; m_barDrag=false;
-                scroll.beginContentDrag(my);
-            }
+            // The scrollbar, a slider's thumb, a key or text button pressed on the down edge (acted on at
+            // release, so a drag that starts on one still scrolls), else a content drag that is still a tap
+            // until it travels past the slop.
+            rl.touchDown(i,mx,my);
         }
         if(touches[i].inuse==usage_id&&touches[i].down==M_DOWN){
             const float mx=touches[i].mx, my=touches[i].my;
-            // Held: only the touch that grabbed a thumb drives it, and it keeps driving it when the
-            // finger wanders off the track (vertically or past the ends), as a native slider does.
-            if(i==m_dragTouch&&m_dragSlot>=0){
-                if(m_slider[m_dragSlot].dragTo(mx)) commitSlider(m_dragSlot);
-            }
-            if(i==m_scrollTouch){
-                if(m_barDrag) scroll.barDragTo(my);
-                else if(scroll.contentDragTo(my)){
-                    for(int k=0;k<SM_MAX_ROWS;k++) m_stepper[k].setPressed(false,false);
-                    if(keysTab) m_keys->clearPressed();
-                }
+            if(rl.owns(i)){
+                rl.touchHeld(i,mx,my);   // a slider keeps its thumb when the finger wanders off the track
+                int k; GLW::RowList::Event ev;
+                if(!keysTab) while(m_rl.takeChange(&k,&ev)) applyChange(k,ev);
             }
             if(i==m_railTouch&&m_rail.dragTo(my)) m_rail.setHeld(-1);
         }
@@ -727,25 +572,17 @@ void SettingsMenu::update(float etime){
             touches[i].down=M_NONE;
             m_back.setPressed(false);
             m_defaults.setPressed(false);
-            for(int k=0;k<SM_MAX_ROWS;k++){ m_stepper[k].setPressed(false,false); m_textBtn[k].setPressed(false); }
-            if(capturing){ m_keys->cancelCapture(); continue; }
+            if(capturing){ rl.cancelTouches(); m_keys->cancelCapture(); continue; }
 
-            if(i==m_dragTouch){
-                if(m_dragSlot>=0){
-                    if(m_slider[m_dragSlot].dragTo(mx)) commitSlider(m_dragSlot);
-                    m_slider[m_dragSlot].endDrag();
+            if(rl.owns(i)){
+                rl.touchUp(i,mx,my);          // a muted (dependent) row still works: muting is display-only (plan §5)
+                if(keysTab) m_keys->pump();
+                else{
+                    int k; GLW::RowList::Event ev;
+                    while(m_rl.takeChange(&k,&ev)) applyChange(k,ev);
+                    syncRows();
                 }
-                m_dragSlot=-1; m_dragTouch=-1;
-                continue;                     // a drag that ends over a button does not press it
-            }
-            if(i==m_scrollTouch){
-                const bool scrolled=m_barDrag||scroll.scrolling();
-                scroll.endDrag();
-                m_scrollTouch=-1; m_barDrag=false;
-                if(scrolled){                 // a scroll is not a tap on the row it ended over
-                    if(keysTab) m_keys->clearPressed();
-                    continue;
-                }
+                continue;
             }
             if(i==m_railTouch){
                 const bool scrolled=m_rail.scrolling();
@@ -767,26 +604,7 @@ void SettingsMenu::update(float etime){
                 return;
             }
             if(page&&page->reset&&m_defaults.hit(mx,my)){ page->reset(); m_builtTab=-1; continue; }   // SX.1
-            if(keysTab){
-                if(m_defaults.hit(mx,my)){ eden_keybind_reset_all(); m_keys->refresh(); continue; }
-                m_keys->up(mx,my);
-                continue;
-            }
-            // A muted (dependent) row still works: muting is display-only (plan §5), so a volume
-            // can be set while its sound is off.
-            for(int k=0;k<m_nRows;k++){
-                if(!rowShown(k)) continue;
-                const int si=m_si[k];
-                const int kind=sm_kind(si);
-                if(kind==SM_KIND_TOGGLE){
-                    if(m_toggle[k].hit(mx,my)){ sm_toggle(si); refreshValue(k); layout(); break; }   // SH.3: layout re-reads hints
-                }else if(kind==SM_KIND_ENUM){
-                    if(m_stepper[k].hitDec(mx,my))      { stepRow(k,-1); break; }
-                    else if(m_stepper[k].hitInc(mx,my)) { stepRow(k,+1); break; }
-                }else if(kind==SM_KIND_TEXT||kind==SM_KIND_PAGE||kind==SM_KIND_ACTION){
-                    if(m_textBtn[k].hit(mx,my)){ editText(k); break; }
-                }
-            }
+            if(keysTab&&m_defaults.hit(mx,my)){ eden_keybind_reset_all(); m_keys->refresh(); continue; }
         }
     }
 }
@@ -801,16 +619,6 @@ void SettingsMenu::load(){
     eden_settings_boot_stock();
 	World::getWorld->player->invertcam=false;
 	World::getWorld->hud->use_joystick=true;
-    World::getWorld->terrain->tgen->genCaves=false;
-
-    World::getWorld->bestGraphics=true;
-    if(LOW_MEM_DEVICE||LOW_GRAPHICS){
-        World::getWorld->bestGraphics=false;
-    }
-    extern bool IS_WIDESCREEN;
-    if(IS_WIDESCREEN){
-        World::getWorld->bestGraphics=true;
-    }
 }
 void SettingsMenu::showKeybinds(){
     selectTab(SM_TAB_KEYS);
@@ -818,15 +626,14 @@ void SettingsMenu::showKeybinds(){
 }
 
 void SettingsMenu::resetView(){
-    if(m_keys){ m_keys->cancelCapture(); m_keys->clearPressed(); }
+    if(m_keys) m_keys->cancelCapture();
     build();
     selectTab(0);
-    m_scroll.setFirst(0);
+    m_rl.setFirst(0);
     m_rail.ensureVisible(0);
-    m_dragSlot=m_dragTouch=-1;
-    m_scrollTouch=m_railTouch=-1;
-    m_barDrag=false;
-    m_scroll.endDrag();
+    m_railTouch=-1;
+    m_rl.cancelTouches();
+    if(m_keys) m_keys->list().cancelTouches();
     m_rail.endDrag();
     m_rail.setHeld(-1);
 }
@@ -882,19 +689,9 @@ bool SettingsMenu::showRow(const char* key,CGRect* control){
             if(std::strcmp(eden_settings_key(si),key)!=0) continue;
             selectTab(t);
             layout();
-            m_scroll.ensureVisible(k);
+            m_rl.showRow(k);
             layout();
-            if(control){
-                switch(sm_kind(si)){
-                case SM_KIND_TOGGLE: *control=m_toggle[k].rect(); break;
-                case SM_KIND_ENUM:   *control=m_stepper[k].rect(); break;
-                case SM_KIND_TEXT:
-                case SM_KIND_ACTION:
-                case SM_KIND_PAGE:   *control=m_textBtn[k].rect(); break;
-                case SM_KIND_HEADING: *control=m_row[k].rect(); break;
-                default:             *control=m_slider[k].rect(); break;
-                }
-            }
+            if(control&&!m_rl.controlRect(k,control)) *control=CGRectMake(0,0,0,0);
             return true;
         }
     }
@@ -915,7 +712,6 @@ std::string SettingsMenu::getNewWorldName(){
 	world_counter++;
 
 	eden_prefs_set_int("new_world_counter",world_counter);
-	eden_prefs_sync();
 	return strf("World %d",world_counter);
 }
 
@@ -934,41 +730,15 @@ void SettingsMenu::render(){
     m_title.drawCentered(m_panel.origin.x+m_panel.size.width*0.5f, m_titleY, kText);
     m_rail.render();
 
-    // One CONTENT surface; the rows are hairline-separated on it, no box per row.
-    bevel(m_content, BEVEL_CONTENT);
-    if(const SMPage* pg=sm_page(m_tab)) if(pg->reset) m_defaults.render();   // SX.1
+    // One CONTENT surface; the rows are hairline-separated on it, no box per row (the RowList draws both).
     if(m_tab==SM_TAB_KEYS&&m_keys){
-        m_defaults.render();
         m_keys->render();
+        m_defaults.render();
         m_keys->renderCapture(m_panel);
+    }else{
+        m_rl.render();
+        if(const SMPage* pg=sm_page(m_tab)) if(pg->reset) m_defaults.render();   // SX.1
     }
-    for(int k=0;k<m_nRows;k++){
-        if(!rowShown(k)) continue;
-        const bool muted=rowMuted(k)||sm_kind(m_si[k])==SM_KIND_HEADING;   // SX.1: a heading is drawn muted
-        m_row[k].setMuted(muted);
-        m_row[k].render();
-        switch(sm_kind(m_si[k])){
-        case SM_KIND_TOGGLE:
-            m_toggle[k].setMuted(muted);
-            m_toggle[k].render();
-            break;
-        case SM_KIND_ENUM: m_stepper[k].setMuted(muted); m_stepper[k].render(); break;
-        case SM_KIND_TEXT:
-        case SM_KIND_ACTION:
-        case SM_KIND_PAGE: m_textBtn[k].setMuted(muted); m_textBtn[k].render(); break;
-        case SM_KIND_HEADING: break;
-        default:{
-            m_slider[k].render();
-            const CGRect sr=m_slider[k].rect();
-            const float cy=sr.origin.y+sr.size.height*0.5f;
-            m_valueLabel[k].draw(sr.origin.x+sr.size.width+du(8), cy+m_valueLabel[k].lineHeight()*0.5f,
-                                 muted?kTextMuted:kText);
-            break;
-        }
-        }
-    }
-    if(m_tab!=SM_TAB_KEYS) m_scroll.render();
-    m_toast.render();   // UX.10-2: "Tutorial world added to My Worlds."
 
     GLW::end2D();
 }

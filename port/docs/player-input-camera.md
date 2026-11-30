@@ -23,7 +23,7 @@ buttons.
 
 **Hotbar (strip: UX.8-4, `../../docs/ui.md` "Hotbar strip"; taps UX.8-5).** The 9 slots are the engine's since UX.8-3 (`Classes/Hotbar`,
 `../../docs/ui.md` "Hotbar model": block / painted block / colour, per world in `Worlds/<id>/hotbar.json`); the
-seam keeps only the wrappers `eden_select_hotbar_slot`, `eden_hotbar_scroll`, `eden_get_hotbar_index`,
+seam keeps only the wrappers `eden_hotbar_scroll`, `eden_get_hotbar_index`,
 `eden_get_hotbar_slot_type` (`eden_set_hotbar_slot_type`, `kHotbarBlocks[]` and `eden_ui_tick`'s picker edge
 detector are gone). `Hud::renderHotbar` draws the strip (Settings › Gameplay › Hotbar; `eden_get_hotbar_shown`).
 UX.8-5: the number keys call `eden_hotbar_key(n)` (Input.cpp: with a picker open and the pointer over a cell it assigns that
@@ -106,7 +106,7 @@ letterbox measure (finger events only), `pt_scale` the engine's `TOUCH_PT_SCALE`
 point space changing). Headless with no viewport, the scale is 1. The sensitivity, smoothing and glide
 globals are written by the `touch_look_*` Settings rows (glide: a half-life slider, 0 = off).
 
-Gate: `--look-selftest` (native/README.md): steps 0–9 of the plan, and nine `--look-mutate=` legs that
+Gate: `--look-selftest` (`port/docs/harness-modes.md`): steps 0–9 of the plan, and nine `--look-mutate=` legs that
 must each fail it (linux/windows CI). Plan: `WORKING/touch-camera-plan-2026-10-17.md`.
 
 ## Input-mode detection
@@ -121,7 +121,7 @@ profile drives the layout ([ui.md](ui.md) "The point space"); gates: `--touch-se
 The web build's `eden-gamepad.js` translator (browser Gamepad API → the keybind action vocabulary) is retired. Native gamepad input is `port/src/seam/Input_native.cpp` (SDL3), gated by `--gamepad-selftest`; button mapping and numbers are in `../../native/README.md`. `Classes/Gamepad.cpp` (2010 iOS MFi plumbing) is still untouched.
 
 ## Frame-rate-dependent movement
-`Player::setSpeed` reads `walk_dir`'s MAGNITUDE as the target velocity, so a unit-length direction means a player who does not move. `eden_movement_scale_walk_dir()` (`src/seam/Movement.cpp`: `fps_normalize` setting × `walk_speed`) is the one implementation; `eden_set_move_input` (`Input.cpp`) applies it on the keyboard/gamepad path. (The web build also `--wrap`ped `Player::setSpeed`/`preupdate` for the touch path and the opt-in bunny-hop; those wraps were removed in W.1.)
+`Player::setSpeed` reads `walk_dir`'s MAGNITUDE as the target velocity, so a unit-length direction means a player who does not move. `eden_movement_scale_walk_dir()` (`src/seam/Movement.cpp`: frame-rate factor (always on) × `walk_speed`) is the one implementation; `eden_set_move_input` (`Input.cpp`) applies it on the keyboard/gamepad path. (The web build also `--wrap`ped `Player::setSpeed`/`preupdate` for the touch path and the opt-in bunny-hop; those wraps were removed in W.1.)
 
 ## FOV
 `Classes/Graphics.cpp` passes `eden_fov_degrees` (the FOV setting; 80 when unset) to `gluPerspective`. Picking follows for free, because `Util.cpp`'s unproject reads the resulting projection matrix back rather than assuming 80°.

@@ -64,6 +64,7 @@ uint32_t						name=0;   // QA.7 (TSan job): a failed decode left it unset, and ~
 void replaceFromImage(const EdenImage* image, bool sizeToFit, Texture2DPixelFormat pixelFormat, bool genMips);
 size_t pixelsWide() const { return _width; }    // X.32: the stock @property, as an accessor (the GL texture's size)
 size_t pixelsHigh() const { return _height; }
+float density() const { return _density; }      // UI.1: texels per ortho unit a text raster was built at (1 = stock)
 Texture2D(const void* data ,Texture2DPixelFormat pixelFormat, int width, int height, CGSize size);
 ~Texture2D();
 Texture2D(const void* data ,Texture2DPixelFormat pixelFormat, int width, int height, CGSize size,bool genMips);

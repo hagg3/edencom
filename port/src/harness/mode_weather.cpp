@@ -28,9 +28,9 @@
 #include "../../render/render_internal.h"
 #include "../../render/render_passes.h"
 #include "../../../Classes/Graphics.h"
-int eden_lamp_positions(float ex, float ey, float ez, float radius, int cap, float (*out)[3]);   // Terrain.cpp (AT.8; AT.11 halos leg)
+int eden_lamp_positions(float ex, float ey, float ez, float radius, int cap, float (*out)[3]);   // TerrainRender.cpp (AT.8; AT.11 halos leg)
 
-long eden_mist_culled(void);   // Terrain.cpp (AT.5)
+long eden_mist_culled(void);   // TerrainRender.cpp (AT.5)
 
 using namespace harness;
 
@@ -52,22 +52,22 @@ static int row(const char* key) {
     for (int i = 0; i < eden_settings_count(); ++i) if (!std::strcmp(eden_settings_key(i), key)) return i;
     return -1;
 }
-static const char* const kEl[9] = {"precip", "splash", "clouds", "cloud_shadows", "height_fog", "ambient", "water_tint", "glint", "halos"};
-static const int kLow[9] = {1, 0, 1, 0, 0, 1, 1, 0, 0};
+static const char* const kEl[7] = {"precip", "splash", "clouds", "height_fog", "ambient", "water_tint", "halos"};
+static const int kLow[7] = {1, 0, 1, 0, 1, 1, 0};
 
 static void settings_leg() {
     char d[256];
     const int wi = row("weather"), ai = row("atmosphere"), ri = row("reduce_flashing"), pi = row("graphics_preset");
     check(wi >= 0 && ai >= 0 && ri >= 0 && pi >= 0, "weather, atmosphere, reduce_flashing rows exist", "");
-    int elRow[9];
+    int elRow[7];
     bool all = true;
-    for (int k = 0; k < 9; ++k) { elRow[k] = row(kEl[k]); all = all && elRow[k] >= 0; }
-    check(all, "the nine atmo element rows exist", "");
+    for (int k = 0; k < 7; ++k) { elRow[k] = row(kEl[k]); all = all && elRow[k] >= 0; }
+    check(all, "the seven atmo element rows exist", "");
     check(!std::strcmp(eden_settings_group(wi), "Gameplay") && !std::strcmp(eden_settings_group(ai), "Video") &&
               !std::strcmp(eden_settings_group(ri), "Video") && eden_settings_def(wi) == 0.0f && eden_settings_def(ri) == 0.0f,
           "Weather is Gameplay (default off), Atmosphere and Reduce flashing are Video", "");
     bool hidden = true;
-    for (int k = 0; k < 9; ++k) hidden = hidden && eden_settings_native_hidden(elRow[k]) == 0;   // SX.5: on the Atmosphere details page
+    for (int k = 0; k < 7; ++k) hidden = hidden && eden_settings_native_hidden(elRow[k]) == 0;   // SX.5: on the Atmosphere details page
     check(hidden && !eden_settings_native_hidden(wi) && !eden_settings_native_hidden(ai) && !eden_settings_native_hidden(ri),
           "element rows are shown (Atmosphere details page) with the three user rows", "");
 
@@ -81,12 +81,12 @@ static void settings_leg() {
     for (int t = 2; t >= 0; --t) {
         eden_settings_set(ai, (float)t);
         bool ok = eden_atmo_tier() == t;
-        for (int k = 0; k < 9; ++k) {
-            const int want = t == 0 ? 0 : t == 1 ? kLow[k] : (k == 3 ? 0 : 1);   // High: all but cloud shadows (opt-in)
+        for (int k = 0; k < 7; ++k) {
+            const int want = t == 0 ? 0 : t == 1 ? kLow[k] : 1;
             ok = ok && eden_atmo_element(k) == want && (int)eden_settings_get(elRow[k]) == want;
         }
         std::snprintf(d, sizeof(d), "tier %d", t);
-        check(ok, "a tier change sets the element rows (Off none, Low the Low set, High all but the opt-in cloud shadows)", d);
+        check(ok, "a tier change sets the element rows (Off none, Low the Low set, High all)", d);
     }
     // A hand-set element stays until the next tier change; Off gates it (Off = absent).
     eden_settings_set(ai, 1.0f);
@@ -867,56 +867,44 @@ static void clouds_leg() {
     eden_weather_set_override(0);                  // weather off: clouds don't need it
     eden_atmo_set_override(0);
     tick(30);
-    std::snprintf(d, sizeof(d), "live %d drawn %d shadow %d coverage %.2f", Clouds::live(), Clouds::drawn(), Clouds::shadowStated(), Clouds::coverage());
-    check(!Clouds::live() && !Clouds::drawn() && !Clouds::shadowStated() && Clouds::coverage() == 0.0f, "Atmosphere Off: no cloud map or quad, nothing stated (P12)", d);
+    std::snprintf(d, sizeof(d), "live %d drawn %d coverage %.2f", Clouds::live(), Clouds::drawn(), Clouds::coverage());
+    check(!Clouds::live() && !Clouds::drawn() && Clouds::coverage() == 0.0f, "Atmosphere Off: no cloud map or quad (P12)", d);
 
     const long res0 = rnull::liveTextures() + rnull::liveBuffers();
     const long up0 = Clouds::texUploads();
     eden_atmo_set_override(1);
     tick(2);
-    const bool lowDrawn = Clouds::drawn(), lowShadow = Clouds::shadowStated();
+    const bool lowDrawn = Clouds::drawn();
     const long res1 = rnull::liveTextures() + rnull::liveBuffers();
-    std::snprintf(d, sizeof(d), "drawn %d shadow %d coverage %.3f R resources +%ld uploads +%ld", lowDrawn, lowShadow, Clouds::coverage(), res1 - res0,
+    std::snprintf(d, sizeof(d), "drawn %d coverage %.3f R resources +%ld uploads +%ld", lowDrawn, Clouds::coverage(), res1 - res0,
                   Clouds::texUploads() - up0);
-    check(lowDrawn && !lowShadow && Clouds::coverage() == Clouds::BASE_COVER && res1 - res0 == 2 && Clouds::texUploads() - up0 == 1,
-          "Low, weather off: the layer at the base coverage from one map + one quad, no shadows (P3)", d);
+    check(lowDrawn && Clouds::coverage() == Clouds::BASE_COVER && res1 - res0 == 2 && Clouds::texUploads() - up0 == 1,
+          "Low, weather off: the layer at the base coverage from one map + one quad", d);
 
-    // Cloud shadows are opt-in at High: High through the rows, with the shadow row switched on.
     eden_atmo_set_override(-1);
     eden_settings_set(row("atmosphere"), 2.0f);
-    eden_settings_set(row("cloud_shadows"), 1.0f);
     tick(2);
-    const bool noonShadow = Clouds::shadowStated();
-    const float noonStrength = Clouds::shadowStrength();
-    SkyCycle::setTime(0.0);
-    tick(2);
-    const bool nightShadow = Clouds::shadowStated(), nightDrawn = Clouds::drawn();
-    SkyCycle::setTime(0.5);
-    tick(2);
-    std::snprintf(d, sizeof(d), "noon shadow %d (strength %.3f), midnight shadow %d (layer drawn %d), height %.0f", noonShadow, noonStrength, nightShadow,
-                  nightDrawn, Clouds::height());
-    check(noonShadow && noonStrength > 0.3f && !nightShadow && nightDrawn && Clouds::height() > T_HEIGHT,
-          "High: cloud shadows by day only (the layer stays at night), the plane above the world", d);
+    std::snprintf(d, sizeof(d), "layer drawn %d, height %.0f", Clouds::drawn(), Clouds::height());
+    check(Clouds::drawn() && Clouds::height() > T_HEIGHT, "High: the layer is drawn, the plane above the world", d);
 
     eden_weather_set_override(5);                  // storm
     tick(60 * 50);                                 // the intensity eases in (45 s)
     const float stormCover = Clouds::coverage();
-    const bool stormShadow = Clouds::shadowStated();
-    std::snprintf(d, sizeof(d), "storm coverage %.3f, shadow %d", stormCover, stormShadow);
-    check(stormCover > 0.9f && !stormShadow, "storm: the sky closes over (coverage > 0.9) and the shadows fade out", d);
+    std::snprintf(d, sizeof(d), "storm coverage %.3f", stormCover);
+    check(stormCover > 0.9f, "storm: the sky closes over (coverage > 0.9)", d);
 
-    // G3: 600 frames of clouds at High, clear noon (shadows on).
+    // G3: 600 frames of clouds at High, clear noon.
     eden_weather_set_override(1);
     tick(60 * 50);
     const long res2 = rnull::liveTextures() + rnull::liveBuffers(), up2 = Clouds::texUploads();
     const int dirty0 = dirty_chunks();
-    int shadowFrames = 0;
-    for (int i = 0; i < 600; ++i) { tick(1); if (Clouds::shadowStated() && Clouds::drawn()) shadowFrames++; }
+    int drawnFrames = 0;
+    for (int i = 0; i < 600; ++i) { tick(1); if (Clouds::drawn()) drawnFrames++; }
     const long res3 = rnull::liveTextures() + rnull::liveBuffers();
-    std::snprintf(d, sizeof(d), "coverage %.3f, dirty chunks %d -> %d, R resources %ld -> %ld, uploads +%ld, frames drawn with shadows %d", Clouds::coverage(), dirty0,
-                  dirty_chunks(), res2, res3, Clouds::texUploads() - up2, shadowFrames);
-    check(Clouds::coverage() == Clouds::BASE_COVER && dirty_chunks() <= dirty0 && res3 == res2 && Clouds::texUploads() == up2 && shadowFrames == 600,
-          "G3: 600 frames of clouds + shadows allocate, upload and re-mesh nothing", d);
+    std::snprintf(d, sizeof(d), "coverage %.3f, dirty chunks %d -> %d, R resources %ld -> %ld, uploads +%ld, frames drawn %d", Clouds::coverage(), dirty0,
+                  dirty_chunks(), res2, res3, Clouds::texUploads() - up2, drawnFrames);
+    check(Clouds::coverage() == Clouds::BASE_COVER && dirty_chunks() <= dirty0 && res3 == res2 && Clouds::texUploads() == up2 && drawnFrames == 600,
+          "G3: 600 frames of clouds allocate, upload and re-mesh nothing", d);
 
     const long rainRes = Precip::live() ? 2 : 0;   // the storm's rain resources go at Off too
     eden_atmo_set_override(0);

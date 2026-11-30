@@ -13,6 +13,7 @@
 #include "glu.h"
 #include "port/src/shim/foundation/eden_fs.h"
 #include "Model.h"
+#include "SmallPick.h"   // MB.4: the exact pick of small blocks
 #include <vector>
 #include <zlib.h>
 
@@ -382,112 +383,6 @@ void takeScreenshot(){
     // setImageHash copies it; a failed hash is "", which setImageHash/saveEmodWorld treat as they treated nil.
     World::getWorld->fm->setImageHash(eden_file_md5_hex(file_name));
 }
-#if 0   // stock iOS body (UIImagePNGRepresentation is a nil stub in the port)
-void takeScreenshot(){	
-	int width=SCREEN_HEIGHT;
-    int height=SCREEN_WIDTH;
-    if(TRUE){
-        width+=160;
-        height-=160;
-        if(IS_WIDESCREEN){
-            height-=88;
-        }
-    }
-    if(IS_RETINA){
-        width*=2;
-        height*=2;
-    }else if(IS_IPAD){
-        width=IPAD_WIDTH;
-        height=IPAD_HEIGHT;
-        printg("is ipad\n");
-    }else if(IS_WIDESCREEN){
-        
-    }
-	NSInteger myDataLength = width * height * 4;
-	
-	// allocate array and read pixels into it.
-	uint8_t *buffer = (uint8_t *) malloc(myDataLength);
-	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, buffer);
-	
-    
-    
-	// gl renders "upside down" so swap top to bottom into new array.
-	// there's gotta be a better way, but this works.
-    uint8_t *buffer2 = (uint8_t *) malloc(myDataLength);
-	//BOOL flip=World::getWorld->FLIPPED;
-	for(int y = 0; y < height; y++)
-	{
-		for(int x = 0; x < width; x++)
-		{
-			for(int b=0;b<4;b++){
-				//if(flip)
-				//buffer2[x * width * 4 + y*4 ] = (uint8_t)buffer[x * 4 * width + (height-1-y)*4 ];
-				//else
-                /*if(IS_WIDESCREEN){
-                    buffer2[((y+(int)((float)(568-480)/2.0f))) * 4 * width + x*4 +b] = buffer[(height-1-y) * 4 * width + x*4 +b];
-                    
-                }else*/
-				buffer2[y * 4 * width + x*4 +b] = buffer[(height-1-y) * 4 * width + x*4 +b];
-			}
-		}
-	}
-    
-	free(buffer);
-	// make data provider with data.
-	CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, buffer2, myDataLength, NULL);
-	
-	// prep the ingredients
-	int bitsPerComponent = 8;
-	int bitsPerPixel = 32;
-	int bytesPerRow = 4 * width;
-	CGColorSpaceRef colorSpaceRef = CGColorSpaceCreateDeviceRGB();
-	CGBitmapInfo bitmapInfo = kCGBitmapByteOrderDefault;
-	CGColorRenderingIntent renderingIntent = kCGRenderingIntentDefault;
-	
-	// make the cgimage
-	CGImageRef imageRef = CGImageCreate(width,height, bitsPerComponent, bitsPerPixel, bytesPerRow, colorSpaceRef, bitmapInfo, provider, NULL, NO, renderingIntent);
-	
-	// then make the uiimage from that
-	UIImage *myImage = [UIImage imageWithCGImage:imageRef];
-    if(myImage==NULL)return;
-  // UIImageWriteToSavedPhotosAlbum(myImage, nil, nil, nil);
-    if(IS_IPAD||IS_RETINA){
-        UIGraphicsBeginImageContext(CGSizeMake(SCREEN_WIDTH,SCREEN_HEIGHT));
-        
-        CGRect thumbnailRect = CGRectZero;
-        thumbnailRect.origin = CGPointMake(0,0);
-        thumbnailRect.size.width  = SCREEN_WIDTH;
-        thumbnailRect.size.height = SCREEN_HEIGHT;
-        
-        
-        [myImage drawInRect:thumbnailRect];
-        
-        myImage = UIGraphicsGetImageFromCurrentImageContext();
-        UIGraphicsEndImageContext();
-    }
-     
-    NSData* data=UIImagePNGRepresentation(myImage);
-    CGImageRelease(imageRef);
-    CFRelease(provider);
-    free(buffer2);
-    Terrain* ter=World::getWorld->terrain;
-	NSString* name=ter->world_name;
-    NSString* file_name=[NSString stringWithFormat:@"%@/%@.png",World::getWorld->fm->documents,name];
-    NSFileManager* fm=[NSFileManager defaultManager];
-	if([fm fileExistsAtPath:file_name])
-        if(![fm removeItemAtPath:file_name error:NULL])
-            return;
-    [data writeToFile:file_name atomically:FALSE];
-    
-    CFStringRef md5hash = 
-    FileMD5HashCreateWithPath((CFStringRef)file_name, 
-                              FileHashDefaultChunkSizeForReadingData);
-  
-    World::getWorld->fm->setImageHash((NSString *)md5hash);
-    //CFRelease(md5hash);
-
-}
-#endif
 Vector RGBtoYUV(Vector clr){
   //  return clr;
     Vector ret;
@@ -620,7 +515,7 @@ void HSVtoRGB( float *r, float *g, float *b, float h, float s, float v )
 int fwc_result;
 Vector fpoint;
 int offsetdir;
-bool hitCustom;
+FwcCell fwc_cell={0,0,0,0};   // MB.4: the small cell the last pick named (m == 0: none, a whole voxel)
 Point3D findWorldCoords(int mx,int my,int mode){
      if(IS_IPAD){
          mx*=SCALE_HEIGHT;
@@ -631,8 +526,9 @@ Point3D findWorldCoords(int mx,int my,int mode){
     mx=temp;
     
     fwc_result=-1;
+    fwc_cell.m=0;
 	Point3D point;
-	point.x=-1;
+	point.x=-1;point.y=-1;point.z=-1;   // FIX.3: a miss returns all -1, never stack garbage
 	int32_t viewport[4];
 	GLdouble modelview[16];
 	GLdouble projection[16];
@@ -708,12 +604,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 		int tx=(int)(fpoint.x);
 		int ty=(int)(fpoint.y);
 		int tz=(int)(fpoint.z);
-    //    if(World::getWorld->hud.build_size==2){
-     //       tx=roundf(fpoint.x);
-      //      ty=roundf(fpoint.y);
-       //     tz=roundf(fpoint.z);
-        //}
-
        // if(i%5==0){
             int idx=PointTestModels(wp1.x+dir.x*i/8.0f,wp1.y+dir.y*i/8.0f,wp1.z+dir.z*i/8.0f);
             if(idx!=-1){
@@ -726,12 +616,8 @@ Point3D findWorldCoords(int mx,int my,int mode){
             }
             
        // }
-        hitCustom=false;
+        fwc_cell.m=0;
 		int type=World::getWorld->terrain->getLand(tx ,tz ,ty);
-     /*   BOOL build2solid=FALSE;
-        int dx[]={0,0,0,0,1,1,1,1};
-        int dy[]={0,0,1,1,0,0,1,1};
-        int dz[]={0,1,0,1,0,1,0,1};*/
         
 		if((type!=TYPE_NONE&&type!=-1))	{
             Polyhedra pbox2;
@@ -739,64 +625,41 @@ Point3D findWorldCoords(int mx,int my,int mode){
                                    
                                    fpoint.z+.001,fpoint.z,
                                    fpoint.y,fpoint.y+.001);
-            if(false){/*type==TYPE_CUSTOM){
-                
-                if((World::getWorld->hud.build_size==0&&mode==FC_PLACE)||mode==FC_DESTROY){
-                   
-                    pbox2=makeBox(tx,tx+1,tz+1,tz,ty,ty+1);
-               
-                    if(!collidePolyhedra(pbox,pbox2))
-                        continue;
-                    float ftx=fpoint.x-tx;
-                    float fty=fpoint.y-ty;
-                    float ftz=fpoint.z-tz;
-                    if(ftx>.6)ftx-=.00001;
-                    if(fty>.6)fty-=.00001;
-                    if(ftz>.6)ftz-=.00001;
-                   // printg("prerounding: (%f,%f,%f)\n",ftx,ftz,fty);
-                    ftx=roundf(ftx);
-                    fty=roundf(fty);
-                    ftz=roundf(ftz);
-                    
-                    int typec=getCustomc(tx*2+ftx,tz*2+ftz,ty*2+fty);
-                        
-                    if(typec==TYPE_NONE){
-                      
-                       // printg("passing through custom block(%f,%f,%f)\n",tx*2+ftx,tz*2+ftz,ty*2+fty);
-                        continue;
-                        
-                       
-                    }else{
-                       //  printg("Collided with custom block: %d\n",typec);
-            
-                    }
-                                  
-                    ftx/=2.0f;
-                    fty/=2.0f;
-                    ftz/=2.0f;
-                    
-                    pbox2=makeBox(tx+ftx,tx+ftx+.5f,tz+ftz+.5f,tz+ftz,ty+fty,ty+fty+.5f);
-                   
-                    if(!collidePolyhedra(pbox,pbox2))
-                        continue;
-                    
-                     //printg("hit smallblock (%f,%f,%f)\n",tx+ftx,ty+fty,tz+ftz);
-                    hitCustom=TRUE;
-                    tx=(((float)tx*2)+ftx*2);
-                    ty=(((float)ty*2)+fty*2);
-                   tz=(((float)tz*2)+ftz*2);
-                    
-                   // printg("building custom block(%d,%d,%d), (%f,%f,%f)\n",tx*2,tz*2,ty*2,ftx,ftz,fty);
-
+            const int div=World::getWorld->hud->smallDiv();
+            const bool isHost=type==TYPE_CUSTOM;
+            if(isHost||(div>1&&!(blockinfo[type]&IS_LIQUID))){
+                // MB.4: an exact pick. A host is tested cell by cell, any other block as one box; a ray that threads a
+                // host's air keeps marching.
+                const float o[3]={wp1.x,wp1.y,wp1.z},d[3]={dir.x,dir.y,dir.z};
+                const float lo[3]={(float)tx,(float)ty,(float)tz},hi[3]={tx+1.0f,ty+1.0f,tz+1.0f};
+                static const int nx[6]={-1,1,0,0,0,0},ny[6]={0,0,-1,1,0,0},nz[6]={0,0,0,0,-1,1};
+                float t=0;
+                int face=0;
+                bool hit=false;
+                if(isHost){
+                    const SmallHost* h=World::getWorld->terrain->hostAt(tx,tz,ty);
+                    hit=h&&sp_rayHost(o,d,tx,ty,tz,*h,&t,&face);
+                }else
+                    hit=sp_rayBox(o,d,lo,hi,&t,&face);
+                if(!hit)continue;
+                point.x=tx;point.y=ty;point.z=tz;
+                if(div>1){
+                    const float p[3]={o[0]+d[0]*t,o[1]+d[1]*t,o[2]+d[2]*t};
+                    int vox[3],cell[3];
+                    sp_target(p,face,div,mode==FC_PLACE,vox,cell);
+                    point.x=vox[0];point.y=vox[1];point.z=vox[2];
+                    fwc_cell.m=div;fwc_cell.cx=cell[0];fwc_cell.cy=cell[1];fwc_cell.cz=cell[2];
+                    offsetdir=face;
+                }else if(mode==FC_PLACE){   // a whole block against a host: the voxel across the host voxel's own face
+                    float tv;
+                    int fv;
+                    if(!sp_rayBox(o,d,lo,hi,&tv,&fv))continue;
+                    point.x=tx+nx[fv];point.y=ty+ny[fv];point.z=tz+nz[fv];
+                    offsetdir=fv;
                 }
-                else{
-                    pbox2=makeBox(tx,tx+1,tz+1,tz,ty,ty+1);
-                    
-                    if(!collidePolyhedra(pbox,pbox2))
-                        continue;
-                }
-                    */
-            }else{
+                break;
+            }
+            {
                 
             if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
                     
@@ -835,24 +698,11 @@ Point3D findWorldCoords(int mx,int my,int mode){
                 Vector mintersect;
 				Vector norm;
 				float D;
-               /* if(World::getWorld->hud.build_size==2){
-                    tx=roundf(fpoint.x);
-                    ty=roundf(fpoint.y);
-                    tz=roundf(fpoint.z);
-                }*/
-                if(hitCustom){
-                    wp1.x*=2;
-                    wp1.y*=2;
-                    wp1.z*=2;
-                }
 				for(int i=0;i<6;i++){
 					norm.x=fx[i];
 					norm.y=fy[i];
 					norm.z=fz[i];
 					if(i%2==0){
-                        //if(World::getWorld->hud.build_size==2)
-                       //  D=-norm.x*(tx-1)-norm.y*(ty-1)-norm.z*(tz-1);   
-                       //     else
 						D=-norm.x*tx-norm.y*ty-norm.z*tz;
 					}else {
 						D=-norm.x*(tx+1)-norm.y*(ty+1)-norm.z*(tz+1);
@@ -887,6 +737,8 @@ Point3D findWorldCoords(int mx,int my,int mode){
 					}
 				}
                 //printg("hello builder: %d\n",mini);
+                // FIX.3: the ray started inside a solid cell (noclip in stone): no face to build on, and fx[-1] is UB.
+                if(mini<0){point.x=-1;point.y=-1;point.z=-1;break;}
                 offsetdir=mini;
 				int rx=tx+fx[mini];
 				int ry=ty+fy[mini];
@@ -897,28 +749,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
                 point.x=rx;
 				point.y=ry;
 				point.z=rz;
-                if(World::getWorld->hud->build_size==0&&!hitCustom){
-                  //  mintersect.x=mintersect.x;
-                  //   mintersect.z=mintersect.z;
-                   //  mintersect.y=mintersect.y;
-                    if(mintersect.x>.5f)mintersect.x-=.01f;
-                    if(mintersect.y>.5f)mintersect.y-=.01f;
-                    if(mintersect.z>.5f)mintersect.z-=.01f;
-                    point.x=(2.0f*((float)point.x+mintersect.x));
-                    point.y=(2.0f*((float)point.y+mintersect.y));
-                    point.z=(2.0f*((float)point.z+mintersect.z));
-                    
-                    
-                }
-				if(World::getWorld->hud->build_size==2){
-                    float rfx=fpoint.x+fx[mini];
-                    float rfy=fpoint.y+fy[mini];
-                    float rfz=fpoint.z+fz[mini];
-                    point.x=roundf(rfx-1);
-                    point.y=roundf(rfy-1);
-                    point.z=roundf(rfz-1);
-                    printg("fpoint: (%f,%f,%f)\n",fpoint.x,fpoint.y,fpoint.z);
-                }
 				
                // printg("pt: %d,%d,%d type:%d\n",rx,ry,rz,getLandc(rx,rz,ry));
 				

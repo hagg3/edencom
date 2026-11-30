@@ -17,8 +17,7 @@ A mod pack (`docs/content-packs.md`) may list Lua sources:
 - Up to 16 paths, each a relative path inside the pack ending in `.lua`, at most 256 KiB each and 1 MiB together;
   **source only** (a file starting with ESC, Lua's bytecode signature, is refused). A bad entry refuses the whole
   pack (its other scripts could not run without it). `ContentPack::compileMod` reads the files whole at world
-  entry, so a script never opens a file afterwards; `port/tools/pack.py` checks the same rules with the same lines
-  (fixtures `mod-scripts`, `mod-scripts-only`). The script bytes are part of the pack hash (after the tiles), so a
+  entry, so a script never opens a file afterwards (fixtures `mod-scripts`, `mod-scripts-only`). The script bytes are part of the pack hash (after the tiles), so a
   server's `mods=` list covers them.
 - Each loaded pack with scripts gets **its own Lua state**: globals, memory and errors never mix between packs.
   The files run in list order, sharing that state's globals (a `lib.lua` first is the way to share helpers; there
@@ -269,7 +268,7 @@ stores something, the 1 MiB and 64-pack record caps, and a session loading none.
 |---|---|---|---|
 | `load` | — | once, when the pack's last top level has finished (it can be frames after the first frame of play: a long top level is paused, a starved one starts late; a `load` handler registered at its end still fires). It can come before the player has landed and the land round them is loaded (`eden.get` under the feet answers nothing): a handler that builds round the player waits for that first (checked 2026-11-21) | 1 |
 | `tick` | `dt` | every frame; a handler still running (waiting or paused) skips frames rather than piling up | 1 |
-| `build` | `x, y, z, block` | the local player built a block (each cell of a double brush; jump-and-build) | 1 |
+| `build` | `x, y, z, block` | the local player built a block (tap or jump-and-build) | 1 |
 | `mine` | `x, y, z, block` (what was there) | the local player removed one | 1 |
 | `paint` | `x, y, z, colour, block` | the local player painted one | 1 |
 | `burn` | `x, y, z, block` | the local player set fire to a flammable block | 1 |

@@ -14,7 +14,7 @@
 #include "Input.h"
 
 // Parameters, written by the seam (the CAMERA_VIEW pattern). Window points are what the OS calls
-// a point (an iOS pt); the engine's point space is derived (DisplayProfile.mm) and moves with
+// a point (an iOS pt); the engine's point space is derived (DisplayProfile.cpp) and moves with
 // the window aspect and UI scale, which is why speed and slop are in window points.
 extern float TOUCH_PT_SCALE;          // window points per engine point (1 when no box is known)
 extern float TOUCH_LOOK_DEG_PER_PT;   // degrees per window point (0.5 tablet, 0.65 phone)
