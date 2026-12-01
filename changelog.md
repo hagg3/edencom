@@ -1,39 +1,46 @@
 # Beta 0.7
 add new features here as we go
 
-- Changed: menu text in the pixel font is sharper at more window sizes (the game now picks the pixel grid of Jersey 10, 15, 20 or 25 that fits the size).
-- Changed: the downloads keep the game's files in a `data` folder, so the `Emod` folder you unpack shows the program to run right away (`Emod.exe` on Windows, `emod` on Mac and Linux).
-- Small blocks: build with ½ and ¼ blocks. Long-press Build (or press X on a keyboard) to change the size; Mine and Paint work at the same size. Single-player only. Shared and uploaded worlds, and `.eden` exports, leave them out, and older Emod builds can't open a world that has them.
-- Removed: the water glint (sun sparkles on water at Atmosphere High). Water keeps its tint.
-- Removed: the experimental Tutorial world (Experiments › *Generate tutorial world*) and its in-world hint card, with the pause menu's *Hide tutorial hints* row. A tutorial world already in My Worlds stays a normal world.
-- Removed: the experimental sun shadows (Experiments › *Sun shadows* and the `shadow.*` console variables). The baked *Shadows* setting stays.
-- Removed: the experimental *Fire melts ice* and *Fire chars vines* options. Ice and vines no longer burn (a pack can still mark a block `flammable`).
-- Removed: the experimental Srclike movement (Experiments › *Srclike movement*, its settings page and the `move.*` console variables). Walking, jumping and the mouse wheel work as they do by default.
-- Changed: Experiments › *Frame-rate normalize* is gone; walking speed is always the same at any refresh rate (it was on by default).
-- Changed: Video › *View distance* is merged into *Render distance*. Lowering it now takes effect at once inside a world. If you had View distance at 4–7, Render distance starts one step above it; Graphics preset Low now uses Render distance 5.
-- Changed: Experiments › *Allow developer console* and *Debug menu* are one *Developer tools* option. It starts on if you had either one on.
-- Removed: Settings › Saves › *Keep a save backup*. It did nothing since worlds became `.emod` (a save never overwrites the previous one).
-- Changed: on phones and tablets, Settings, New World, World Properties, Keybinds and the server and mod menus use the compact menu sizes: tighter margins and bars, with every control still a 44 pt touch target.
-- Changed: on/off switches in Settings and other menus use the original Eden on/off art.
-- Changed: placing a block, dying, and the Stalker's and Charger's idle sounds each have one more variation, from the original game's unused sound files.
-- Fixed: Escape now backs out of Get Worlds and About on a desktop (it did nothing there).
-- Menu text stays sharp when the window moves between a standard and a Retina/4K monitor.
-- Fixed: a chunk with a huge number of faces (past 32,768 vertices) no longer loses faces or reads out of bounds when drawn.
-- Fixed: aiming at the sky, or standing inside stone with noclip, in Build mode no longer previews a block at a garbage position (or crashes in sanitizer builds).
-- Fixed: a world or multiplayer server carrying the unused "custom" block (id 80) could crash the game while drawing it. It is now invisible, and multiplayer ignores it.
-- Fixed (Windows): a user or game folder whose name has accented or non-Latin letters could crash the game at start, or make it miss an existing world and replace it with a new one. A new world can no longer be saved over an existing world file on any platform.
-- Fixed: if a new world's first save could not be moved into place (on Windows, a virus scanner holding the file), every later save in that session failed and the world was gone at the next start. Later saves now retry, and a world left that way is recovered when the world list opens.
-- Fixed: in a multiplayer world, tapping could pick up, hit, paint or burn an invisible creature instead of editing the block you aimed at. With creatures turned off, explosions no longer reach the hidden ones either.
-- Fixed: explosions at the bottom of the world no longer reach into the next column's blocks and lamp light, and a paint bomb paints the right block above the blast.
-- Changed: when a water or lava source is removed, the flow now drains by looking at all four neighbours, so some edges recede differently than before.
-- Fixed: Lock time of day / Lock weather in World Properties no longer stay switched on in the open world when the save fails.
-- Fixed: typing or pasting a long text with accented or non-Latin letters could drop or split a letter at the edge of a text field.
-- Fixed: repainting a block in the colour it already has no longer fires a mod script's `paint` event.
-- Fixed: World Properties no longer tells you to use a Settings > Storage > Convert to 64z that doesn't exist.
-- Fixed: a block placed by a command block, a mod script or another player while a far teleport was still loading could be lost when that spot streamed out.
-- Fixed: a portal top with nothing under it (from a server, a downloaded world or a half mined by another player) no longer acts as a portal that sends you to a random place; when a server removes one half of a door or portal, the other half goes too.
-- Mods, Get Worlds and Multiplayer share one layout with tabs in the title bar and more rows on a phone (six worlds at once on an iPhone SE); Mods has one footer row, and Get Worlds' Download button sits beside the world's details.
-- On phones and tablets the Console, dialogs, the pause menu and the home screen use the compact button sizes too, with full-size touch targets. The hotbar key hints on desktop are larger.
+## New
+- **Small blocks:** build with ½ and ¼ blocks. Long-press Build (or press X on a keyboard) to change the size; Mine and Paint work at the same size. Single-player only. Shared and uploaded worlds, and `.eden` exports, leave them out, and older Emod builds can't open a world that has them.
+- **Server lamp light:** Settings › World › *Server lamp light* picks Legacy or New Dawn lamp light on multiplayer servers. It starts on New Dawn, for 64z servers too.
+- **More sound variations:** placing a block, dying, and the Stalker's and Charger's idle sounds each have one more, from the original game's unused sound files.
+
+## Interface
+- **Sharper menu text** at more window sizes (the game picks the Jersey 10, 15, 20 or 25 pixel grid that fits), and when the window moves between a standard and a Retina/4K monitor.
+- **Shared menu layout:** Mods, Get Worlds and Multiplayer have tabs in the title bar and more rows on a phone (six worlds at once on an iPhone SE). Mods has one footer row, and Get Worlds' Download button sits beside the world's details.
+- **Compact menus on phones and tablets:** Settings, New World, World Properties, Keybinds, the server and mod menus, the Console, dialogs, the pause menu and the home screen use tighter margins and bars. Every control is still a 44 pt touch target.
+- On/off switches use the original Eden art.
+- The hotbar key hints on desktop are larger.
+- **Developer tools:** Experiments › *Allow developer console* and *Debug menu* are one option. It starts on if you had either one on.
+- **Render distance:** Video › *View distance* is merged into it, and lowering it takes effect at once inside a world. If View distance was 4–7, Render distance starts one step above it; Graphics preset Low uses 5.
+- **Frame-rate normalize** is gone; walking speed is always the same at any refresh rate (it was on by default).
+- Downloads keep the game's files in a `data` folder, so the unpacked `Emod` folder shows the program right away (`Emod.exe` on Windows, `emod` on Mac and Linux).
+
+## Removed
+- **Water glint** (sun sparkles on water at Atmosphere High). Water keeps its tint.
+- **Tutorial world** (Experiments › *Generate tutorial world*), its hint card and the pause menu's *Hide tutorial hints* row. A tutorial world already in My Worlds stays a normal world.
+- **Sun shadows** (Experiments › *Sun shadows* and the `shadow.*` console variables). The baked *Shadows* setting stays.
+- **Fire melts ice** and **Fire chars vines** options. Ice and vines no longer burn (a pack can still mark a block `flammable`).
+- **Srclike movement** (Experiments › *Srclike movement*, its settings page and the `move.*` console variables). Walking, jumping and the mouse wheel work as by default.
+- **Keep a save backup** (Settings › Saves). It did nothing since worlds became `.emod`: a save never overwrites the previous one.
+
+## Fixes
+- Escape now backs out of Get Worlds and About on a desktop.
+- A chunk with over 32,768 vertices no longer loses faces or reads out of bounds when drawn.
+- Aiming at the sky, or standing inside stone with noclip, in Build mode no longer previews a block at a garbage position (or crashes in sanitizer builds).
+- A world or server carrying the unused "custom" block (id 80) could crash the game while drawing it. It is now invisible, and multiplayer ignores it.
+- **Windows:** a user or game folder with accented or non-Latin letters in its name could crash the game at start, or make it miss an existing world and replace it with a new one. A new world can no longer be saved over an existing world file on any platform.
+- If a new world's first save could not be moved into place (on Windows, a virus scanner holding the file), every later save failed and the world was gone at the next start. Later saves now retry, and a world left that way is recovered when the world list opens.
+- In multiplayer, tapping could pick up, hit, paint or burn an invisible creature instead of the block you aimed at. With creatures off, explosions no longer reach the hidden ones either.
+- Explosions at the bottom of the world no longer reach into the next column's blocks and lamp light, and a paint bomb paints the right block above the blast.
+- When a water or lava source is removed, the flow now drains by looking at all four neighbours, so some edges recede differently than before.
+- Lock time of day / Lock weather in World Properties no longer stay on in the open world when the save fails.
+- Typing or pasting long text with accented or non-Latin letters could drop or split a letter at the edge of a text field.
+- Repainting a block in the colour it already has no longer fires a mod script's `paint` event.
+- World Properties no longer points to a Settings > Storage > Convert to 64z that doesn't exist.
+- A block placed by a command block, a mod script or another player during a far teleport's load could be lost when that spot streamed out.
+- A portal top with nothing under it (from a server, a downloaded world or a half mined by another player) no longer sends you to a random place; when a server removes one half of a door or portal, the other half goes too.
 
 # Beta 0.6
 Big improvements to the modding APIs.

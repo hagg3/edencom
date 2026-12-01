@@ -291,6 +291,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `saves.autosave` | Off, 1 min, 2 min, 5 min | 5 min | at once | Off still saves on exit and warp. |
 | `saves.upgrade_256z` | on / off | on | at the next conversion | Upgrade 64z worlds to 256z when converting: room to build up to y 255. Uses more memory. |
 | `saves.auto_lamp_light` | on / off | on | when a world opens | Imported 256z worlds that have no lamp-light choice yet open in New Dawn. Change it per world in World Properties. |
+| `saves.server_lamp_light` | Legacy / New Dawn | New Dawn | when you join | Lamp light on multiplayer servers (a session has no world record to store a choice in). |
 
 #### `keys.`
 

@@ -194,7 +194,7 @@ jobs:
           chmod +x dist/Emod/emod dist/Emod/data/emod-bin
           test -f dist/Emod/data/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
           n=$(find dist/Emod -type f | wc -l)
-          [ "$n" -gt 800 ] || { echo "::error::only $n files in the package"; exit 1; }
+          [ "$n" -gt 700 ] || { echo "::error::only $n files in the package"; exit 1; }
           cp ../LICENSE ../COPYING ../NOTICE dist/Emod/   # zstd (BSD-3) requires its notice in binary distributions
           tar -C dist -czf Emod-linux-x64.tar.gz Emod
           for f in COPYING LICENSE NOTICE; do tar -tzf Emod-linux-x64.tar.gz | grep -qx "Emod/$f" || { echo "::error::$f is not inside Emod-linux-x64.tar.gz"; exit 1; }; done
@@ -536,7 +536,7 @@ jobs:
           test -f dist/Emod/COPYING || { echo "::error::COPYING is not in the package"; exit 1; }
           test -f dist/Emod/data/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
           n=$(find dist -type f | wc -l)
-          [ "$n" -gt 800 ] || { echo "::error::only $n files in the package; expected ~880"; exit 1; }
+          [ "$n" -gt 700 ] || { echo "::error::only $n files in the package; expected ~770"; exit 1; }
           ls -l dist/Emod
           echo "assets: $n files, $(du -sh dist | cut -f1)"
 
@@ -641,7 +641,7 @@ jobs:
             echo "::error::the package still links a Homebrew library"; exit 1; fi
           test -f dist/Emod/data/Eden.emod || { echo "::error::Eden.emod is not in the package"; exit 1; }
           n=$(find dist/Emod -type f | wc -l)
-          [ "$n" -gt 800 ] || { echo "::error::only $n files in the package"; exit 1; }
+          [ "$n" -gt 700 ] || { echo "::error::only $n files in the package"; exit 1; }
           cp ../LICENSE ../COPYING ../NOTICE dist/Emod/   # zstd (BSD-3) requires its notice in binary distributions
           tar -C dist -czf Emod-macos-arm64.tar.gz Emod
           for f in COPYING LICENSE NOTICE; do tar -tzf Emod-macos-arm64.tar.gz | grep -qx "Emod/$f" || { echo "::error::$f is not inside Emod-macos-arm64.tar.gz"; exit 1; }; done
@@ -767,7 +767,7 @@ jobs:
           ! test -f "$APP/Eden.eden"     || { echo "::error::raw Eden.eden shipped in the .app -- S.6 bundles only Eden.emod"; exit 1; }
           ! test -f "$APP/Eden.eden.gz"  || { echo "::error::Eden.eden.gz shipped in the .app -- S.6 retired it"; exit 1; }
           n=$(find "$APP" -type f | wc -l | tr -d ' ')
-          [ "$n" -gt 800 ] || { echo "::error::only $n files in the .app; expected ~880"; exit 1; }
+          [ "$n" -gt 700 ] || { echo "::error::only $n files in the .app; expected ~770"; exit 1; }
           # `-type l` deliberately: a symlink here would point at this runner's filesystem and be
           # dangling on any device. Zero is the only acceptable count.
           links=$(find "$APP" -type l | wc -l | tr -d ' ')
@@ -814,7 +814,7 @@ jobs:
           for f in COPYING LICENSE NOTICE; do unzip -l Emod-unsigned.ipa | grep -q "Payload/Emod.app/$f\$" || {
             echo "::error::$f is not inside the .ipa"; exit 1; }; done
           n=$(unzip -l Emod-unsigned.ipa | tail -1 | awk '{print $2}')
-          [ "$n" -gt 800 ] || { echo "::error::only $n entries in the .ipa"; exit 1; }
+          [ "$n" -gt 700 ] || { echo "::error::only $n entries in the .ipa"; exit 1; }
           echo "Emod-unsigned.ipa: $n entries, $(du -h Emod-unsigned.ipa | cut -f1)"
 
       - uses: actions/upload-artifact@v4

@@ -82,6 +82,7 @@ static void fm_resetGenerator();
 void fm_setNewWorldGenerator(const ClassicGen& g);
 static Vector fm_classicSpawn(const ClassicGen& g);
 static void fm_generatorToast();
+extern "C" int eden_get_server_lamp_light(void);  // port/src/seam/Settings.cpp
 extern "C" int eden_get_auto_lamp_light(void);   // port/src/seam/Settings.cpp (LM.3)
 static int fm_lightingOwed=-1;      // LM.3: a mode the next save stores as record 14 (origin 0), -1 = none
 static bool fm_lampToast=false;     // LM.3: New Dawn was just auto-detected: say so once the HUD is up
@@ -985,12 +986,12 @@ void FileManager::finishLoadOnMain(){
     {   // LM.2/LM.3: the lamp light profile (record 14), before the first light sweep (Terrain::update). A usable record
         // wins (the player's pick, or an earlier detection). An unreadable or unknown-version one is Legacy and left alone.
         // No record: the detector (Lighting.h light_detectMode), stored by the next save with origin 0. An `.eden` is Legacy;
-        // a session (D9) follows the rule from its height alone and stores nothing.
+        // a session (D9) follows Settings › World › Server lamp light and stores nothing.
         std::vector<uint8_t> lraw;
         LightingRecord lr;
         int mode=LIGHT_MODE_LEGACY;
         fm_lightingOwed=-1;
-        if(sessionWorld)mode=light_detectMode(eden_get_auto_lamp_light()!=0,T_HEIGHT==T_HEIGHT_MAX?16:4,true,0);
+        if(sessionWorld)mode=eden_get_server_lamp_light()?LIGHT_MODE_NEWDAWN:LIGHT_MODE_LEGACY;
         else if(emodStore&&emodStore->hasRecord(emod::T_LIGHTING)){
             if(emodStore->readRecord(emod::T_LIGHTING,lraw)<=emod::EdenWorldStore::READ_FALLBACK&&!lraw.empty()&&
                light_recordDecode(&lraw[0],lraw.size(),&lr))mode=light_recordProfile(lr.mode);

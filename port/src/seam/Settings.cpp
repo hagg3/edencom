@@ -256,6 +256,8 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // LM.3: a world with no lamp-light choice yet gets New Dawn when it was imported at 256z (Get Worlds, .eden), else Legacy.
   // Read through eden_get_auto_lamp_light() by FileManager::finishLoadOnMain.
   { "auto_lamp_light",   "Auto-detect lamp light", "Saves", KIND_TOGGLE, 0, 1, 1, 1, "Imported 256z worlds that have no lamp-light choice yet open in New Dawn. Change it per world in World Properties.", NULL, NULL, "World" },
+  // Multiplayer sessions have no world record to store a choice in, so one setting covers every server.
+  { "server_lamp_light", "Server lamp light", "Saves", KIND_ENUM, 0, 1, 1, 1, "Lamp light on multiplayer servers. New Dawn: wide, smooth pools. Legacy: the original small, stepped pools. Applies when you join.", "Legacy,New Dawn", NULL, "World" },
 };
 static const int kSettingCount = (int)(sizeof(kSettings) / sizeof(kSettings[0]));
 
@@ -336,6 +338,7 @@ float eden_gamepad_deadzone = 0.15f;
 // S.5e: read once per conversion through eden_get_upgrade_256z(). Default ON (the user's decision).
 float eden_upgrade_256z     = 1.0f;
 float eden_auto_lamp_light  = 1.0f;   // LM.3
+float eden_server_lamp_light = 1.0f;  // 0 Legacy, 1 New Dawn
 
 // ---------------------------------------------------------------------------------------------
 // Phase 2 — input mode: Auto(0) / Touch(1) / Keyboard+Mouse(2). "Auto" defers to whatever the
@@ -674,6 +677,7 @@ static const SettingBinding kBindings[] = {
     } },
   { "upgrade_256z",    &eden_upgrade_256z },
   { "auto_lamp_light", &eden_auto_lamp_light },
+  { "server_lamp_light", &eden_server_lamp_light },
 };
 static const int kBindingCount = (int)(sizeof(kBindings) / sizeof(kBindings[0]));
 static const SettingBinding* g_binding[kSettingCount];   // by row; filled by eden_settings_resolve_bindings
@@ -1123,6 +1127,12 @@ int eden_get_auto_lamp_light(void) {
     if (e && e[0]) return e[0] != '0';
     return eden_auto_lamp_light != 0.0f;
 }
+// "Server lamp light": the profile a multiplayer session opens in (0 Legacy, 1 New Dawn). EDEN_SERVER_LAMP_LIGHT=0|1 wins.
+int eden_get_server_lamp_light(void) {
+    const char* e = getenv("EDEN_SERVER_LAMP_LIGHT");
+    if (e && e[0]) return e[0] != '0';
+    return eden_server_lamp_light != 0.0f;
+}
 // B.5b-2: the window radius World::loadWorld hands eden_set_window_radius() for a world of this
 // height, before Terrain::allocateMemory(). EDEN_WINDOW_RADIUS=N wins, the way EDEN_UPGRADE_256Z
 // does (every native scripted mode pins it to 9 unless --radius= is given, so a gate's checksums do
@@ -1248,6 +1258,7 @@ int eden_settings_apply(int i) {
     if (std::strcmp(s->key, "render_radius") == 0) return 1;
     if (std::strcmp(s->key, "upgrade_256z") == 0) return 2;
     if (std::strcmp(s->key, "auto_lamp_light") == 0) return 1;   // LM.3: read at the next world open
+    if (std::strcmp(s->key, "server_lamp_light") == 0) return 1;   // read at the next join
     return 0;
 }
 

@@ -897,6 +897,7 @@ static int eden_main_after_args(int argc, char** argv) {
     if ((g_opt.mode || !g_opt.liveCmds.empty()) && !getenv("EDEN_UPGRADE_256Z")) eden_setenv("EDEN_UPGRADE_256Z", "0");
     // LM.3: likewise lamp-light auto-detect: off unless a mode says otherwise, so a converted fixture keeps its Legacy hashes.
     if ((g_opt.mode || !g_opt.liveCmds.empty()) && !getenv("EDEN_AUTO_LAMP_LIGHT")) eden_setenv("EDEN_AUTO_LAMP_LIGHT", "0");
+    if ((g_opt.mode || !g_opt.liveCmds.empty()) && !getenv("EDEN_SERVER_LAMP_LIGHT")) eden_setenv("EDEN_SERVER_LAMP_LIGHT", "0");
     // B.5b-2: likewise the window radius -- stock 9 unless --radius= (or EDEN_WINDOW_RADIUS) says otherwise.
     if ((g_opt.mode || !g_opt.liveCmds.empty()) && !getenv("EDEN_WINDOW_RADIUS")) eden_setenv("EDEN_WINDOW_RADIUS", "9");
     // Stage S / S.5: the world-file tools need no engine, no window and no save directory.
