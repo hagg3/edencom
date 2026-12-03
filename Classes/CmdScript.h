@@ -127,8 +127,11 @@ public:
     static std::vector<std::string> blockNames();
     static std::vector<std::string> creatureNames();
 
-    // The built-in verbs: one row each, in reference order. The parser's "X needs ..." errors are
-    // name + " needs " + (needs ? needs : usage), so help and errors can't drift.
+    // The built-in verbs: one row each, in reference order. The row drives the parser (one argument per
+    // kinds[] entry; the arguments from the usage's first '[' on are optional, given all or none), the
+    // console's completion and help, docs/console-reference.md and, with luaArgs, the eden.* wrapper and
+    // its --lua-api-dump line. The parser's "X needs ..." errors are name + " needs " + (needs ? needs :
+    // usage) (a partly given optional group: always the usage), so help and errors can't drift.
     enum { ARG_COORD = 1, ARG_BLOCK, ARG_COLOR, ARG_CREATURE, ARG_NUMBER, ARG_TEXT, ARG_ONOFF };   // ARG_ONOFF: DN.2 timefreeze
     struct Verb {
         const char* name;
@@ -138,6 +141,8 @@ public:
         unsigned char kinds[9];  // ARG_* per argument, 0-terminated (optional ones included)
         int op;                  // the Op the parser makes of it (several verbs may share one: day/noon/time...)
         unsigned flags;          // QA.20: V_* -- exactly one per row; the multiplayer gate reads it (0 = refused)
+        const char* luaArgs;     // the eden.<name> wrapper's parameters for its stub ("x, y, z, colour"); NULL = no wrapper
+        const char* luaDoc;      // that wrapper's one-line doc
     };
     // V_SAFE runs in a multiplayer session; V_TIME only with the Day/night cycle on (session-local clock);
     // V_EDITS_WORLD never (an edit nobody else sees, or a teleport that belongs to the server).
@@ -145,6 +150,8 @@ public:
     static unsigned stmtFlags(const Stmt& s);
     static const Verb* verbs(size_t* count);
     static const Verb* findVerb(const char* name);   // case-insensitive; NULL if not a verb
+    static size_t requiredArgs(const Verb& v);       // the usage's words before its first '['
+    static size_t argCount(const Verb& v);           // kinds[] entries, optional ones included
 
     // ---- runtime (main thread, in play)
     static void freshWork();             // K.6-2: ModScript::leaving() gets one WORK_PER_FRAME of its own

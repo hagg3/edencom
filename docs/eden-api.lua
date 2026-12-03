@@ -16,8 +16,10 @@ function eden.store.get(key) end
 function eden.store.set(key, value) end
 ---Returns an array of this pack's keys.
 function eden.store.keys() end
----Runs any block-command line; returns cells, refused, why.
-function eden.cmd(line, ax, ay, az) end
+---Shows a chat line.
+function eden.say(text) end
+---Teleports the player.
+function eden.tp(x, y, z) end
 ---Sets one cell; returns ok, why (false when refused).
 function eden.set(x, y, z, block, colour) end
 ---Fills a box (at most 4096 cells); returns cells, refused, why.
@@ -28,16 +30,8 @@ function eden.paint(x, y, z, colour) end
 function eden.explode(x, y, z) end
 ---Sets a cell on fire.
 function eden.fire(x, y, z) end
----Teleports the player.
-function eden.tp(x, y, z) end
----Runs the command block at a cell.
-function eden.run(x, y, z) end
 ---Spawns a creature; returns a handle, or false, why.
 function eden.spawn(creature, x, y, z) end
----Returns an array of creature handles within r (up to 64), nearest first.
-function eden.creatures(x, y, z, r) end
----Shows a chat line.
-function eden.say(text) end
 ---Sets the world time.
 function eden.time(t) end
 ---Freezes or releases the world time.
@@ -52,6 +46,12 @@ function eden.gold(n) end
 function eden.sound(n) end
 ---Flashes the screen.
 function eden.flash() end
+---Runs the command block at a cell.
+function eden.run(x, y, z) end
+---Runs any block-command line; returns cells, refused, why.
+function eden.cmd(line, ax, ay, az) end
+---Returns an array of creature handles within r (up to 64), nearest first.
+function eden.creatures(x, y, z, r) end
 ---Returns the block name and colour at a cell, or nothing if it is not loaded.
 function eden.get(x, y, z) end
 ---Returns text, colour, face of a sign, or nothing.

@@ -37,6 +37,7 @@ struct WorldProps{
     std::string convertedFrom;    // PROVENANCE's source file name, "" if none
     int convertedVersion;
     Vector pos, home;
+    int badges;                   // MB.9: FileManager::WB_EXP | WB_MOD from the FileHeader flags (Emod only)
     double openMs;                // what reading all this cost (gate 4)
     bool skyLocked;               // DN.6: SKY_CLOCK flag bit 0 (Emod only)
     bool weatherLocked;           // AT.1c: WEATHER flag bit 0 (Emod only)

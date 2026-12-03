@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <stdint.h>
 #include "Constants.h"
+#include "Globals.h"   // BlockRow
 
 float SCREEN_WIDTH;
 float SCREEN_HEIGHT;
@@ -111,17 +112,19 @@ extern "C" int blockTypeFaces[BLOCK_IDS][6]={};
 // byte >= 128 indexed these tables at a negative offset; K.1-1 gave the rows stone's look.
 extern "C" int hudBlocksMap[BLOCK_IDS];
 extern "C" int blockTntMap[BLOCK_IDS];
-extern uint8_t blockSoundSet[BLOCK_IDS];   // K.2-2 (BlockTraits.h)
-extern uint8_t blockPaintArt[BLOCK_IDS];
+BlockRow block_row_missing(){
+    BlockRow r;
+    r.info=IS_HARD|IS_MISSING;
+    for(int i=0;i<6;i++)r.faces[i]=TEX_MISSING;
+    r.color[0]=255; r.color[1]=0; r.color[2]=255;
+    r.hudMap=-1;
+    r.tntMap=0;
+    r.soundSet=0;   // K.2-2: eden:generic, no paint art
+    r.paintArt=0;
+    return r;
+}
 void eden_set_missing_block_row(int t){
-    if(t<=STOCK_BLOCK_MAX||t>=BLOCK_IDS)return;
-    blockinfo[t]=IS_HARD|IS_MISSING;
-    blockColor[t][0]=255; blockColor[t][1]=0; blockColor[t][2]=255;
-    for(int i=0;i<6;i++)blockTypeFaces[t][i]=TEX_MISSING;
-    hudBlocksMap[t]=-1;
-    blockTntMap[t]=0;
-    blockSoundSet[t]=0;   // K.2-2: eden:generic, no paint art
-    blockPaintArt[t]=0;
+    if(t>STOCK_BLOCK_MAX&&t<BLOCK_IDS)block_row_set(t,block_row_missing());
 }
 void eden_fill_missing_block_rows(){
     for(int t=STOCK_BLOCK_MAX+1;t<BLOCK_IDS;t++)eden_set_missing_block_row(t);

@@ -82,13 +82,17 @@ float tok(Tok t) {
     //                       BAR BAR_BTN BTN FIELD ROW ROW2 GUTTER MARGIN INSET
     static const float touch[] = { 32, 26, 30, 30, 44, 44, 8, 8, 8 };   // OS points
     static const float desk[]  = { 29, 29, 30, 30, 28, 48, 8, 12, 9 };  // ROW2 48: a 20u title over a 14u subtitle needs it (40 overlapped)  // design units
-    return touchFloor() > 0.0f ? osPt(touch[t]) : du(desk[t]);
+    // UI.13: a pointer's buttons, bars, fields and gutters are fixed points (osK() is 1 on a desktop), a notch taller than
+    // the Air 2's (the 30 pt buttons read small with a mouse); rows, margins and insets stay design units.
+    static const float ptr[] = { 36, 32, 36, 36, 44, 44, 8, 8, 8 };
+    if (touchFloor() > 0.0f) return osPt(touch[t]);
+    if (t <= TOK_FIELD || t == TOK_GUTTER) return osPt(ptr[t]);
+    return du(desk[t]);
 }
 
 float txt(Txt t) {
     static const float touch[] = { 17, 17, 22, 18, 13, 16 };   // OS points (TXT_FIELD: the field draws Rubik at /1.28, so 16 = 12.5 body)
-    static const float desk[]  = { 20, 18, 28, 20, 14, 17 };   // design units
-    return touchFloor() > 0.0f ? osPt(touch[t]) : du(desk[t]);
+    return osPt(touch[t]);   // UI.13: the same on a pointer, so a label fits its 30 pt button
 }
 
 // The D3 floor: body (Rubik) 12 OS pt, display (Jersey 10) 15 (it reads ~1.28x smaller per em).
@@ -969,7 +973,17 @@ void Stepper::render() const {
 static const Color kSelectTint = { 0.45f*0xc6/255.0f + 0.55f, 0.45f*0xf1/255.0f + 0.55f,
                                    0.45f*0x75/255.0f + 0.55f, 1.0f };
 
-ListRow::ListRow() : m_selected(false), m_last(false) { m_rect = CGRectMake(0, 0, 0, 0); }
+ListRow::ListRow() : m_selected(false), m_last(false) { m_chipOn[0] = m_chipOn[1] = false; m_rect = CGRectMake(0, 0, 0, 0); }
+
+void ListRow::setBadges(bool exp, bool mod, float pt) {
+    const bool on[2] = { exp, mod };
+    static const char* const kName[2] = { "EXP", "MOD" };
+    for (int i = 0; i < 2; i++) {
+        m_chipOn[i] = on[i];
+        if (on[i]) m_chip[i].set(kName[i], pt, UITextAlignmentLeft, 0.0f, FACE_BODY);
+        else m_chip[i].clear();
+    }
+}
 
 void ListRow::setTitle(const char* utf8, float pt) { m_title.set(utf8, pt, UITextAlignmentLeft); }
 
@@ -995,12 +1009,24 @@ void ListRow::render() const {
     focusRing(this, 0, r, true);
     if (!m_last) fill(r.origin.x, r.origin.y, r.size.width, 1*U, C(0x000000, 0.28f));
     // UI.3: the title yields to the detail when both are present, and ends in "..." when cut.
-    const_cast<Label&>(m_title).setClip(std::max<float>(0.0f, r.size.width - du(20) -
+    // MB.9: the chips, right-aligned, EXP then MOD; the detail and the title yield to them.
+    float chipsW = 0.0f;
+    for (int i = 0; i < 2; i++)
+        if (m_chipOn[i]) {
+            const float w = m_chip[i].width() + du(12);
+            const float x = r.origin.x + r.size.width - du(10) - chipsW - w;
+            const float h = m_chip[i].height() + du(6);
+            const float y = r.origin.y + (r.size.height - h) * 0.5f;
+            fill(x, y, w, h, i == 0 ? C(0xe8790c, 1.0f) : C(0x2f6fb5, 1.0f));
+            m_chip[i].draw(x + du(6), y + (h + m_chip[i].height()) * 0.5f - du(0.5f), kWhite);
+            chipsW += w + du(6);
+        }
+    const_cast<Label&>(m_title).setClip(std::max<float>(0.0f, r.size.width - du(20) - chipsW -
         (m_detail.empty() ? 0.0f : std::min<float>(m_detail.width() + du(14), r.size.width * 0.4f))));
     if (!m_title.empty())
         m_title.draw(r.origin.x + du(10), r.origin.y + (r.size.height + m_title.height()) * 0.5f, kText);
     if (!m_detail.empty() && m_title.width() + m_detail.width() + du(34) <= r.size.width + du(14))
-        m_detail.draw(r.origin.x + r.size.width - du(10) - m_detail.width(),
+        m_detail.draw(r.origin.x + r.size.width - du(10) - chipsW - m_detail.width(),
                       r.origin.y + (r.size.height + m_detail.height()) * 0.5f, kTextHint);
 }
 

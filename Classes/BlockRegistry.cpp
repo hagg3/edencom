@@ -83,13 +83,7 @@ BlockDef defLike(const std::string& name, int like, int fallbackPaint) {
     d.name = name;
     d.fallbackType = (uint8_t)like;
     d.fallbackPaint = (uint8_t)fallbackPaint;
-    d.info = blockinfo[like];
-    for (int i = 0; i < 6; ++i) d.faces[i] = blockTypeFaces[like][i];
-    for (int i = 0; i < 3; ++i) d.color[i] = blockColor[like][i];
-    d.hudMap = hudBlocksMap[like];
-    d.tntMap = blockTntMap[like];
-    d.soundSet = blockSoundSet[like];
-    d.paintArt = blockPaintArt[like];
+    static_cast<BlockRow&>(d) = block_row(like);
     return d;
 }
 
@@ -219,14 +213,10 @@ void resolve() {
     for (int i = 0; i < LOCAL_IDS; ++i) {
         const int t = FIRST_LOCAL + i;
         const BlockDef* d = s.slots[i].used ? findDef(s.slots[i].name) : NULL;
-        if (!d) { eden_set_missing_block_row(t); continue; }
-        blockinfo[t] = d->info;
-        for (int k = 0; k < 6; ++k) blockTypeFaces[t][k] = d->faces[k];
-        for (int k = 0; k < 3; ++k) blockColor[t][k] = d->color[k];
-        hudBlocksMap[t] = d->hudMap;
-        blockTntMap[t] = d->tntMap;
-        blockSoundSet[t] = d->soundSet < blockSoundSetCount ? d->soundSet : 0;
-        blockPaintArt[t] = d->paintArt;
+        if (!d) { block_row_set(t, block_row_missing()); continue; }
+        BlockRow r = *d;
+        if (r.soundSet >= blockSoundSetCount) r.soundSet = 0;
+        block_row_set(t, r);
     }
     shadow_buildCasterTable();
     s.resolves++;

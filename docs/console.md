@@ -30,7 +30,14 @@ statements like any other: `if 0 0 0 grass; video.fov 100`.
 `CmdScript::verbs()` / `findVerb()` hold one row per built-in verb in reference order: name, usage
 (`"X Y Z TYPE [COLOR]"`), the wording of its "needs" error when it isn't the usage (`spawn` → *a
 creature*, `time` → *T from 0 to 1*, `hurt/gold/sound/wait` → *a number*), a one-line help, and the
-argument kinds (`ARG_COORD/BLOCK/COLOR/CREATURE/NUMBER/TEXT`). Each row also names its `op` and its multiplayer `flags` (QA.20: `V_SAFE` runs in a session, `V_TIME` only with the Day/night cycle on, `V_EDITS_WORLD` never; `runLine` reads them via `CmdScript::stmtFlags`, and an op with no row is refused): a new verb must state its flags or `--console-selftest` fails. The parser builds every *X needs …*
+argument kinds (`ARG_COORD/BLOCK/COLOR/CREATURE/NUMBER/TEXT/ONOFF`). The kinds drive the one argument parser
+(`parseArgs`): one word per kind, left to right, the first bad word is the error; the arguments from the usage's first
+`[` on are an optional group, given all or none (`spawn moof 1 2` is *spawn needs CREATURE [X Y Z]*); words past the
+last argument are ignored except after `on|off`. What a row can't say (fill's 4096 cap, time's 0..1, the clamps of
+`hurt/gold/wait`, `sound`'s range, the fixed times of `day/noon/night/midnight`) is a short switch on the op after it.
+A row with `luaArgs`/`luaDoc` is also its `eden.*` wrapper (`ModScript.cpp` `apiVerb` builds the statement from the
+Lua arguments by the same kinds) and that wrapper's `--lua-api-dump` line, so a new verb is its row, its `Op` and its
+`execute` case. Each row also names its `op` and its multiplayer `flags` (QA.20: `V_SAFE` runs in a session, `V_TIME` only with the Day/night cycle on, `V_EDITS_WORLD` never; `runLine` reads them via `CmdScript::stmtFlags`, and an op with no row is refused): a new verb must state its flags or `--console-selftest` fails. The parser builds every *X needs …*
 message from the row, so help, errors and (C.2) completion can't drift; `--console-selftest` checks
 that every row parses and that each bare verb's error is its row's. The messages are byte-identical to
 D.4c's (saved worlds' bad statements toast them).

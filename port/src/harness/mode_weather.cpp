@@ -493,7 +493,8 @@ static void save_leg(const char* name) {
     eden_settings_set(wi, 0.0f);
 }
 
-// AT.1c: the console verbs, the Lua API and the `weather` event.
+// AT.1c: the console's weather.now / weather.lock cvars (MO-3: they replaced the weather / weatherlock verbs), the Lua
+// API and the `weather` event.
 struct VSink : CmdScript::Sink {
     std::string all;
     void line(int, const std::string& t) override { all += t + "\n"; }
@@ -505,32 +506,32 @@ static void verbs_leg() {
     eden_settings_set(wi, 0.0f);
     tick(2);
     Weather::resetSeed(7);
-    Console::run("weather rain 100");
-    check(Weather::kind() == Weather::CLEAR, "weather is refused while Gameplay > Weather is off", "");
+    Console::run("weather.now rain");
+    check(Weather::kind() == Weather::CLEAR, "weather.now is refused while Gameplay > Weather is off", "");
     eden_settings_set(wi, 1.0f);
     tick(2);
     Weather::set(Weather::CLEAR, 1000, false);
     Weather::setLocked(false);
-    Console::run("weather rain 100");
-    check(Weather::kind() == Weather::RAIN && !Weather::forceSnow() && Weather::secondsLeft() > 98 && Weather::secondsLeft() <= 100,
-          "weather rain 100 starts rain for 100 s", "");
-    Console::run("weather snow");
-    check(Weather::kind() == Weather::RAIN && Weather::forceSnow(), "weather snow = rain-level, snow everywhere", "");
-    Console::run("weather storm bogus");
-    Console::run("weather hail");
-    check(Weather::kind() == Weather::RAIN, "a bad kind or seconds changes nothing", "");
-    Console::run("weatherlock on");
-    check(Weather::locked(), "weatherlock on locks the spell", "");
-    Console::run("weatherlock maybe");
-    check(Weather::locked(), "weatherlock needs on or off", "");
-    Console::run("weatherlock off");
-    check(!Weather::locked(), "weatherlock off", "");
+    Console::run("weather.now rain");
+    check(Weather::kind() == Weather::RAIN && !Weather::forceSnow(), "weather.now rain starts rain", "");
+    Console::run("weather.now snow");
+    check(Weather::kind() == Weather::RAIN && Weather::forceSnow(), "weather.now snow = rain-level, snow everywhere", "");
+    Console::run("weather.now hail");
+    check(Weather::kind() == Weather::RAIN, "a bad kind changes nothing", "");
+    Console::run("weather.lock on");
+    check(Weather::locked(), "weather.lock on locks the spell", "");
+    Console::run("weather.lock maybe");
+    check(Weather::locked(), "weather.lock takes on or off", "");
+    Console::run("weather.lock off");
+    check(!Weather::locked(), "weather.lock off", "");
 
     // Lua
     VSink out;
     Weather::set(Weather::CLEAR, 1000, false);
     ModScript::runConsole("return eden.weather(\"storm\", 50)", &out);
-    check(Weather::kind() == Weather::STORM && out.all.find("storm") != std::string::npos, "eden.weather(kind, secs) sets and returns kind first", out.all.c_str());
+    check(Weather::kind() == Weather::STORM && out.all.find("storm") != std::string::npos && Weather::secondsLeft() > 48 &&
+              Weather::secondsLeft() <= 50,
+          "eden.weather(kind, secs) sets kind for secs and returns kind first", out.all.c_str());
     out.all.clear();
     ModScript::runConsole("eden.weatherlock(true) return eden.weather()", &out);
     check(Weather::locked() && out.all.find("true") != std::string::npos, "eden.weatherlock(true) locks; eden.weather() reads locked", out.all.c_str());

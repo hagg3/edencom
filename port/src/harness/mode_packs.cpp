@@ -455,6 +455,33 @@ int run_packs_selftest() {
         hud->blocktype = TYPE_BRICK;
     }
 
+    // ---- 6d. MB.8: a world without small blocks asks before its first one; Cancel leaves bit 1 clear, OK sets it on placement
+    {
+        const char* fresh = "packs-confirm-small";
+        bool ok = quit_to_menu() && open_world(fresh, g_opt.height);
+        Hud* hud = World::getWorld->hud;
+        Terrain* t = World::getWorld->terrain;
+        tick(10);
+        const bool wasFlagged = World::getWorld->fm->smallBlocksFlagged();
+        const bool asked = !hud->confirmSmallBlocks() && GLDialog::active();
+        tick(5);
+        g_shots::capture("small-confirm");
+        CGRect cancel, okr;
+        const bool haveBtn = GLDialog::buttonRect(1, &cancel) && GLDialog::buttonRect(0, &okr);
+        if (haveBtn) { ui_tap_rect(cancel); tick(5); }
+        const bool cancelled = !GLDialog::active() && !World::getWorld->fm->smallBlocksFlagged();
+        const bool askedAgain = !hud->confirmSmallBlocks() && GLDialog::active();
+        tick(3);
+        if (haveBtn) { ui_tap_rect(okr); tick(5); }
+        const bool go = hud->confirmSmallBlocks() && !GLDialog::active();
+        const int bx = (int)World::getWorld->player->pos.x, bz = (int)World::getWorld->player->pos.z;
+        std::string why;
+        const bool placed = t->setCell(bx + 3, bz + 3, (int)World::getWorld->player->pos.y + 4, 2, 0, 0, 0, TYPE_STONE, 0, &why) && World::getWorld->fm->smallBlocksFlagged();
+        std::snprintf(d, sizeof(d), "ok %d flagged-before %d asked %d cancel %d again %d go %d placed %d why %s", ok, wasFlagged, asked, cancelled, askedAgain, go, placed, why.c_str());
+        check(ok && !wasFlagged && asked && haveBtn && cancelled && askedAgain && go && placed,
+              "first small block asks; Cancel leaves the world unflagged; OK lets it place and sets FileHeader bit 1", d);
+    }
+
     // ---- 7. a session loads none
     {
         ContentPack::loadMods(docs, true);

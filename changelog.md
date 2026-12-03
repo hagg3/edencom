@@ -1,21 +1,27 @@
 # Beta 0.7
-add new features here as we go
 
 ## New
-- **Small blocks:** build with ½ and ¼ blocks. Long-press Build (or press X on a keyboard) to change the size; Mine and Paint work at the same size. Single-player only. Shared and uploaded worlds, and `.eden` exports, leave them out, and older Emod builds can't open a world that has them.
+- **Small blocks:** build with ½ and ¼ blocks. Long-press Build (or press X on a keyboard) to change the size; Mine and Paint work at the same size. Single-player only. Shared and uploaded worlds, and `.eden` exports, leave them out, and older Emod builds can't open a world that has them. The first small block in a world asks once before it goes in.
+- **Pick block on a small block** (middle-click) now carries the block's paint colour too.
+- **Smoother steps:** walking up (or down) a slab or small step no longer snaps the view; the camera eases over about a tenth of a second.
+- **EXP and MOD chips:** My Worlds and World Properties mark worlds that use small blocks (orange EXP) or mod blocks (blue MOD).
 - **Server lamp light:** Settings › World › *Server lamp light* picks Legacy or New Dawn lamp light on multiplayer servers. It starts on New Dawn, for 64z servers too.
 - **More sound variations:** placing a block, dying, and the Stalker's and Charger's idle sounds each have one more, from the original game's unused sound files.
 
 ## Interface
+- **Falling leaves** take the colour of the painted leaf block they fall from.
 - **Sharper menu text** at more window sizes (the game picks the Jersey 10, 15, 20 or 25 pixel grid that fits), and when the window moves between a standard and a Retina/4K monitor.
 - **Shared menu layout:** Mods, Get Worlds and Multiplayer have tabs in the title bar and more rows on a phone (six worlds at once on an iPhone SE). Mods has one footer row, and Get Worlds' Download button sits beside the world's details.
 - **Compact menus on phones and tablets:** Settings, New World, World Properties, Keybinds, the server and mod menus, the Console, dialogs, the pause menu and the home screen use tighter margins and bars. Every control is still a 44 pt touch target.
+- **Compact desktop buttons:** buttons, bars and fields on a computer use compact, fixed sizes and no longer grow with a big window.
 - On/off switches use the original Eden art.
 - The hotbar key hints on desktop are larger.
+- **Sharp UI** is now Experiments › *Force sharp UI*, and starts on for every device: on an iPad Air 2 it showed On while the game drew at the lower resolution.
 - **Developer tools:** Experiments › *Allow developer console* and *Debug menu* are one option. It starts on if you had either one on.
 - **Render distance:** Video › *View distance* is merged into it, and lowering it takes effect at once inside a world. If View distance was 4–7, Render distance starts one step above it; Graphics preset Low uses 5.
 - **Frame-rate normalize** is gone; walking speed is always the same at any refresh rate (it was on by default).
 - Downloads keep the game's files in a `data` folder, so the unpacked `Emod` folder shows the program right away (`Emod.exe` on Windows, `emod` on Mac and Linux).
+- **Denser pause menu:** the Pause buttons keep their size but sit closer together on touch screens.
 
 ## Removed
 - **Water glint** (sun sparkles on water at Atmosphere High). Water keeps its tint.
@@ -24,6 +30,7 @@ add new features here as we go
 - **Fire melts ice** and **Fire chars vines** options. Ice and vines no longer burn (a pack can still mark a block `flammable`).
 - **Srclike movement** (Experiments › *Srclike movement*, its settings page and the `move.*` console variables). Walking, jumping and the mouse wheel work as by default.
 - **Keep a save backup** (Settings › Saves). It did nothing since worlds became `.emod`: a save never overwrites the previous one.
+- **Console `weather` and `weatherlock` commands.** Use `weather.now rain` (Clear, Overcast, Rain, Storm, Snow) and `weather.lock on|off`, the same as Settings › World › *Weather now* and *Lock weather*; `weather.now` alone shows the current weather. Mod scripts keep `eden.weather` and `eden.weatherlock`.
 
 ## Fixes
 - Escape now backs out of Get Worlds and About on a desktop.

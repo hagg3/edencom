@@ -1046,7 +1046,7 @@ Experiments › *Developer tools* (`developer_tools`, which sets `DEV_TOOLS_ALLO
 shows a paged `GLDialog` (the button cap `GLDIALOG_MAX_BUTTONS` is 8 for it): each button acts, then re-shows its
 page with the result in the body, so the world is frozen under it like any dialog and Escape is Back / Close.
 Most actions are console lines run through `Console::run` (the body shows the last line printed, errors too) or
-`Console::cvarSet`, so they obey what the console does (`weather` needs Gameplay › *Weather*).
+`Console::cvarSet`, so they obey what the console does (`weather.now` needs Gameplay › *Weather*).
 - **Screenshot**: *Shot now* / *Shot in 5 s* queue a shot that `DebugMenu::tick` (from `World::update` in play, after
   the Console) fires a few frames after the dialog and pause menu are gone, through the F2 path (`MODE_CAMERA` +
   `take_screenshot`); `Hud::render`'s camera branch then calls `DebugMenu::captureNow()` instead of `takeScreenshot()`:

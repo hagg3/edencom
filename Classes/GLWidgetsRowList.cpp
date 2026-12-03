@@ -417,7 +417,7 @@ void RowList::render() {
             if (!it->detail.empty()) {
                 const float w = std::min(it->detail.width(), du(kItemDetailW));
                 const CGRect dr = it->line.controlRect(w, it->detail.height());
-                it->detail.draw(dr.origin.x + dr.size.width - du(kItemDetailW), dr.origin.y + dr.size.height, it->row.enabled ? kTextSecondary : kTextMuted);
+                it->detail.draw(dr.origin.x + dr.size.width - w, dr.origin.y + dr.size.height, it->row.enabled ? kTextSecondary : kTextMuted);
             }
             if (it->row.enabled) { focusAdd(it, 0, FI_BUTTON, rr); focusRing(it, 0, rr, true); }
             break;

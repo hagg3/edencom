@@ -27,19 +27,12 @@
 #include <stdio.h>
 #include <string.h>
 
-extern "C" int hudBlocksMap[BLOCK_IDS];
-extern "C" int blockTntMap[BLOCK_IDS];
-
 namespace ContentPack {
 
 enum { STOCK_IDS = STOCK_BLOCK_MAX + 1, BLOCKS_MAX = 512 };
 
 struct Stock {
-    int info[STOCK_IDS];
-    uint8_t color[STOCK_IDS][3];
-    int faces[STOCK_IDS][6];
-    int hud[STOCK_IDS], tnt[STOCK_IDS];
-    uint8_t soundSet[STOCK_IDS], paintArt[STOCK_IDS];
+    BlockRow rows[STOCK_IDS];   // every per-type table's stock row (BLOCK_TABLES, Globals.h)
     std::string names[STOCK_IDS];
     std::vector<std::pair<std::string, int>> aliases;
     std::vector<int> pages[2];
@@ -47,9 +40,7 @@ struct Stock {
     std::vector<BlockSoundSet> sets;
     std::map<std::string, std::pair<int, int>> tileNames;   // K.2-4: eden: tiles for mod packs' faces
     Stock() {
-        memset(info, 0, sizeof info); memset(color, 0, sizeof color); memset(faces, 0, sizeof faces);
-        memset(hud, 0, sizeof hud); memset(tnt, 0, sizeof tnt); memset(soundSet, 0, sizeof soundSet);
-        memset(paintArt, 0, sizeof paintArt); memset(twin, 0, sizeof twin); memset(particleArt, 0, sizeof particleArt);
+        memset(rows, 0, sizeof rows); memset(twin, 0, sizeof twin); memset(particleArt, 0, sizeof particleArt);
     }
 };
 
@@ -417,11 +408,12 @@ Stock* compileStock(const char* data, size_t len, const char* label, std::vector
             named[sid] = true;
             st->names[sid] = "eden:" + idv->str;
             byName[st->names[sid]] = sid;
-            st->info[sid] = info;
-            memcpy(st->faces[sid], faces, sizeof faces);
-            memcpy(st->color[sid], rgb, 3);
-            st->soundSet[sid] = (uint8_t)ss;
-            st->paintArt[sid] = (uint8_t)art;
+            BlockRow& row = st->rows[sid];
+            row.info = info;
+            memcpy(row.faces, faces, sizeof faces);
+            memcpy(row.color, rgb, 3);
+            row.soundSet = (uint8_t)ss;
+            row.paintArt = (uint8_t)art;
             for (const char* key : {"bt", "tnt_map"}) {
                 const Json::Value* v = b.get(key);
                 if (v) deferred.push_back(Deferred{sid, ctxs, key, v});
@@ -430,10 +422,10 @@ Stock* compileStock(const char* data, size_t len, const char* label, std::vector
         for (const Deferred& d : deferred) {
             const bool bt = !strcmp(d.key, "bt");
             auto it = d.v->isString() ? byName.find(d.v->str) : byName.end();
-            if (bt && d.v->isNull()) st->hud[d.sid] = -1;
+            if (bt && d.v->isNull()) st->rows[d.sid].hudMap = -1;
             else if (it == byName.end()) err(d.v->offset, "%s\"%s\": unknown block \"%s\"", d.ctx.c_str(), d.key, textOr(*d.v));
-            else if (bt) st->hud[d.sid] = it->second;
-            else st->tnt[d.sid] = it->second;
+            else if (bt) st->rows[d.sid].hudMap = it->second;
+            else st->rows[d.sid].tntMap = it->second;
         }
         std::string missing;
         for (int i = 0; i < STOCK_IDS; ++i)
@@ -492,15 +484,7 @@ bool edenTile(const std::string& name, int* atlas, int* index) {
 }
 
 void commitStock(const Stock& s) {
-    for (int t = 0; t < STOCK_IDS; ++t) {
-        blockinfo[t] = s.info[t];
-        memcpy(blockColor[t], s.color[t], 3);
-        memcpy(blockTypeFaces[t], s.faces[t], sizeof s.faces[t]);
-        hudBlocksMap[t] = s.hud[t];
-        blockTntMap[t] = s.tnt[t];
-        blockSoundSet[t] = s.soundSet[t];
-        blockPaintArt[t] = s.paintArt[t];
-    }
+    for (int t = 0; t < STOCK_IDS; ++t) block_row_set(t, s.rows[t]);
     memcpy(tileTwin, s.twin, sizeof tileTwin);
     memcpy(tileParticleArt, s.particleArt, sizeof tileParticleArt);
     memset(blockSoundSets, 0, sizeof blockSoundSets);
@@ -516,9 +500,7 @@ void commitStock(const Stock& s) {
 bool stockMatchesLive(const Stock& s, std::string* why) {
     char b[160];
     for (int t = 0; t < STOCK_IDS; ++t) {
-        const bool same = blockinfo[t] == s.info[t] && !memcmp(blockColor[t], s.color[t], 3) &&
-                          !memcmp(blockTypeFaces[t], s.faces[t], sizeof s.faces[t]) && hudBlocksMap[t] == s.hud[t] &&
-                          blockTntMap[t] == s.tnt[t] && blockSoundSet[t] == s.soundSet[t] && blockPaintArt[t] == s.paintArt[t] &&
+        const bool same = block_row_equal(block_row(t), s.rows[t]) &&
                           s.names[t] == (BlockRegistry::stockName(t) ? BlockRegistry::stockName(t) : "");
         if (!same) { snprintf(b, sizeof b, "row %d differs", t); if (why) *why = b; return false; }
     }
@@ -1498,13 +1480,12 @@ void loadMods(const std::string& documents, bool session) {
                     int count[3] = {0, 0, 0};   // slots: an atlas2 tile is an 8-frame strip
                     for (const auto& k : need) count[k.second] += k.second == 2 ? ATLAS2_FRAMES : 1;
                     BlockRegistry::BlockDef def;
+                    static_cast<BlockRow&>(def) = block_row_missing();   // no picker BT or TNT mapping; the rest below
                     def.name = pk.id + ":" + mb.id;
                     def.fallbackType = mb.fallbackType;
                     def.fallbackPaint = mb.fallbackPaint;
                     def.info = mb.info;
                     memcpy(def.color, mb.color, 3);
-                    def.hudMap = -1;
-                    def.tntMap = 0;
                     def.soundSet = mb.soundSet;
                     def.paintArt = mb.paintArt;
                     bool missingTex = false;

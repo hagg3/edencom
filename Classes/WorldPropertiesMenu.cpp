@@ -184,6 +184,10 @@ void WorldPropertiesMenu::buildRows(){
         std::string v=(p.createdUnix>0?wp_date(p.createdUnix):std::string("unknown"))+" / "+wp_date(p.savedUnix);
         addRow(TAB_WORLD,WPK_VALUE,"dates","Created / Last saved","",v.c_str());
     }
+    if(p.badges&FileManager::WB_EXP)   // MB.9: the same two flags as the world list's chips
+        addRow(TAB_WORLD,WPK_VALUE,"exp","EXP","Uses small blocks. Emod builds older than 0.7 refuse to open this world.","Small blocks");
+    if(p.badges&FileManager::WB_MOD)
+        addRow(TAB_WORLD,WPK_VALUE,"mod","MOD","Has used mod blocks. Emod builds older than 0.4 refuse to open this world.","Mod blocks");
     if(!p.convertedFrom.empty()){
         std::snprintf(buf,sizeof(buf),"%s (v%d)",wp_clip(p.convertedFrom,28).c_str(),p.convertedVersion);
         addRow(TAB_WORLD,WPK_VALUE,"converted","Converted from","",buf);

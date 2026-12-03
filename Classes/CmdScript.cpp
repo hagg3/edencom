@@ -101,59 +101,67 @@ bool coord(const std::string& t, int* out, bool* isAbs, bool absOK) {
 // The block names (stock canonical `eden:*`, the console aliases, mod `ns:path`) live in BlockRegistry
 // since K.1-3; CmdScript::blockByName reads them.
 
-// The built-in verbs (CmdScript::verbs). The wording of every "X needs ..." error comes from here.
+// The built-in verbs (CmdScript::verbs). The wording of every "X needs ..." error comes from here; so do the
+// eden.* wrappers of the rows with luaArgs (ModScript.cpp builds a line from the Lua arguments by kinds[]).
 #define C_ CmdScript::ARG_COORD
+#define CS_ CmdScript
 const CmdScript::Verb kVerbs[] = {
-    {"say", "TEXT", NULL, "Shows TEXT on screen as a status message.", {CmdScript::ARG_TEXT}, CmdScript::OP_SAY, CmdScript::V_SAFE},
-    {"tp", "X Y Z", NULL, "Teleports the player, feet landing at that cell.", {C_, C_, C_}, CmdScript::OP_TP, CmdScript::V_EDITS_WORLD},
+    {"say", "TEXT", NULL, "Shows TEXT on screen as a status message.", {CS_::ARG_TEXT}, CS_::OP_SAY, CS_::V_SAFE,
+     "text", "Shows a chat line."},
+    {"tp", "X Y Z", NULL, "Teleports the player, feet landing at that cell.", {C_, C_, C_}, CS_::OP_TP, CS_::V_EDITS_WORLD,
+     "x, y, z", "Teleports the player."},
     {"set", "X Y Z TYPE [COLOR]", NULL, "Places or replaces one block; air removes it. Optional paint colour.",
-     {C_, C_, C_, CmdScript::ARG_BLOCK, CmdScript::ARG_COLOR}, CmdScript::OP_SET, CmdScript::V_EDITS_WORLD},
+     {C_, C_, C_, CS_::ARG_BLOCK, CS_::ARG_COLOR}, CS_::OP_SET, CS_::V_EDITS_WORLD,
+     "x, y, z, block, colour?", "Sets one cell; returns ok, why (false when refused)."},
     {"fill", "X Y Z X2 Y2 Z2 TYPE [COLOR]", NULL, "Fills the box between the two corners, up to 4096 blocks.",
-     {C_, C_, C_, C_, C_, C_, CmdScript::ARG_BLOCK, CmdScript::ARG_COLOR}, CmdScript::OP_FILL, CmdScript::V_EDITS_WORLD},
-    {"paint", "X Y Z COLOR", NULL, "Repaints an existing block (colour 0-54).", {C_, C_, C_, CmdScript::ARG_COLOR}, CmdScript::OP_PAINT, CmdScript::V_EDITS_WORLD},
-    {"explode", "X Y Z", NULL, "Drops a lit TNT block there: real fuse, real blast.", {C_, C_, C_}, CmdScript::OP_EXPLODE, CmdScript::V_EDITS_WORLD},
-    {"fire", "X Y Z", NULL, "Ignites the block there, if it burns.", {C_, C_, C_}, CmdScript::OP_FIRE, CmdScript::V_EDITS_WORLD},
+     {C_, C_, C_, C_, C_, C_, CS_::ARG_BLOCK, CS_::ARG_COLOR}, CS_::OP_FILL, CS_::V_EDITS_WORLD,
+     "x1, y1, z1, x2, y2, z2, block, colour?", "Fills a box (at most 4096 cells); returns cells, refused, why."},
+    {"paint", "X Y Z COLOR", NULL, "Repaints an existing block (colour 0-54).", {C_, C_, C_, CS_::ARG_COLOR}, CS_::OP_PAINT,
+     CS_::V_EDITS_WORLD, "x, y, z, colour", "Paints one cell."},
+    {"explode", "X Y Z", NULL, "Drops a lit TNT block there: real fuse, real blast.", {C_, C_, C_}, CS_::OP_EXPLODE,
+     CS_::V_EDITS_WORLD, "x, y, z", "Explodes at a cell."},
+    {"fire", "X Y Z", NULL, "Ignites the block there, if it burns.", {C_, C_, C_}, CS_::OP_FIRE, CS_::V_EDITS_WORLD,
+     "x, y, z", "Sets a cell on fire."},
     {"spawn", "CREATURE [X Y Z]", "a creature", "Spawns a creature, on the anchor unless you give a spot.",
-     {CmdScript::ARG_CREATURE, C_, C_, C_}, CmdScript::OP_SPAWN, CmdScript::V_EDITS_WORLD},
-    {"day", "", NULL, "Gives the region its day sky back (time 0.25).", {0}, CmdScript::OP_TIME, CmdScript::V_TIME},
-    {"noon", "", NULL, "The day sky (time 0.5).", {0}, CmdScript::OP_TIME, CmdScript::V_TIME},
-    {"night", "", NULL, "Paints the region's sky night (time 0.75).", {0}, CmdScript::OP_TIME, CmdScript::V_TIME},
-    {"midnight", "", NULL, "The night sky (time 0).", {0}, CmdScript::OP_TIME, CmdScript::V_TIME},
+     {CS_::ARG_CREATURE, C_, C_, C_}, CS_::OP_SPAWN, CS_::V_EDITS_WORLD,
+     "creature, x?, y?, z?", "Spawns a creature; returns a handle, or false, why."},
+    {"day", "", NULL, "Gives the region its day sky back (time 0.25).", {0}, CS_::OP_TIME, CS_::V_TIME},
+    {"noon", "", NULL, "The day sky (time 0.5).", {0}, CS_::OP_TIME, CS_::V_TIME},
+    {"night", "", NULL, "Paints the region's sky night (time 0.75).", {0}, CS_::OP_TIME, CS_::V_TIME},
+    {"midnight", "", NULL, "The night sky (time 0).", {0}, CS_::OP_TIME, CS_::V_TIME},
     {"time", "T", "T from 0 to 1", "Sets the time, T from 0 to 1: 0.25..0.75 is day, the rest night.",
-     {CmdScript::ARG_NUMBER}, CmdScript::OP_TIME, CmdScript::V_TIME},
+     {CS_::ARG_NUMBER}, CS_::OP_TIME, CS_::V_TIME, "t", "Sets the world time."},
     {"timefreeze", "on|off", "on or off", "Stops or restarts the day/night clock; saved with the world. time T still sets it.",
-     {CmdScript::ARG_ONOFF}, CmdScript::OP_TIMEFREEZE, CmdScript::V_TIME},
-    {"heal", "", NULL, "Full health.", {0}, CmdScript::OP_HEAL, CmdScript::V_SAFE},
-    {"hurt", "N", "a number", "Deals N% damage. Only bites with Health on.", {CmdScript::ARG_NUMBER}, CmdScript::OP_HURT, CmdScript::V_SAFE},
-    {"gold", "N", "a number", "Grants N golden cubes (the purse holds 999).", {CmdScript::ARG_NUMBER}, CmdScript::OP_GOLD, CmdScript::V_EDITS_WORLD},
-    {"sound", "N", "a number", "Plays sound effect number N.", {CmdScript::ARG_NUMBER}, CmdScript::OP_SOUND, CmdScript::V_SAFE},
-    {"flash", "", NULL, "White screen flash.", {0}, CmdScript::OP_FLASH, CmdScript::V_SAFE},
+     {CS_::ARG_ONOFF}, CS_::OP_TIMEFREEZE, CS_::V_TIME, "on", "Freezes or releases the world time."},
+    {"heal", "", NULL, "Full health.", {0}, CS_::OP_HEAL, CS_::V_SAFE, "", "Heals the player fully."},
+    {"hurt", "N", "a number", "Deals N% damage. Only bites with Health on.", {CS_::ARG_NUMBER}, CS_::OP_HURT, CS_::V_SAFE,
+     "n", "Hurts the player."},
+    {"gold", "N", "a number", "Grants N golden cubes (the purse holds 999).", {CS_::ARG_NUMBER}, CS_::OP_GOLD,
+     CS_::V_EDITS_WORLD, "n", "Gives or takes golden cubes."},
+    {"sound", "N", "a number", "Plays sound effect number N.", {CS_::ARG_NUMBER}, CS_::OP_SOUND, CS_::V_SAFE,
+     "n", "Plays a sound by number."},
+    {"flash", "", NULL, "White screen flash.", {0}, CS_::OP_FLASH, CS_::V_SAFE, "", "Flashes the screen."},
     {"wait", "S", "a number", "Pauses this script S seconds (up to 600). Everything else keeps running.",
-     {CmdScript::ARG_NUMBER}, CmdScript::OP_WAIT, CmdScript::V_SAFE},
-    {"run", "X Y Z", NULL, "Pushes the command block at that spot. Chains up to 8 deep.", {C_, C_, C_}, CmdScript::OP_RUN, CmdScript::V_EDITS_WORLD},
+     {CS_::ARG_NUMBER}, CS_::OP_WAIT, CS_::V_SAFE},
+    {"run", "X Y Z", NULL, "Pushes the command block at that spot. Chains up to 8 deep.", {C_, C_, C_}, CS_::OP_RUN,
+     CS_::V_EDITS_WORLD, "x, y, z", "Runs the command block at a cell."},
     {"if", "X Y Z TYPE", NULL, "The next statement runs only if that cell holds that block.",
-     {C_, C_, C_, CmdScript::ARG_BLOCK}, CmdScript::OP_IF, CmdScript::V_EDITS_WORLD},
-    {"unless", "X Y Z TYPE", NULL, "The next statement runs only if it doesn't.", {C_, C_, C_, CmdScript::ARG_BLOCK}, CmdScript::OP_UNLESS, CmdScript::V_EDITS_WORLD},
+     {C_, C_, C_, CS_::ARG_BLOCK}, CS_::OP_IF, CS_::V_EDITS_WORLD},
+    {"unless", "X Y Z TYPE", NULL, "The next statement runs only if it doesn't.", {C_, C_, C_, CS_::ARG_BLOCK}, CS_::OP_UNLESS,
+     CS_::V_EDITS_WORLD},
 };
+#undef CS_
 #undef C_
 
 // "fill needs X Y Z X2 Y2 Z2 TYPE [COLOR]": the row's usage, or its `needs` wording when `own`.
-std::string needs(const char* verb, bool own) {
-    const CmdScript::Verb* v = CmdScript::findVerb(verb);
-    return std::string(verb) + " needs " + (own && v->needs ? v->needs : v->usage);
+std::string needs(const CmdScript::Verb& v, bool own) {
+    return std::string(v.name) + " needs " + (own && v.needs ? v.needs : v.usage);
 }
 
 bool bad(CmdScript::Stmt* s, const std::string& msg) {
     s->op = CmdScript::OP_BAD;
     s->text = msg;
     return false;
-}
-bool coords(const std::vector<std::string>& w, size_t from, int n, CmdScript::Stmt* s, const std::string& usage,
-            bool absOK) {
-    if (w.size() < from + n) return bad(s, usage);
-    for (int i = 0; i < n; ++i)
-        if (!coord(w[from + i], &s->v[i], &s->abs[i], absOK)) return bad(s, "Not a coordinate: " + w[from + i]);
-    return true;
 }
 bool block(const std::string& t, CmdScript::Stmt* s) {
     s->type = CmdScript::blockByName(t.c_str());
@@ -177,117 +185,87 @@ bool colour(const std::string& t, CmdScript::Stmt* s) {
     return true;
 }
 
-// One statement (not a header). Returns false when it is OP_BAD.
-bool parseStmt(const std::string& src, CmdScript::Stmt* s, const CmdScript::ParseOptions& opts) {
+// A built-in verb's arguments, by its row's kinds[], left to right: the first bad one is the error. Words past
+// the last argument are ignored (on|off excepted). *num is an ARG_NUMBER's value, for the verb's own checks.
+bool parseArgs(const CmdScript::Verb& v, const std::string& src, const std::vector<std::string>& w, CmdScript::Stmt* s,
+               bool absOK, double* num) {
     using CS = CmdScript;
-    s->op = CS::OP_BAD;
-    std::memset(s->v, 0, sizeof(s->v));
-    std::memset(s->abs, 0, sizeof(s->abs));
-    s->type = 0;
-    s->color = -1;
-    s->hasPos = false;
-    s->f = 0;
-    s->text.clear();
-    s->ext = -1;
-    s->args.clear();
-    const bool A = opts.absolute;
-    const std::vector<std::string> w = words(src);
-    const std::string c = lower(w[0]);
-    const size_t n = w.size();
-    double v;
-    if (c == "say") {
-        s->op = CS::OP_SAY;
-        s->text = src.substr(src.find_first_of(" \t") == std::string::npos ? src.size() : src.find_first_of(" \t"));
+    if (v.kinds[0] == CS::ARG_TEXT) {   // the rest of the line, as written
+        const size_t sp = src.find_first_of(" \t");
+        s->text = src.substr(sp == std::string::npos ? src.size() : sp);
         trimInPlace(s->text);
         return true;
     }
-    if (c == "tp") {
-        if (!coords(w, 1, 3, s, needs("tp", false), A)) return false;
-        s->op = CS::OP_TP;
-        return true;
-    }
-    if (c == "set") {
-        if (n < 5) return bad(s, needs("set", true));
-        if (!coords(w, 1, 3, s, "", A)) return false;
-        if (!block(w[4], s) || (n > 5 && !colour(w[5], s))) return false;
-        s->op = CS::OP_SET;
-        return true;
-    }
-    if (c == "fill") {
-        if (n < 8) return bad(s, needs("fill", true));
-        if (!coords(w, 1, 6, s, "", A)) return false;
-        if (!block(w[7], s) || (n > 8 && !colour(w[8], s))) return false;
-        const long cells = (long)(std::abs(s->v[3] - s->v[0]) + 1) * (std::abs(s->v[4] - s->v[1]) + 1) *
-                           (std::abs(s->v[5] - s->v[2]) + 1);
-        if (cells > CS::MAX_FILL) return bad(s, "fill is over 4096 blocks");
-        s->op = CS::OP_FILL;
-        return true;
-    }
-    if (c == "paint") {
-        if (n < 5) return bad(s, needs("paint", true));
-        if (!coords(w, 1, 3, s, "", A)) return false;
-        if (!colour(w[4], s)) return false;
-        s->op = CS::OP_PAINT;
-        return true;
-    }
-    if (c == "explode" || c == "fire") {
-        if (!coords(w, 1, 3, s, needs(c.c_str(), false), A)) return false;
-        s->op = c == "fire" ? CS::OP_FIRE : CS::OP_EXPLODE;
-        return true;
-    }
-    if (c == "spawn") {
-        if (n < 2) return bad(s, needs("spawn", true));
-        s->type = CmdScript::creatureByName(w[1].c_str());
-        if (s->type < 0) return bad(s, "Unknown creature: " + w[1]);
-        if (n > 2) {
-            if (!coords(w, 2, 3, s, needs("spawn", false), A)) return false;
-            s->hasPos = true;
+    const size_t n = w.size() - 1, req = CS::requiredArgs(v), total = CS::argCount(v);
+    if (n < req) return bad(s, needs(v, true));
+    int nc = 0;
+    for (size_t k = 0; k < total; ++k) {
+        if (k == req) {   // the optional group: all of it or none
+            if (n == req) break;
+            if (n < total) return bad(s, needs(v, false));
         }
-        s->op = CS::OP_SPAWN;
-        return true;
-    }
-    if (c == "day" || c == "noon" || c == "night" || c == "midnight") {
-        s->op = CS::OP_TIME;
-        s->f = c == "day" ? 0.25f : c == "noon" ? 0.5f : c == "night" ? 0.75f : 0.0f;
-        return true;
-    }
-    if (c == "time") {
-        if (n < 2 || !number(w[1], &v) || v < 0 || v > 1) return bad(s, needs("time", true));
-        s->op = CS::OP_TIME;
-        s->f = (float)v;
-        return true;
-    }
-    if (c == "timefreeze") {
-        const std::string a = n > 1 ? lower(w[1]) : std::string();
-        if (n != 2 || (a != "on" && a != "off")) return bad(s, needs("timefreeze", true));
-        s->op = CS::OP_TIMEFREEZE;
-        s->f = a == "on" ? 1.0f : 0.0f;
-        return true;
-    }
-    if (c == "heal") { s->op = CS::OP_HEAL; return true; }
-    if (c == "flash") { s->op = CS::OP_FLASH; return true; }
-    if (c == "hurt" || c == "gold" || c == "sound" || c == "wait") {
-        if (n < 2 || !number(w[1], &v) || v < 0) return bad(s, needs(c.c_str(), true));
-        if (c == "hurt") { s->op = CS::OP_HURT; s->f = (float)std::min(v, 100.0); }
-        else if (c == "gold") { s->op = CS::OP_GOLD; s->f = (float)std::min(std::floor(v), (double)CS::MAX_GOLD); }
-        else if (c == "wait") { s->op = CS::OP_WAIT; s->f = (float)std::min(v, (double)CS::MAX_WAIT); }
-        else {
-            if (v != std::floor(v) || v >= NUM_SOUNDS) return bad(s, "No such sound: " + w[1]);
-            s->op = CS::OP_SOUND;
-            s->f = (float)v;
+        const std::string& t = w[k + 1];
+        switch (v.kinds[k]) {
+        case CS::ARG_COORD:
+            if (!coord(t, &s->v[nc], &s->abs[nc], absOK)) return bad(s, "Not a coordinate: " + t);
+            ++nc;
+            break;
+        case CS::ARG_BLOCK:
+            if (!block(t, s)) return false;
+            break;
+        case CS::ARG_COLOR:
+            if (!colour(t, s)) return false;
+            break;
+        case CS::ARG_CREATURE:
+            s->type = CS::creatureByName(t.c_str());
+            if (s->type < 0) return bad(s, "Unknown creature: " + t);
+            break;
+        case CS::ARG_NUMBER:
+            if (!number(t, num) || *num < 0) return bad(s, needs(v, true));
+            break;
+        case CS::ARG_ONOFF: {
+            const std::string a = lower(t);
+            if (n != k + 1 || (a != "on" && a != "off")) return bad(s, needs(v, true));
+            s->f = a == "on" ? 1.0f : 0.0f;
+            break;
         }
-        return true;
+        }
     }
-    if (c == "run") {
-        if (!coords(w, 1, 3, s, needs("run", false), A)) return false;
-        s->op = CS::OP_RUN;
-        return true;
-    }
-    if (c == "if" || c == "unless") {
-        if (n < 5) return bad(s, needs(c.c_str(), true));
-        if (!coords(w, 1, 3, s, "", A)) return false;
-        if (!block(w[4], s)) return false;
-        s->op = c == "if" ? CS::OP_IF : CS::OP_UNLESS;
+    s->hasPos = n > req;   // spawn: a spot was given
+    return true;
+}
+
+// One statement (not a header). Returns false when it is OP_BAD.
+bool parseStmt(const std::string& src, CmdScript::Stmt* s, const CmdScript::ParseOptions& opts) {
+    using CS = CmdScript;
+    *s = CS::Stmt();
+    const std::vector<std::string> w = words(src);
+    const std::string c = lower(w[0]);
+    if (const CS::Verb* v = CS::findVerb(c.c_str())) {
+        double num = 0;
+        if (!parseArgs(*v, src, w, s, opts.absolute, &num)) return false;
+        // What a row can't say: the verbs' own ranges and clamps.
+        switch (v->op) {
+        case CS::OP_FILL: {
+            const long cells = (long)(std::abs(s->v[3] - s->v[0]) + 1) * (std::abs(s->v[4] - s->v[1]) + 1) *
+                               (std::abs(s->v[5] - s->v[2]) + 1);
+            if (cells > CS::MAX_FILL) return bad(s, "fill is over 4096 blocks");
+            break;
+        }
+        case CS::OP_TIME:
+            if (!v->kinds[0]) s->f = c == "day" ? 0.25f : c == "noon" ? 0.5f : c == "night" ? 0.75f : 0.0f;
+            else if (num > 1) return bad(s, needs(*v, true));
+            else s->f = (float)num;
+            break;
+        case CS::OP_HURT: s->f = (float)std::min(num, 100.0); break;
+        case CS::OP_GOLD: s->f = (float)std::min(std::floor(num), (double)CS::MAX_GOLD); break;
+        case CS::OP_WAIT: s->f = (float)std::min(num, (double)CS::MAX_WAIT); break;
+        case CS::OP_SOUND:
+            if (num != std::floor(num) || num >= NUM_SOUNDS) return bad(s, "No such sound: " + w[1]);
+            s->f = (float)num;
+            break;
+        }
+        s->op = v->op;
         return true;
     }
     // The console's own verbs come after every built-in one, so they can never change a block's meaning.
@@ -363,6 +341,17 @@ unsigned CmdScript::stmtFlags(const Stmt& s) {
     if (testFlagMutant && s.op == OP_FILL) return V_SAFE;   // the mutation leg: one edit verb mislabelled
     for (const Verb& v : kVerbs) if (v.op == s.op) return v.flags;
     return 0;   // an op with no row: default deny
+}
+
+size_t CmdScript::requiredArgs(const Verb& v) {
+    const std::string u(v.usage, std::strcspn(v.usage, "["));
+    return words(u).size();
+}
+
+size_t CmdScript::argCount(const Verb& v) {
+    size_t n = 0;
+    while (n < sizeof(v.kinds) && v.kinds[n]) ++n;
+    return n;
 }
 
 const CmdScript::Verb* CmdScript::findVerb(const char* name) {

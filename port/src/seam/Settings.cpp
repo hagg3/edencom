@@ -86,67 +86,67 @@ struct Setting {
 
 static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), applied once before main()
   // key                 label                group        kind         min  max  step  def   hint                                                                options
-  { "health",            "Health",            "Gameplay",  KIND_TOGGLE, 0,   1,   1,   1,  "Falls, fire and creatures hurt.",                     NULL },
+  { "health",            "Health",            "Gameplay",  KIND_TOGGLE, 0,   1,   1,   1,  NULL,                     NULL },
   { "autojump",          "Auto-jump",         "Gameplay",  KIND_TOGGLE, 0,   1,   1,   1,  NULL,                            NULL },
   { "creatures",         "Creatures",         "Gameplay",  KIND_TOGGLE, 0,   1,   1,   1,  NULL,                       NULL },
-  { "crouch",            "Crouch mode",       "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Adds a crouch key for 1-block gaps.", NULL, NULL, "Gameplay" },
-  { "hotbar",            "Hotbar",            "Gameplay",  KIND_TOGGLE, 0,   1,   1,   1,  "Nine quick slots for blocks and colours.", NULL },
+  { "crouch",            "Crouch mode",       "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "Gameplay" },
+  { "hotbar",            "Hotbar",            "Gameplay",  KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL },
   // Fly mode lives in Gameplay (was Experiments). The four sliders default to the original feel
   // (accel 10x walk, drag .995/frame, rise/fall JUMP_SPEED*3, no speed cap); see FLY_* in Classes/Player.cpp.
   { "fly",               "Allow fly",         "Gameplay",  KIND_TOGGLE, 0,   1,   1,   0,  NULL,                   NULL },
-  { "fly_accel",         "Fly acceleration",  "Gameplay",  KIND_RANGE,  .05f,   1, .05f,   1,  "Lower is gentler and easier to hold still.", NULL, "fly" },
-  { "fly_max_speed",     "Fly top speed",     "Gameplay",  KIND_RANGE,  0, 100,   1,   0,  "Blocks per second. 0 is unlimited.", NULL, "fly" },
-  { "fly_braking",       "Fly braking",       "Gameplay",  KIND_RANGE,  0,   1, .05f,   0,  "Higher stops sooner when you let go.", NULL, "fly" },
+  { "fly_accel",         "Fly acceleration",  "Gameplay",  KIND_RANGE,  .05f,   1, .05f,   1,  NULL, NULL, "fly" },
+  { "fly_max_speed",     "Fly top speed",     "Gameplay",  KIND_RANGE,  0, 100,   1,   0,  "0 is unlimited.", NULL, "fly" },
+  { "fly_braking",       "Fly braking",       "Gameplay",  KIND_RANGE,  0,   1, .05f,   0,  NULL, NULL, "fly" },
   { "fly_vertical",      "Fly rise/fall speed", "Gameplay", KIND_RANGE, .05f,   1, .05f,   1,  NULL, NULL, "fly" },
-  { "noclip_speed",      "Noclip speed",      "Gameplay",  KIND_RANGE,  10, 100,   5,  60,  "Blocks per second while noclipping.", NULL, "fly" },
+  { "noclip_speed",      "Noclip speed",      "Gameplay",  KIND_RANGE,  10, 100,   5,  60,  NULL, NULL, "fly" },
   { "heading_world_all", "All worlds", "World", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
-  { "day_night_cycle",   "Day/night cycle",   "Gameplay", KIND_TOGGLE, 0,   1,   1,   0,  "The sky and light follow a clock. Overrides sky painting.", NULL, NULL, "World" },
-  { "day_length",        "Day length",        "Gameplay", KIND_ENUM,   0,   3,   1,   1,  "Real minutes per full day.", "10 min,20 min,40 min,60 min", "day_night_cycle", "World" },
+  { "day_night_cycle",   "Day/night cycle",   "Gameplay", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "World" },
+  { "day_length",        "Day length",        "Gameplay", KIND_ENUM,   0,   3,   1,   1,  NULL, "10 min,20 min,40 min,60 min", "day_night_cycle", "World" },
   // AT.1a (WORKING/atmosphere-plan-2026-11-05.md A6): random rain/snow/storms/mist. Works with the cycle off.
   // Classes/Weather (AT.1b) reads eden_weather_enabled(); off = nothing runs, nothing is saved.
   { "weather",           "Weather",           "Gameplay", KIND_TOGGLE, 0,   1,   1,   0,  "Rain, snow, storms and mist come and go.", NULL, NULL, "World" },
   // SX.9: how often (clear spells' length) and how often storms follow rain; Normal = the plan's shares.
-  { "frequency",         "Weather frequency", "Weather", KIND_ENUM, 0,   2,   1,   1,  "How often it rains or snows. Normal is about 4 days in 10 overcast or wet.", "Rare,Normal,Often", "weather", "World" },
-  { "storms",            "Storms",            "Weather", KIND_ENUM, 0,   3,   1,   2,  "How often rain turns into a thunderstorm.", "Off,Rare,Normal,Often", "weather", "World" },
-  { "weather_tuning_open", "Weather tuning",  "World", KIND_PAGE, 0,   0,   0,   0,  "Snowline and mist height.", "weathertune", "weather" },
+  { "frequency",         "Weather frequency", "Weather", KIND_ENUM, 0,   2,   1,   1,  "Normal is about 4 days in 10.", "Rare,Normal,Often", "weather", "World" },
+  { "storms",            "Storms",            "Weather", KIND_ENUM, 0,   3,   1,   2,  NULL, "Off,Rare,Normal,Often", "weather", "World" },
+  { "weather_tuning_open", "Weather tuning",  "World", KIND_PAGE, 0,   0,   0,   0,  NULL, "weathertune", "weather" },
   // SX.6: the open world's own clock and weather (audit §4.3), through their cvars. Saved with the world at its
   // next save (records SKY_CLOCK, WEATHER); in a multiplayer session they only change this device's view (U3).
   { "heading_world_this", "This world", "World", KIND_HEADING, 0, 0, 0, 0, "Saved with this world.", NULL, NULL, NULL, SCOPE_WORLD },
   { "heading_world_none", "This world", "World", KIND_HEADING, 0, 0, 0, 0, "Open a world to change its time and weather.", NULL, NULL, NULL, SCOPE_NO_WORLD },
-  { "world_time",        "Time of day",       "World", KIND_CVAR, 0,   0,   0,   0,  "Sets this world's clock. Noon is 12:00.", "world.time", NULL, NULL, SCOPE_WORLD },
-  { "world_locktime",    "Lock time of day",  "World", KIND_CVAR, 0,   0,   0,   0,  "Keeps this world's clock still.", "world.locktime", "day_night_cycle", NULL, SCOPE_WORLD },
-  { "weather_now",       "Weather now",       "World", KIND_CVAR, 0,   0,   0,   0,  "Starts that weather here now.", "weather.now", "weather", NULL, SCOPE_WORLD },
-  { "weather_lock",      "Lock weather",      "World", KIND_CVAR, 0,   0,   0,   0,  "The current weather never ends.", "weather.lock", "weather", NULL, SCOPE_WORLD },
+  { "world_time",        "Time of day",       "World", KIND_CVAR, 0,   0,   0,   0,  NULL, "world.time", NULL, NULL, SCOPE_WORLD },
+  { "world_locktime",    "Lock time of day",  "World", KIND_CVAR, 0,   0,   0,   0,  NULL, "world.locktime", "day_night_cycle", NULL, SCOPE_WORLD },
+  { "weather_now",       "Weather now",       "World", KIND_CVAR, 0,   0,   0,   0,  NULL, "weather.now", "weather", NULL, SCOPE_WORLD },
+  { "weather_lock",      "Lock weather",      "World", KIND_CVAR, 0,   0,   0,   0,  NULL, "weather.lock", "weather", NULL, SCOPE_WORLD },
   // SX.6: World > Weather tuning. Group "Weather" makes them the weather.snowline / weather.mistheight cvars
   // (they were hand-made cvars holding session values; now persisted like any setting, for all worlds).
-  { "snowline",          "Snowline",          "Weather", KIND_RANGE, 0,   1, .05f, .75f, "Snow falls at and above this share of the world height. The default map's snow mountain always snows.", NULL, NULL, "weathertune" },
-  { "mistheight",        "Mist height",       "Weather", KIND_RANGE, 0,   1, .05f, .40f, "Top of the valley mist at dawn and in rain, as a share of the world height. Atmosphere High only.", NULL, NULL, "weathertune" },
+  { "snowline",          "Snowline",          "Weather", KIND_RANGE, 0,   1, .05f, .75f, NULL, NULL, NULL, "weathertune" },
+  { "mistheight",        "Mist height",       "Weather", KIND_RANGE, 0,   1, .05f, .40f, NULL, NULL, NULL, "weathertune" },
 
   // SX.3: two clean trees. Ambience beds follow the Music toggle (Resources::soundEventBed), so they are Music children (U7).
-  { "master_volume",     "Master volume",     "Audio",     KIND_RANGE,  0,   1, .05f,  1,  "Overall loudness, on top of the sliders below.",                  NULL },
-  { "mute_in_background", "Mute in background", "Audio",   KIND_TOGGLE, 0,   1,   1,   0,  "Silence the game while its window is not in focus.",            NULL },
+  { "master_volume",     "Master volume",     "Audio",     KIND_RANGE,  0,   1, .05f,  1,  NULL,                  NULL },
+  { "mute_in_background", "Mute in background", "Audio",   KIND_TOGGLE, 0,   1,   1,   0,  NULL,            NULL },
   { "music",             "Music",             "Audio",     KIND_TOGGLE, 0,   1,   1,   1,  NULL,                                                               NULL },
   { "music_volume",      "Music volume",      "Audio",     KIND_RANGE,  0,   1, .05f,  1,  NULL,                                                               NULL, "music" },
   { "ambience_volume",   "Ambience volume",   "Audio",     KIND_RANGE,  0,   1, .05f,  1,  NULL,                                                               NULL, "music" },
-  { "night_ambience", "Night ambience", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  "Night sounds; needs the day/night cycle.", NULL, "music" },
+  { "night_ambience", "Night ambience", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, "music", "Experiments" },
   { "sound",             "Sound effects",     "Audio",     KIND_TOGGLE, 0,   1,   1,   1,  NULL,                                                               NULL },
   { "effects_volume",    "Effects volume",    "Audio",     KIND_RANGE,  0,   1, .05f,  1,  NULL,                                                               NULL, "sound" },
-  { "creature_walk_voices", "Creature walking sounds", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  "Creatures call out as they start walking.", NULL, "sound" },
+  { "creature_walk_voices", "Creature walking sounds", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, "sound", "Experiments" },
   { "touch_controls_sound", "Touch controls sound", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL },
 
   // input_mode: 0=Auto (matchMedia + first-input detection, see eden-st.html), 1=Touch,
   // 2=Keyboard+Mouse. Auto is the default so nothing changes for players who never open Settings.
-  { "input_mode",        "Input mode",        "Controls",  KIND_ENUM,   0,   2,   1,   0,  "Force one if Auto guesses wrong. Menus work in every mode.", "Auto,Touch,Keyboard+Mouse" },
-  { "hold_to_act",       "Hold to mine/build", "Controls",  KIND_TOGGLE, 0,   1,   1,   1,  "Repeat while the button is held.", NULL },
+  { "input_mode",        "Input mode",        "Controls",  KIND_ENUM,   0,   2,   1,   0,  NULL, "Auto,Touch,Keyboard+Mouse" },
+  { "hold_to_act",       "Hold to mine/build", "Controls",  KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL },
   { "mouse_sensitivity", "Mouse sensitivity", "Controls",  KIND_RANGE,  .25f,  3, .05f,  1,  NULL,                         NULL },
-  { "mouse_sensitivity_y", "Mouse sensitivity (Y)", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  "Vertical, separate from horizontal.",  NULL },
+  { "mouse_sensitivity_y", "Mouse sensitivity (Y)", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  NULL,  NULL },
   { "invert_look",       "Invert look",       "Controls",  KIND_TOGGLE, 0,   1,   1,   0,  NULL,                                                               NULL },
   // Stage L: touch drag-camera rows (Classes/TouchLook.h). Shown only with touch input; the mouse rows are
   // hidden then (eden_settings_native_hidden). Smoothing 0 = raw exactly. Glide is a half-life in seconds, 0 = off (default).
-  { "touch_look_speed",  "Touch look speed",  "Controls",  KIND_RANGE,  .25f,  3, .05f,  1,  "Drag camera, left-right.", NULL },
-  { "touch_look_speed_y", "Touch look speed (Y)", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  "Drag camera, up-down.", NULL },
-  { "touch_look_smoothing", "Touch look smoothing", "Controls", KIND_RANGE, 0,   1, .05f, .2f, "0 follows your finger exactly.", NULL },
-  { "touch_look_glide", "Touch look glide", "Controls", KIND_RANGE, 0, .6f, .05f,  0,  "Camera keeps turning after you lift your finger. 0 stops at once.", NULL },
+  { "touch_look_speed",  "Touch look speed (X)",  "Controls",  KIND_RANGE,  .25f,  3, .05f,  1,  NULL, NULL },
+  { "touch_look_speed_y", "Touch look speed (Y)", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  NULL, NULL },
+  { "touch_look_smoothing", "Touch look smoothing", "Controls", KIND_RANGE, 0,   1, .05f, .2f, NULL, NULL },
+  { "touch_look_glide", "Touch look glide", "Controls", KIND_RANGE, 0, .6f, .05f,  0,  NULL, NULL },
   // Row #24 (gamepad). Two translators read these now — public/eden-gamepad.js on web and
   // port/src/seam/Input_native.cpp (Phase N Stage 2) on native — both of them pure translators
   // over the existing input entry points. The rows deliberately do
@@ -171,7 +171,7 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // INDEX, so prepending options needed a new key: "render_radius" replaced "render_distance" (9,10,12,16 = old
   // indexes 0-3 = new 5-8), migrated once in eden_settings_init.
   // N.6-2b: this is the desktop list; a mobile device class drops the 16 (kMobileRows[] below).
-  { "render_radius",     "Render distance",   "Video",     KIND_ENUM,   0,   8,   1,   5,  "How far the world reaches. Lower is faster; the full change applies when a world opens.", "4,5,6,7,8,9,10,12,16" },
+  { "render_radius",     "Render distance",   "Video",     KIND_ENUM,   0,   8,   1,   5,  NULL, "4,5,6,7,8,9,10,12,16" },
   // Audit item #6 (§4a/§4c.1-2): the drawable used to be pinned to 1136x640 with devicePixelRatio
   // never read at all, so on any modern display the game was a small buffer upscaled — permanently
   // blurry. These two rows are the knobs on the now-dynamic drawable that public/eden-st.html
@@ -183,19 +183,16 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // eden_settings_set() clamp to 100%; eden_get_render_scale_pct() reads a stored 3 as 100%.
   // Hidden and read as 100% from N.4.12 until FT.16 (2026-10-28) replaced the blit with a quad.
   // The default is per device: 75% on Air 2-class hardware (eden_device_air2_class), 100% elsewhere.
-  { "render_scale",      "Render scale",      "Video",     KIND_ENUM,   0,   3,   1,   2,  "Below 100% is softer but cooler and faster.", "50%,75%,100%,125%" },
-  // PW.4b: Sharp UI = a Retina (HIGH_PIXEL_DENSITY) drawable. Off opens the window point-sized (1x), which saved
-  // 0.4-0.8 W on the Air 2 (PW.4 G2) and is that device's default; read at window creation, so a change applies on relaunch.
-  { "sharp_ui",          "Sharp UI",          "Video",     KIND_TOGGLE, 0,   1,   1,   1,  "Full-resolution drawing. Off is cooler and softer. Applies on relaunch.", NULL },
+  { "render_scale",      "Render scale",      "Video",     KIND_ENUM,   0,   3,   1,   2,  NULL, "50%,75%,100%,125%" },
   // H.2: baked top-face shadows (Classes/Shadow.h). CPU meshing only (< 1 % computed), so not in the
   // presets. Default Off until the user's T look picks the shipped one (ROADMAP Stage H).
-  { "shadows",           "Shadows",           "Video",     KIND_ENUM,   0,   2,   1,   1,  "Soft shading under overhangs. Smooth costs a little more meshing.", "Off,Classic,Smooth" },
+  { "shadows",           "Shadows",           "Video",     KIND_ENUM,   0,   2,   1,   1,  NULL, "Off,Classic,Smooth" },
   // Lamp light in shadows: off = a shaded top face by day ignores coloured lamp light (shadows are plain grey).
   { "shadow_lamp_tint",   "Tinted lamp shadows", "Video",    KIND_TOGGLE, 0,   1,   1,   0,  "Lamp light colours shadows, even by day.", NULL },
   // AT.1a: the Atmosphere tier (A7). Default High; eden_apply_profile_defaults seeds Off on Air 2-class iOS.
   // A tier change writes the Atmo-group element rows below (P10); a preset knob (kPresets[].atmosphere).
   { "atmosphere",        "Atmosphere",        "Video",     KIND_ENUM,   0,   3,   1,   2,  "Clouds, precipitation and ambient particles.", "Off,Low,High,Custom" },
-  { "atmosphere_details_open", "Atmosphere details", "Video", KIND_PAGE, 0,   0,   0,   0,  "Switch each element on or off. Edits show as Custom.", "atmosphere" },
+  { "atmosphere_details_open", "Atmosphere details", "Video", KIND_PAGE, 0,   0,   0,   0,  "Edits show as custom.", "atmosphere" },
   // Row #14: an opt-in frame-rate ceiling, mainly for thermal/battery on touch devices (a voxel
   // game at an uncapped rAF is a thermal-throttle machine there — perf-audit §4b). Uncapped is the
   // default for everyone; eden_apply_input_profile() below sets it to 60 the first time a touch
@@ -203,17 +200,17 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // P.14 (decision P.4-4): no 45 on mobile (kMobileRows[] below) -- at vsync 1 on a 60 Hz panel it alternates 16.7 / 33.3 ms
   // frames. The mobile list is 3 long, so the stored index differs from this 4-entry one:
   // eden_get_fps_cap() maps it, the profile seeder remaps, and eden_settings_init migrates once.
-  { "fps_cap",           "Frame rate cap",    "Video",     KIND_ENUM,   0,   3,   1,   0,  "30 or 60 saves battery and heat.", "Uncapped,30,45,60" },
+  { "fps_cap",           "Frame rate cap",    "Video",     KIND_ENUM,   0,   3,   1,   0,  NULL, "Uncapped,30,45,60" },
   // G.5b-4 (renderer plan §7): ES 1.1 per-vertex lighting as 2.1 drew it. Off = the port's unlit look
   // before G.5b-4. Read by the GL backend's drawLit (R8); creatures are lit either way. Not in the presets.
-  { "original_lighting", "Original lighting", "Video",     KIND_TOGGLE, 0,   1,   1,   1,  "Shading on debris and fireworks, as in Eden 2.1.", NULL },
+  { "original_lighting", "Original lighting", "Video",     KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL, NULL, "Experiments" },
   { "heading_video_view", "View", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
   { "fov",               "Field of view",     "Video",     KIND_RANGE,  60, 110,   1,  80,  "80 is the original.",                    NULL },
   { "crosshair",         "Crosshair",         "Interface", KIND_TOGGLE, 0,   1,   1,   1,  NULL,             NULL },
-  { "block_preview",     "Block preview",     "Interface", KIND_TOGGLE, 0,   1,   1,   0,  "Shows where the next block goes.",      NULL },
-  { "ui_scale",          "UI scale",          "Video",     KIND_ENUM,   0,   4,   1,   0,  "Size of menus and HUD. Auto picks for this device.", "Auto,100%,125%,150%,200%" },
+  { "block_preview",     "Block preview",     "Interface", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "Experiments" },
+  { "ui_scale",          "UI scale",          "Video",     KIND_ENUM,   0,   4,   1,   0,  NULL, "Auto,100%,125%,150%,200%" },
   { "heading_video_comfort", "Comfort", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
-  { "reduce_flashing",   "Reduce flashing",   "Video",     KIND_TOGGLE, 0,   1,   1,   0,  "Lightning dims the sky gently instead of flashing.", NULL },
+  { "reduce_flashing",   "Reduce flashing",   "Video",     KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "Experiments" },
 
   // AT.1a P10: one switch per element, set by the tier above (kAtmoTier[]). Group Atmo = the atmo.* cvars; hidden from the panel.
   { "precip",            "Rain and snow",       "Atmo",       KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL, NULL, "atmosphere" },
@@ -232,32 +229,36 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   { "fullscreen",        "Fullscreen",        "Video",     KIND_TOGGLE, 0,   1,   1,   0,  "Fill the screen. F11 toggles it.", NULL },
   { "display_layout",    "Layout aspect",     "Video",     KIND_ENUM,   0,   2,   1,   0,  NULL, "Auto,Classic 16:9,Adaptive" },
 
-  // Experiments: opt-in, off by default.
-  { "camera_view",       "Camera view",       "Video", KIND_ENUM,   0,   2,   1,   0,  "Third person shows your body. F5 cycles.", "First person,Third person,Third person (front)", NULL, "Experiments" },
+  // Experiments: opt-in rows (all off by default but Force sharp UI).
+  { "camera_view",       "Camera view",       "Video", KIND_ENUM,   0,   2,   1,   0,  NULL, "First person,Third person,Third person (front)", NULL, "Experiments" },
+  // PW.4b: Force sharp UI = a Retina (HIGH_PIXEL_DENSITY) drawable, on by default on every device. Off opens the window
+  // point-sized (1x), which saved 0.4-0.8 W on the Air 2 (PW.4 G2); read at window creation, so a change applies on
+  // relaunch. Console name stays video.sharp_ui; drawn on the Experiments tab.
+  { "sharp_ui",          "Force sharp UI",    "Video",     KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL, NULL, "Experiments" },
   // MB.4: the small-blocks size control (Build long-press, key X) exists only while this is on (default off).
-  { "developer_tools",   "Developer tools",   "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Adds a console button next to the settings icon and Debug to the pause menu (singleplayer).", NULL },
+  { "developer_tools",   "Developer tools",   "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Developer console and debug menu", NULL },
   // DN.2 (WORKING/day-night-cycle-plan-2026-10-31.md U1): the clock runs and is saved per world, but
     // MP.8: comma-separated matchmaker addresses (host[:port], default 27020); empty = no Matchmakers tab.
   { "online_sources_open", "Online sources", "Experiments", KIND_PAGE, 0,   0,   0,   0,  "Matchmakers and the mod catalogue.", "online" },
-  { "mp_matchmakers",    "Matchmakers",       "Experiments", KIND_TEXT,   0,   0,   0,   0,  "Lists other servers. Off when empty.", NULL, NULL, "online" },
+  { "mp_matchmakers",    "Matchmakers",       "Experiments", KIND_TEXT,   0,   0,   0,   0,  NULL, NULL, NULL, "online" },
   // K.3-5/6 (WORKING/mod-manager-plan-2026-11-01.md): "Mods" opens the manager (main menu only; the row's
   // text is unused). The catalogue URL is the Get Mods tab's source (M7); empty = the tab is hidden.
-  { "mods_catalogue_url","Get Mods catalogue", "Experiments", KIND_TEXT,  0,   0,   0,   0,  "Address of a mod catalogue (http or https). Empty hides Get Mods.", NULL, NULL, "online" },
+  { "mods_catalogue_url","Get Mods catalogue", "Experiments", KIND_TEXT,  0,   0,   0,   0,  NULL, NULL, NULL, "online" },
 
   // B.5b-1b (2026-10-12): the periodic save that replaced the walk reload's. Off leaves saving to
   // the ring's evict-saves (a modified column leaving the window -- never optional, or the edit is
   // lost), warp, exit, the Save button and app background. Read as g_autosave_seconds (FileManager.h).
   { "heading_world_saves", "Saves", "World", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
-  { "autosave",          "Autosave",          "Saves",       KIND_ENUM,   0,   3,   1,   3,  "Off still saves on exit and warp.", "Off,1 min,2 min,5 min", NULL, "World" },
+  { "autosave",          "Autosave",          "Saves",       KIND_ENUM,   0,   3,   1,   3,  NULL, "Off,1 min,2 min,5 min", NULL, "World" },
   // Stage S / S.5e (the user, 2026-10-10): every `.emod` is 256z by default. Read through
   // eden_get_upgrade_256z() by FileManager's convert-on-play, native Get Worlds and the web Storage
   // tab's import; the convert prompt's "Keep 64z" overrides it for one world.
-  { "upgrade_256z",      "Convert to 256 high", "Saves", KIND_TOGGLE, 0, 1, 1, 1, "Upgrade 64z worlds to 256z when converting: room to build up to y 255. Uses more memory.", NULL, NULL, "World" },
+  { "upgrade_256z",      "Convert to 256 high", "Saves", KIND_TOGGLE, 0, 1, 1, 1, NULL, NULL, NULL, "World" },
   // LM.3: a world with no lamp-light choice yet gets New Dawn when it was imported at 256z (Get Worlds, .eden), else Legacy.
   // Read through eden_get_auto_lamp_light() by FileManager::finishLoadOnMain.
-  { "auto_lamp_light",   "Auto-detect lamp light", "Saves", KIND_TOGGLE, 0, 1, 1, 1, "Imported 256z worlds that have no lamp-light choice yet open in New Dawn. Change it per world in World Properties.", NULL, NULL, "World" },
+  { "auto_lamp_light",   "Auto-detect lamp light", "Saves", KIND_TOGGLE, 0, 1, 1, 1, NULL, NULL, NULL, "World" },
   // Multiplayer sessions have no world record to store a choice in, so one setting covers every server.
-  { "server_lamp_light", "Server lamp light", "Saves", KIND_ENUM, 0, 1, 1, 1, "Lamp light on multiplayer servers. New Dawn: wide, smooth pools. Legacy: the original small, stepped pools. Applies when you join.", "Legacy,New Dawn", NULL, "World" },
+  { "server_lamp_light", "Server lamp light", "Saves", KIND_ENUM, 0, 1, 1, 1, NULL, "Legacy,New Dawn", NULL, "World" },
 };
 static const int kSettingCount = (int)(sizeof(kSettings) / sizeof(kSettings[0]));
 
@@ -408,10 +409,9 @@ extern "C" void eden_settings_set(int i, float v);   // defined further down in 
 // eden_device_air2_class). "Mobile" below = every class but desktop: the shorter option lists, the 30/60 frame caps.
 static inline bool eden_is_mobile(void) { return eden_device_class() != EDEN_DEVICE_DESKTOP; }
 // PW.4b: does this launch open a Retina drawable? Read straight from the prefs file (the window exists before the
-// settings model loads). A stored Sharp UI choice wins; otherwise Air 2-class iOS opens 1x and everything else sharp.
+// settings model loads). A stored choice wins; otherwise every device opens sharp (the row's default).
 extern "C" int eden_sharp_ui_wanted(void) {
     if (eden_prefs_type("sharp_ui") == 1) return eden_prefs_get_int("sharp_ui", 1000) != 0;
-    if (eden_device_air2_class()) return 0;
     return 1;
 }
 // The device's render_scale default, as an option index (0 = 50%, 1 = 75%, 2 = 100%).

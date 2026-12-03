@@ -22,7 +22,7 @@ static inline int trait_info(int t) { return (unsigned)t < BLOCK_IDS ? blockinfo
 // ---- Sound sets (BlockTraits.cpp). A set names one SOUND_TYPES id (Resources.h) per event; land and
 // step may be -1 (silent). `blockSoundSet[t]` picks the set of type t; set 0 is `eden:generic` (air, the
 // missing block and every row a table does not name). Rows 128..255 come from the palette's definitions
-// (BlockRegistry::resolve) or the missing block (eden_set_missing_block_row).
+// (BlockRegistry::resolve) or the missing block (block_row_missing).
 enum { TRAIT_TNT_OTHER = 0, TRAIT_TNT_DIRT = 1, TRAIT_TNT_STONE = 2, TRAIT_TNT_GLASS = 3 };   // explosion mix
 enum { SOUND_SETS_MAX = 64 };
 struct BlockSoundSet {
@@ -32,7 +32,7 @@ struct BlockSoundSet {
 };
 extern BlockSoundSet blockSoundSets[SOUND_SETS_MAX];
 extern int blockSoundSetCount;
-extern uint8_t blockSoundSet[BLOCK_IDS];
+// blockSoundSet[BLOCK_IDS] (declared in Globals.h, a BLOCK_TABLES row).
 // -1 when no set has that name.
 int trait_soundSetByName(const char* name);
 
@@ -68,7 +68,7 @@ enum {
     ART_PARTICLE = 32,  // BlockBreak debris (also by drawn tile: tileParticleArt)
     ART_ALL = 63,
 };
-extern uint8_t blockPaintArt[BLOCK_IDS];
+// blockPaintArt[BLOCK_IDS] (declared in Globals.h, a BLOCK_TABLES row).
 static inline bool trait_paintArt(int t, int site) { return (unsigned)t < BLOCK_IDS && (blockPaintArt[t] & site); }
 static inline bool trait_paintArtChunk(int t) { return trait_paintArt(t, ART_CHUNK); }
 static inline bool trait_paintArtBatch(int t) { return trait_paintArt(t, ART_BATCH); }

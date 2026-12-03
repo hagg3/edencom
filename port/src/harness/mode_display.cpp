@@ -786,7 +786,7 @@ int run_rejoin_selftest() {
     if (fixtureThere) check(havePack, "the example pack copies in (mod tiles change at every world entry)", fixture.c_str());
     else std::printf("[eden-rejoin] SKIP the atlas re-upload toggle: no example pack at %s (copy it to <docs>/pack-fixtures/)\n",
                      fixture.c_str());
-    const char* const kWeather[3] = {"weather storm", "weather snow", "weather rain"};
+    const char* const kWeather[3] = {"weather.now storm", "weather.now snow", "weather.now rain"};
     for (int c = 0; c < cycles; ++c) {
         if (havePack) {
             if (c % 2 == 0) eden_fs_move(packOut, packIn); else eden_fs_move(packIn, packOut);

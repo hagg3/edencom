@@ -154,16 +154,16 @@ record ([emod-file-format.md](emod-file-format.md)) maps each to a `namespace:pa
 world, never freed (D8).
 - **Load never rewrites a voxel (D11).** `FileManager::loadWorld` calls `BlockRegistry::resetWorld()` first
   (new worlds and multiplayer sessions have no palette); `loadEmodWorld` reads the record and calls
-  `loadPalette`, which runs `resolve()` before the first column is read: rows 128–255 of `blockinfo`,
-  `blockColor`, `blockTypeFaces`, `hudBlocksMap`, `blockTntMap` come from the definition registered under
-  each name, and `g_shadow_caster` is rebuilt (`shadow_buildCasterTable`).
+  `loadPalette`, which runs `resolve()` before the first column is read: rows 128–255 of every per-type
+  table (the `BLOCK_TABLES` list in `Globals.h`) come from the definition registered under each name, and
+  `g_shadow_caster` is rebuilt (`shadow_buildCasterTable`).
 - **The missing block (D4/D10/D12).** A byte with no entry, or whose definition is not loaded, gets the
-  placeholder rows (`eden_set_missing_block_row`, `Globals.cpp`; static init fills all 128 with them):
+  placeholder rows (`block_row_missing`, `Globals.cpp`; static init fills all 128 with them):
   `blockinfo` = `IS_HARD | IS_MISSING` (solid, breakable like stone, not flammable), every face
   `TEX_MISSING` (atlas tile 65, a magenta/black checker), `blockColor` magenta (particles), `hudBlocksMap`
   −1, `blockTntMap` 0, `blockSoundSet` 0 (`eden:generic`), `blockPaintArt` 0. `IS_MISSING` (bit 17, runtime only) makes the fill pass draw it unpainted; its
   paint byte is kept. Toggling a mod off and on loses nothing.
-- **Definitions** (`BlockDef`: name, fallback stock type + paint, the table rows; K.2-2 added `soundSet` and `paintArt`) are keyed by name.
+- **Definitions** (`BlockDef`: name, fallback stock type + paint, and a `BlockRow`, one field per `BLOCK_TABLES` entry) are keyed by name.
   Since K.2-4 the game registers them from **mod packs** at every world entry (`ContentPack::loadMods`,
   `World::loadWorld`, before the load pthread; `docs/content-packs.md` "Mod packs"): one definition per valid
   block, named `<pack id>:<block id>`, kind `cube` + traits, and the previous load's are unregistered first
@@ -217,8 +217,8 @@ chains were per-event, so a set is a tuple, not a material (brick builds as ston
 with *Fire melts ice* on ice built and broke as wood; the tables do not (`--content-dump` fails if a fire toggle
 moves a sound).
 
-Rows 128–255: `BlockRegistry::BlockDef` carries `soundSet` and `paintArt` beside `info` (so the new bits travel
-with it), `resolve()` writes them, and `eden_set_missing_block_row` sets set 0 / no art. Since K.2-3 every stock
+Rows 128–255: `blockSoundSet` and `blockPaintArt` are `BLOCK_TABLES` entries (`Globals.h`), so a `BlockDef` carries
+them beside `info`, `resolve()` writes them, and the missing block has set 0 / no art. Since K.2-3 every stock
 row of these tables (sets, per-type set and art mask, tile twins) is data in the `eden` pack
 ([content-packs.md](content-packs.md)): `"sound_sets"`, each block's `"sounds"`/`"paint_art_sites"`/`paint_art`
 trait, each tile's `"unpainted"`/`"particle_art"`.
@@ -342,6 +342,8 @@ n³ cells (n = 2 for ½ blocks, 4 for ¼) are in its chunk's `TerrainChunk::host
 (`Classes/SmallHost.h`: `idx` = CC index, `n`, `cells` = n³ types then n³ paints, index `(cx·n + cz)·n + cy`)
 sorted by `idx`, empty in almost every chunk (24 B per chunk + 132 B per host, ≤ 256 hosts per chunk). Stock
 had only commented-out scaffolding (a dense `SmallBlock*` array that never shipped); it is gone.
+- **First use asks once** (player placement only, `Hud::confirmSmallBlocks` from `Player::smallEdit`): a world without FileHeader bit 1 shows "This world will need Emod 0.7+"; OK lets the next tap place (and `prepareSmallBlocks` sets the bit), Cancel places nothing. `Terrain::setCell` itself never asks.
+- **Badges:** `FileManager::getName(name,&badges)` and `WorldProps::badges` read bit 1 (EXP) and the palette bit (MOD) from the header-only open; the My Worlds row draws them as chips (`ListRow::setBadges`), World Properties as two value rows.
 - **One API** on `Terrain`: `hostAt`, `setCell(x,z,y, m, cx,cz,cy, type, paint, &why)` (a 1/m cell; a plain voxel
   of an allowed type becomes a host of itself first, a ¼ cell upgrades a ½ host losslessly, and the result is
   stored canonical: uniform → that block or air, a ¼ host that fits ½ → ½) and `clearHost`. It refuses in a

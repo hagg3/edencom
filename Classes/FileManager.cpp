@@ -604,7 +604,8 @@ bool FileManager::renameWorld(const std::string& file_name, const std::string& d
     return ok;
 }
 
-std::string FileManager::getName(const std::string& nameIn){
+std::string FileManager::getName(const std::string& nameIn,int* badges){
+    if(badges)*badges=0;
     // G.2b-2: a name with no UTF-8 form is "" (it was nil: Menu::loadWorlds lists it as "Unknown World");
     // G.2b-4: fm_ns, which is what fm_s(nsstring(..)) did.
     std::string n=nameIn;
@@ -624,6 +625,7 @@ std::string FileManager::getName(const std::string& nameIn){
         std::vector<uint8_t> raw;
         if(st.readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(WorldFileHeader))return "error~";
         WorldFileHeader h; memcpy(&h,&raw[0],sizeof(h));
+        if(badges)*badges=(st.smallFlag()?WB_EXP:0)|(st.paletteFlag()?WB_MOD:0);
         h.name[49]=0;
         if(!h.name[0])return "error";
         return fm_ns(std::string(h.name));
@@ -1205,7 +1207,7 @@ void FileManager::listWorlds(std::vector<WorldEntry>* out){
         }
         WorldEntry e;
         e.key=f;
-        e.name=getName(f);
+        e.name=getName(f,&e.badges);
         if(e.name.empty())e.name="Unknown World";   // a name with no UTF-8 form
         if(e.name=="error~")continue;
         e.needs_convert=needs;
@@ -2538,6 +2540,7 @@ bool FileManager::readWorldProperties(const std::string& file_name,WorldProps* o
     p.genSource=WP_GEN_RECORD; memset(&p.gen,0,sizeof(p.gen));
     p.originalBytes=0; p.createdUnix=0; p.columns=-1; p.signs=-1; p.goldencubes=-1; p.convertedVersion=0;
     p.openMs=0;
+    p.badges=0;
     p.skyLocked=false; p.weatherLocked=false; p.skyT=SkyCycle::DEFAULT_TIME;
     p.lampMode=LIGHT_MODE_LEGACY;
     const std::string fn=file_name,path=docs+"/"+fn;
@@ -2556,6 +2559,7 @@ bool FileManager::readWorldProperties(const std::string& file_name,WorldProps* o
         p.height=st.bands()*CHUNK_SIZE;
         p.columns=(int)st.columnCount();
         p.createdUnix=(long long)st.createdUnix();
+        p.badges=(st.smallFlag()?WB_EXP:0)|(st.paletteFlag()?WB_MOD:0);
         std::vector<uint8_t> kraw;   // DN.6: the clock, for Lock time of day
         if(st.hasRecord(emod::T_SKY_CLOCK)&&st.readRecord(emod::T_SKY_CLOCK,kraw)<=emod::EdenWorldStore::READ_FALLBACK&&!kraw.empty())
             SkyCycle::decode(&kraw[0],kraw.size(),&p.skyT,&p.skyLocked);

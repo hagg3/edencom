@@ -138,6 +138,7 @@ public:
     // K.2-5: turn a pending mod selection into a real palette id before a build. TRUE when blocktype is
     // now a placeable type; FALSE when nothing may be placed this tap (confirm dialog up, refusal toasted).
     bool resolveModBlock();
+    bool confirmSmallBlocks();   // MB.8: false = the first-small-block dialog is up (or was just answered Cancel)
     // UX.8-3 (docs/ui.md "Hotbar"): the one way a hotbar slot reaches the hand. BLOCK sets blocktype +
     // block_paintcolor and MODE_BUILD, COLOUR sets paintColor and MODE_PAINT, and an open picker closes.
     // keepMode (world entry) leaves `mode` alone and shows no toast. false = refused, hand unchanged.

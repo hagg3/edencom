@@ -47,6 +47,7 @@ extern "C" int eden_pick_block_at_crosshair(void);   // port/src/seam/Input.cpp
 extern "C" void eden_set_move_input(float forward, float strafe, float speedMul);   // port/src/seam/Input.cpp
 
 extern int g_mesh_fill_mismatch;
+extern float player_eye_offset;   // Classes/Player.cpp (MB.13)
 
 using namespace harness;
 
@@ -641,6 +642,25 @@ void section_edit() {
     h = t->hostAt(p.x, p.z, p.y);
     check(h && sp_cellPaint(*h, fc.m, fc.cx, fc.cz, fc.cy) == 7 && t->getColor(p.x, p.z, p.y) == 0, "Player::smallEdit paints the cell; the voxel's own paint byte stays 0", "");
 
+    // MB.10: the middle-click pick carries the picked cell's paint, not the host voxel's
+    hud->mode = MODE_MINE;
+    hud->block_paintcolor = 0;
+    look(0, 0.3f, 0.6f);
+    check(eden_pick_block_at_crosshair() == TYPE_STONE && hud->block_paintcolor == 7, "the pick of a painted 1/2 cell carries its paint", "");
+    hud->buildDiv = 4;
+    hud->mode = MODE_PAINT;
+    hud->paintColor = 11;
+    look(0, 0.3f, 0.6f);
+    p = pick(FC_DESTROY);
+    fc = fwc_cell;
+    pl->smallEdit(MODE_PAINT, p, fc);
+    hud->mode = MODE_MINE;
+    hud->block_paintcolor = 0;
+    look(0, 0.3f, 0.6f);
+    std::snprintf(d, sizeof d, "paint %d cell m %d", hud->block_paintcolor, fwc_cell.m);
+    check(eden_pick_block_at_crosshair() == TYPE_STONE && fwc_cell.m == 4 && hud->block_paintcolor == 11, "the pick of a painted 1/4 cell carries its paint", d);
+    hud->buildDiv = 2;
+
     // b: whole-block edits on a host
     hud->buildDiv = 1;
     hud->mode = MODE_MINE;
@@ -715,6 +735,7 @@ void section_collide() {
     for (int cx = 0; cx < 4; cx++)
         for (int cz = 0; cz < 4; cz++)
             for (int cy = 0; cy < 3; cy++) t->setCell(bx + 12, Z + 1, y, 4, cx, cz, cy, TYPE_STONE, 0, &why);
+    float minEye = 0;    // MB.13: the lowest eye offset during the last walk
     float maxFeet = 0;   // the highest the walker's feet got during the last walk
     auto walk = [&](float x0, float z0, int state) {
         fly_set_state(state);
@@ -723,12 +744,14 @@ void section_collide() {
         tick(30);
         float feet0 = pl->pos.y - pl->boxheight / 2;
         maxFeet = 0;
+        minEye = 0;
         pl->yaw = 0;
         for (int i = 0; i < 400; i++) {   // a tick is ~2 ms of engine time, and the ground ramp is slow: hold 5 b/s
             if (state) eden_set_move_input(1.0f, 0.0f, 1.0f);
             else pl->vel.x = 5.0f;
             tick(1);
             maxFeet = std::fmax(maxFeet, pl->pos.y - pl->boxheight / 2);
+            minEye = std::fmin(minEye, player_eye_offset);
         }
         eden_set_move_input(0.0f, 0.0f, 1.0f);
         tick(2);
@@ -738,6 +761,11 @@ void section_collide() {
     float feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "feet %.3f -> %.3f, x %.2f (slab at %d)", f0, feet, pl->pos.x - bx, 4);
     check(pl->pos.x > bx + 4.2f && feet >= y + 0.5f - 0.02f && feet < y + 0.6f, "walking into a 1/2 slab steps onto it (no autojump needed)", d);
+    // MB.13: the eye lagged the step (collision above is unchanged) and has caught up since
+    std::snprintf(d, sizeof d, "offset %.4f", player_eye_offset);
+    check(player_eye_offset == 0 && std::fabs(World::getWorld->cam->py - (pl->pos.y + 3 * pl->boxheight / 10)) < 0.003f, "step smoothing: the eye offset has decayed to 0 once standing on the slab", d);
+    std::snprintf(d, sizeof d, "lowest offset %.3f", minEye);
+    check(minEye < -0.2f && minEye >= -0.55f, "step smoothing: stepping onto the 1/2 slab put the eye below the body, then it caught up", d);
     f0 = walk(bx + 6.5f, Z - 0.5f, 0);
     feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "highest feet %.3f, x %.2f", maxFeet, pl->pos.x - bx);

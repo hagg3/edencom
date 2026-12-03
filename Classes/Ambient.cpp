@@ -23,7 +23,7 @@ int eden_lamp_positions(float ex,float ey,float ez,float radius,int cap,float (*
 namespace {
 using namespace Ambient;
 
-struct P { float x,y,z,vx,vy,vz,age,life,phase; uint8_t kind,paint; bool live; };   // paint: an ember's lava colour
+struct P { float x,y,z,vx,vy,vz,age,life,phase; uint8_t kind,paint; bool live; };   // paint: an ember's lava colour, a leaf's source-cell paint
 P g_p[POOL];
 int g_n=0,g_kind[KINDS]={0},g_drawn=0;
 long g_spawned=0;
@@ -110,7 +110,11 @@ bool feeds(Terrain* t,Kind k,int x,int y,int z){
 void emitAt(Terrain* t,Kind k,int x,int y,int z){
     switch(k){
         case FIREFLY:add(FIREFLY,x+rnd(),y+rng(1.2f,2.6f),z+rnd());break;
-        case LEAF:   add(LEAF,x+rnd(),y-0.05f,z+rnd());break;
+        case LEAF:{
+            // UI.15: the falling leaf keeps the paint of the leaf block it came from.
+            const int c=t->getColor(x,z,y);
+            if(P* p=add(LEAF,x+rnd(),y-0.05f,z+rnd()))p->paint=(uint8_t)(c>0?c:0);
+            break;}
         case EMBER:{
             // AT.11b: a pop of 1-3 sparks off one point, tinted by the lava's paint (green "acid" gives green).
             const int c=t->getColor(x,z,y);
@@ -268,7 +272,10 @@ void render(){
             case FIREFLY:{
                 const float blink=0.5f+0.5f*sinf(p.age*3.2f+p.phase*3.0f);
                 r=1.0f;g=0.95f;b=0.45f;a=fade*(0.20f+0.60f*blink*blink);sz=0.05f;break;}   // AT.11b: 0.05 (was 0.09)
-            case LEAF:  r=0.40f*L[0];g=0.62f*L[1];b=0.18f*L[2];a=0.95f*fade;sz=0.14f;break;
+            case LEAF:{
+                // UI.15: painted leaves fall in their paint; unpainted ones in the leaves texture's average green.
+                const float lr=p.paint?colorTable[p.paint].x:0.40f,lg=p.paint?colorTable[p.paint].y:0.62f,lb=p.paint?colorTable[p.paint].z:0.18f;
+                r=lr*L[0];g=lg*L[1];b=lb*L[2];a=0.95f*fade;sz=0.14f;break;}
             case MOTE:  r=0.98f*L[0];g=0.95f*L[1];b=0.85f*L[2];a=0.45f*fade;sz=0.035f;break;
             case EMBER:{
                 // AT.11b: hot (near white) to cooling, flickering; unpainted lava gives yellow -> orange -> dull red,

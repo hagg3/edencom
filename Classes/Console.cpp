@@ -17,7 +17,7 @@
 #include "Util.h"
 #include "WorldTrailer.h"
 #include "SkyCycle.h"   // DN.2: world.time
-#include "Weather.h"    // AT.1c: weather / weatherlock; SX.6: weather.now, weather.lock
+#include "Weather.h"    // SX.6: weather.now, weather.lock (MO-3: they replaced the weather / weatherlock verbs)
 #include "MpWorld.h"   // MP.3a: world.* writes are refused in a session
 #include "eden_prefs.h"   // G.2b-1: console.history
 #include "ContentPack.h"   // K.2-4: packs
@@ -404,7 +404,7 @@ float wWeatherNow(int) {
     return Weather::forceSnow() ? 4.0f : (float)Weather::kind();   // 4 = the "Snow" label
 }
 void wSetWeatherNow(int, float v) {
-    if (!world() || !Weather::active()) return;   // as the `weather` verb: Gameplay > Weather off = nothing
+    if (!world() || !Weather::active()) return;   // Gameplay > Weather off = nothing (as eden.weather)
     const int k = std::max(0, std::min(4, (int)std::lround(v)));
     Weather::setByName(k == 4 ? "snow" : Weather::name(k), 0);
 }
@@ -446,13 +446,13 @@ void bridgeWorld() {
     lt.kind = KIND_TOGGLE; lt.min = 0; lt.max = 1; lt.step = 1; lt.def = 0; lt.apply = APPLY_LIVE;
     lt.get = wLockTime; lt.set = wSetLockTime;   // no reset: world state, not a setting (`reset all` leaves it)
     addCvar(lt);
-    Cvar wn = {};   // SX.6: the `weather KIND` verb as a choice
+    Cvar wn = {};   // SX.6: the weather kind as a choice
     wn.name = "weather.now"; wn.label = "Weather now";
     wn.help = "The weather here now; setting it starts that kind (a drawn length). Needs Gameplay > Weather.";
     wn.kind = KIND_ENUM; wn.min = 0; wn.max = 4; wn.step = 1; wn.def = 0; wn.options = kWeatherNowLabels;
     wn.apply = APPLY_LIVE; wn.get = wWeatherNow; wn.set = wSetWeatherNow;
     addCvar(wn);
-    Cvar wl = {};   // SX.6: `weatherlock on|off` as a switch
+    Cvar wl = {};   // SX.6: the weather lock as a switch
     wl.name = "weather.lock"; wl.label = "Lock weather";
     wl.help = "On: the current weather never ends. Saved with the world. Needs Gameplay > Weather.";
     wl.kind = KIND_TOGGLE; wl.min = 0; wl.max = 1; wl.step = 1; wl.def = 0; wl.apply = APPLY_LIVE;
@@ -625,37 +625,6 @@ void cmdHistory(Ctx& c) {
     for (size_t i = 0; i < g_history.size(); ++i) c.print("%zu  %s", i + 1, g_history[i].c_str());
 }
 
-// AT.1c: `weather [KIND] [SECS]` and `weatherlock on|off` (plan §10; Weather.h).
-void weatherLine(Ctx& c) {
-    const char* what = Weather::forceSnow() ? "snow" : Weather::name(Weather::kind());
-    c.print("weather: %s, intensity %.2f, %s%s", what, Weather::intensity(),
-            Weather::locked() ? "locked" : "next spell in ", Weather::locked() ? "" : (std::to_string((int)Weather::secondsLeft()) + " s").c_str());
-}
-void cmdWeather(Ctx& c) {
-    if (!Weather::active()) { c.error("Weather is off (Settings > Gameplay > Weather)"); return; }
-    if (c.args.empty()) { weatherLine(c); return; }
-    const std::string k = lower(c.args[0]);
-    bool snow;
-    const int kind = Weather::kindByName(k.c_str(), &snow);
-    if (kind < 0) { c.error("weather needs clear, overcast, rain, storm or snow"); return; }
-    float secs = 0;
-    if (c.args.size() > 1) {
-        char* end = NULL;
-        const double v = std::strtod(c.args[1].c_str(), &end);
-        if (!end || *end || !(v > 0) || v > 1e7) { c.error("SECS is a number of seconds above 0"); return; }
-        secs = (float)v;
-    }
-    Weather::set((Weather::Kind)kind, secs, snow);
-    weatherLine(c);
-}
-void cmdWeatherlock(Ctx& c) {
-    if (!Weather::active()) { c.error("Weather is off (Settings > Gameplay > Weather)"); return; }
-    const std::string a = c.args.empty() ? std::string() : lower(c.args[0]);
-    if (c.args.size() != 1 || (a != "on" && a != "off")) { c.error("weatherlock needs on or off"); return; }
-    Weather::setLocked(a == "on");
-    weatherLine(c);
-}
-
 void cmdEcho(Ctx& c) { c.print("%s", join(c.args).c_str()); }
 
 void cmdWhere(Ctx& c) {
@@ -747,7 +716,9 @@ void cmdPacks(Ctx& c) {
         if (!shown) c.error("No blocks loaded from a pack called %s", want.c_str());
         return;
     }
-    if (r.packs.empty() && r.lines.empty()) { c.print("No mod packs: put one in Documents/Packs and open the world again"); return; }
+    World* const ww = world();   // G9: a world can name packs that are not installed, even with none installed
+    const std::vector<ContentPack::WorldMod> wmods = ww ? ContentPack::worldMods(ww->fm->documents) : std::vector<ContentPack::WorldMod>();
+    if (r.packs.empty() && r.lines.empty() && wmods.empty()) { c.print("No mod packs: put one in Documents/Packs and open the world again"); return; }
     for (size_t i = 0; i < r.packs.size(); ++i) {
         const ContentPack::ModPack& p = r.packs[i];
         if (p.state == ContentPack::PACK_DISABLED) c.print("%s: off", p.folder.c_str());
@@ -771,12 +742,10 @@ void cmdPacks(Ctx& c) {
     c.print("%zu block(s); atlas tiles %d of %d opaque, %d of %d transparent", r.blocks.size(), used[0],
             ATLAS_TILES - ContentPack::ATLAS1_FREE_FIRST, used[1], (ATLAS_TILES - ContentPack::ATLAS2_FREE_FIRST) / ContentPack::ATLAS2_FRAMES);
     // K.3: what this world's palette names (plan M4), and the mod-list hash a server would advertise.
-    if (World* w = world()) {
-        static const char* st[] = {"loaded", "off", "not installed"};
-        for (const ContentPack::WorldMod& m : ContentPack::worldMods(w->fm->documents)) {
-            if (m.state == ContentPack::WMOD_LOADED) c.print("This world uses %s (%d block(s)): %s", m.id.c_str(), m.blocks, st[m.state]);
-            else c.error("This world uses %s (%d block(s)): %s", m.id.c_str(), m.blocks, st[m.state]);
-        }
+    static const char* st[] = {"loaded", "off", "not installed"};
+    for (const ContentPack::WorldMod& m : wmods) {
+        if (m.state == ContentPack::WMOD_LOADED) c.print("This world uses %s (%d block(s)): %s", m.id.c_str(), m.blocks, st[m.state]);
+        else c.error("This world uses %s (%d block(s)): %s", m.id.c_str(), m.blocks, st[m.state]);
     }
     const std::string h = ContentPack::modsHash();
     if (!h.empty()) c.print("Mod list hash %.16s", h.c_str());
@@ -918,8 +887,6 @@ void init() {
     addCommand("reset", "VARIABLE | GROUP | all", "Back to the default. `reset all yes` resets every setting and key.", 0, {ARG_CVAR}, cmdReset);
     addCommand("clear", "", "Empties the scrollback.", 0, {}, cmdClear);
     addCommand("history", "", "The lines you ran last.", 0, {}, cmdHistory);
-    addCommand("weather", "[clear|overcast|rain|storm|snow] [SECS]", "Shows the weather, or starts that kind now (for SECS seconds; else a drawn length). Needs Gameplay > Weather.", CF_WORLD, {CmdScript::ARG_TEXT, CmdScript::ARG_NUMBER}, cmdWeather);
-    addCommand("weatherlock", "on|off", "On: the current weather never ends. Saved with the world.", CF_WORLD, {CmdScript::ARG_TEXT}, cmdWeatherlock);
     addCommand("echo", "[TEXT]", "Prints TEXT here only (say also toasts).", 0, {CmdScript::ARG_TEXT}, cmdEcho);
     addCommand("where", "", "Your cell, the anchor and the cell you look at, with their offsets.", CF_WORLD, {}, cmdWhere);
     addCommand("anchor", "[me | look | X Y Z]", "What 0 0 0 means: the cell under you (me), the cell you look at, or a fixed cell.", CF_WORLD, {}, cmdAnchor);

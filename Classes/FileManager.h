@@ -135,7 +135,10 @@ public:
     // G.2b-2: every name/path parameter is a std::string, and a std::string return of "" means what
     // nil meant (getName: unreadable as UTF-8 text; pairedEmodFor/originalOf/conversionError/
     // pendingOriginal: none). getName still answers "error~"/"error" for a missing/blank header.
-    std::string getName(const std::string& file_name);
+    // MB.9: `badges` (optional) gets WB_EXP / WB_MOD from the .emod's FileHeader flags (the header-only open already read
+    // them; 0 for any other kind of file).
+    enum { WB_EXP=1, WB_MOD=2 };
+    std::string getName(const std::string& file_name,int* badges=NULL);
     // N.4.5: the world list's rename. Rewrites WorldFileHeader::name in place and nothing else;
     // a world with no file yet (created, never played) needs no write — its first save takes the
     // name from Menu::selected_world. Returns FALSE only if a file exists and the write failed.
@@ -215,7 +218,7 @@ public:
     // disagree. Folder worlds + loose .emod by world.emod mtime (newest first, ties by key), then dropped
     // sources (.eden/archives that still need converting) by name. A .eden with a paired .emod is hidden and
     // its size goes on the .emod's original_bytes. Adoption is NOT run here (callers run adoptLooseWorlds first).
-    struct WorldEntry{ std::string key,name; long long mtime=0,original_bytes=0; bool needs_convert=false; };
+    struct WorldEntry{ std::string key,name; long long mtime=0,original_bytes=0; bool needs_convert=false; int badges=0; };
     void listWorlds(std::vector<WorldEntry>* out);
     bool removeWorldDir(const std::string& relDir);
     // K.0w-2 (plan §4): recovers any `Worlds/.<id>.migrating` and moves every loose, readable `<X>.emod`

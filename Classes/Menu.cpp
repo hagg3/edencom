@@ -84,6 +84,7 @@ struct MenuKit {
     float           homeTileW;  // the tile width the labels were last fitted to
     GLW::ListRow    rows[MK_MAX_ROWS];
     std::string     rowText[MK_MAX_ROWS];   // what each row's label was built from, so a label
+    int             rowBadges[MK_MAX_ROWS]; // MB.9: the chips each row was built with (-1 = none yet)
     bool            rowBuilt[MK_MAX_ROWS];  // is re-rasterised only when its text changes
     GLW::ScrollView scroll;
     CGRect          panel, list;
@@ -95,7 +96,7 @@ struct MenuKit {
     MenuKit() : aboutPt(0), aboutW(0), aboutH(0), homeTopY(0), homeSubY(0), homeTileW(0), pitch(30), btnH(30), titleY(0), built(false), lastSelected(NULL),
                 listTouch(-1), barTouch(-1), downRow(-1) {
         panel=list=homePanel=CGRectMake(0,0,0,0);
-        for(int k=0;k<MK_MAX_ROWS;k++) rowBuilt[k]=false;
+        for(int k=0;k<MK_MAX_ROWS;k++) rowBuilt[k]=false, rowBadges[k]=-1;
     }
 };
 
@@ -242,6 +243,11 @@ void Menu::layoutKit(){
             k->rowBuilt[r]=true;
             k->rowText[r]=t;
             k->rows[r].setTitle(t.c_str(),du(22));
+        }
+        const int bd=n?n->badges:0;   // MB.9
+        if(bd!=k->rowBadges[r]){
+            k->rows[r].setBadges((bd&FileManager::WB_EXP)!=0,(bd&FileManager::WB_MOD)!=0,du(13));
+            k->rowBadges[r]=bd;
         }
         k->rows[r].setSelected(n!=NULL&&n==selected_world);
     }
@@ -626,6 +632,7 @@ void Menu::loadWorlds(){
 		node->file_name=entries[i].key;
 		node->needs_convert=entries[i].needs_convert;
 		node->original_bytes=entries[i].original_bytes;
+		node->badges=entries[i].badges;
 		if(world_list_end==NULL){
 			world_list_end=node;
 			world_list=node;

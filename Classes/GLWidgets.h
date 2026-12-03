@@ -484,6 +484,9 @@ public:
     // I.5: a right-aligned body-face detail (a publish date), drawn only when it fits beside the
     // title. A texture upload like setTitle. Empty clears it.
     void setDetail(const char* utf8, float pt);
+    // MB.9: small rounded chips at the row's right edge, drawn before the detail: "EXP" (orange) and/or "MOD" (blue).
+    // A texture upload like setTitle: call on change.
+    void setBadges(bool exp, bool mod, float pt);
     void setRect(CGRect r)   { m_rect = r; }
     CGRect rect() const      { return m_rect; }
     void setSelected(bool s) { m_selected = s; }
@@ -497,7 +500,8 @@ private:
     ListRow(const ListRow&);
     ListRow& operator=(const ListRow&);
 
-    Label  m_title, m_detail;
+    Label  m_title, m_detail, m_chip[2];
+    bool   m_chipOn[2];
     CGRect m_rect;
     bool   m_selected, m_last;
 };

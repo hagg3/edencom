@@ -934,7 +934,7 @@ void ModsMenu::render() {
     }
     if (d->showTitle) d->title.drawCentered(d->panel.origin.x + d->panel.size.width * 0.5f, d->titleY, kText);
     if (d->tabsOn) d->tabs.render();
-    if (d->tab == TAB_INSTALLED) { if (d->file.rect().size.width > 0) d->file.render(); d->settings.render(); }
+    if (d->tab == TAB_INSTALLED) { if (eden_pick_zip_available()) d->file.render(); d->settings.render(); }   // a shrink-wrapped rect is never zero-width: test canPick
     else d->refresh.render();
 
     // The list, or what it is empty for.

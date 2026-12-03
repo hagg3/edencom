@@ -580,11 +580,6 @@ int coordArg(lua_State* L, int i) {
     if (v < -1000000000 || v > 1000000000) luaL_argerror(L, i, "coordinate out of range");
     return (int)v;
 }
-std::string at3(lua_State* L, int i) {
-    char b[64];
-    std::snprintf(b, sizeof b, "=%d =%d =%d", coordArg(L, i), coordArg(L, i + 1), coordArg(L, i + 2));
-    return b;
-}
 // A block or creature: a name (one word) or a number.
 std::string wordArg(lua_State* L, int i) {
     if (lua_type(L, i) == LUA_TNUMBER) return std::to_string((long long)luaL_checkinteger(L, i));
@@ -612,19 +607,38 @@ int apiCmd(lua_State* L) {
     else { ax = coordArg(L, 2); ay = coordArg(L, 3); az = coordArg(L, 4); }
     return edit(L, line, ax, ay, az, false, K_COUNT);
 }
-int apiSet(lua_State* L) {
-    return edit(L, "set " + at3(L, 1) + " " + wordArg(L, 4) + colourArg(L, 5), 0, 0, 0, true, K_SET);
-}
-int apiFill(lua_State* L) {
-    return edit(L, "fill " + at3(L, 1) + " " + at3(L, 4) + " " + wordArg(L, 7) + colourArg(L, 8), 0, 0, 0, true, K_COUNT);
-}
-int apiPaint(lua_State* L) { return edit(L, "paint " + at3(L, 1) + colourArg(L, 4), 0, 0, 0, true, K_NONE); }
-int apiExplode(lua_State* L) { return edit(L, "explode " + at3(L, 1), 0, 0, 0, true, K_NONE); }
-int apiFire(lua_State* L) { return edit(L, "fire " + at3(L, 1), 0, 0, 0, true, K_NONE); }
-int apiTp(lua_State* L) { return edit(L, "tp " + at3(L, 1), 0, 0, 0, true, K_NONE); }
-int apiRun(lua_State* L) { return edit(L, "run " + at3(L, 1), 0, 0, 0, true, K_NONE); }
-int apiSpawn(lua_State* L) {
-    return edit(L, "spawn " + wordArg(L, 1) + (lua_isnoneornil(L, 2) ? std::string() : " " + at3(L, 2)), 0, 0, 0, true, K_SPAWN);
+// The verbs' eden.* wrappers (MO-3): one closure per CmdScript row with luaArgs (upvalue 1 = the row's index). The Lua
+// arguments become the statement's words by the row's kinds[], in order: a coordinate is `=N` (absolute), a block or
+// creature a name or number, the optional group (the usage's `[...]`) stops at the first nil.
+int apiVerb(lua_State* L) {
+    const CmdScript::Verb& v = CmdScript::verbs(NULL)[lua_tointeger(L, lua_upvalueindex(1))];
+    std::string line = v.name;
+    const size_t req = CmdScript::requiredArgs(v), total = CmdScript::argCount(v);
+    for (size_t k = 0; k < total; ++k) {
+        const int i = (int)k + 1;
+        if (k >= req && lua_isnoneornil(L, i)) break;
+        switch (v.kinds[k]) {
+        case CmdScript::ARG_COORD: line += " =" + std::to_string(coordArg(L, i)); break;
+        case CmdScript::ARG_BLOCK:
+        case CmdScript::ARG_CREATURE: line += " " + wordArg(L, i); break;
+        case CmdScript::ARG_COLOR: line += colourArg(L, i); break;
+        case CmdScript::ARG_NUMBER: line += " " + numArg(L, i); break;
+        case CmdScript::ARG_ONOFF:
+            luaL_checkany(L, i);
+            line += lua_toboolean(L, i) ? " on" : " off";
+            break;
+        case CmdScript::ARG_TEXT: {
+            std::string t = luaL_checkstring(L, i);
+            for (char& ch : t) if ((unsigned char)ch < 0x20) ch = ' ';
+            if (t.find(';') != std::string::npos) return luaL_argerror(L, i, "the text can't hold ';'");
+            line += " " + t;
+            break;
+        }
+        }
+    }
+    const int kind = v.op == CmdScript::OP_SET ? K_SET : v.op == CmdScript::OP_FILL ? K_COUNT
+                   : v.op == CmdScript::OP_SPAWN ? K_SPAWN : K_NONE;
+    return edit(L, line, 0, 0, 0, true, kind);
 }
 
 // ---- K.6-4a: creature handles (V5) ---------------------------------------------------------------------------
@@ -792,22 +806,6 @@ int apiCreatures(lua_State* L) {
     }
     return 1;
 }
-int apiSay(lua_State* L) {
-    std::string t = luaL_checkstring(L, 1);
-    for (char& ch : t) if ((unsigned char)ch < 0x20) ch = ' ';
-    if (t.find(';') != std::string::npos) return luaL_argerror(L, 1, "the text can't hold ';'");
-    return edit(L, "say " + t, 0, 0, 0, true, K_NONE);
-}
-int apiTime(lua_State* L) { return edit(L, "time " + numArg(L, 1), 0, 0, 0, true, K_NONE); }
-int apiTimefreeze(lua_State* L) {
-    luaL_checkany(L, 1);
-    return edit(L, std::string("timefreeze ") + (lua_toboolean(L, 1) ? "on" : "off"), 0, 0, 0, true, K_NONE);
-}
-int apiHeal(lua_State* L) { return edit(L, "heal", 0, 0, 0, true, K_NONE); }
-int apiHurt(lua_State* L) { return edit(L, "hurt " + numArg(L, 1), 0, 0, 0, true, K_NONE); }
-int apiGold(lua_State* L) { return edit(L, "gold " + numArg(L, 1), 0, 0, 0, true, K_NONE); }
-int apiSound(lua_State* L) { return edit(L, "sound " + numArg(L, 1), 0, 0, 0, true, K_NONE); }
-int apiFlash(lua_State* L) { return edit(L, "flash", 0, 0, 0, true, K_NONE); }
 
 // AT.1c: eden.weather([kind [, secs]]) -> kind, intensity, locked, precip; eden.weatherlock(on).
 int apiWeather(lua_State* L) {
@@ -2013,35 +2011,18 @@ void dispatchMenus() {
 
 const luaL_Reg kStoreApi[] = {{"get", apiStoreGet}, {"set", apiStoreSet}, {"keys", apiStoreKeys}, {NULL, NULL}};
 
+// The eden.* functions that are not a verb's wrapper (those come from CmdScript's rows with luaArgs: apiVerb).
 const luaL_Reg kApi[] = {
-    {"cmd", apiCmd}, {"set", apiSet}, {"fill", apiFill}, {"paint", apiPaint}, {"explode", apiExplode},
-    {"fire", apiFire}, {"tp", apiTp}, {"run", apiRun}, {"spawn", apiSpawn}, {"creatures", apiCreatures}, {"say", apiSay},
-    {"time", apiTime}, {"timefreeze", apiTimefreeze}, {"heal", apiHeal}, {"hurt", apiHurt}, {"gold", apiGold},
-    {"sound", apiSound}, {"flash", apiFlash}, {"get", apiGet}, {"sign", apiSign}, {"setsign", apiSetSign}, {"toast", apiToast}, {"setting", apiSetting}, {"menu", apiMenu}, {"ask", apiAsk}, {"input", apiInput}, {"blockid", apiBlockId}, {"player", apiPlayer}, {"look", apiLook},
+    {"cmd", apiCmd}, {"creatures", apiCreatures}, {"get", apiGet}, {"sign", apiSign}, {"setsign", apiSetSign}, {"toast", apiToast}, {"setting", apiSetting}, {"menu", apiMenu}, {"ask", apiAsk}, {"input", apiInput}, {"blockid", apiBlockId}, {"player", apiPlayer}, {"look", apiLook},
     {"weather", apiWeather}, {"weatherlock", apiWeatherlock}, {"clock", apiClock}, {"wait", apiWait}, {"on", apiOn}, {"command", apiCommand}, {NULL, NULL}};
 
 // K.8-8: one line of help per eden.* function: what `--lua-api-dump` writes as docs/eden-api.lua (LuaLS stubs). Every kApi
-// name needs a row here (apiDocsMissing(), checked in CI). args are the Lua parameter names, `?` suffix = optional.
+// name needs a row here (apiDocsMissing(), checked in CI); the verbs' wrappers take theirs from CmdScript's luaArgs/luaDoc.
+// args are the Lua parameter names, `?` suffix = optional.
 struct ApiDoc { const char* name; const char* args; const char* doc; };
 const ApiDoc kApiDocs[] = {
     {"cmd", "line, ax?, ay?, az?", "Runs any block-command line; returns cells, refused, why."},
-    {"set", "x, y, z, block, colour?", "Sets one cell; returns ok, why (false when refused)."},
-    {"fill", "x1, y1, z1, x2, y2, z2, block, colour?", "Fills a box (at most 4096 cells); returns cells, refused, why."},
-    {"paint", "x, y, z, colour", "Paints one cell."},
-    {"explode", "x, y, z", "Explodes at a cell."},
-    {"fire", "x, y, z", "Sets a cell on fire."},
-    {"tp", "x, y, z", "Teleports the player."},
-    {"run", "x, y, z", "Runs the command block at a cell."},
-    {"spawn", "creature, x?, y?, z?", "Spawns a creature; returns a handle, or false, why."},
     {"creatures", "x, y, z, r", "Returns an array of creature handles within r (up to 64), nearest first."},
-    {"say", "text", "Shows a chat line."},
-    {"time", "t", "Sets the world time."},
-    {"timefreeze", "on", "Freezes or releases the world time."},
-    {"heal", "", "Heals the player fully."},
-    {"hurt", "n", "Hurts the player."},
-    {"gold", "n", "Gives or takes golden cubes."},
-    {"sound", "n", "Plays a sound by number."},
-    {"flash", "", "Flashes the screen."},
     {"get", "x, y, z", "Returns the block name and colour at a cell, or nothing if it is not loaded."},
     {"sign", "x, y, z, face?", "Returns text, colour, face of a sign, or nothing."},
     {"setsign", "x, y, z, face, text, colour?", "Writes (or with empty text deletes) a sign; returns true, or false, why."},
@@ -2070,12 +2051,16 @@ std::string apiStubs() {
                     "eden.store = {}\n---Returns the value saved under key (a copy), or nil.\nfunction eden.store.get(key) end\n"
                     "---Saves a value (nil deletes); returns true, or false, why.\nfunction eden.store.set(key, value) end\n"
                     "---Returns an array of this pack's keys.\nfunction eden.store.keys() end\n";
-    for (const ApiDoc& d : kApiDocs) {
-        o += std::string("---") + d.doc + "\n";
-        std::string args = d.args, plain;
-        for (char c : args) if (c != '?') plain += c;
-        o += std::string("function eden.") + d.name + "(" + plain + ") end\n";
-    }
+    auto stub = [&o](const char* name, const char* args, const char* doc) {
+        o += std::string("---") + doc + "\n";
+        std::string plain;
+        for (const char* c = args; *c; ++c) if (*c != '?') plain += *c;
+        o += std::string("function eden.") + name + "(" + plain + ") end\n";
+    };
+    size_t nv = 0;   // the verbs' wrappers first (CmdScript row order), then the rest
+    const CmdScript::Verb* vs = CmdScript::verbs(&nv);
+    for (size_t i = 0; i < nv; ++i) if (vs[i].luaArgs) stub(vs[i].name, vs[i].luaArgs, vs[i].luaDoc ? vs[i].luaDoc : "");
+    for (const ApiDoc& d : kApiDocs) stub(d.name, d.args, d.doc);
     return o;
 }
 
@@ -2090,6 +2075,14 @@ std::string apiDocsMissing() {
         bool found = false;
         for (const luaL_Reg* r = kApi; r->name; ++r) found |= !std::strcmp(d.name, r->name);
         if (!found) miss += std::string(miss.empty() ? "" : ", ") + d.name + " (documented, not in the API)";
+    }
+    size_t nv = 0;
+    const CmdScript::Verb* vs = CmdScript::verbs(&nv);
+    for (size_t i = 0; i < nv; ++i) {
+        if (!vs[i].luaArgs) continue;
+        if (!vs[i].luaDoc) miss += std::string(miss.empty() ? "" : ", ") + vs[i].name + " (a verb wrapper with no luaDoc)";
+        for (const luaL_Reg* r = kApi; r->name; ++r)
+            if (!std::strcmp(vs[i].name, r->name)) miss += std::string(miss.empty() ? "" : ", ") + r->name + " (both a verb wrapper and in kApi)";
     }
     return miss;
 }
@@ -2160,6 +2153,14 @@ void setupState(lua_State* L) {
     lua_setfield(L, -2, "__metatable");
     lua_pop(L, 1);
     luaL_newlib(L, kApi);
+    size_t nv = 0;
+    const CmdScript::Verb* vs = CmdScript::verbs(&nv);
+    for (size_t i = 0; i < nv; ++i) {   // MO-3: the verbs' wrappers (apiVerb)
+        if (!vs[i].luaArgs) continue;
+        lua_pushinteger(L, (lua_Integer)i);
+        lua_pushcclosure(L, apiVerb, 1);
+        lua_setfield(L, -2, vs[i].name);
+    }
     luaL_newlib(L, kStoreApi);
     lua_setfield(L, -2, "store");
     lua_pushstring(L, p->id.c_str());

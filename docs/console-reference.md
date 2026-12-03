@@ -138,8 +138,6 @@ meaning can never change.
 | `reset` | `VARIABLE \| GROUP \| all` | Back to the default. `reset all yes` resets every setting and key. | - |
 | `clear` | - | Empties the scrollback. | - |
 | `history` | - | The lines you ran last. | - |
-| `weather` | `[clear\|overcast\|rain\|storm\|snow] [SECS]` | Shows the weather, or starts that kind now (for SECS seconds; else a drawn length). Needs Gameplay > Weather. | a world |
-| `weatherlock` | `on\|off` | On: the current weather never ends. Saved with the world. | a world |
 | `echo` | `[TEXT]` | Prints TEXT here only (say also toasts). | - |
 | `where` | - | Your cell, the anchor and the cell you look at, with their offsets. | a world |
 | `anchor` | `[me \| look \| X Y Z]` | What 0 0 0 means: the cell under you (me), the cell you look at, or a fixed cell. | a world |
@@ -252,7 +250,6 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, render scale and atmosphere. |
 | `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 9 | when a world opens | How far the world reaches. Lower is faster; the full change applies when a world opens. |
 | `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Below 100% is softer but cooler and faster. |
-| `video.sharp_ui` | on / off | on | at once | Full-resolution drawing. Off is cooler and softer. Applies on relaunch. |
 | `video.shadows` | Off, Classic, Smooth | Classic | at once | Soft shading under overhangs. Smooth costs a little more meshing. |
 | `video.shadow_lamp_tint` | on / off | off | at once | Lamp light colours shadows, even by day. |
 | `video.atmosphere` | Off, Low, High, Custom | High | at once | Clouds, precipitation and ambient particles. |
@@ -264,6 +261,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `video.fullscreen` | on / off | off | at once | Fill the screen. F11 toggles it. |
 | `video.display_layout` | Auto, Classic 16:9, Adaptive | Auto | at once | Layout aspect (diagnostics builds) |
 | `video.camera_view` | First person, Third person, Third person (front) | First person | at once | Third person shows your body. F5 cycles. |
+| `video.sharp_ui` | on / off | on | at once | Force sharp UI |
 
 #### `interface.`
 
@@ -291,7 +289,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `saves.autosave` | Off, 1 min, 2 min, 5 min | 5 min | at once | Off still saves on exit and warp. |
 | `saves.upgrade_256z` | on / off | on | at the next conversion | Upgrade 64z worlds to 256z when converting: room to build up to y 255. Uses more memory. |
 | `saves.auto_lamp_light` | on / off | on | when a world opens | Imported 256z worlds that have no lamp-light choice yet open in New Dawn. Change it per world in World Properties. |
-| `saves.server_lamp_light` | Legacy / New Dawn | New Dawn | when you join | Lamp light on multiplayer servers (a session has no world record to store a choice in). |
+| `saves.server_lamp_light` | Legacy, New Dawn | New Dawn | when a world opens | Lamp light on multiplayer servers. New Dawn: wide, smooth pools. Legacy: the original small, stepped pools. Applies when you join. |
 
 #### `keys.`
 

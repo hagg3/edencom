@@ -20,6 +20,7 @@
 
 #include <stdint.h>
 #include <string>
+#include "Globals.h"   // BlockRow
 #include <utility>
 #include <vector>
 
@@ -37,16 +38,11 @@ int stockByName(const std::string& lowerName);
 std::vector<std::string> aliasNames();
 
 // ---- definitions (keyed by name)
-struct BlockDef {
+// The per-type rows (BlockRow, Globals.h: one field per BLOCK_TABLES entry) plus the name and fallback.
+struct BlockDef : BlockRow {
     std::string name;            // D15 `namespace:path`, not `eden:`
     uint8_t fallbackType;        // the stock block export/upload write instead (K.1-4), 1..127
     uint8_t fallbackPaint;       // 0..54
-    int info;                    // blockinfo row
-    int faces[6];                // blockTypeFaces row (atlas tiles)
-    uint8_t color[3];            // blockColor row
-    int hudMap, tntMap;          // hudBlocksMap / blockTntMap rows
-    uint8_t soundSet;            // K.2-2: blockSoundSet row (an index into blockSoundSets)
-    uint8_t paintArt;            // K.2-2: blockPaintArt row (ART_* sites; a mod block's `paint_art` is ART_ALL)
 };
 // A definition with every row copied from stock block `like` (the test pack's shape).
 BlockDef defLike(const std::string& name, int like, int fallbackPaint = 0);

@@ -636,10 +636,17 @@ int eden_pick_block_at_crosshair(void) {
     Point3D point = eden_crosshair_raycast();
     if (point.x == -1) return TYPE_NONE;
     int type = World::getWorld->terrain->getLand(point.x, point.z, point.y);
-    if (type == TYPE_CUSTOM) {   // MB.4: a host is never the held block; take the cell the crosshair is on (or its first one)
+    int paint = World::getWorld->terrain->getColor(point.x, point.z, point.y);
+    if (type == TYPE_CUSTOM) {   // MB.4: a host is never the held block; take the cell the crosshair is on (or its first one), with its paint (MB.10)
         const SmallHost* h = World::getWorld->terrain->hostAt(point.x, point.z, point.y);
-        type = !h ? TYPE_NONE : (fwc_cell.m ? sp_cellType(*h, fwc_cell.m, fwc_cell.cx, fwc_cell.cz, fwc_cell.cy) : h->type(0));
-        for (int i = 1; h && !type && i < h->count(); i++) type = h->type(i);
+        type = TYPE_NONE; paint = 0;
+        if (h && fwc_cell.m) {
+            type = sp_cellType(*h, fwc_cell.m, fwc_cell.cx, fwc_cell.cz, fwc_cell.cy);
+            paint = sp_cellPaint(*h, fwc_cell.m, fwc_cell.cx, fwc_cell.cz, fwc_cell.cy);
+        } else if (h) {
+            type = h->type(0); paint = h->paint(0);
+        }
+        for (int i = 1; h && !type && i < h->count(); i++) { type = h->type(i); paint = h->paint(i); }
     }
     if (type == TYPE_NONE || type == -1 || type == TYPE_BEDROCK) return TYPE_NONE;   // FT.1: bedrock is never pickable
     World::getWorld->hud->blocktype = type;
@@ -647,7 +654,7 @@ int eden_pick_block_at_crosshair(void) {
     // fixed palette, not a placed block. This eyedropper picks a real in-world block, so carry its
     // actual paint color along too — otherwise middle-click-picking a painted block silently drops
     // the color and the next placed block comes out unpainted.
-    World::getWorld->hud->block_paintcolor = World::getWorld->terrain->getColor(point.x, point.z, point.y);
+    World::getWorld->hud->block_paintcolor = paint;
     World::getWorld->hud->mode = MODE_BUILD;
     World::getWorld->hud->noteHand();   // UX.8-3: smart replace into the hotbar (painted blocks and mod blocks too)
     return type;

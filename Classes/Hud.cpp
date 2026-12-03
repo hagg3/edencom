@@ -63,6 +63,7 @@ void Hud::setPickerPages(const std::vector<int>& page0,const std::vector<int>& p
 // K.2-5 (D13): the Mods pages. Cells are the loaded mod blocks whose pack says "picker": true, in load
 // order, 35 to a page after the two stock pages; none in a multiplayer session (a session loads no packs).
 static std::string s_modSel;          // the selected mod block's full name, kept across worlds
+static bool s_smallConfirmed=false;    // MB.8: the first-small-block confirm was answered OK
 static bool s_modConfirmed=false;     // this world's first-placement confirm was answered OK
 static std::vector<int> modCells(){
     std::vector<int> v;
@@ -504,8 +505,12 @@ void Hud::layoutPauseMenu(){
     // Gap > 8pt on purpose: inbox2/inbox3 add 4pt of slop on every side, and a smaller gap would
     // let one release land on two buttons — handlePickMenu runs every matching action.
     // r[] are the hit rects (floor-sized on touch); renderMenuScreen draws the token-sized art centred in each.
-    const float btnH=std::max(tok(TOK_BTN),touchFloor());
-    const float gap=std::max(du(10),10.0f), pad=du(14), titleH=du(40);
+    // UI.12: the stack's pitch is the pitch rule (centres one touch floor apart, or art + gutter on a pointer), so the art
+    // gap tracks the button height; the hit rects stop 9 pt short of the pitch to keep the slop clear.
+    const float artH=tok(TOK_BTN), minGap=9.0f;
+    const float pitch=std::max({artH+tok(TOK_GUTTER),artH+minGap,touchFloor()});
+    const float btnH=std::max(artH,pitch-minGap);
+    const float gap=pitch-btnH, pad=du(14), titleH=du(40);
     const float bw=du(240);
     const CGRect safe=safeRect();   // I.2: centred on the safe rect
     // I.4: one column when it fits the safe rect, else Resume full-width on top and the rest in
@@ -557,6 +562,7 @@ void Hud::worldLoaded(){
     // K.2-5: a new world has its own palette and its own first-placement confirm; a mod selection is
     // re-pointed by NAME (the sentinel's index and the resolved id both belong to the previous load).
     s_modConfirmed=false;
+    s_smallConfirmed=false;
     if(blocktype>STOCK_BLOCK_MAX&&!hud_picker_is_tool(blocktype)||hud_picker_is_mod(blocktype)){
         const int s=s_modSel.empty()?-1:mod_sentinel_of(s_modSel);
         blocktype=(s>=0&&!MpWorld::active())?s:TYPE_BRICK;
@@ -583,6 +589,19 @@ static void mod_confirm_cb(int chosen){
     if(chosen!=0) return;
     s_modConfirmed=true;
     mod_acquire_now(World::getWorld->hud);
+}
+// MB.8: a world without small blocks asks once before the first one; OK lets the next tap place it, Cancel places nothing.
+static void small_confirm_cb(int chosen){ if(chosen==0) s_smallConfirmed=true; }
+bool Hud::confirmSmallBlocks(){
+    FileManager* f=World::getWorld->fm;
+    if(s_smallConfirmed||MpWorld::active()||!f||f->smallBlocksFlagged()) return true;
+    if(!GLDialog::active()){
+        static const char* const kBtn[]={"Place it","Cancel"};
+        GLDialog::show("Use small blocks?",
+                       "This world will need Emod 0.7+; older Emod builds refuse to open it.",
+                       kBtn,2,small_confirm_cb);
+    }
+    return false;
 }
 bool Hud::resolveModBlock(){
     if(!hud_picker_is_mod(blocktype)) return true;

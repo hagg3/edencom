@@ -327,7 +327,7 @@ int run_sky_shot() {
         Weather::setSnowline(snow0);
     }
     // AT.3: with --weather=snow and an --atmo= tier on, the flakes at noon from the level pose (snowline
-    // is irrelevant: `weather snow` forces snow everywhere).
+    // is irrelevant: `weather.now snow` forces snow everywhere).
     if (eden_weather_override() == 4 && eden_atmo_tier() > 0) {
         SkyCycle::setEnabled(true);
         SkyCycle::setLocked(true);

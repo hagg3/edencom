@@ -35,6 +35,9 @@
 
 static int nest_count;
 static bool onground;
+static bool eyeWasGround=false;   // MB.13: grounded at the end of the last frame
+float player_eye_offset=0;       // MB.13: the eye's lag behind a step (<= 0 after a step up), decays to 0; view only, never collision
+#define EYE_STEP_TIME 0.12f
 static bool onramp;
 static bool jumpandbuild;
 
@@ -306,6 +309,7 @@ void Player::smallEdit(int mode,const Point3D& point,const FwcCell& fc){
         if(!pickPlaceable(point,fc))return;
         const float s=1.0f/fc.m;
         if(test(x+fc.cx*s,y+fc.cy*s,z+fc.cz*s,s))return;   // the cell would be inside the player
+        if(!hud->confirmSmallBlocks())return;
         if(MpWorld::intentCell(0,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,type,hud->block_paintcolor,&why))
             Resources::getResources->playSound(trait_buildSound(type));
         else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
@@ -1121,7 +1125,16 @@ bool Player::postMove(float etime){
 	
 	Camera* cam=world->cam;
 	cam->px=pos.x;
-	cam->py=pos.y+3*boxheight/10;
+	{   // MB.13: a grounded step of up to 1/2 moves the body at once and the eye catches up over EYE_STEP_TIME
+		const float dy=pos.y-lpos.y;
+		if(FLY_MODE||!onground)player_eye_offset=0;
+		else if(eyeWasGround&&fabsf(dy)>0.01f&&fabsf(dy)<=0.55f)player_eye_offset-=dy;
+		eyeWasGround=onground;
+		const float k=etime/EYE_STEP_TIME;
+		player_eye_offset=k>=1?0:player_eye_offset*(1-k);
+		if(fabsf(player_eye_offset)<0.002f)player_eye_offset=0;
+	}
+	cam->py=pos.y+3*boxheight/10+player_eye_offset;
 	cam->pz=pos.z;
 	cam->yaw=yaw;
 	cam->pitch=pitch;

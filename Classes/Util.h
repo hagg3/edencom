@@ -27,6 +27,7 @@ typedef struct _worldnode{
 	// S.5: an `.emod` whose original `.eden` (or archive) is kept beside it, hidden: its size, for the
 	// list's "+3.8 GB original kept" badge. 0 = none.
 	long long original_bytes;
+	int badges;   // MB.9: FileManager::WB_EXP | WB_MOD (the list row's chips)
 	Button rect;
 	Button anim;
     
