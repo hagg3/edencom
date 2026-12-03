@@ -3,6 +3,7 @@
 #include <cmath>
 #include "eden_fs.h"
 #include "eden_text_raster.h"
+#include "../seam/DisplayProfile.h"
 #include "../../../Classes/BlockIcon.h"
 #include "../../../Classes/BlockRegistry.h"
 #include "../../../Classes/Graphics.h"
@@ -1218,6 +1219,13 @@ int run_fit_selftest() {
     }
     if (!mutation_known("eden-fit", "--fit-mutate", g_opt.fitMutate, {"noreraster"})) return 2;
     GLW::debugNoReraster(g_opt.fitMutate == "noreraster");
+    if (g_opt.winW > 0 && g_opt.winH > 0 && !eden_native_gl_window()) {
+        // no window (CI's dummy video driver) would fit the 568-point floor, not the --device/--window the
+        // gate was asked for: give the profile that box at 1x, safe insets included
+        eden_display_set_viewport_px(g_opt.winW, g_opt.winH, g_opt.winW, g_opt.winH);
+        eden_gl_context_set_drawable_size(g_opt.winW, g_opt.winH);
+        eden_display_set_safe_insets(g_opt.safeL, g_opt.safeT, g_opt.safeR, g_opt.safeB);
+    }
     eden_text_raster_record(1);
     const int rc = run_shot();
     eden_text_raster_record(0);
