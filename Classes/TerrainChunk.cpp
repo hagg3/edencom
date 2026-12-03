@@ -729,8 +729,9 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
             }
 		}
 	}
-    verticesbg=(vertexStructSmall*)malloc(sizeof(vertexStructSmall)*n_vertices);
-    verticesbg2=(vertexStructSmall*)malloc(sizeof(vertexStructSmall)*n_vertices2);
+    const int mutantSlack=g_test_hostcount?6*1024:0;   // --mesh-mutate=hostcount fills past its count: a fail, not a heap crash
+    verticesbg=(vertexStructSmall*)malloc(sizeof(vertexStructSmall)*(n_vertices+mutantSlack));
+    verticesbg2=(vertexStructSmall*)malloc(sizeof(vertexStructSmall)*(n_vertices2+mutantSlack));
     if(objidx<num_objects){num_objects=objidx;
     
         printg("objidx<num_objects?\n");

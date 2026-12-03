@@ -185,10 +185,12 @@ bool browser_download(WorldBrowser* b, Menu* m, const char* id) {
     CGRect r;
     if (at >= 0) b->showRow(at);
     if (at < 0 || !b->rowRect(at, &r)) return false;
-    ui_tap_rect(r);
-    tick(2);
+    if (b->selectedIndex() != at) {   // a tap on the selected row starts the download itself, and the Download tap below would cancel it
+        ui_tap_rect(r);
+        tick(2);
+    }
     if (b->selectedIndex() != at) return false;
-    ui_tap_rect(b->controlRect("download"));
+    if (!b->busy()) ui_tap_rect(b->controlRect("download"));
     tick(2);
     return tick_until([b, m] { return !m->showbrowser || !b->busy(); }, 6000, "the download");
 }
