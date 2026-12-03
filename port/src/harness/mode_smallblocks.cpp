@@ -737,7 +737,7 @@ void section_collide() {
             for (int cy = 0; cy < 3; cy++) t->setCell(bx + 12, Z + 1, y, 4, cx, cz, cy, TYPE_STONE, 0, &why);
     float minEye = 0;    // MB.13: the lowest eye offset during the last walk
     float maxFeet = 0;   // the highest the walker's feet got during the last walk
-    auto walk = [&](float x0, float z0, int state) {
+    auto walk = [&](float x0, float z0, int state, float stopX) {
         fly_set_state(state);
         pl->pos = MakeVector(x0, y + (state ? 1.2f : 0.1f) + pl->boxheight / 2, z0);
         pl->vel = MakeVector(0, 0, 0);
@@ -746,9 +746,12 @@ void section_collide() {
         maxFeet = 0;
         minEye = 0;
         pl->yaw = 0;
-        for (int i = 0; i < 400; i++) {   // a tick is ~2 ms of engine time, and the ground ramp is slow: hold 5 b/s
-            if (state) eden_set_move_input(1.0f, 0.0f, 1.0f);
-            else pl->vel.x = 5.0f;
+        int settle = 0;   // a tick's engine time follows the wall clock, so walk to stopX, then stand 100 ticks
+        for (int i = 0; i < 4000 && settle < 100; i++) {   // the ground ramp is slow: hold 5 b/s
+            bool arrived = pl->pos.x >= stopX;
+            if (arrived) settle++;
+            if (state) eden_set_move_input(arrived ? 0.0f : 1.0f, 0.0f, 1.0f);
+            else pl->vel.x = arrived ? 0.0f : 5.0f;
             tick(1);
             maxFeet = std::fmax(maxFeet, pl->pos.y - pl->boxheight / 2);
             minEye = std::fmin(minEye, player_eye_offset);
@@ -757,7 +760,7 @@ void section_collide() {
         tick(2);
         return feet0;
     };
-    float f0 = walk(bx + 1.5f, Z + 0.5f, 0);
+    float f0 = walk(bx + 1.5f, Z + 0.5f, 0, bx + 4.6f);
     float feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "feet %.3f -> %.3f, x %.2f (slab at %d)", f0, feet, pl->pos.x - bx, 4);
     check(pl->pos.x > bx + 4.2f && feet >= y + 0.5f - 0.02f && feet < y + 0.6f, "walking into a 1/2 slab steps onto it (no autojump needed)", d);
@@ -766,15 +769,15 @@ void section_collide() {
     check(player_eye_offset == 0 && std::fabs(World::getWorld->cam->py - (pl->pos.y + 3 * pl->boxheight / 10)) < 0.003f, "step smoothing: the eye offset has decayed to 0 once standing on the slab", d);
     std::snprintf(d, sizeof d, "lowest offset %.3f", minEye);
     check(minEye < -0.2f && minEye >= -0.55f, "step smoothing: stepping onto the 1/2 slab put the eye below the body, then it caught up", d);
-    f0 = walk(bx + 6.5f, Z - 0.5f, 0);
+    f0 = walk(bx + 6.5f, Z - 0.5f, 0, bx + 9.3f);
     feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "highest feet %.3f, x %.2f", maxFeet, pl->pos.x - bx);
     check(pl->pos.x > bx + 9 && maxFeet >= y + 0.25f - 0.02f && maxFeet < y + 0.35f, "walking into a 1/4 step steps onto it", d);
-    f0 = walk(bx + 10.5f, Z + 1.5f, 0);
+    f0 = walk(bx + 10.5f, Z + 1.5f, 0, bx + 11.2f);
     feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "feet %.3f, x %.2f", feet, pl->pos.x - bx);
     check(pl->pos.x < bx + 12 && feet < y + 0.1f, "a 3/4 wall blocks the walker", d);
-    walk(bx + 1.5f, Z + 0.5f, 1);
+    walk(bx + 1.5f, Z + 0.5f, 1, bx + 3.5f);
     feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "feet %.3f, x %.2f", feet, pl->pos.x - bx);
     check(pl->pos.x > bx + 3 && feet < y + 1.4f && feet > y + 1.0f, "a flier's height is untouched by cells below it", d);

@@ -1177,6 +1177,11 @@ static void fit_density_leg() {
     tick(4);
     int w = 0, h = 0;
     eden_gl_context_get_drawable_size(&w, &h);
+    if (w <= 0 || h <= 0) {   // a headless run (Linux's dummy video driver) has no drawable: start at 1x
+        w = (int)(SCREEN_WIDTH * SCALE_WIDTH + 0.5f);
+        h = (int)(SCREEN_HEIGHT * SCALE_HEIGHT + 0.5f);
+        eden_gl_context_set_drawable_size(w, h);
+    }
     const float k0 = eden_ui_raster_density();
     GLW::debugRasterStats(NULL, NULL, true);
     const bool up = k0 < 2.0f;

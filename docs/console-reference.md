@@ -179,35 +179,35 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `gameplay.health` | on / off | on | at once | Falls, fire and creatures hurt. |
+| `gameplay.health` | on / off | on | at once | Health |
 | `gameplay.autojump` | on / off | on | at once | Auto-jump |
 | `gameplay.creatures` | on / off | on | at once | Creatures |
-| `gameplay.hotbar` | on / off | on | at once | Nine quick slots for blocks and colours. |
+| `gameplay.hotbar` | on / off | on | at once | Hotbar |
 | `gameplay.fly` | on / off | off | at once | Allow fly |
-| `gameplay.fly_accel` | 0.05 to 1 | 1 | at once | Lower is gentler and easier to hold still. |
-| `gameplay.fly_max_speed` | 0 to 100 | 0 | at once | Blocks per second. 0 is unlimited. |
-| `gameplay.fly_braking` | 0 to 1 | 0 | at once | Higher stops sooner when you let go. |
+| `gameplay.fly_accel` | 0.05 to 1 | 1 | at once | Fly acceleration |
+| `gameplay.fly_max_speed` | 0 to 100 | 0 | at once | 0 is unlimited. |
+| `gameplay.fly_braking` | 0 to 1 | 0 | at once | Fly braking |
 | `gameplay.fly_vertical` | 0.05 to 1 | 1 | at once | Fly rise/fall speed |
-| `gameplay.noclip_speed` | 10 to 100 | 60 | at once | Blocks per second while noclipping. |
-| `gameplay.day_night_cycle` | on / off | off | at once | The sky and light follow a clock. Overrides sky painting. |
-| `gameplay.day_length` | 10 min, 20 min, 40 min, 60 min | 20 min | at once | Real minutes per full day. |
+| `gameplay.noclip_speed` | 10 to 100 | 60 | at once | Noclip speed |
+| `gameplay.day_night_cycle` | on / off | off | at once | Day/night cycle |
+| `gameplay.day_length` | 10 min, 20 min, 40 min, 60 min | 20 min | at once | Day length |
 | `gameplay.weather` | on / off | off | at once | Rain, snow, storms and mist come and go. |
 
 #### `experiments.`
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `experiments.crouch` | on / off | off | at once | Adds a crouch key for 1-block gaps. |
-| `experiments.developer_tools` | on / off | off | at once | Adds a console button next to the settings icon and Debug to the pause menu (singleplayer). |
+| `experiments.crouch` | on / off | off | at once | Crouch mode |
+| `experiments.developer_tools` | on / off | off | at once | Developer console and debug menu |
 
 #### `weather.`
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `weather.frequency` | Rare, Normal, Often | Normal | at once | How often it rains or snows. Normal is about 4 days in 10 overcast or wet. |
-| `weather.storms` | Off, Rare, Normal, Often | Normal | at once | How often rain turns into a thunderstorm. |
-| `weather.snowline` | 0 to 1 | 0.75 | at once | Snow falls at and above this share of the world height. The default map's snow mountain always snows. |
-| `weather.mistheight` | 0 to 1 | 0.4 | at once | Top of the valley mist at dawn and in rain, as a share of the world height. Atmosphere High only. |
+| `weather.frequency` | Rare, Normal, Often | Normal | at once | Normal is about 4 days in 10. |
+| `weather.storms` | Off, Rare, Normal, Often | Normal | at once | Storms |
+| `weather.snowline` | 0 to 1 | 0.75 | at once | Snowline |
+| `weather.mistheight` | 0 to 1 | 0.4 | at once | Mist height |
 | `weather.now` | Clear, Overcast, Rain, Storm, Snow | Clear | at once | The weather here now; setting it starts that kind (a drawn length). Needs Gameplay > Weather. |
 | `weather.lock` | on / off | off | at once | On: the current weather never ends. Saved with the world. Needs Gameplay > Weather. |
 
@@ -215,30 +215,30 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `audio.master_volume` | 0 to 1 | 1 | at once | Overall loudness, on top of the sliders below. |
-| `audio.mute_in_background` | on / off | off | at once | Silence the game while its window is not in focus. |
+| `audio.master_volume` | 0 to 1 | 1 | at once | Master volume |
+| `audio.mute_in_background` | on / off | off | at once | Mute in background |
 | `audio.music` | on / off | on | at once | Music |
 | `audio.music_volume` | 0 to 1 | 1 | at once | Music volume |
 | `audio.ambience_volume` | 0 to 1 | 1 | at once | Ambience volume |
-| `audio.night_ambience` | on / off | off | at once | Night sounds; needs the day/night cycle. |
+| `audio.night_ambience` | on / off | off | at once | Night ambience |
 | `audio.sound` | on / off | on | at once | Sound effects |
 | `audio.effects_volume` | 0 to 1 | 1 | at once | Effects volume |
-| `audio.creature_walk_voices` | on / off | off | at once | Creatures call out as they start walking. |
+| `audio.creature_walk_voices` | on / off | off | at once | Creature walking sounds |
 | `audio.touch_controls_sound` | on / off | off | at once | Touch controls sound (diagnostics builds) |
 
 #### `controls.`
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `controls.input_mode` | Auto, Touch, Keyboard+Mouse | Auto | at once | Force one if Auto guesses wrong. Menus work in every mode. |
-| `controls.hold_to_act` | on / off | on | at once | Repeat while the button is held. |
+| `controls.input_mode` | Auto, Touch, Keyboard+Mouse | Auto | at once | Input mode |
+| `controls.hold_to_act` | on / off | on | at once | Hold to mine/build |
 | `controls.mouse_sensitivity` | 0.25 to 3 | 1 | at once | Mouse sensitivity |
-| `controls.mouse_sensitivity_y` | 0.25 to 3 | 1 | at once | Vertical, separate from horizontal. |
+| `controls.mouse_sensitivity_y` | 0.25 to 3 | 1 | at once | Mouse sensitivity (Y) |
 | `controls.invert_look` | on / off | off | at once | Invert look |
-| `controls.touch_look_speed` | 0.25 to 3 | 1 | at once | Drag camera, left-right. (diagnostics builds) |
-| `controls.touch_look_speed_y` | 0.25 to 3 | 1 | at once | Drag camera, up-down. (diagnostics builds) |
-| `controls.touch_look_smoothing` | 0 to 1 | 0.2 | at once | 0 follows your finger exactly. (diagnostics builds) |
-| `controls.touch_look_glide` | 0 to 0.6 | 0 | at once | Camera keeps turning after you lift your finger. 0 stops at once. (diagnostics builds) |
+| `controls.touch_look_speed` | 0.25 to 3 | 1 | at once | Touch look speed (X) (diagnostics builds) |
+| `controls.touch_look_speed_y` | 0.25 to 3 | 1 | at once | Touch look speed (Y) (diagnostics builds) |
+| `controls.touch_look_smoothing` | 0 to 1 | 0.2 | at once | Touch look smoothing (diagnostics builds) |
+| `controls.touch_look_glide` | 0 to 0.6 | 0 | at once | Touch look glide (diagnostics builds) |
 | `controls.gamepad` | on / off | on | at once | Use a connected controller. |
 | `controls.gamepad_look_sensitivity` | 0.25 to 3 | 1 | at once | Gamepad look speed |
 | `controls.gamepad_deadzone` | 0.05 to 0.5 | 0.15 | at once | Raise it if the camera drifts. |
@@ -248,19 +248,19 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, render scale and atmosphere. |
-| `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 9 | when a world opens | How far the world reaches. Lower is faster; the full change applies when a world opens. |
-| `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Below 100% is softer but cooler and faster. |
-| `video.shadows` | Off, Classic, Smooth | Classic | at once | Soft shading under overhangs. Smooth costs a little more meshing. |
+| `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 9 | when a world opens | Render distance |
+| `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Render scale |
+| `video.shadows` | Off, Classic, Smooth | Classic | at once | Shadows |
 | `video.shadow_lamp_tint` | on / off | off | at once | Lamp light colours shadows, even by day. |
 | `video.atmosphere` | Off, Low, High, Custom | High | at once | Clouds, precipitation and ambient particles. |
-| `video.fps_cap` | Uncapped, 30, 45, 60 | Uncapped | at once | 30 or 60 saves battery and heat. |
-| `video.original_lighting` | on / off | on | at once | Shading on debris and fireworks, as in Eden 2.1. |
+| `video.fps_cap` | Uncapped, 30, 45, 60 | Uncapped | at once | Frame rate cap |
+| `video.original_lighting` | on / off | on | at once | Original lighting |
 | `video.fov` | 60 to 110 | 80 | at once | 80 is the original. |
-| `video.ui_scale` | Auto, 100%, 125%, 150%, 200% | Auto | at once | Size of menus and HUD. Auto picks for this device. |
-| `video.reduce_flashing` | on / off | off | at once | Lightning dims the sky gently instead of flashing. |
+| `video.ui_scale` | Auto, 100%, 125%, 150%, 200% | Auto | at once | UI scale |
+| `video.reduce_flashing` | on / off | off | at once | Reduce flashing |
 | `video.fullscreen` | on / off | off | at once | Fill the screen. F11 toggles it. |
 | `video.display_layout` | Auto, Classic 16:9, Adaptive | Auto | at once | Layout aspect (diagnostics builds) |
-| `video.camera_view` | First person, Third person, Third person (front) | First person | at once | Third person shows your body. F5 cycles. |
+| `video.camera_view` | First person, Third person, Third person (front) | First person | at once | Camera view |
 | `video.sharp_ui` | on / off | on | at once | Force sharp UI |
 
 #### `interface.`
@@ -268,7 +268,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `interface.crosshair` | on / off | on | at once | Crosshair |
-| `interface.block_preview` | on / off | off | at once | Shows where the next block goes. |
+| `interface.block_preview` | on / off | off | at once | Block preview |
 
 #### `atmo.`
 
@@ -286,10 +286,10 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `saves.autosave` | Off, 1 min, 2 min, 5 min | 5 min | at once | Off still saves on exit and warp. |
-| `saves.upgrade_256z` | on / off | on | at the next conversion | Upgrade 64z worlds to 256z when converting: room to build up to y 255. Uses more memory. |
-| `saves.auto_lamp_light` | on / off | on | when a world opens | Imported 256z worlds that have no lamp-light choice yet open in New Dawn. Change it per world in World Properties. |
-| `saves.server_lamp_light` | Legacy, New Dawn | New Dawn | when a world opens | Lamp light on multiplayer servers. New Dawn: wide, smooth pools. Legacy: the original small, stepped pools. Applies when you join. |
+| `saves.autosave` | Off, 1 min, 2 min, 5 min | 5 min | at once | Autosave |
+| `saves.upgrade_256z` | on / off | on | at the next conversion | Convert to 256 high |
+| `saves.auto_lamp_light` | on / off | on | when a world opens | Auto-detect lamp light |
+| `saves.server_lamp_light` | Legacy, New Dawn | New Dawn | when a world opens | Server lamp light |
 
 #### `keys.`
 

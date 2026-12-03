@@ -3,7 +3,7 @@
      CRT use (getenv, argv, fopen, stat, std::ifstream) read and write UTF-8, the encoding every path in
      the engine is held in. Without it they use the ANSI code page, and a non-ASCII user or install
      directory came back as bytes the UTF-8 file layer could not open (or a path it threw on).
-     Checked at run time by --base-selftest (GetACP() == 65001). Embedded by eden_native.rc.in. -->
+     Checked at run time by the base selftest (GetACP() == 65001). Embedded by eden_native.rc.in. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
