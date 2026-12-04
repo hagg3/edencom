@@ -159,18 +159,18 @@ void WorldPropertiesMenu::buildRows(){
     // ---- World
     addRow(TAB_WORLD,WPK_PHOTO,"photo","","");
     if(p.kind==WP_KIND_ARCHIVE)
-        addRow(TAB_WORLD,WPK_VALUE,"name","World name","Inside a compressed file the name can't change. Play the world once to convert it.",
+        addRow(TAB_WORLD,WPK_VALUE,"name","World name","",
                wp_clip(p.name,28).c_str());
     else
-        addRow(TAB_WORLD,WPK_TEXT,"name","World name","Shown in the world list.");
+        addRow(TAB_WORLD,WPK_TEXT,"name","World name","");
     if(p.type==WP_TYPE_CLASSIC){
         std::snprintf(buf,sizeof(buf),"%d",p.seed);
-        addRow(TAB_WORLD,WPK_VALUE,"seed","Seed","A new seed is a new world: make one with New.",buf);
+        addRow(TAB_WORLD,WPK_VALUE,"seed","Seed","",buf);
     }
-    addRow(TAB_WORLD,WPK_VALUE,"height","Height","Set when the world was made.",wp_heightName(p.height));
+    addRow(TAB_WORLD,WPK_VALUE,"height","Height","",wp_heightName(p.height));
     if(p.columns>=0){
         std::string v=wp_thousands(p.columns)+(p.columns==1?" column":" columns");
-        addRow(TAB_WORLD,WPK_VALUE,"land","Saved land","The columns you've changed; the rest is generated as you go.",v.c_str());
+        addRow(TAB_WORLD,WPK_VALUE,"land","Saved land","",v.c_str());
     }
     if(p.signs>=0){
         std::snprintf(buf,sizeof(buf),"%d",p.signs);
@@ -185,60 +185,55 @@ void WorldPropertiesMenu::buildRows(){
         addRow(TAB_WORLD,WPK_VALUE,"dates","Created / Last saved","",v.c_str());
     }
     if(p.badges&FileManager::WB_EXP)   // MB.9: the same two flags as the world list's chips
-        addRow(TAB_WORLD,WPK_VALUE,"exp","EXP","Uses small blocks. Emod builds older than 0.7 refuse to open this world.","Small blocks");
+        addRow(TAB_WORLD,WPK_VALUE,"exp","EXP","","Small blocks");
     if(p.badges&FileManager::WB_MOD)
-        addRow(TAB_WORLD,WPK_VALUE,"mod","MOD","Has used mod blocks. Emod builds older than 0.4 refuse to open this world.","Mod blocks");
+        addRow(TAB_WORLD,WPK_VALUE,"mod","MOD","","Mod blocks");
     if(!p.convertedFrom.empty()){
         std::snprintf(buf,sizeof(buf),"%s (v%d)",wp_clip(p.convertedFrom,28).c_str(),p.convertedVersion);
         addRow(TAB_WORLD,WPK_VALUE,"converted","Converted from","",buf);
     }
     if(p.kind==WP_KIND_EMOD)
-        addRow(TAB_WORLD,WPK_TOGGLE,"locktime","Lock time of day","Keeps this world's clock still when the Day/night cycle is on (Settings > Gameplay).");
+        addRow(TAB_WORLD,WPK_TOGGLE,"locktime","Lock time of day","");
     if(p.kind==WP_KIND_EMOD)
-        addRow(TAB_WORLD,WPK_TOGGLE,"lockweather","Lock weather","Keeps the current weather from ever ending when Gameplay > Weather is on. Change it with the weather command.");
+        addRow(TAB_WORLD,WPK_TOGGLE,"lockweather","Lock weather","");
     if(p.kind==WP_KIND_EMOD)
-        addRow(TAB_WORLD,WPK_CHOICE,"lamplight","Lamp light","Legacy: the original game's small, stepped pools. New Dawn: wide, smooth pools like the later releases. Applies at once if the world is open.","",kLamp,2);
+        addRow(TAB_WORLD,WPK_CHOICE,"lamplight","Lamp light","Legacy: small pools, New Dawn: wide, smooth pools","",kLamp,2);
     if(p.originalBytes>0)
-        addRow(TAB_WORLD,WPK_VALUE,"original","Original kept","The file it was converted from. Share > Remove original deletes it.",
+        addRow(TAB_WORLD,WPK_VALUE,"original","Original kept","",
                wp_bytes(p.originalBytes).c_str());
 
     // ---- Terrain
     if(p.kind!=WP_KIND_EMOD){
-        addRow(TAB_TERRAIN,WPK_VALUE,"type","Terrain","Play this world once to convert it; then its terrain can change.",wp_typeName(p).c_str());
+        addRow(TAB_TERRAIN,WPK_VALUE,"type","Terrain","",wp_typeName(p).c_str());
         return;
     }
     if(p.type==WP_TYPE_FLAT){
-        addRow(TAB_TERRAIN,WPK_VALUE,"type","Type","Only Classic worlds have terrain settings.","Flat");
+        addRow(TAB_TERRAIN,WPK_VALUE,"type","Type","","Flat");
         return;
     }
     if(p.type==WP_TYPE_NORMAL){
-        addRow(TAB_TERRAIN,WPK_VALUE,"type","Type","Normal: the bundled 2880 map. Only Classic worlds have terrain settings.","Normal");
+        addRow(TAB_TERRAIN,WPK_VALUE,"type","Type","","Normal");
         return;
     }
     if(p.genSource==WP_GEN_VOID){
-        addRow(TAB_TERRAIN,WPK_VALUE,"type","Type","Made by a newer Emod: its terrain settings can't be changed here.","Classic");
+        addRow(TAB_TERRAIN,WPK_VALUE,"type","Type","","Classic");
         return;
     }
     addRow(TAB_TERRAIN,WPK_VALUE,"lead",wp_typeName(p).c_str(),
-           "Changes reshape all land you haven't built on, including places you've been. What you've built or dug stays.");
-    addRow(TAB_TERRAIN,WPK_CHOICE,"hills","Hilliness","How far the land rises and falls.","",kHills,5);
-    std::string caveHint="2011: the first caves, opening into hillsides. Deep: further down.";
-    if(p.gen.flags&1){
-        const int ci=classic_option_index(kCaves,3,p.gen.caves);
-        caveHint=std::string("Detected from this world: ")+kCaves[ci].label+".";
-    }
-    addRow(TAB_TERRAIN,WPK_CHOICE,"caves","Caves",caveHint.c_str(),"",kCaves,3);
-    addRow(TAB_TERRAIN,WPK_CHOICE,"trees","Trees","How many trees grow.","",kTrees,4);
-    addRow(TAB_TERRAIN,WPK_TOGGLE,"flowers","Flowers","The original blue flower patches.");
-    addRow(TAB_TERRAIN,WPK_TOGGLE,"clouds","Clouds","Low cloud slabs over the land.");
-    addRow(TAB_TERRAIN,WPK_CHOICE,"size","Size","Extended has no edge; 2880 square has the original map's wall.","",kSizes,2);
+           "");
+    addRow(TAB_TERRAIN,WPK_CHOICE,"hills","Hilliness","","",kHills,5);
+    addRow(TAB_TERRAIN,WPK_CHOICE,"caves","Caves","","",kCaves,3);
+    addRow(TAB_TERRAIN,WPK_CHOICE,"trees","Trees","","",kTrees,4);
+    addRow(TAB_TERRAIN,WPK_TOGGLE,"flowers","Flowers","");
+    addRow(TAB_TERRAIN,WPK_TOGGLE,"clouds","Clouds","");
+    addRow(TAB_TERRAIN,WPK_CHOICE,"size","Size","","",kSizes,2);
     // Scale: 256z only (hidden at 64, as New World), and read-only on a 1.x world.
     if(p.height>=T_HEIGHT_MAX){
         if(p.gen.profile==CLASSIC_PROFILE_LEGACY)
-            addRow(TAB_TERRAIN,WPK_VALUE,"scale","Scale","1.x worlds only match at 1x.",
+            addRow(TAB_TERRAIN,WPK_VALUE,"scale","Scale","",
                    kScales[classic_option_index(kScales,5,p.gen.scale4)].label);
         else
-            addRow(TAB_TERRAIN,WPK_SLIDER,"scale","Scale","How big the landscape is. 1x is the original game's.","",kScales,5);
+            addRow(TAB_TERRAIN,WPK_SLIDER,"scale","Scale","","",kScales,5);
     }
 }
 
