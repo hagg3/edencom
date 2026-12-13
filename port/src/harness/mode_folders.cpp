@@ -12,6 +12,7 @@
 #include "harness.h"
 #include "../shim/foundation/eden_fs.h"
 #include <sys/stat.h>
+#include <algorithm>
 #include <map>
 #include <set>
 #if defined(_WIN32)
@@ -330,6 +331,33 @@ int run_folders_selftest() {
     const bool renamed = fm->renameWorld(hashKey, "Renamed World");
     check(renamed && eden_fs_exists(dd + "/" + hashKey) && fm->getName(hashKey) == "Renamed World" && sha_of(dd + "/" + hashKey) != before,
           "rename leaves the folder name alone", fm->getName(hashKey).c_str());
+    // UI.16: a new folder id is <unix>-<first 4 [A-Za-z0-9] of the name, lowercased>.
+    {
+        auto tail = [](const std::string& id) { size_t k = id.find('-'); return k == std::string::npos ? std::string() : id.substr(k + 1); };
+        auto head = [](const std::string& id) { return id.substr(0, id.find('-')); };
+        bool digits = true;
+        const std::string c1 = FileManager::newWorldId(dd, "Castle");
+        for (char ch : head(c1)) digits = digits && ch >= '0' && ch <= '9';
+        check(digits && !head(c1).empty() && tail(c1) == "cast", "newWorldId: \"Castle\" -> <unix>-cast", c1.c_str());
+        const std::string sym = FileManager::newWorldId(dd, "'!!");
+        bool lower = tail(sym).size() == 4;
+        for (char ch : tail(sym)) lower = lower && ch >= 'a' && ch <= 'z';
+        check(lower, "newWorldId: no [A-Za-z0-9] -> random 4 a-z", sym.c_str());
+        const std::string ab = FileManager::newWorldId(dd, "Ab");
+        check(tail(ab) == "ab", "newWorldId: short name -> -ab", ab.c_str());
+        // Two same-second "Castle" worlds: the second gets a -xxxx suffix (retry across a second boundary).
+        bool clash = false;
+        std::string w1, w2;
+        for (int tries = 0; tries < 3 && !clash; tries++) {
+            w1 = FileManager::newWorldId(dd, "Castle");
+            eden_fs_make_dirs(dd + "/Worlds/" + w1);
+            w2 = FileManager::newWorldId(dd, "Castle");
+            clash = head(w1) == head(w2);
+        }
+        check(clash && tail(w1) == "cast" && w2.size() == w1.size() + 5 && w2.compare(0, w1.size() + 1, w1 + "-") == 0,
+              "newWorldId: a taken id gets a -xxxx suffix", w2.c_str());
+        eden_fs_remove_tree(dd + "/Worlds/" + w1);
+    }
     // The photo path.
     check(FileManager::photoPathOf(hashKey) == fm->worldDirOf(hashKey) + "/photo.png" &&
           FileManager::photoPathOf("x.emod") == "x.emod.png", "photoPathOf: folder and loose", FileManager::photoPathOf(hashKey).c_str());
@@ -366,6 +394,56 @@ int run_folders_selftest() {
               "a loose committed .creating is adopted (then into a folder)", FileManager::adoptedKeyOf("loosec.emod").c_str());
         check(!eden_fs_exists(dd + "/nocommit.emod.creating"), "a .creating with no commit is deleted", "");
         check(sha_of(tdir + "/world.emod") == tsha, "a .creating never replaces a world", "");
+    }
+    // EDN.16: the other game's folder files. A folder holding `.adopt` is mid-move and not listed; its
+    // `original-older.*` and `original.eden.pending` count as the original and go with it; verify tolerates
+    // extra counters after PROVENANCE's lists.
+    {
+        const std::string adir = dd + "/Worlds/1700000400-adop";
+        eden_fs_make_dirs(adir);
+        bool ok = write_emod(adir + "/world.emod", "adopt journal", 1700000400, -1, "");
+        ok = put_file(adir + "/original.eden.lz4", std::string(100, 'a')) &&
+             put_file(adir + "/original-older.eden.lz4", std::string(50, 'b')) &&
+             put_file(adir + "/original.eden.pending", std::string(7, 'c')) &&
+             put_file(adir + "/bosses.dat", "theirs") && put_file(adir + "/.adopt", "journal") && ok;
+        check(ok, "the other game's folder files are written", "");
+        const std::string akey = "Worlds/1700000400-adop/world.emod";
+        auto listed = [&]() { std::vector<std::string> v = fm->folderWorldKeys(); return std::find(v.begin(), v.end(), akey) != v.end(); };
+        check(!listed(), "a folder holding .adopt is not listed", "");
+        eden_fs_remove(adir + "/.adopt");
+        check(listed(), "listed once the .adopt journal is gone", "");
+        char d[64];
+        std::snprintf(d, sizeof d, "%lld", fm->originalBytesOf(akey));
+        check(fm->originalBytesOf(akey) == 157, "original-older and .pending count towards the original's bytes", d);
+        check(fm->removeOriginal(akey) && !eden_fs_exists(adir + "/original.eden.lz4") && !eden_fs_exists(adir + "/original-older.eden.lz4") &&
+              !eden_fs_exists(adir + "/original.eden.pending") && eden_fs_exists(adir + "/bosses.dat") && eden_fs_exists(adir + "/world.emod"),
+              "removing the original removes all three and keeps every other file", "");
+        // PROVENANCE with 16 extra bytes after its lists.
+        const std::string pth = dd + "/provextra.emod";
+        emod::io::remove_file(pth);
+        emod::EdenWorldStore st;
+        bool pok = st.create(pth.c_str(), 4, 1700000500);
+        if (pok) {
+            st.beginBatch();
+            WorldFileHeader h;
+            std::memset(&h, 0, sizeof h);
+            h.version = 4;
+            std::vector<uint8_t> cr(200 * sizeof(EntityData), 0);
+            for (size_t o = 0; o < cr.size(); o += sizeof(EntityData)) { int32_t t = -1; std::memcpy(&cr[o + 28], &t, 4); }
+            std::vector<uint8_t> p(88 + 16, 0);   // 76 fixed, three empty lists, then 16 bytes of another writer's counters
+            p[0] = 1;
+            for (int i = 0; i < 16; ++i) p[88 + i] = (uint8_t)(i + 1);
+            st.putRecord(emod::T_WORLD_HEADER, &h, sizeof h);
+            st.putRecord(emod::T_CREATURES, &cr[0], cr.size());
+            st.putRecord(emod::T_PROVENANCE, &p[0], p.size());
+            pok = st.commitBatch();
+        }
+        std::vector<std::string> v = st.verify();
+        bool bad = false;
+        for (size_t i = 0; i < v.size(); i++) if (v[i].find("PROVENANCE") != std::string::npos) bad = true;
+        st.close();
+        emod::io::remove_file(pth);
+        check(pok && !bad, "verify accepts extra bytes after PROVENANCE's lists", v.empty() ? "" : v[0].c_str());
     }
     // Delete removes exactly one folder.
     auto worlds = [&]() { std::vector<std::string> v = fm->folderWorldKeys(); return std::set<std::string>(v.begin(), v.end()); };

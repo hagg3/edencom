@@ -1209,7 +1209,7 @@ void Menu::startNewWorld(const std::string& name){
     WorldNode* new_world;
     new_world=new WorldNode();
     new_world->display_name=name;
-    new_world->file_name=FileManager::newWorldFileName();   // always .emod (S.8)
+    new_world->file_name=FileManager::newWorldFileName(name);   // always .emod (S.8)
     addWorld(new_world);
     selected_world=new_world;
     loading=1;

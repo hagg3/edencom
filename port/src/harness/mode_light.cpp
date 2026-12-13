@@ -656,7 +656,7 @@ int run_shadow_selftest() {
         const int seq[4] = {SHADOW_OFF, SHADOW_CLASSIC, SHADOW_SMOOTH, SHADOW_OFF};
         for (int i = 0; i < 4; ++i) {
             shadow_setOverride(seq[i]);
-            tick(10);
+            settle();   // a Shadows change re-meshes the window at the mesh budget: ~20+ frames at radius 16
             const std::string c = eden_debug_mesh_checksum();
             geom[i] = str(c.c_str(), "\"geom\":\"");
             full[i] = str(c.c_str(), "\"full\":\"");
@@ -849,7 +849,7 @@ int run_evict_selftest() {
 
     // ---- QA.24 (A5-08): the ceiling layer. A block at y = H-1 has nothing above it in the window: its top face
     // must still be meshed (rebuild2's `pbounds[1]+CHUNK_SIZE==T_HEIGHT` branch). A 3x3 stone slab there, then
-    // the top chunk's FACE_TOP bucket (num_vertices[5], opaque) must hold 6 vertices per face.
+    // the top chunk's FACE_TOP bucket (num_vertices[5], opaque) must hold FACE_VERTS (4) vertices per face.
     {
         eden_console_teleport(X0, Y0, Z0);
         tick(30);
@@ -865,8 +865,8 @@ int run_evict_selftest() {
             }
         tick(60);
         const int after = top->num_vertices[5];
-        std::snprintf(d, sizeof(d), "%d blocks at y=%d: top-face vertices %d -> %d (want +%d)", placed, H - 1, before, after, placed * 6);
-        check(after - before == placed * 6, "ceiling layer: blocks at y = H-1 mesh their top faces", d);
+        std::snprintf(d, sizeof(d), "%d blocks at y=%d: top-face vertices %d -> %d (want +%d)", placed, H - 1, before, after, placed * FACE_VERTS);
+        check(after - before == placed * FACE_VERTS, "ceiling layer: blocks at y = H-1 mesh their top faces", d);
         for (int dx = 0; dx < 3; ++dx)
             for (int dz = 0; dz < 3; ++dz) t->updateChunks(cx0 + dx, cz0 + dz, H - 1, TYPE_NONE);
         tick(30);

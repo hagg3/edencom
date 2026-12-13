@@ -52,6 +52,9 @@ void Terrain::addChunk(TerrainChunk* chunk, int cx,int cy,int cz,bool rebuild){
     // TerrainGenerator column. So this is the one place the empty bit is computed from scratch.
     resolveHosts(chunk);   // MB.2: before the empty bit, which an orphan turned to air can change
     tc_refreshTypesEmpty(chunk);
+    // OPT.F4: a column whose band landed all-air through a per-voxel path (a generator into a reused slot, an
+    // orphan host cleared above) gives its storage back.
+    if(chunk->typesEmpty)chunk->dropPlanesIfAir();
     // P.10: and its "no lightbox" memory is forgotten (Lighting.h).
     light_markLanded(cx,cz);
     // AT.2b: the rain cache rescans the column's tops when it next draws (Precip.h).
@@ -110,8 +113,8 @@ void Terrain::resolveHosts(TerrainChunk* chunk){
         if(!sh_find(v,i)){
             const int x=chunk->pbounds[0]+i/(CHUNK_SIZE*CHUNK_SIZE),z=chunk->pbounds[2]+(i/CHUNK_SIZE)%CHUNK_SIZE,
                       y=chunk->pbounds[1]+i%CHUNK_SIZE;
-            chunk->pblocks[i]=0;
-            chunk->pcolors[i]=0;
+            chunk->wblocks()[i]=0;   // owned: it held an 80
+            chunk->wcolors()[i]=0;
             GBLOCK(x,z,y)=0;
             if(g_orphan80++==0)
                 fprintf(stderr,"small blocks: host voxel (%d,%d,%d) has no cells: loaded as air, not marked modified "
@@ -242,7 +245,8 @@ void Terrain::setLand(int x,int z,int y,int type,bool chunkToo){
         z-=cz*CHUNK_SIZE;
         // extern block8* blocks2;
        
-            chunk->pblocks[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y]=type;
+        if(TerrainChunk::testNoAlloc&&!chunk->ownsPlanes())const_cast<block8*>(chunk->pblocks)[CC(x,z,y)]=(block8)type;
+        else chunk->putBlock(CC(x,z,y),(block8)type);   // OPT.F4: air into an air chunk allocates nothing
         // R.2: a block landing in an all-air chunk must take it off the empty shortcut before the
         // next budget decision. Setting air leaves the bit alone; the rebuild2() scan the edit
         // triggers is what notices a chunk that is now all air (TerrainChunk.h).
@@ -275,7 +279,7 @@ bool Terrain::setColor(int x,int z,int y, color8 color){
     color8 c1=chunk->pcolors[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y];
     if(c1==color) return false;
     chunk->modified=true;
-    chunk->pcolors[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y]=color;
+    chunk->putColor(CC(x,z,y),color);
 		
 	// NSLog(@"hi! %f,%f,%f",color.x,color.y,color.z);
     return true;

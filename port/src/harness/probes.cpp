@@ -374,9 +374,10 @@ extern "C" void eden_debug_baked_night(int *day, int *night) {
 }
 
 extern "C" const char *eden_debug_terrain_geometry(void) {
-    static char buf[256];
+    static char buf[448];
     long long verts = 0, verts2 = 0, objects = 0;
-    int meshed = 0, unpublished = 0, total = 0;
+    int meshed = 0, unpublished = 0, total = 0, staleVb = 0, staleVb2 = 0;
+    long long capBytes = 0, staleBytes = 0;   // OPT.2: vertex-buffer capacity, and what empty chunks still hold
     extern TerrainChunk** chunkTablec;
     if (chunkTablec) {
         const int n = CHUNKS_PER_SIDE * CHUNKS_PER_SIDE * CHUNKS_PER_COLUMN;
@@ -384,6 +385,9 @@ extern "C" const char *eden_debug_terrain_geometry(void) {
             TerrainChunk* c = chunkTablec[i];
             if (!c) continue;
             total++;
+            capBytes += (long long)c->vbCapacity + c->vb2Capacity;
+            if (c->vertexBuffer && !c->n_vertices) { staleVb++; staleBytes += c->vbCapacity; }
+            if (c->vertexBuffer2 && !c->n_vertices2) { staleVb2++; staleBytes += c->vb2Capacity; }
             verts   += c->n_vertices;
             verts2  += c->n_vertices2;
             objects += c->num_objects;
@@ -396,9 +400,51 @@ extern "C" const char *eden_debug_terrain_geometry(void) {
     snprintf(buf, sizeof(buf),
              "{\"chunks\":%d,\"meshed\":%d,\"rt_vertices\":%lld,\"rt_vertices2\":%lld,"
              "\"rt_objects\":%lld,\"unpublished\":%d,"
-             "\"ring_cols\":%d,\"bulk_reloads\":%d}",
+             "\"ring_cols\":%d,\"bulk_reloads\":%d,"
+             "\"vb_cap_mb\":%.2f,\"stale_vb\":%d,\"stale_vb2\":%d,\"stale_mb\":%.2f}",
              total, meshed, verts, verts2, objects, unpublished,
-             g_ring_columns_landed, g_bulk_reloads);
+             g_ring_columns_landed, g_bulk_reloads, capBytes / 1048576.0, staleVb, staleVb2,
+             staleBytes / 1048576.0);
+    return buf;
+}
+
+// OPT.1: the resident world's allocations by structure, from the live tables (bytes, malloc requests: the
+// allocator's rounding is the reconciliation gap, not counted here). `--perf-probe` prints it as "ledger".
+// Everything the window sizes is here; GL bytes are the renderer's own tally and the .emod store's index is
+// measured by difference (perf-audit-2026-12-04/01-world-ram.md), so neither is in this sum.
+extern "C" const char *eden_debug_world_ram(void) {
+    static char buf[768];
+    extern TerrainChunk** chunkTablec;
+    extern block8* blockarray;
+    unsigned long long chunks = 0, planes = 0, hosts = 0, cpuVerts = 0, objs = 0;
+    int n_chunks = 0, nHostChunks = 0, nCpuMesh = 0, nEmpty = 0, nNoPaint = 0, nPlanes = 0;
+    if (chunkTablec) {
+        const int n = CHUNKS_PER_SIDE * CHUNKS_PER_SIDE * CHUNKS_PER_COLUMN;
+        for (int i = 0; i < n; i++) {
+            TerrainChunk* c = chunkTablec[i];
+            if (!c) continue;
+            n_chunks++;
+            chunks += sizeof(TerrainChunk);
+            if (c->ownsPlanes()) { nPlanes++; planes += 2 * CHUNK_SIZE3; }   // OPT.F4: lazy chunks own none
+            if (c->typesEmpty) nEmpty++;
+            if (tc_typesAllZero(c->pcolors)) nNoPaint++;
+            if (c->hosts.capacity()) { nHostChunks++; hosts += c->hosts.capacity() * sizeof(SmallHost); }
+            if (c->verticesbg)  { nCpuMesh++; cpuVerts += (unsigned long long)c->n_vertices  * sizeof(vertexStructSmall); }
+            if (c->verticesbg2) { cpuVerts += (unsigned long long)c->n_vertices2 * sizeof(vertexStructSmall); }
+            objs += (unsigned long long)c->num_objects * sizeof(StaticObject);
+        }
+    }
+    const unsigned long long slots = (unsigned long long)CHUNKS_PER_SIDE * CHUNKS_PER_SIDE * CHUNKS_PER_COLUMN;
+    const unsigned long long cols = (unsigned long long)CHUNKS_PER_SIDE * CHUNKS_PER_SIDE;
+    const unsigned long long table = chunkTablec ? slots * sizeof(TerrainChunk*) + slots + cols : 0;
+    const unsigned long long barr = blockarray ? (unsigned long long)(T_SIZE + 1) * (T_SIZE + 1) * (T_HEIGHT + 1) * sizeof(block8) : 0;
+    snprintf(buf, sizeof(buf),
+             "{\"chunks\":%d,\"sizeof_chunk\":%zu,\"chunk_objs\":%llu,\"chunk_planes\":%llu,\"plane_chunks\":%d,"
+             "\"chunk_table\":%llu,\"blockarray\":%llu,"
+             "\"hosts\":%llu,\"host_chunks\":%d,\"cpu_mesh\":%llu,\"cpu_mesh_chunks\":%d,\"static_objects\":%llu,"
+             "\"light_store\":%llu,\"light_bricks\":%d,\"empty_chunks\":%d,\"unpainted_chunks\":%d}",
+             n_chunks, sizeof(TerrainChunk), chunks, planes, nPlanes, table, barr, hosts, nHostChunks, cpuVerts, nCpuMesh,
+             objs, lightStoreBytes(), light_storeBricks(), nEmpty, nNoPaint);
     return buf;
 }
 
@@ -483,7 +529,7 @@ extern "C" const char *eden_debug_mesh_checksum(void) {
 // eligible rebuilds eden_debug_set_empty_selfcheck(1) ran the full scan for instead, and how many
 // of them found a block (`selfcheck_stale`, must be 0).
 extern "C" const char *eden_debug_chunk_state(void) {
-    static char buf[320];
+    static char buf[384];
     extern TerrainChunk** chunkTablec;
     extern int g_empty_selfcheck_runs, g_empty_selfcheck_stale;
 
@@ -494,7 +540,7 @@ extern "C" const char *eden_debug_chunk_state(void) {
         const unsigned char* b = (const unsigned char*)&v;
         for (size_t i = 0; i < sizeof(v); ++i) { h ^= b[i]; h *= kFnvPrime; }
     };
-    int chunks = 0, bit = 0, empty = 0, stale = 0, missed = 0, lit = 0, cleared = 0;
+    int chunks = 0, bit = 0, empty = 0, stale = 0, missed = 0, lit = 0, cleared = 0, planes = 0;
     if (chunkTablec) {
         const int n = CHUNKS_PER_SIDE * CHUNKS_PER_SIDE * CHUNKS_PER_COLUMN;
         for (int i = 0; i < n; i++) {
@@ -513,14 +559,18 @@ extern "C" const char *eden_debug_chunk_state(void) {
             if (c->typesEmpty) bit++;
             if (c->typesEmpty && !isEmpty) stale++;
             if (!c->typesEmpty && isEmpty) missed++;
+            if (c->ownsPlanes()) planes++;
         }
     }
+    // OPT.F4: `planes` = chunks owning voxel storage; `air_dirty` = the shared air plane every lazy chunk reads
+    // holds a non-zero byte (a writer that skipped the allocate: every lazy chunk now shows it; must be 0).
+    const int airDirty = !(tc_typesAllZero(g_airPlane) && tc_typesAllZero(g_airPlane + CHUNK_SIZE3));
     snprintf(buf, sizeof(buf),
              "{\"chunks\":%d,\"state\":\"%016llx\",\"has_light\":%d,\"clear_only\":%d,"
              "\"empty\":%d,\"bit\":%d,\"stale\":%d,\"missed\":%d,"
-             "\"selfcheck\":%d,\"selfcheck_stale\":%d}",
+             "\"selfcheck\":%d,\"selfcheck_stale\":%d,\"planes\":%d,\"air_dirty\":%d}",
              chunks, h, lit, cleared, empty, bit, stale, missed,
-             g_empty_selfcheck_runs, g_empty_selfcheck_stale);
+             g_empty_selfcheck_runs, g_empty_selfcheck_stale, planes, airDirty);
     return buf;
 }
 
@@ -535,6 +585,17 @@ extern "C" long long eden_debug_chunk_empty(int x, int z, int y) {
         c->pbounds[2] != z / CHUNK_SIZE * CHUNK_SIZE) return -1;
     return (tc_typesAllZero(c->pblocks) ? 1 : 0) | (c->typesEmpty ? 2 : 0) |
            ((long long)(c->n_vertices + c->n_vertices2) << 2);
+}
+
+// OPT.F4: does the chunk holding world block (x,z,y) own voxel storage? -1 = no chunk there, 0 = lazy (reads the
+// shared air plane), 1 = owns its planes. --empty-bit-selftest.
+extern "C" int eden_debug_chunk_owns_planes(int x, int z, int y) {
+    extern TerrainChunk** chunkTablec;
+    if (!chunkTablec || y < 0 || y >= T_HEIGHT) return -1;
+    TerrainChunk* c = chunkTablec[threeToOne(x / CHUNK_SIZE, y / CHUNK_SIZE, z / CHUNK_SIZE)];
+    if (!c || c->pbounds[0] != x / CHUNK_SIZE * CHUNK_SIZE ||
+        c->pbounds[2] != z / CHUNK_SIZE * CHUNK_SIZE) return -1;
+    return c->ownsPlanes() ? 1 : 0;
 }
 
 // Stage R / R.3 (WORKING/ROADMAP.md): the gate for the light store. R.1 found the mesh checksum

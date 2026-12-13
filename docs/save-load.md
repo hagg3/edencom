@@ -535,7 +535,7 @@ next scan adopts it); the shared lister and "last played first" order.
   `.adopt.tmp` → removed.
 - **Then each loose `<X>.emod`:** header-only probe (`open(path,false,true,true)`; a refused file stays loose, and
   lists exactly as before: an unreadable one is `error~`, hidden). Id: a digits-only stem keeps it (a download),
-  else `<created_unix>-<4 a-z>` (the file's mtime when `created_unix` is 0 or in the future); an id is free when none
+  else `<created_unix>-<name4>` (`name4` as for a new world, from the header name; the file's mtime when `created_unix` is 0 or in the future); an id is free when none
   of `Worlds/<id>`, `.<id>.partial`, `.<id>.migrating` exists. Neighbours: `<X>.emod.png` → `photo.png`; the
   PROVENANCE-paired original (`originalOf`, its last root use for this world) → `original<ext>` (ext verbatim, e.g.
   `original.eden.gz`); `signs_<stem>.eden.dat[.adopted]` / `cmd_…` → `signs.eden.dat[.adopted]` / `cmd.eden.dat…`.
@@ -544,6 +544,10 @@ next scan adopts it); the shared lister and "last played first" order.
   in, **the world file in: the single commit point, one `eden_fs_move_new` rename**, journal out, dir renamed to
   `<id>`, directory fsyncs. Any failure rolls back and leaves the world loose. The world file is never opened
   writable, copied or rewritten.
+- **Other files in a world's folder are kept**: Emod reads and writes only the names it knows
+  (`world.emod`, `signs.eden.dat`, `cmd.eden.dat`, `original*`, the photo and its own temporaries). Any other file
+  in the folder (another game's per-world data such as `bosses.dat`) is never read, renamed or deleted, and goes
+  wherever the folder goes (adoption renames the whole folder). It is removed only when the user deletes the world.
 - **Folder-aware readers since K.0w-2:** `loadTrailer` reads `signs.eden.dat`/`cmd.eden.dat` from the folder
   (`sidecarPathOf`; `.adopted` renames there); `originalOf` returns `Worlds/<id>/original.*` (so `removeOriginal`,
   Properties' size and the list row's "(+X MB original kept)", which `Menu::loadWorlds` now sets for a folder
@@ -556,7 +560,7 @@ next scan adopts it); the shared lister and "last played first" order.
 
 ### World folders: staging (K.0w-3)
 Convert-on-play (`FileManager::convertStep`) and Get Worlds (`WorldBrowser`) no longer write into the Documents root. Each writes `Worlds/.<id>.partial/world.emod`
-(Get Worlds also `download` there; id = `downloadWorldId`, else `newWorldId`), and the **commit point is one
+(Get Worlds also `download` there; id = `downloadWorldId`, else `newWorldId`; a new or converted world's id is `<unix>-<name4>`: the first 4 `[A-Za-z0-9]` of its display name, lowercased, else 4 random a-z; a taken id gets `-<4 a-z>`; a rename never moves the folder), and the **commit point is one
 no-replace rename** of that dir to `Worlds/<id>` (`FileManager::commitStaging`; a fresh `-xxxx` id if taken).
 Before it the world is only a dot-dir (swept by `cleanConversionTemps` when no job is live; the browser removes
 its own on cancel/fail); after it the world lists. A converted `.eden` then moves in **after** the commit, sidecars

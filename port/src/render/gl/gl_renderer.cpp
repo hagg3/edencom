@@ -12,6 +12,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <vector>
 #include <unordered_map>
 
 extern "C" void eden_gl_debug_tex_label(const char* label);   // gl_textures.cpp
@@ -396,6 +398,24 @@ struct UnpackAlign1 {
 };
 }  // namespace
 
+// OPT.0: live texture bytes (what texCreate asked for and texDestroy has not freed; level 0, x4/3 with a mip
+// chain), unlike gl_textures.cpp's cumulative upload tally. Read by --perf-probe via eden_debug_gl_tex_live().
+std::unordered_map<GLuint, unsigned long long> g_texBytes;
+unsigned long long g_texLiveBytes = 0, g_texLivePeak = 0;
+struct TexInfo { int w, h, fmt; bool mips; };   // OPT.2: for the per-texture inventory
+std::unordered_map<GLuint, TexInfo> g_texInfo;
+static unsigned long long texBytes(const R::TexDesc& d) {
+    unsigned long long bpp = 4;
+    switch (d.format) {
+        case R::TF_RGBA8: bpp = 4; break;
+        case R::TF_RGB8: bpp = 3; break;
+        case R::TF_L8: case R::TF_A8: bpp = 1; break;
+        default: bpp = 2; break;   // RGB565, RGBA4444, RGBA5551, LA88
+    }
+    unsigned long long b = (unsigned long long)d.w * (unsigned long long)d.h * bpp;
+    return d.mipmaps ? b * 4 / 3 : b;
+}
+
 R::Tex texCreate(const R::TexDesc& d, const void* px) {
     GLuint t = 0;
     glGenTextures(1, &t);
@@ -416,6 +436,11 @@ R::Tex texCreate(const R::TexDesc& d, const void* px) {
         texImage2D(GL_TEXTURE_2D, 0, (GLint)format, d.w, d.h, 0, format, type, px);
     }
     if (d.label) eden_gl_debug_tex_label(nullptr);
+    const unsigned long long b = texBytes(d);
+    g_texLiveBytes += b - g_texBytes[t];
+    g_texBytes[t] = b;
+    g_texInfo[t] = {d.w, d.h, (int)d.format, d.mipmaps};
+    if (g_texLiveBytes > g_texLivePeak) g_texLivePeak = g_texLiveBytes;
     return t;
 }
 
@@ -447,6 +472,9 @@ void texSampling(R::Tex t, const R::TexDesc& d) {
 void texDestroy(R::Tex t) {
     if (!t) return;
     GLuint name = (GLuint)t;
+    auto it = g_texBytes.find(name);
+    if (it != g_texBytes.end()) { g_texLiveBytes -= it->second; g_texBytes.erase(it); }
+    g_texInfo.erase(name);
     forgetTexture(name);
     glDeleteTextures(1, &name);
 }
@@ -502,3 +530,24 @@ void invalidateAll() {
 }
 
 }  // namespace rgl
+
+// OPT.0: {"count","bytes","peakBytes"} of live textures (see g_texBytes). Headless runs use the null backend: 0.
+extern "C" const char* eden_debug_gl_tex_live(void) {
+    static char buf[128];
+    std::snprintf(buf, sizeof(buf), "{\"count\":%zu,\"bytes\":%llu,\"peakBytes\":%llu}", rgl::g_texBytes.size(),
+                  rgl::g_texLiveBytes, rgl::g_texLivePeak);
+    return buf;
+}
+
+// OPT.2: one stderr line per live texture (label, size, format id, mips, bytes), largest first. Read by --perf-probe.
+extern "C" void eden_debug_gl_tex_dump(const char* tag) {
+    std::vector<std::pair<unsigned long long, GLuint>> v;
+    for (auto& kv : rgl::g_texBytes) v.push_back({kv.second, kv.first});
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    for (auto& e : v) {
+        const auto& i = rgl::g_texInfo[e.second];
+        const char* l = R::texOwner(e.second);
+        std::fprintf(stderr, "[eden-tex] %s %llu %dx%d fmt%d mips%d %s\n", tag, e.first, i.w, i.h, i.fmt, (int)i.mips,
+                     l && *l ? l : "?");
+    }
+}

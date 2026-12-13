@@ -301,7 +301,10 @@ port/tools/folders-stage-gate.sh <eden_native> <abs scratch> <64z .eden named co
                                                                   # D.3b: a real window; PREFIX-signs.bmp + the probe line.
                                                                   # --signs=0 turns the pass off (the memory A/B).
 ./build/eden_native --empty-bit-selftest [--height=256]           # R.2: empty bit across a block
-                                                                  # placed in / removed from air
+                                                                  # placed in / removed from air; OPT.F4: the chunk is lazy
+                                                                  # until the block, the shared air plane stays zero, save +
+                                                                  # reload keeps the block in its own band only
+                                                                  # (--empty-bit-mutate=noalloc must FAIL it)
 ./build/eden_native --base-selftest --docs=<absolute dir>   # G.2b-0: the de-ObjC replacement layer (Classes/StrUtil, eden_fs/EdenFile, eden_bundle_path, the flat prefs store) vs the Apple vectors
 ./build/eden_native --smallblocks-selftest --emod-fixtures=../port/tools/fixtures/emod --docs=$PWD/sb   # MB.2: small-block hosts: SmallHost.h functions; every .eden output (all targets, both upload bodies) of f256-small.emod byte-identical to the same world with its hosts cleared, no type byte 80, the report's count, Convert to 64z refused; then on a 256z world the host API (create, upgrade, collapse, refusals, 256-per-chunk cap, setLand choke), save + reload, a count-0 record, an orphan 80 as air (not modified); MB.3: the mesher (exact counts for 1/2 and 1/4 hosts, opaque and see-through, culling against a full block, a host of the other size, six cubes round it and a host across a chunk border, every cell vertex on a full block's tile corner has that corner's uv, count == fill); MB.4: the pick (`SmallPick.h`, then `findWorldCoords` from a real camera at slab walls), `Player::smallEdit` place / upgrade / mine / paint, a size-1 paint and mine of a host, where the Build size applies and its cycle; MB.5: a walker steps onto a 1/2 slab and a 1/4 step, a 3/4 wall stops it, a flier ignores cells, `boxBlocked` per cell; --emod-mutate=dropsmall, --export-mutate=keep80 or --mesh-mutate=hostcount must FAIL it
 ./build/eden_native --smallblocks-selftest=budget --docs=$PWD/sbb   # MB.3: writes ../TESTERS/mb/budget/A.emod (a street: 2,000 1/2 slabs and stairs + 500 1/4 trims over 12 chunks, plus B: one chunk of 256 1/4 checkerboard hosts) and A-prime.emod (every host its own type as a full block); prints both streets' vertex counts, B's count and its rebuild2 ms (checks B = 294,912 and <= 8 ms); not a CI gate
@@ -494,6 +497,64 @@ port/tools/hostile-world-gate.sh <eden_native> <abs scratch> [python with zstand
                                                                   # fixed-function GL (CGL legacy 2.1) on 7 lit
                                                                   # scenes, <= 2/255; DIR gets their BMPs. Exit 2
                                                                   # where no legacy context exists
+./build/eden_native --perf-probe --radius=N [--headless|--window=WxH] [--height=256] [--perf-paced] [--at=X,Y,Z] [--mem-trace]
+                                                                  # OPT.0: RAM + CPU baseline of one render distance (one process
+                                                                  # per radius). Phases menu/load/idle/walk (4 x 192-block square
+                                                                  # at 0.25 block/frame)/save/menu2, `[eden-perf] <phase> {json}`:
+                                                                  # phys_footprint, the OS lifetime peak, malloc in-use, GL buffer
+                                                                  # and live texture bytes (0 headless), frame/mesh/stream/light ms
+                                                                  # p50/p95/p99/max. Ticks timed back to back (vsync off, no yield);
+                                                                  # --perf-paced sleeps out each 60 fps frame, untimed, which on an
+                                                                  # M2 makes the same work ~4-7x slower (the OS clocks the core down).
+                                                                  # --at defaults to the map centre. Driver + table:
+                                                                  # port/tools/perf-probe.sh OUT_DIR [args] (RADII, MODES, WINDOW).
+                                                                  # EDEN_PERF_TEX=1 also prints one [eden-tex] line per live texture (label, size, format, bytes) at each phase.
+                                                                  # OPT.1: each line also carries `ledger`, the resident world by
+                                                                  # structure (chunk objects, blockarray, light store, all-air and
+                                                                  # unpainted chunk counts). EDEN_PERF_HOLD=<phase>[,<s>] parks the
+                                                                  # run there (20 s) so `heap <pid>` / `vmmap` snapshot that phase.
+                                                                  # Unlike every other scripted mode it leaves the mesh checksum
+                                                                  # off (docs/rendering.md), so its meshing ms are a player's.
+                                                                  # `rebuilds`/`rebuilds_empty` count rebuild2() calls (all / to no
+                                                                  # faces); `rebuild_ms`/`rebuild_empty_ms` time them only in a
+                                                                  # -DEDEN_F3_HOOKS=ON build (0 otherwise), and only in a phase
+                                                                  # that starts no F3 event (a bulk reload or teleport resets the
+                                                                  # counters mid-phase): `load`'s first window mesh is one.
+./build/eden_native --perf-scenario=NAME [--perf-seconds=S] [--perf-paced] [--radius=N] [--headless|--window=WxH]
+                                                                  # OPT.3: --perf-probe's CPU-per-frame form. After the `load`
+                                                                  # phase it sets one play situation up and times S s (10) of it,
+                                                                  # `[eden-perf] <name> {json}` with every PassTimers pass as a
+                                                                  # per-frame mean (`pass_mean_ms`) and, for edits, the frames
+                                                                  # that carried one (`action_frame_ms`). NAME: menu (no world),
+                                                                  # still, walk (15 b/s square), fly (90 b/s line), edit (15
+                                                                  # builds/breaks a second), lamps (midnight, 49 lamps placed,
+                                                                  # then still; placement is `lamps-place`), water (4 sources
+                                                                  # flowing), fire (a 10 x 10 wood slab burning), pause (in-game
+                                                                  # menu open). `[eden-perf] scenario <name> pid=` marks the start
+                                                                  # of the timed window, `[eden-perf] sim` counts liquid cells and
+                                                                  # burning blocks before and after. Run it paced: unpaced frames
+                                                                  # run at 10-80k fps, where etime-driven work (liquids every
+                                                                  # 0.5 s, fire) vanishes per frame and walk/fly overshoot.
+                                                                  # Driver: port/tools/perf-cpu.sh OUT_DIR (timing run + a
+                                                                  # macOS `sample` run per scenario, ranked by
+                                                                  # port/tools/sample-top.py; `sample` needs the task port, so
+                                                                  # not from a sandboxed shell).
+                                                                  # OPT.4: NAME `load` opens the world three times in one process
+                                                                  # (cold = created, then two warm; EDEN_PERF_LOADS=N for more)
+                                                                  # with every frame of menu_play -> PLAY -> the window's first
+                                                                  # meshing kept and tagged (load-thread / finish / play):
+                                                                  # `[eden-perf] loadtimes`, `quit`. NAME `tour` is one session in
+                                                                  # tagged segments (play-settle, teleport-centre, still, walk,
+                                                                  # teleport-back, fly, teleport-spot, edit, save; one
+                                                                  # `[eden-perf] <segment> {json}` each). Both end with
+                                                                  # `[eden-perf] worst {...}` (the worst 1 % of frames, 10-60;
+                                                                  # EDEN_PERF_WORST=N sets the count) naming each frame's biggest
+                                                                  # share (mesh, dynamics, update-other, render, present,
+                                                                  # outside-passes) and `worst-causes`. EDEN_PERF_ALLOC=1 (macOS:
+                                                                  # libmalloc's hook) adds main_allocs_per_frame, main_alloc_kb_
+                                                                  # per_frame and alloc_totals (main vs other threads); it slows
+                                                                  # every allocation, so run it apart from the timing run.
+                                                                  # Tables: port/tools/perf-tour-table.py LOG [--worst=N].
 ./build/eden_native --leak-probe[=N]                              # Stage 3: N load->quit cycles,
                                                                   # live heap must stay FLAT
 ./build/eden_native [--headless] --rejoin-selftest[=N] --docs=DIR  # X.32: N (8) enter/leave cycles (K.7-3c: the pack-icon atlas is checked too; --rejoin-mutate=packatlas); no stale

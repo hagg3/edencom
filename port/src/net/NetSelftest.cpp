@@ -367,6 +367,15 @@ void legJoin() {
         putLine(c, "ACTION:Bob:2:65540:33:65541:3:17");
         putLine(c, "ACTION:server:0:65540:33:65541:1");
         putLine(c, "WHATEVER:ignored");
+        // Lines a newer server relays (command blocks, PvP): this client ignores them, no event, no error.
+        putLine(c, "CMDP:Bob:65540:34:65541:@step;say hi: there");
+        putLine(c, "CMDP:Bob:65540:34:65541:");
+        putLine(c, "CMDA:Bob:65540:34:65541");
+        putLine(c, "CMDQ");
+        putLine(c, "PVPMODE:1");
+        putLine(c, "PVPHP:Bob:80");
+        putLine(c, "PVPKO:Bob:Sam");
+        putLine(c, "SIGNP:server:65530:33:65531:1:0:2:");   // empty text: a removal, passed on as one
         while (readLine(c, fr, l, 4000)) {
             seen.push_back(l);
             if (l == "PING") putLine(c, "PONG");
@@ -378,7 +387,7 @@ void legJoin() {
     cfg.pingIntervalMs = 100;
     CHECK(s.start(cfg));
     Got g;
-    CHECK(pump(s, g, 5000, [](const Got& x) { return x.count(MpSideEvent::Pong) >= 1 && x.world.size() >= 5; }));
+    CHECK(pump(s, g, 5000, [](const Got& x) { return x.count(MpSideEvent::Pong) >= 1 && x.world.size() >= 6; }));
     const bool cleanSoFar = !g.error();
     s.sendChat("hello: world");
     s.sendAction(65540, 33, 65541, 0, 17);
@@ -428,18 +437,28 @@ void legJoin() {
         }
     CHECK(posvel == 1 && pos == 1 && vel == 1);
 
-    // World stream: signp, two snapz frames, then two actions — in server order.
+    // World stream: signp, two snapz frames, two actions, then the empty signp — in server order.
+    // The CMD*/PVP* lines between them add nothing.
     std::vector<MpWorldEvent> sn;
     int signs = 0, acts = 0;
     bool order = true;
     int idx = 0;
     for (auto& e : g.world) {
-        if (e.kind == MpWorldEvent::SignP) { ++signs; order = order && idx == 0; CHECK(e.who == "server" && e.x == 65530 && e.y == 33 && e.z == 65531 && e.sc == 2 && e.text == "Hello: a sign"); }
+        if (e.kind == MpWorldEvent::SignP) {
+            ++signs;
+            order = order && (idx == 0 || idx == 5);
+            CHECK(e.who == "server" && e.x == 65530 && e.y == 33 && e.z == 65531 && e.sc == 2 &&
+                  e.text == (idx == 0 ? "Hello: a sign" : ""));
+        }
         else if (e.kind == MpWorldEvent::Snapz) { sn.push_back(e); order = order && idx >= 1 && idx <= 2; }
-        else { ++acts; order = order && idx >= 3; }
+        else { ++acts; order = order && idx >= 3 && idx <= 4; }
         ++idx;
     }
-    CHECK(order && signs == 1 && acts == 2 && sn.size() == 2);
+    CHECK(order && signs == 2 && acts == 2 && sn.size() == 2 && g.world.size() == 6);
+    bool leaked = false;   // an ignored line must not surface as chat either
+    for (auto& e : g.side)
+        if (e.kind == MpSideEvent::Chat && (e.text.find("CMD") != std::string::npos || e.text.find("PVP") != std::string::npos)) leaked = true;
+    CHECK(!leaked);
     CHECK(sn.size() == 2 && sameRecs(r1, sn[0].recs) && sameRecs(r2, sn[1].recs));
     bool a1 = false, a2 = false;
     for (auto& e : g.world)

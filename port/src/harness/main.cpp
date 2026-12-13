@@ -104,6 +104,17 @@
 //                        because they drive `eden.js` through node. It matters on the non-Apple
 //                        legs specifically: the shim Foundation runs outside Emscripten there for
 //                        the first time, and this runtime frees objects without .cxx_destruct.
+//   --perf-probe         OPT.0: the RAM/CPU baseline of one render distance (--radius=N; one process per radius).
+//                        Phases menu / load / idle / walk (a 4 x 192-block square) / save / menu2, one
+//                        `[eden-perf] <phase> {json}` line each: phys_footprint, the OS peak, malloc in-use, GL buffer
+//                        and live texture bytes, frame/mesh/stream ms p50-p99. Windowed for GL bytes and real frames
+//                        (vsync off); --headless for the CPU side. --perf-paced sleeps out each 60 fps frame
+//                        (untimed), so the OS clocks the CPU as for a player. Driver: port/tools/perf-probe.sh.
+//                        OPT.3: --perf-scenario=menu|still|walk|fly|edit|lamps|water|fire|pause [--perf-seconds=S]
+//                        times one play situation for S s (10) instead, for `sample` from port/tools/perf-cpu.sh.
+//                        OPT.4: --perf-scenario=load (the world opened three times, every frame of the load kept) and
+//                        =tour (one tagged play session) end with the worst 1 % of frames and the pass that owns each
+//                        (port/tools/perf-tour-table.py); EDEN_PERF_ALLOC=1 adds malloc counts per frame (macOS).
 //   --rejoin-selftest[=N] X.32: N (default 8) enter/leave cycles of one world (weather + atmosphere on), then
 //                        at the menu each time: R::'s texture ledger saw no STALE texDestroy, and the UI icon
 //                        atlas's name is still live and owned by ui_icons.png. Headless (the null backend never
@@ -129,11 +140,15 @@
 //                        `.emod`; a `.eden`/archive converts when played (S.5d).
 //   --empty-shortcut=0   Stage R / R.2's A/B lever: 0 restores the pre-R.2 mesh scheduling (all-air
 //                        chunks scanned and counted against the bulk-reload budget). Default 1.
+//   --mesh-frame-ms=MS   OPT.F1: the mesh pass's time cap a frame (default 6; 0 = only the chunk budget).
 //   --read-budget-bands=0  Stage R / R.2b's A/B lever: 0 restores the stock column-read budget
 //                        (BULK_RELOAD_CHUNK_BUDGET/CHUNKS_PER_COLUMN columns a frame) instead of
 //                        counting a landed column by its occupied bands. Default 1.
 //   --empty-bit-selftest R.2: places a block in an all-air chunk and removes it again, asserting the
-//                        empty bit follows both transitions and the block really meshes.
+//                        empty bit follows both transitions and the block really meshes. OPT.F4: the chunk
+//                        stays lazy until the block, then owns storage; the shared air plane stays zero;
+//                        save + reload puts the block in its own band only. --empty-bit-mutate=noalloc
+//                        (a first write that never allocates) must FAIL.
 //   --newblocks-selftest D.2a: builds each of ids 112-127 (the 2026 blocks) through buildBlock,
 //                        asserts each meshes, then saves, reloads and reads every id back.
 //   --lua-api-dump       K.8-8: the LuaLS stub file for eden.* on stdout (docs/eden-api.lua is this output); exit 1 if a kApi name has no doc line.
@@ -235,8 +250,8 @@
 //                        a frame, the signs pass contract) with the null backend. With a window it
 //                        also compiles the five programs and checks each against CPU expectations.
 //                        FIX.2: a chunk filled with a 3-D
-//                        checkerboard (> 65,536 opaque vertices) draws every visible face on u32 indices;
-//                        --render-mutate=u16cap (stock's 32,768 cap) must FAIL it.
+//                        checkerboard + 1/4 small-block hosts (> 65,536 opaque vertices) draws every visible
+//                        face through the u32 quad list; --render-mutate=u16cap (the u16 list) must FAIL it.
 //   --lit-oracle[=DIR]   G.5b-4, macOS window: the lit program vs real fixed-function GL (a CGL legacy
 //                        context), seven scenes, max delta 2/255; DIR gets each scene's two BMPs.
 //   --light-selftest     R.3: lightbox place/repaint/break (incl. saturation, the y clip and the
@@ -547,6 +562,7 @@ static const char* const kModeHelp[][2] = {
     {"--stage1", "boot a world, walk it, print the frame checksums (the CI boot gate)"},
     {"--p1-gate", "boot and three engine ticks"},
     {"--leak-probe[=N]", "N world loads and unloads; the memory footprint must not climb"},
+    {"--perf-probe", "RAM + frame/mesh/stream timings of one render distance (--radius=N): menu, load, idle, walk, save; --perf-scenario=NAME times one play situation (OPT.3)"},
     {"--save-roundtrip", "save a world, reload it, compare every column"},
     {"--mp-replay", "replay a recorded multiplayer session through the client"},
     {"--pack-selftest", "content packs: loading, validation and installs"},
@@ -748,6 +764,7 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--weather-mutate=")) g_opt.weatherMutate = a + 17;
         else if (starts_with(a, "--rejoin-mutate=")) g_opt.rejoinMutate = a + 16;
         else if (starts_with(a, "--evict-mutate="))  g_opt.evictMutate = a + 15;
+        else if (starts_with(a, "--empty-bit-mutate=")) g_opt.emptyBitMutate = a + 19;
         else if (starts_with(a, "--light-lattice=")) g_opt.lightLattice = atoi(a + 16);
         else if (!std::strcmp(a, "--shadow-selftest")) { g_opt.mode = "shadow-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--classic-selftest")) { g_opt.mode = "classic-selftest"; g_opt.headless = true; }
@@ -805,6 +822,10 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--pass-probe"))     g_opt.mode = "pass-probe";
         else if (starts_with(a, "--pass-probe="))     { g_opt.mode = "pass-probe"; g_opt.passFrames = std::max(10, atoi(a + 13)); }
         else if (!std::strcmp(a, "--pass-timers"))    g_opt.passTimers = true;
+        else if (!std::strcmp(a, "--perf-paced"))     g_opt.perfPaced = true;
+        else if (!std::strcmp(a, "--perf-probe"))     { g_opt.mode = "perf-probe"; g_opt.noYield = true; }   // OPT.0
+        else if (starts_with(a, "--perf-scenario="))  { g_opt.mode = "perf-probe"; g_opt.noYield = true; g_opt.perfScenario = a + 16; }   // OPT.3
+        else if (starts_with(a, "--perf-seconds="))   g_opt.perfSeconds = std::max(1.0, atof(a + 15));
         else if (starts_with(a, "--set=") && std::strchr(a + 6, '='))
             { std::string kv = a + 6; size_t e = kv.find('='); g_opt.sets.push_back({kv.substr(0, e), (float)atof(kv.c_str() + e + 1)}); }
         else if (!std::strcmp(a, "--pass-finish"))    g_opt.passFinish = true;
@@ -816,6 +837,7 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--world-format="))   { /* S.8: ignored -- every world is an .emod */ }
         else if (starts_with(a, "--radius="))         eden_setenv("EDEN_WINDOW_RADIUS", a + 9);
         else if (starts_with(a, "--upgrade-256z="))   eden_setenv("EDEN_UPGRADE_256Z", atoi(a + 15) ? "1" : "0");
+        else if (starts_with(a, "--mesh-frame-ms=")) Terrain::meshFrameMs = atof(a + 16);
         else if (starts_with(a, "--empty-shortcut=")) { extern bool g_empty_shortcut; g_empty_shortcut = atoi(a + 17) != 0; }
         else if (std::strcmp(a, "--empty-selfcheck") == 0) eden_debug_set_empty_selfcheck(1);
         else if (std::strcmp(a, "--light-selfcheck") == 0) eden_debug_set_light_selfcheck(1);
@@ -1086,8 +1108,9 @@ static int eden_main_after_args(int argc, char** argv) {
 
     // Must be BEFORE any world is meshed: prepareVBO() fingerprints a chunk only if this is on at
     // publish time, and it is opt-in because it costs a pass over every published vertex. Scripted
-    // modes only — an interactive session should not pay for it.
-    if (g_opt.mode) eden_debug_set_mesh_checksum(1);
+    // modes only — an interactive session should not pay for it, and neither does --perf-probe, which
+    // times meshing as a player gets it (OPT.3: the pass adds ~40 % to meshing).
+    if (g_opt.mode && std::strcmp(g_opt.mode, "perf-probe") != 0) eden_debug_set_mesh_checksum(1);
 
     // NOT ENABLED: `g_app->setFixedEtime(1.0f/60.0f)` for the scripted modes. It is
     // the obviously right idea — "N frames" should be N/60 s of engine time regardless of machine
@@ -1228,6 +1251,7 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "preset-probe"))  rc = run_preset_probe();
         else if (!std::strcmp(g_opt.mode, "pass-probe"))    rc = run_pass_probe();
         else if (!std::strcmp(g_opt.mode, "leak-probe"))    rc = run_leak_probe();
+        else if (!std::strcmp(g_opt.mode, "perf-probe"))    rc = run_perf_probe();
         else if (!std::strcmp(g_opt.mode, "rejoin-selftest")) rc = run_rejoin_selftest();
     } else {
         // Interactive. The frame-rate cap is the same setting the web build's frame gate reads

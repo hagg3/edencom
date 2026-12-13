@@ -54,8 +54,8 @@ Painting the sky (paint tool aimed at the sky) calls `paintSky` which edits
   edge (this is the "edge of the world" players can reach ~1440 blocks from spawn in
   any direction... after which the world is void). That wall is `Player::update`'s position clamp, not
   terrain; X.6: it is skipped for "unbounded" worlds (see player-input-camera.md).
-- `placeTree`, `generateCloud`, `noise2/3` — legacy 1.x-era generation, now mostly
-  referenced by the offline generator.
+- `noise2/3` — legacy 1.x-era noise, now mostly referenced by the offline generator (the
+  uncalled `placeTree`/`generateCloud` went in OPT.F4; the Classic generator has its own copies).
 - **The old noise branch is the 1.x generator, and it still reproduces 1.x
   terrain exactly** (verified 2026-10-15, H.3; `WORKING/feature-archaeology-2026-10-13/generator-plan.md` §1).
   H.4 wrapped that body in `#if 0` (archaeology) and re-implemented it as `classic_generate_window()`;

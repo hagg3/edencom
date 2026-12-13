@@ -331,7 +331,11 @@ void World::loadWorld(const std::string& nameIn){
         
         
         
-        if(doneLoading==2){
+        // OPT.F2: the game textures decode and upload a few ms a frame while the world loads (main thread: GL), so the
+        // join frame below does not pay the ~36 ms of the whole set. A load that finishes first waits here for the rest.
+        const bool texturesUp=LOW_MEM_DEVICE||Resources::getResources->stepGameTextures(GAME_TEX_FRAME_MS);
+
+        if(doneLoading==2&&texturesUp){
          //   printg("done loading !\n");
             joinLoadThread();   // QA.7: it has stored 2 and is returning; reap it (was never joined: 16 KB a load)
             bool threaded=fm->loadOnThread;
@@ -349,6 +353,7 @@ void World::loadWorld(const std::string& nameIn){
             // doneLoading) or Menu::update's loading==4 branch immediately calls loadWorld()
             // again next frame and retries the same doomed load forever.
             if(eden_load_failed()){
+                Resources::getResources->abandonGameTextures();
                 doneLoading=0;
                 modsNoticePending=false;
                 menu->loading=0;
@@ -693,6 +698,9 @@ void World::renderFrame(bool draw){
 	}else if(game_mode==GAME_MODE_MENU){
        // [[World getWorld] loadWorld:menu.selected_world->file_name];	
 		menu->render();
+        // OPT.F9: a few pipeline warm-up draws a loading frame, once per process (the driver keeps what it compiled), so the
+        // first-use compiles are not paid by the first PLAY frame. Zero-area draws, after the menu so nothing shows.
+        for(int i=0;i<WARM_PER_FRAME&&doneLoading>=1&&warmStep>=0;++i)if(!R::warmPipelines(warmStep++))warmStep=-1;
 	}else if(game_mode==GAME_MODE_PLAY){
         pass_begin(P_RENDER);
         pass_begin(P_R_SETUP);

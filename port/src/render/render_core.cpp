@@ -560,6 +560,61 @@ void drawClouds(const Geometry& g, const CloudParams& p) {   // AT.6
     if (eden_gl_have_context()) rgl::drawClouds(g, p); else rnull::draw(g);
 }
 
+// OPT.F9: the combinations the play frame draws (program, vertex format, blend, depth, cull, discard), one
+// zero-area triangle each. The driver's pipeline key is all of these, so a format a pass uses alone needs its own row.
+bool warmPipelines(int step) {
+    enum Prog { WORLD, LIT, SPRITE, UI, PRECIP, CLOUDS };
+    struct Combo { Prog prog; const VertexFormat* fmt; Blend blend; bool depthTest, depthWrite, cull; float alphaRef; };
+    // The sky's and the glow's formats are private to SkyLook.cpp / Ambient.cpp: same layout, so the same pipeline.
+    static const Attr none = {A_NONE, 0, 0};
+    static const VertexFormat fmtSky = {16, Attr{A_F32, 3, 0}, Attr{A_U8N, 4, 12}, none, none, none, none, none};
+    static const VertexFormat fmtGlow = {24, Attr{A_F32, 3, 0}, Attr{A_U8N, 4, 12}, Attr{A_F32, 2, 16}, none, none, none, none};
+    static const Combo kCombos[] = {
+        {WORLD,  &kFmtTerrain, B_OFF,   true,  true,  true,  0.5f},    // opaque chunks (alpha test)
+        {WORLD,  &kFmtTerrain, B_OFF,   true,  true,  true,  -1.0f},
+        {WORLD,  &kFmtTerrain, B_ALPHA, true,  false, true,  -1.0f},   // sorted transparent chunks
+        {WORLD,  &kFmtObject,  B_ALPHA, true,  false, false, 0.5f},    // doors, signs, flowers, fire
+        {WORLD,  &kFmtObject,  B_OFF,   true,  true,  true,  -1.0f},
+        {WORLD,  &kFmtCube,    B_OFF,   true,  true,  true,  -1.0f},   // golden cube, portals
+        {WORLD,  &kFmtBreak,   B_OFF,   true,  true,  false, -1.0f},   // block-break outline
+        {WORLD,  &fmtGlow,    B_ADD,   true,  false, false, -1.0f},   // lamp halos
+        {LIT,    &kFmtObject,  B_OFF,   true,  true,  true,  -1.0f},
+        {LIT,    &kFmtCube,    B_OFF,   true,  true,  true,  -1.0f},
+        {LIT,    &kFmtBreak,   B_OFF,   true,  true,  true,  -1.0f},   // debris
+        {SPRITE, &kFmtSprite,  B_ALPHA, true,  false, false, -1.0f},   // smoke, fireflies
+        {SPRITE, &kFmtSprite,  B_ADD,   true,  false, false, -1.0f},
+        {UI,     &fmtSky,      B_OFF,   false, false, false, -1.0f},   // sky gradient, glow, stars
+        {UI,     &fmtSky,      B_ALPHA, true,  false, false, -1.0f},
+        {UI,     &kFmtUI3UV,   B_ALPHA, false, false, false, -1.0f},   // HUD quads
+        {UI,     &kFmtUI3UV,   B_OFF,   false, false, false, -1.0f},
+        {UI,     &kFmtUI3UV,   B_ALPHA, true,  false, false, -1.0f},   // shadow blob
+        {UI,     &kFmtUI2,     B_ALPHA, false, false, false, -1.0f},
+        {UI,     &kFmtUI2UV,   B_ALPHA, false, false, false, -1.0f},
+        {PRECIP, &kFmtPrecip,  B_ALPHA, true,  false, false, -1.0f},
+        {CLOUDS, &kFmtClouds,  B_ALPHA, true,  false, false, -1.0f},
+    };
+    if (step < 0 || step >= (int)(sizeof kCombos / sizeof kCombos[0])) return false;
+    if (!eden_gl_have_context()) return true;   // headless: nothing to compile
+    const Combo& c = kCombos[step];
+    static unsigned char zeros[3 * 64];       // every format's stride is <= 64: three identical points
+    Geometry g = {};
+    g.fmt = c.fmt; g.vmem = zeros; g.itype = I_NONE; g.first = 0; g.count = 3; g.prim = TRIANGLES;
+    State st = {};
+    st.blend = c.blend; st.depthTest = c.depthTest; st.depthWrite = c.depthWrite; st.cull = c.cull;
+    setState(st);
+    fogOff();
+    const Rgba tint = {1, 1, 1, 1};
+    switch (c.prog) {
+        case WORLD: drawWorld(g, 0, tint, c.alphaRef); break;
+        case LIT: drawLit(g, 0, tint); break;
+        case SPRITE: { SpriteParams sp = {}; sp.size = 1; sp.atten[0] = 1; drawSprites(g, 0, sp); break; }
+        case UI: draw2D(g, 0, tint); break;
+        case PRECIP: { PrecipParams pp = {}; pp.size[0] = pp.size[1] = pp.size[2] = 1; pp.topsN = 1; drawPrecip(g, pp); break; }
+        case CLOUDS: { CloudParams cp = {}; cp.period = 1; drawClouds(g, cp); break; }
+    }
+    return true;
+}
+
 void pickViewport(int out[4]) {
     for (int i = 0; i < 4; ++i) out[i] = g_pick_viewport[i];
 }

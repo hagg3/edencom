@@ -496,7 +496,16 @@ int run_mp_replay() {
                             std::strlen(tr->sign((size_t)i1).text) == 95 && MpWorld::droppedRecords() == d0;
             check(ok, "leg 6: a server's b = 0 / UTF-8 / 256-byte signs land, cleaned, none dropped",
                   i0 >= 0 ? tr->sign((size_t)i0).text : "(no sign)");
-            if (i1 >= 0) tr->removeSign((size_t)i1);
+            // 6f3: an empty SIGNP removes the sign on that face only (a newer server relays removals so).
+            MpWorld::enqueueSign(bx, by, bz, 1, 2, 7, "");
+            tick(1);
+            const bool gone1 = tr->findSign(TrailerPos::fromEngine(bx, by, bz), 1) < 0;
+            const bool kept0 = tr->findSign(TrailerPos::fromEngine(bx, by, bz), 0) >= 0;
+            std::snprintf(d, sizeof d, "face 1 gone %d, face 0 kept %d, dropped %d", (int)gone1, (int)kept0,
+                          MpWorld::droppedRecords() - d0);
+            check(gone1 && kept0 && MpWorld::droppedRecords() == d0, "leg 6: an empty SIGNP removes that face's sign, no other", d);
+            const int k1 = tr->findSign(TrailerPos::fromEngine(bx, by, bz), 1);
+            if (k1 >= 0) tr->removeSign((size_t)k1);
             const int j0 = tr->findSign(TrailerPos::fromEngine(bx, by, bz), 0);
             if (j0 >= 0) tr->removeSign((size_t)j0);
         }
@@ -580,6 +589,75 @@ int run_mp_replay() {
                 for (int y = by - 1; y <= by + 1; ++y)
                     if (t->getLand(x, hz, y) != TYPE_NONE) MpWorld::enqueueAction("server", x, y, hz, 1, -1);
             tick(2);
+        }
+
+        // 6i: a liquid flow relayed cell by cell, as a newer client sends it: the source as a build, every
+        // cell its flow writes as a build of that level (+ a paint when coloured), the drain as mines. A
+        // full cell becomes a source here, a level cell stays as sent; the drain leaves air; nothing echoes.
+        {
+            const int fx = bx + 20, fz = bz, R = 4, colour = 9;
+            for (int dx = -R; dx <= R; ++dx)
+                for (int dz = -R; dz <= R; ++dz) MpWorld::enqueueAction("server", fx + dx, by - 1, fz + dz, 0, TYPE_STONE);
+            tick(4);
+            n0 = L->sent.size();
+            auto level = [&](int dx, int dz) { return std::abs(dx) + std::abs(dz); };   // 0 source .. 3 the last level
+            auto want = [&](int dx, int dz) {
+                const int d = level(dx, dz);
+                return d == 0 ? TYPE_WATER : d == 1 ? TYPE_WATER3 : d == 2 ? TYPE_WATER2 : d == 3 ? TYPE_WATER1 : TYPE_NONE;
+            };
+            int relayed = 0;
+            for (int d = 0; d <= 3; ++d)   // in flow order: the source, then each ring the next tick writes
+                for (int dx = -d; dx <= d; ++dx)
+                    for (int dz = -d; dz <= d; ++dz) {
+                        if (level(dx, dz) != d) continue;
+                        MpWorld::enqueueAction("peer", fx + dx, by, fz + dz, 0, want(dx, dz));
+                        MpWorld::enqueueAction("peer", fx + dx, by, fz + dz, 3, colour);
+                        relayed++;
+                    }
+            tick(3);
+            const bool drained = MpWorld::queuedEvents() == 0;
+            tick(90);   // three liquid ticks: the local source flows over what was relayed
+            int same = 0, painted = 0, extra = 0, below = 0;
+            for (int dx = -R; dx <= R; ++dx)
+                for (int dz = -R; dz <= R; ++dz) {
+                    const int c = t->getLand(fx + dx, fz + dz, by);
+                    if (want(dx, dz) != TYPE_NONE) {
+                        same += c == want(dx, dz);
+                        painted += t->getColor(fx + dx, fz + dz, by) == colour;
+                    } else if (c != TYPE_NONE) {
+                        extra++;
+                    }
+                    below += t->getLand(fx + dx, fz + dz, by - 1) != TYPE_STONE;
+                }
+            const MpWorld::Stats sf = MpWorld::stats();
+            std::snprintf(d, sizeof d, "relayed %d, drained %d, as sent %d, painted %d, extra %d, floor gaps %d, worst frame %d chunks",
+                          relayed, (int)drained, same, painted, extra, below, sf.worstFrameChunks);
+            check(relayed == 25 && drained && same == relayed && painted == relayed && extra == 0 && below == 0,
+                  "leg 6i: a relayed flow lands as sent (source + levels, painted) and stays so", d);
+            check(sf.worstFrameChunks <= 24 + 6, "leg 6i: the flow burst keeps the play budget", d);
+
+            // The drain: the source first, then every cell the flow had written.
+            for (int dx = -3; dx <= 3; ++dx)
+                for (int dz = -3; dz <= 3; ++dz)
+                    if (want(dx, dz) == TYPE_WATER) MpWorld::enqueueAction("peer", fx + dx, by, fz + dz, 1, -1);
+            for (int dx = -3; dx <= 3; ++dx)
+                for (int dz = -3; dz <= 3; ++dz)
+                    if (want(dx, dz) != TYPE_NONE && want(dx, dz) != TYPE_WATER) MpWorld::enqueueAction("peer", fx + dx, by, fz + dz, 1, -1);
+            tick(120);   // four liquid ticks: nothing flows back in
+            int wet = 0;
+            for (int dx = -R - 1; dx <= R + 1; ++dx)
+                for (int dz = -R - 1; dz <= R + 1; ++dz)
+                    for (int y = by - 2; y <= by + 1; ++y) {
+                        const int c = t->getLand(fx + dx, fz + dz, y);
+                        wet += c > 0 && (blockinfo[c] & IS_LIQUID);
+                    }
+            got = edits(n0);
+            std::snprintf(d, sizeof d, "liquid cells left %d; sent %s", wet, joined(got).c_str());
+            check(wet == 0, "leg 6i: a relayed drain leaves no liquid", d);
+            check(got.empty(), "leg 6i: a relayed flow and drain send nothing (no echo)", d);
+            for (int dx = -R; dx <= R; ++dx)
+                for (int dz = -R; dz <= R; ++dz) MpWorld::enqueueAction("server", fx + dx, by - 1, fz + dz, 1, -1);
+            tick(4);
         }
         const MpWorld::Stats s6 = MpWorld::stats();
         std::printf("[eden-mp-replay] mp.edits actions=%d signs=%d peer_applied=%d\n", s6.actionsSent, s6.signsSent, s6.peerApplied);

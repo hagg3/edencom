@@ -43,8 +43,13 @@ extern "C" void eden_prefs_set_ephemeral(int on);    // Prefs_native.cpp (X.21)
 // reaches: a block placed in an all-air chunk must clear the bit BEFORE the next mesh decision
 // (else rebuild2() skips the scan and the block is invisible), and the chunk must rejoin the
 // shortcut once it is air again (rebuild2()'s scan refreshes the bit; setLand never sets it).
+// OPT.F4 rides the same edits: the all-air chunk owns no storage (reads the shared air plane) until the block lands,
+// air written into it allocates nothing, the air plane stays zero throughout, and a save + reload puts the block back
+// in its own band and nowhere else in the column (a lazy band saved from a dirtied plane would carry it).
 int run_empty_bit_selftest() {
     g_selftestTag = "eden-empty";
+    if (!mutation_known("eden-empty", "--empty-bit-mutate", g_opt.emptyBitMutate, {"noalloc"})) return 2;
+    if (g_opt.emptyBitMutate == "noalloc") tc_setTestNoAlloc();   // before open_world allocates the chunks
     // NOT --empty-selfcheck's mode: that runs the full scan on a chunk the bit calls empty, which
     // would mesh the block below even with a stale bit and make the test pass vacuously.
     const char* name = g_opt.world.empty() ? "empty-bit-selftest" : g_opt.world.c_str();
@@ -67,10 +72,21 @@ int run_empty_bit_selftest() {
         return 1;
     }
 
+    auto airClean = [] { const char* c = std::strstr(eden_debug_chunk_state(), "\"air_dirty\":");
+                         return c && atoi(c + 12) == 0; };
+    std::snprintf(d, sizeof(d), "owns_planes %d", eden_debug_chunk_owns_planes(x, z, y));
+    check(eden_debug_chunk_owns_planes(x, z, y) == 0 && airClean(), "OPT.F4: the all-air chunk owns no storage", d);
+    eden_console_setblock(x, z, y, 0);
+    std::snprintf(d, sizeof(d), "owns_planes %d", eden_debug_chunk_owns_planes(x, z, y));
+    check(eden_debug_chunk_owns_planes(x, z, y) == 0, "OPT.F4: writing air into it allocates nothing", d);
+
     eden_console_setblock(x, z, y, 2 /* TYPE_STONE */);
     long long s1 = st();
     std::snprintf(d, sizeof(d), "probe %lld", s1);
     check((s1 & 3) == 0, "placing a block clears the bit at once", d);
+    std::snprintf(d, sizeof(d), "owns_planes %d, %s", eden_debug_chunk_owns_planes(x, z, y), eden_debug_chunk_state());
+    check(eden_debug_chunk_owns_planes(x, z, y) == 1, "OPT.F4: the block gives the chunk its own storage", d);
+    check(airClean(), "OPT.F4: the shared air plane stays all zero", d);
     tick(30);
     long long s2 = st();
     std::snprintf(d, sizeof(d), "getblock %d, vertices %lld -> %lld",
@@ -89,6 +105,29 @@ int run_empty_bit_selftest() {
     const char* k2 = std::strstr(cs, "\"selfcheck_stale\":");
     check(k1 && atoi(k1 + 8) == 0 && k2 && atoi(k2 + 18) == 0,
           "window audit: no stale bits, self-check clean", cs);
+
+    // OPT.F4: one block back in, save, reload. The band below (y - CHUNK_SIZE, same local cell) is air on the
+    // bundled map's top bands and lazy: it must read air after the reload.
+    const int yb = y - CHUNK_SIZE;
+    const bool belowLazy = eden_debug_chunk_owns_planes(x, z, yb) == 0 && eden_console_getblock(x, z, yb) == 0;
+    eden_console_setblock(x, z, y, 2);
+    tick(30);
+    std::snprintf(d, sizeof(d), "%s", eden_debug_chunk_state());
+    check(airClean(), "OPT.F4: the shared air plane stays all zero", d);
+    save_world();
+    if (!quit_to_menu()) return 1;
+    tick(120);
+    if (!open_world(name, g_opt.height)) return 1;
+    eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
+    tick(g_opt.frames / 2);
+    std::snprintf(d, sizeof(d), "getblock (%d,%d,%d) %d, owns_planes %d; band below (y %d, lazy before: %d) getblock %d",
+                  x, z, y, eden_console_getblock(x, z, y), eden_debug_chunk_owns_planes(x, z, y), yb, belowLazy ? 1 : 0,
+                  eden_console_getblock(x, z, yb));
+    check(eden_console_getblock(x, z, y) == 2 && eden_debug_chunk_owns_planes(x, z, y) == 1 &&
+          (!belowLazy || eden_console_getblock(x, z, yb) == 0),
+          "OPT.F4: save -> reload puts the block in its own band only", d);
+    std::snprintf(d, sizeof(d), "%s", eden_debug_chunk_state());
+    check(airClean(), "OPT.F4: after the reload the air plane is still all zero", d);
 
     std::printf("[eden-empty] %s (%d failure(s))\n",
                 g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);

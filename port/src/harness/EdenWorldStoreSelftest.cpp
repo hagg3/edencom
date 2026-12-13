@@ -696,8 +696,11 @@ void section_synth() {
         std::vector<std::string> v = s.verify();
         check(v.empty(), sfmt("%s: verify clean", w.name.c_str()).c_str(), v.empty() ? "" : v[0]);
         std::vector<uint8_t> h;
+        // verbatim, except a version 6 stamp is stored as 5
+        std::vector<uint8_t> want(w.bytes.begin(), w.bytes.begin() + EDEN_HEADER);
+        if (rd32(&want[92]) == 6u) wr32(&want[92], 5u);
         check(s.readRecord(T_WORLD_HEADER, h) == EdenWorldStore::READ_OK && h.size() == EDEN_HEADER &&
-              !std::memcmp(h.data(), w.bytes.data(), EDEN_HEADER), sfmt("%s: WORLD_HEADER verbatim", w.name.c_str()).c_str());
+              !std::memcmp(h.data(), want.data(), EDEN_HEADER), sfmt("%s: WORLD_HEADER verbatim (v6 -> 5)", w.name.c_str()).c_str());
         say("   %s: %llu B -> %llu B, %llu columns (%llu copied from the spill, %llu rebuilt), flags %#x", w.name.c_str(),
             (unsigned long long)w.bytes.size(), (unsigned long long)refb.size(), (unsigned long long)c.stats().columns,
             (unsigned long long)c.stats().copied, (unsigned long long)c.stats().rebuilt, c.stats().flags);
@@ -726,6 +729,27 @@ void section_errors() {
         EdenEmodConverter c;
         bool ok = c.begin(out.c_str(), o) && c.feed(b.data(), b.size()) && c.finish();
         check(!ok && c.err() == EdenEmodConverter::E_LEGACY && clean(), "legacy 1.x header refused as E_LEGACY, no temps");
+    }
+    {
+        // EDN.1: a version-6 world's columns are variable-size records that start with `EC61`
+        std::vector<uint8_t> b = w.bytes;
+        wr32(&b[92], 6u);
+        std::vector<uint8_t> plain = b;                  // a v6 stamp over fixed-stride bytes is still read
+        std::memcpy(&b[192], "EC61", 4);
+        EdenEmodConverter c;
+        bool ok = c.begin(out.c_str(), o) && c.feed(b.data(), b.size()) && c.finish();
+        check(!ok && c.err() == EdenEmodConverter::E_V6 && clean(), "v6 EC61 column refused as E_V6, no temps");
+        EdenEmodConverter c2;
+        ok = c2.begin(out.c_str(), o) && c2.feed(plain.data(), plain.size()) && c2.finish();
+        check(c2.err() != EdenEmodConverter::E_V6, "a v6 stamp without EC61 is not refused as E_V6");
+        {   // the converted world's WORLD_HEADER stores version 5, never 6
+            EdenWorldStore s;
+            std::vector<uint8_t> h;
+            bool good = ok && s.open(out.c_str(), false) && s.readRecord(T_WORLD_HEADER, h) == EdenWorldStore::READ_OK &&
+                        h.size() == EDEN_HEADER && rd32(&h[92]) == 5u;
+            check(good, "a v6 stamp over fixed-stride columns converts to a WORLD_HEADER with version 5");
+        }
+        std::remove(out.c_str());
     }
     {
         EdenEmodConverter c;

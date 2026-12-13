@@ -194,15 +194,14 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   bit it was baked with (`TerrainChunk::bakedNight`, published by `prepareVBO`) and is drawn under
   `R::setWorldLight(SkyCycle::worldLight(bakedNight))`: `L(t)` for a day bake, `L(t)/0.35` for a night one
   (times a warm/cool tint), so the two match away from lamps and the flip's re-mesh streams in without a
-  patchwork (`--sky-shot` flip frames: ≤ 1 level). **It really streams since QA.9 (2026-11-13):** every
+  patchwork (`--sky-shot` flip frames: ≤ 1 level). **It streams:** every
   whole-window request (`sky_requestNightRemesh` → `terrain_requestWindowRemesh`, `TerrainStream.cpp`: the flip, a
-  cycle toggle at night, `paintSky`, the region walk) sets `window_remesh_owed`, which holds the mesh pass to
-  `BULK_RELOAD_CHUNK_BUDGET` (96) non-empty chunks a frame until a pass defers nothing (about 7 frames at
-  the default radius). Before that the pass was unbudgeted outside a bulk reload, so a flip meshed and
-  uploaded the window in one frame (42–50 ms on an M2, ~330 ms on an Air 2). An edit made during those frames
-  waits its turn in the same scan. Gate: `--console-selftest` "QA.9" leg (chunks per pass ≤ the budget, by
-  count, and all re-baked within a bounded number of frames); `--console-mutate=flipburst` fails it. The
-  Shadows setting's two whole-window re-meshes (`Shadow.cpp`) are still one frame. `L` is 1.0 above 15°, 0.35 at -4°, 0.2625 by -18°. Flowers
+  cycle toggle at night, `paintSky`, the region walk) only dirties the window, and the mesh pass, budgeted every frame
+  (OPT.F1: `BULK_RELOAD_CHUNK_BUDGET` (96) non-empty chunks and 6 ms, nearest column first), spreads it over about 7
+  frames at the default radius; in one frame it is 42–50 ms on an M2, ~330 ms on an Air 2. An edit made during those
+  frames is next to the player, so it goes first. Gate: `--console-selftest` "QA.9" leg (chunks per pass ≤ the budget, by
+  count, and all re-baked within a bounded number of frames, time cap off); `--console-mutate=flipburst` (the pass
+  unbudgeted) fails it. The Shadows setting's two whole-window re-meshes (`Shadow.cpp`) stream the same way. `L` is 1.0 above 15°, 0.35 at -4°, 0.2625 by -18°. Flowers
   take the current bit's light; door / golden-cube / creature LightSets blend the stock day and night values
   (`SkyCycle::blendLight`). Cycle off, none of this runs (`--scene-shot` 0/66). There is no sun direction in the lighting; the 1.x `getShadow` (a constant 1.0) is deleted
   and the 1.x `shadowarray` code stays commented out as archaeology. The port's replacement is the

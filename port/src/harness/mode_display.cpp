@@ -479,6 +479,29 @@ int run_audio_selftest() {
         CocosDenshion::SimpleAudioEngine::sharedEngine()->unloadEffect(p.file);
     }
 
+    // OPT.F6: the effects cache is a byte LRU. Cap it at the largest clip, play five, and the
+    // total must stay within the cap while an evicted clip still decodes again.
+    {
+        const char* set[] = {"block_break_stone_1.caf", "explosion.caf", "trampoline_block_bounce_sound.mp3",
+                             "block_break_stone_2.caf", "Grab.aif"};
+        long long maxClip = 0;
+        for (const char* f : set) {
+            int fr = 0, ch = 0, rate = 0;
+            if (eden_native_audio_probe(f, &fr, &ch, &rate)) maxClip = std::max(maxClip, (long long)fr * ch * 2);
+        }
+        const long long cap = maxClip;   // below the five clips' total, so evictions must happen
+        eden_native_audio_set_clip_cap(cap);
+        for (const char* f : set) eden_native_audio_probe(f, nullptr, nullptr, nullptr);
+        const long long bytes = eden_native_audio_clip_bytes();
+        std::snprintf(detail, sizeof(detail), "%lld bytes cached, cap %lld, %d clip(s)", bytes, cap,
+                      eden_native_audio_clip_count());
+        check(bytes <= cap && eden_native_audio_clip_count() < 5, "the effects cache evicts to its byte cap", detail);
+        int fr = 0, ch = 0, rate = 0;
+        check(eden_native_audio_probe(set[0], &fr, &ch, &rate) != 0 && fr > 0,
+              "an evicted effect decodes again on its next play", set[0]);
+        eden_native_audio_set_clip_cap(16ll * 1024 * 1024);
+    }
+
     // Reaching the mixer. playSound() goes through Resources, i.e. the path the engine itself
     // uses, rather than calling the backend directly — the point is that the ENGINE's sound comes
     // out, not that the backend can be driven.
@@ -818,7 +841,11 @@ int run_rejoin_selftest() {
             const bool packIn = c % 2 == 0;
             const unsigned pa = eden_ui_pack_icon_atlas_name(nullptr, nullptr);
             const char* po = pa ? R::texOwner(pa) : nullptr;
-            const bool prevGone = !packAtlasPrev || packAtlasPrev == pa || !R::texLive(packAtlasPrev);
+            // A freed name is reused by the next texture made (the game textures load while the world does, after the old
+            // atlas is freed), so a live previous name owned by anything but a memory image is a recycled one.
+            const char* prevOwner = packAtlasPrev && R::texLive(packAtlasPrev) ? R::texOwner(packAtlasPrev) : nullptr;
+            const bool prevGone = !packAtlasPrev || packAtlasPrev == pa || !R::texLive(packAtlasPrev) ||
+                                  (prevOwner && std::strcmp(prevOwner, "<image>") != 0);
             std::snprintf(d, sizeof d, "pack in %d, pack atlas %u live %d owner '%s', previous %u (live %d)", packIn, pa,
                           pa ? (int)R::texLive(pa) : 0, po ? po : "-", packAtlasPrev, packAtlasPrev ? (int)R::texLive(packAtlasPrev) : 0);
             std::snprintf(what, sizeof what, "cycle %d/%d: the pack-icon atlas exists only while the pack is in, and the old one is freed", c + 1, cycles);

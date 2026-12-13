@@ -186,6 +186,12 @@ void drawSkinned(const Geometry& g, Tex t, const Rgba& tint, const float* palett
                  int bonesPerVertex);                                                  // program 4
 void drawLit    (const Geometry& g, Tex t, const Rgba& tint);   // program 5, or 1 with Original lighting off (R8)
 
+// OPT.F9: first-use driver work (the pipeline compile behind a program x blend/depth/cull combination) lands on
+// whichever frame draws it first, 8-10 ms each. warmPipelines(step) issues one zero-area draw of combination
+// `step` (0, 1, 2, ...) so the compile happens on a menu frame; it returns false once `step` is past the last
+// combination. Draws nothing visible; leaves the pen state undefined (every draw states its own).
+bool warmPipelines(int step);
+
 // AT.2b (WORKING/atmosphere-plan-2026-11-05.md P1, P2): precipitation streaks, program P_PRECIP. The
 // vertices are static seeds (kFmtPrecip: u8 x, y, z in 0..255 + a corner: bit 0 the side, bit 1 the tail
 // end), six per streak, and the vertex shader places each one: seed x size + offset, wrapped into the box,

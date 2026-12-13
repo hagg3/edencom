@@ -76,6 +76,17 @@ extern const Color kTextWarn;      // MP.6: one that warns (an amber readable on
 
 // --- primitives ----------------------------------------------------------------------------
 void fill(CGRect r, Color c);
+// OPT.F3: rects queued in draw order and drawn as one R::draw2D (same pixels as the same fills one by one,
+// as long as nothing else is drawn between add() and flush()).
+struct FillBatch {
+    void add(float x, float y, float w, float h, Color c);
+    void add(CGRect r, Color c) { add(r.origin.x, r.origin.y, r.size.width, r.size.height, c); }
+    void border(CGRect r, float t, Color c);   // like GLW::border
+    void flush();
+private:
+    struct V { float x, y, z, r, g, b, a; };
+    std::vector<V> v_;
+};
 void fill(float x, float y, float w, float h, Color c);
 
 // The three mechanics plus the two surfaces. `r` is the control's box; the drop shadow is drawn

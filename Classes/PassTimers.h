@@ -35,6 +35,8 @@ enum EdenPass {
     P_R_UPSCALE,     //   eden_scene_pass_end: the render-scale blit
     P_R_HUD,         //   hud + in-game settings (not a GL dialog, which draws after the play branch)
     P_PRESENT,       // the native seam's present/swap -- with vsync off, time blocked here is the GPU proxy
+    P_U_STREAM,      //   OPT.0, inside P_U_MESH: Terrain::landColumn (evict-save, read + decode + publish a column)
+    P_U_LIGHT,       //   OPT.0, inside P_U_MESH: light_syncLandedColumns (re-light around landed columns)
     P_COUNT
 };
 
@@ -65,7 +67,7 @@ static inline bool pexp(int bit) { return eden_power_exp(bit) != 0; }
 static const char* const kEdenPassNames[P_COUNT] = {
     "update", "u_terrain", "u_hud", "u_creatures", "u_player", "u_effects", "u_mesh", "u_upload",
     "render", "r_setup", "r_opaque", "r_cull", "r_chunks", "r_objects", "r_sky", "r_models",
-    "r_signs", "r_transparent", "r_tchunks", "r_effects", "r_upscale", "r_hud", "present",
+    "r_signs", "r_transparent", "r_tchunks", "r_effects", "r_upscale", "r_hud", "present", "u_stream", "u_light",
 };
 
 struct PassState {

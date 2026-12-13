@@ -44,15 +44,18 @@ passes, special objects, sky, and the per-vertex data formats.
 - `Classes/TerrainChunk.cpp` — mesh generation (`rebuild2`), VBO upload (`prepareVBO`),
   chunk draw (`render`, `render2`).
 - `Classes/TerrainRender.cpp` — frame-level terrain passes, object batches, sky.
-- `Classes/Geometry.cpp` — the canonical cube/ramp/side/liquid vertex+UV tables and the
-  canonical tables (the `allIndices` identity array is gone since FIX.2).
+- `Classes/Geometry.cpp` — the canonical cube/ramp/side/liquid vertex+UV tables (6 vertices a face, two
+  triangles `a,b,c,c,b,d`) and `tc_quadSource`, which of them the mesher keeps as a face's 4 corners
+  (OPT.F8; `tc_initGeometry` aborts at boot if a table face is not such a quad).
 - `Classes/Frustum.cpp` — plane extraction + AABB test (`ViewTestAABB`).
 - `Classes/Camera.cpp` — view matrix from player state.
 - `Classes/glu.h`, `project.c` — GLU port used for `gluPerspective`/`gluUnProject`.
 
 ## Vertex formats (`Graphics.h`; `vertexObject` is in `Vector.h`)
 - `vertexStructSmall` — terrain: `GLshort position[3]` + pad, `GLubyte colors[4]`,
-  `GLshort texs[2]` (**stored ×4**: `TerrainChunk::render`/`render2` push a ×¼ uv scale around their draws, so a small-block face can crop a tile in ¼ steps). Positions are **premultiplied by 4** (quarter-block units) and
+  `GLshort texs[2]`, 16 bytes; **4 per face** since OPT.F8 (corners a,b,c,d, drawn as the triangles
+  `(a,b,c)(c,b,d)` through the shared quad index list `tc_quadIndices`; stock wrote all 6 triangle vertices)
+  (**texs stored ×4**: `TerrainChunk::render`/`render2` push a ×¼ uv scale around their draws, so a small-block face can crop a tile in ¼ steps). Positions are **premultiplied by 4** (quarter-block units) and
   chunk-local; the chunk's `render()` translates by `(pbounds - chunkOffset*16)*4`
   (`chunkOffset` follows every window shift since B.5b-1a; any value works because meshes are
   chunk-local, as long as it changes between frames, never mid-frame. The window's outer ring of
@@ -159,7 +162,8 @@ CPU-side, runs on the main thread inside `prepareAndLoadGeometry`. Stages:
    (chooses one of the 4 `side*Texture` top orientations).
    Face-merging (greedy strips via `face_size`) exists but is **disabled** — the code
    is under "UNCOMMENT FOR FACE MERGING" comments; `size` is always 1.
-5. Rebuild `face_idx[]` prefix sums; set `needsVBO`.
+5. Rebuild the bucket offsets (`layoutBuckets`: opaque buckets in the order -x -z -y 6 +y +z +x, see
+   "Pass-1 directional culling" below; transparent 0..5); set `needsVBO`.
 
 Empty-result chunks set `clearOldVerticesOnly` so `prepareVBO` frees GL buffers.
 
@@ -176,8 +180,10 @@ guarantee were: a private snapshot of the voxels (the counting and fill passes m
 never recycling a chunk or re-homing a column with a job in flight.
 
 ### VBO upload — `TerrainChunk::prepareVBO()`
-Mallocs the per-chunk index scratch `indices`, uploads the two vertex streams and (re)creates
-`elementBuffer`, then frees the staging arrays. The mesh fields (`n_vertices`, `num_vertices[]`,
+Uploads the two vertex streams, then frees the staging arrays. There is no per-chunk index buffer (OPT.F8):
+both passes draw through the shared quad index lists (`tc_quadIndices`: `{4q,4q+1,4q+2, 4q+2,4q+1,4q+3}` per
+quad q, a u16 list of up to 16,384 quads and a u32 one for bigger chunks, created on first use, grown by
+doubling, never freed). The mesh fields (`n_vertices`, `num_vertices[]`,
 `face_idx[]`, `objects`, …) are single copies: `rebuild2()` fills them and `prepareVBO()` runs later in the
 same `World::update` (`Terrain::prepareAndLoadGeometry` meshes and uploads each chunk), always before
 `render()`. Until SM.8 there was a second `rt*`-prefixed set that `prepareVBO()` copied them into, left over
@@ -185,12 +191,12 @@ from the removed background meshing thread. Never let a frame render between `re
 the counts would describe the new mesh while the buffers still hold the old one.
 
 **Since ROADMAP Phase M / M3(a) (2026-08-31) the GL buffer names persist across re-meshes.**
-`prepareVBO` used to `glDeleteBuffers` + `glGenBuffers` all three names every rebuild, so a
+`prepareVBO` used to `glDeleteBuffers` + `glGenBuffers` its buffer names every rebuild, so a
 full-window reload burst did ~1,500 buffer create/delete calls in a couple of seconds. Now
-`chunkUploadArray()` keeps each name, tracks its byte capacity (`vbCapacity`/`vb2Capacity`,
-never shrinks) and re-uploads with `glBufferSubData` when the new geometry fits, `glBufferData`
-only to grow — the same pattern row E3 gave the object batches. The names are still deleted for
-real in the destructor, and the `clearOldVerticesOnly` clear path. `render()`
+`chunkUploadArray()` keeps each name, tracks its byte capacity (`vbCapacity`/`vb2Capacity`)
+and re-uploads with `glBufferSubData` when the new geometry fits, `glBufferData` to grow; a buffer
+whose capacity exceeds twice the need is recreated, and a chunk that meshes to nothing (or is
+`dropGeometry`'d) frees its buffers — the same pattern row E3 gave the object batches. The names are also deleted in the destructor and the `clearOldVerticesOnly` clear path. `render()`
 early-returns on `n_vertices==0` and `render2()` only runs for chunks with `n_vertices2>0`,
 so a name left allocated with stale contents is never drawn. Done for driver/CPU churn, not
 memory — on the web build, where this was done, the buffers lived in the browser's GPU process
@@ -205,7 +211,9 @@ settled world finds `verticesbg == NULL` and reports zero vertices. Publish time
 the data exists. `geom` covers position+texcoord (deterministic across platforms), `full` adds the
 baked vertex colours (lighting, so it only converges after equal settling); `pad` is excluded
 because the mesher never assigns it. The whole pass is **off by default** —
-`eden_debug_set_mesh_checksum(1)` enables it, and it must be called before the world is meshed.
+`eden_debug_set_mesh_checksum(1)` enables it, and it must be called before the world is meshed. Every scripted
+harness mode turns it on except `--perf-probe`, which times meshing as a player gets it: the pass adds ~40 % to
+meshing (a radius-9 first frame meshes in 37 ms on an M2 without it, 51 ms with it).
 This is what proved the native (SDL3 + desktop GL) build meshes byte-identically to the (now
 retired) web build at both heights: `WORKING/phase-n-stage1-results-2026-09-05.md`. Today every
 native target must match the pair pinned in `.github/scripts/check-stage1.py`.
@@ -218,17 +226,16 @@ index re-pack read `face_idx[i]` in the tens of
 millions (into a NULL index buffer) — an out-of-bounds trap inside the frame tick. Stock never
 reached it because a chunk was always meshed before it could be drawn. **Anything that lets a
 resident chunk be drawn before its first mesh — the bulk reload's neighbourhood deferral
-([world-and-terrain.md](world-and-terrain.md)) — depends on that initialisation.** Since FIX.2 `render` fills indices arithmetically
-(`face_idx[i]+k`) into one shared scratch buffer, u16 when `n_vertices`≤65,536 and u32 above
-(`idx32`), so a chunk of any size draws every face (before, `allIndices[32768]` was over-read
-past 32,768 vertices).
+([world-and-terrain.md](world-and-terrain.md)) — depends on that initialisation.** A chunk of any size draws
+every face: `render` uses the u32 quad list when its span ends past 65,536 vertices (`idx32`; FIX.2 fixed
+stock's over-read of a 32,768-entry identity array, OPT.F8 replaced the per-chunk index lists).
 
 ## Frame passes
 
 ```mermaid
 flowchart TD
     A[Terrain::render — pass 1] --> A1[renderTree: one linear scan, one frustum test per chunk<br/>→ renderList AND renderList2 (P.7)]
-    A1 --> A2[chunk render: directional face culling —<br/>camera-vs-bounds picks visible buckets,<br/>indices filled arithmetically into the scratch buffer, glDrawElements]
+    A1 --> A2[chunk render: directional face culling —<br/>camera-vs-bounds picks visible buckets,<br/>one glDrawElements over the visible span of the shared quad list]
     A2 --> A3[Doors: rebuilt as float verts per frame,<br/>swing animation by player proximity, GL_LIGHT0]
     A3 --> A4[Golden cubes: tessellated, rotating,<br/>spheremap texture + specular GL_LIGHT1]
     A4 --> A5[Sky: ortho pass — colored skybox and/or BW skybox<br/>tinted skycolor, alpha-blended transitions]
@@ -236,25 +243,27 @@ flowchart TD
     B[RenderModels — creatures] --> C
     A6 --> B
     C[Terrain::render2 — pass 2] --> C1[renderList2 (filled by the pass-1 renderTree walk),<br/>back-to-front qsort by distance]
-    C1 --> C2[chunk render2: per-face glDrawArrays,<br/>animated water/lava via texture-matrix translate<br/>frame/16 row shift]
+    C1 --> C2[chunk render2: per-face ranges of the shared quad list,<br/>animated water/lava via texture-matrix translate<br/>frame/16 row shift]
     C2 --> C3[Flowers: billboards facing player,<br/>back-to-front sorted, flower atlas]
 ```
 
 Pass-1 directional culling detail (`TerrainChunk::render`): for each of the 6 buckets,
-`curVis[f]` compares camera position against chunk bounds (you can't see the +X faces
-if you're at lower X than the chunk, etc.). When visibility changes, the chunk's index
-buffer is re-filled arithmetically (`face_idx[i]+k`, shared scratch, u16/u32) — cheap
-because vertices are already grouped by face. Pass 1 already submits all 6 visible
-buckets in **one** `glDrawElements` call against the re-packed index buffer, so it never
-had the row-#20 problem below — only pass 2's `glDrawArrays` path did.
+`visibleFaces[f]` compares camera position against chunk bounds (you can't see the +X faces
+if you're at lower X than the chunk, etc.); bucket 6 (ramp and side slopes) is always visible.
+Since OPT.F8 the chunk draws **one** `glDrawElements` over the quads from the first to the last visible
+bucket in its layout order (-x -z -y 6 +y +z +x), out of the shared quad index list; nothing is uploaded
+when the visibility changes. A hidden bucket inside that span is back-facing from the eye by construction,
+so the GPU's face culling (on in `Graphics::beginTerrain`) drops it and the image is the same; the order puts
+the y pair round bucket 6 so an eye outside the chunk on every axis draws 0–2 hidden buckets. (Until OPT.F8
+each chunk re-filled its own identity index buffer with the visible buckets on every visibility change.)
 
 **Pass-2 chunk draw batching (perf-audit row #20, `TerrainChunk::render2`).** The 6 face
 buckets in `vertexBuffer2` are laid out back-to-back by construction
 (`face_idx2[i]=num_vertices2[i-1]+face_idx2[i-1]`, `TerrainChunk.cpp` around the mesher's
-counting pass), but `render2()` used to issue one `glDrawArrays` per visible bucket, in a
+counting pass), but `render2()` used to issue one draw per visible bucket, in a
 scrambled per-axis order (5,1,0,3,2,4, not ascending index order) — 6 draw calls, an ES1
 artefact once WebGL (and now the shim on every target) made per-call overhead real (§2/C2 of the perf audit). Since 2026-07-30
-it collapses to **one** `glDrawArrays` over the whole contiguous span when all 6 buckets are
+it collapses to **one** draw over the whole contiguous span when all 6 buckets are
 visible (the common case: it just means the camera sits within the chunk's XYZ bounds), and
 falls back to the original 6 separate per-face draws, in their original order, otherwise
 (the rarer partial-visibility case, typically a chunk at the world's edge). The merged path
@@ -399,11 +408,16 @@ geometry) is a separate future item (row 24/C2, ES3 instancing) — not done.
 
 ## Performance characteristics & knobs
 - Meshing a chunk is O(4096·faces); a full window re-mesh (1296 chunks at the default radius and
-  64z, 5184 at 256z) happens on
-  load and on lighting changes — this is the main hitch source. Since QA.9 the day/night flip and the
-  painted-sky re-meshes are spread at `BULK_RELOAD_CHUNK_BUDGET` chunks a frame (`window_remesh_owed`,
-  `docs/lighting-liquids-effects.md`); a load and a Shadows-setting change are still one frame.
-- No per-chunk vertex cap since FIX.2 (`INDICES_MAX` is gone): indices go u32 above 65,536 vertices. `--render-selftest` pins it (mutant `--render-mutate=u16cap`).
+  64z, 5184 at 256z) happens on load and on lighting changes. Every mesh pass is budgeted (OPT.F1;
+  `docs/world-and-terrain.md` item 4): at most `BULK_RELOAD_CHUNK_BUDGET` (96) non-empty chunks and
+  `MESH_FRAME_BUDGET_MS` (6 ms) a frame, nearest column first, so a load, a teleport, a flight or the
+  day/night flip fills in over frames instead of one long one.
+- No per-chunk vertex cap since FIX.2 (`INDICES_MAX` is gone): a chunk past 65,536 vertices draws through the u32 quad list. `--render-selftest` pins it with a cube + small-block checkerboard chunk (mutant `--render-mutate=u16cap`).
+- Terrain GPU bytes: 64 per face (4 × 16-byte vertices) since OPT.F8; stock's 6 vertices plus a per-chunk u16 index
+  list was up to 108. The shared quad lists are at most 192 KB (u16), plus the u32 list only if a chunk needs it.
+  Pixels: the same triangles, but sharing vertices moves 1/255 in a few pixels on Apple's GL (a `--scene-shot` A/B
+  against 6-vertex faces: 16 of 66 frames, ≤ 30 px each; with the opaque faces expanded back to 6 vertices as arrays
+  every opaque frame is byte-identical, so the vertex data is the same and the delta is the driver's).
 - `max_render_objects = 300` caps doors/cubes/portals per frame; `MAX_FLOWERS 10000`.
 - Non-mip textures upload no mip chain and sample `GL_NEAREST` (P.15, `Texture2D.cpp` `initData`).
   A texture that sets a mip filter must be loaded with mips, or it samples an incomplete texture
@@ -426,9 +440,12 @@ time becomes an upper bound that includes its own GPU work.
 - **Passes nest.** `r_opaque` (all of `Terrain::render`) contains `r_cull`, `r_chunks`,
   `r_objects` and `r_sky`; `r_transparent` contains `r_tchunks` and the flower part of
   `r_objects`; `r_cull` covers the single `renderTree` walk (P.7; was two) and the back-to-front `qsort`. Sum only the
-  leaves. `render` is the play branch only, so a GL dialog drawn over it is not counted.
-- **One draw per chunk per pass, not six.** The opaque loop builds one index list per chunk from the
-  face buckets the camera can see, so `r_chunks.draws` is the number of chunks drawn. On the Mac, at
+  leaves. `render` is the play branch only, so a GL dialog drawn over it is not counted. On the update side `u_mesh`
+  (all of `Terrain::prepareAndLoadGeometry`) contains `u_upload`, `u_stream` (`Terrain::landColumn`: evict-save,
+  read, decode and publish one column; column streaming happens here, not in `u_terrain`, which is fire, liquids
+  and autosave) and `u_light` (`light_syncLandedColumns`).
+- **One draw per chunk per pass, not six.** The opaque loop draws one span of the shared quad list per chunk
+  (the face buckets the camera can see, and any culled ones between them), so `r_chunks.draws` is the number of chunks drawn. On the Mac, at
   the three `--pass-probe` poses: 49–80 draws, 66k–110k vertices (`WORKING/low-end-perf-audit-2026-10-12.md` §4).
 - `present` exists only on native. With vsync off, the time blocked in the swap is the GPU proxy:
   near zero means the GPU kept up with the CPU.
@@ -453,8 +470,6 @@ time becomes an upper bound that includes its own GPU work.
 - GL state leaks easily: every pass assumes the previous one restored texture-matrix
   scale, fog, blend, and client arrays. Match every `glScalef` on `GL_TEXTURE` with
   its inverse (the code does this manually: the `glScalef(1,(float)ATLAS_TILES,1)` pairs in `Terrain::render`).
-- `glDrawElements` with a stale `elementBuffer` after buffer deletion order changes
-  crashes on device but often works in simulator.
 
 ## Safe vs. risky to modify
 - **Safe:** colors/shade tables, fog parameters, adding a new object batch modeled on
@@ -475,8 +490,8 @@ time becomes an upper bound that includes its own GPU work.
   has no host entry, so it draws nothing (and hides no neighbour face, as before).
 - **Small-block hosts (MB.3, 2026-11-29)** — *modified from stock*. A host (a type-80 voxel with a
   `SmallHost` entry, world-and-terrain.md "Small blocks") is meshed by one function, `emitHost`, which
-  both passes call with a different sink: `HostCount` adds 6 to the face's bucket, `HostFill` writes the
-  6 vertices. The count and fill run in one synchronous `rebuild2`, so the two calls see the same world
+  both passes call with a different sink: `HostCount` adds `FACE_VERTS` (4) to the face's bucket, `HostFill`
+  writes the 4 corners. The count and fill run in one synchronous `rebuild2`, so the two calls see the same world
   and make the same decisions (rule 7). Per cell face: a cell in the same host hides it when it is opaque
   (not `IS_NOTSOLID`, not `IS_ATLAS2`) or the same see-through type and paint; across the voxel boundary a
   host of either size hides it only when every touching cell (checked at ¼ resolution) does; a full voxel
@@ -488,8 +503,8 @@ time becomes an upper bound that includes its own GPU work.
   position axis), so a ½ face shows 16×16 px of its tile and a ¼ face 8×8. Colour is the full-block math for
   the cell's type and paint with the host voxel's light; top faces take the face's shadow (Smooth: the mean
   of its four corners). See-through cells go to stream 2 at alpha 255. Counts: an isolated ½ slab is 16
-  faces (96 vertices), a ½ checkerboard 24, a ¼ checkerboard 192 (1,152 vertices); a chunk at the
-  256-host cap of ¼ checkerboards is 294,912 vertices (4.5 MB) and rebuilds in about 2 ms on an M-series
+  faces (64 vertices), a ½ checkerboard 24, a ¼ checkerboard 192 (768 vertices); a chunk at the
+  256-host cap of ¼ checkerboards is 196,608 vertices (3 MB) and rebuilds in about 2 ms on an M-series
   Mac. Gates: `--smallblocks-selftest` (exact counts, culling, uv against a full block, count == fill;
   mutation `--mesh-mutate=hostcount`); `--smallblocks-selftest=budget` writes the vertex-budget fixture.
 - **Portal tops (FIX.1).** A `TYPE_PORTAL_TOP` registers a portal (`StaticObject` + `addPortal`)

@@ -476,13 +476,10 @@ void FileManager::readColumn(int cx,int cz){
         if(chunk)chunk->setBounds(bounds);   // also empties the slot's hosts
         else printf("crittcler error re-allocating terrain chunk\n");
         if(emodStore){
-            if(emodMask&(1u<<cy)){
-                memcpy(chunk->pblocks,&emodColBuf[(size_t)cy*emod::BAND],CHUNK_SIZE3*sizeof(block8));
-                memcpy(chunk->pcolors,&emodColBuf[(size_t)cy*emod::BAND+CHUNK_SIZE3*sizeof(block8)],CHUNK_SIZE3*sizeof(color8));
-            }else{
-                memset(chunk->pblocks,0,CHUNK_SIZE3*sizeof(block8));
-                memset(chunk->pcolors,0,CHUNK_SIZE3*sizeof(color8));
-            }
+            if(emodMask&(1u<<cy))
+                chunk->landPlanes(&emodColBuf[(size_t)cy*emod::BAND],&emodColBuf[(size_t)cy*emod::BAND+CHUNK_SIZE3*sizeof(block8)]);
+            else
+                chunk->landPlanes(NULL,NULL);
             // this band's entries (pos order within one band is CC order, so the vector stays sorted)
             for(size_t i=0;i<emodSmallBuf.size();i++){
                 const emod::SmallBlockEntry& e=emodSmallBuf[i];
@@ -1126,12 +1123,26 @@ void FileManager::discardStaging(const std::string& documents,const std::string&
     if(validWorldId(id))eden_fs_remove_tree(documents+"/"+stagingDirOf(id));
 }
 
-std::string FileManager::newWorldId(const std::string& documents){
+// First 4 [A-Za-z0-9] of a display name, lowercased; "" when none (the caller uses random letters).
+static std::string fm_nameSlug(const std::string& name){
+    std::string s;
+    for(size_t i=0;i<name.size()&&s.size()<4;i++){
+        const unsigned char c=(unsigned char)name[i];
+        if(c>='0'&&c<='9')s+=(char)c;
+        else if(c>='a'&&c<='z')s+=(char)c;
+        else if(c>='A'&&c<='Z')s+=(char)(c-'A'+'a');
+    }
+    return s;
+}
+
+std::string FileManager::newWorldId(const std::string& documents,const std::string& displayName){
     char base[32];
     snprintf(base,sizeof(base),"%lld",(long long)time(NULL));
+    const std::string slug=fm_nameSlug(displayName);
+    std::string id=std::string(base)+"-"+(slug.empty()?fm_randomLetters(4):slug);
     for(;;){
-        std::string id=std::string(base)+"-"+fm_randomLetters(4);
         if(fm_idFree(documents,id))return id;
+        id=std::string(base)+"-"+(slug.empty()?fm_randomLetters(4):slug+"-"+fm_randomLetters(4));
     }
 }
 
@@ -1175,6 +1186,8 @@ std::vector<std::string> FileManager::folderWorldKeys(){
     std::vector<std::string> ids=eden_fs_list(root);
     for(size_t i=0;i<ids.size();i++){
         if(!validWorldId(ids[i]))continue;
+        // The other game's post-commit adoption journal: the folder is mid-move, listed once it is gone.
+        if(eden_fs_exists(root+"/"+ids[i]+"/.adopt"))continue;
         std::string key=worldKeyOfId(ids[i]);
         if(eden_fs_size(documents+"/"+key)>=0)out.push_back(key);
     }
@@ -1213,8 +1226,7 @@ void FileManager::listWorlds(std::vector<WorldEntry>* out){
         e.needs_convert=needs;
         e.mtime=eden_fs_mtime(documents+"/"+f);
         if(isFolderWorld(f)){
-            const std::string o=originalOf(f);
-            long long b=o.empty()?-1:eden_fs_size(documents+"/"+o);
+            const long long b=originalBytesOf(f);
             if(b>0)e.original_bytes=b;
         }
         (ext=="EMOD"?worlds:dropped).push_back(e);
@@ -1235,8 +1247,8 @@ bool FileManager::removeWorldDir(const std::string& relDir){
     return eden_fs_remove_tree(docs+"/"+relDir);
 }
 
-std::string FileManager::newWorldFileName(){
-    return worldKeyOfId(newWorldId(docs));
+std::string FileManager::newWorldFileName(const std::string& displayName){
+    return worldKeyOfId(newWorldId(docs,displayName));
 }
 
 void FileManager::closeWorld(){
@@ -1977,7 +1989,40 @@ std::string FileManager::originalOf(const std::string& emodName){
     return std::string();
 }
 
+// A folder's source files: `original.<ext>`, the second source `original-older.<ext>` and a plain
+// `original.eden.pending` awaiting compression (the other game keeps and counts all three).
+std::vector<std::string> FileManager::originalFilesOf(const std::string& emodName){
+    std::vector<std::string> out;
+    if(!isFolderWorld(emodName))return out;
+    const std::string dir=worldDirOf(emodName);
+    std::vector<std::string> names=eden_fs_list(documents+"/"+dir);
+    for(size_t i=0;i<names.size();i++){
+        const std::string& n=names[i];
+        if(n.compare(0,9,"original.")==0||n.compare(0,15,"original-older.")==0)   // any extension (the other game writes .lz4)
+            out.push_back(dir+"/"+n);
+    }
+    return out;
+}
+
+long long FileManager::originalBytesOf(const std::string& emodName){
+    std::vector<std::string> v=originalFilesOf(emodName);
+    long long t=0;
+    for(size_t i=0;i<v.size();i++){const long long b=eden_fs_size(documents+"/"+v[i]);if(b>0)t+=b;}
+    if(v.empty()){const std::string o=originalOf(emodName);const long long b=o.empty()?-1:eden_fs_size(documents+"/"+o);if(b>0)t=b;}
+    return t;
+}
+
 bool FileManager::removeOriginal(const std::string& emodName){
+    if(isFolderWorld(emodName)){
+        std::vector<std::string> v=originalFilesOf(emodName);
+        bool ok=!v.empty();
+        for(size_t i=0;i<v.size();i++){
+            const bool r=eden_fs_remove(documents+"/"+v[i]);
+            printg("emod: %s the original %s\n",r?"deleted":"could not delete",(documents+"/"+v[i]).c_str());
+            ok=ok&&r;
+        }
+        return ok;
+    }
     const std::string os=originalOf(emodName);
     if(os.empty())return false;
     std::string p=documents+"/"+os;
@@ -2174,7 +2219,9 @@ int FileManager::adoptLooseWorlds(std::vector<std::pair<std::string,std::string>
             long long t=(long long)created,now=(long long)time(NULL);
             if(t<=0||t>now)t=fileMtimeOf(src);
             if(t<=0)t=now;
-            id=fm_freeIdFrom(std::to_string(t),false);
+            const std::string slug=fm_nameSlug(getName(X));
+            id=slug.empty()?fm_freeIdFrom(std::to_string(t),false)
+                           :fm_freeIdFrom(std::to_string(t)+"-"+slug,false);
         }
 
         // §4.3 The neighbours (root name -> folder name), and the stale temps deleteWorld would remove.
@@ -2401,7 +2448,11 @@ int FileManager::convertStep(const std::string& nameIn,int* percent,std::string*
         // `.eden` re-imported under the same name lists separately and converts beside the first).
         // K.0w-3 (plan §5.2): the output goes to Worlds/.<id>.partial/world.emod and the dir is renamed to
         // Worlds/<id> when the job is done, so a source never needs a fresh stem any more.
-        j->id=newWorldId(docs);
+        {
+            std::string nm=getName(nameIn);
+            if(nm.empty()||nm=="error~"||nm=="error")nm=stemOf(nameIn);
+            j->id=newWorldId(docs,nm);
+        }
         const std::string stage=beginStaging(docs,j->id);
         if(stage.empty()){
             convError="cannot make the staging folder";

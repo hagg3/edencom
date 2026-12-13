@@ -51,6 +51,8 @@ public:
     // G.5b-1: the 2D screen bracket and an untextured filled rect on R:: (Renderer.h). `kitBegin` is
     // GLW::begin2D's body: ortho (0..w, 0..h, -1..1) over an identity modelview, depth off, alpha blend.
     static void fillRect(float x1,float y1,float x2,float y2,float r,float g,float b,float a);
+    // OPT.F3: `n` vertices (a triangle list) of {x, y, z, r, g, b, a} floats, one draw; the same state as fillRect.
+    static void fillRects(const float* v,int n);
     // G.5b-2: a full-screen fillRect in the engine's 2D point space (the HUD/menu fade, liquid and flash overlays).
     static void fillScreen(float r,float g,float b,float a);
     static void kitBegin(float w,float h);

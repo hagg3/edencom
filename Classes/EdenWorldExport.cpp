@@ -422,6 +422,7 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
     else if (t == X_LEGACY64Z) rep_.versionOut = rep_.bandsIn == 16 ? 4 : rep_.versionIn;
     else if (t == X_NEWDAWN256Z) rep_.versionOut = 5;
     else rep_.versionOut = rep_.bandsIn == 16 ? rep_.versionIn : 5;
+    if (rep_.versionOut == 6) rep_.versionOut = 5;      // never stamp 6: a newer Eden reads it as variable-size records
     rep_.columns = (uint32_t)keys_.size();
 
     // ---- K.1-4: the block palette. Stock targets get fallbacks; OWN (and keepPalette) the raw bytes + BPL1.

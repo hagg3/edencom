@@ -32,12 +32,35 @@ typedef struct _static_object{
 
 #define CC(x,z,y) ((int)(x)*(CHUNK_SIZE*CHUNK_SIZE)+(int)(z)*(CHUNK_SIZE)+(int)(y))
 
+// OPT.F8: a meshed face is 4 vertices (corners a,b,c,d) drawn as the triangles (a,b,c) and (c,b,d) through one
+// shared index list; the face tables (Geometry.cpp) keep stock's 6 vertices a,b,c,c,b,d per face.
+enum { FACE_VERTS=4, FACE_INDICES=6 };
+
+// OPT.F4: the shared air plane, 2*CHUNK_SIZE3 zero bytes (a type plane then a paint plane) that every chunk owning
+// no storage reads. Read-only memory in a normal run; only --empty-bit-mutate=noalloc points it at a writable copy.
+extern const block8* g_airPlane;
+
 class TerrainChunk {
-	
+
 public:
-	
-    block8 pblocks[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
-    color8 pcolors[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
+
+    // OPT.F4 (lazy voxel storage): read-only views of the chunk's type and paint planes, CC-indexed. A chunk that
+    // has never held a non-zero byte owns no storage and both point into g_airPlane (85 % of a 256z window). Every
+    // write goes through putBlock/putColor (a zero written to an air chunk stays lazy), wblocks()/wcolors()
+    // (allocate on first use) or landPlanes(); the const views make a forgotten allocate a compile error.
+    // Storage returns to the air plane when a column lands all-air (landPlanes, or Terrain::addChunk for
+    // per-voxel landing paths); a chunk dug back to air keeps it until its slot takes a new column.
+    const block8* pblocks;
+    const color8* pcolors;
+    bool ownsPlanes() const { return planes!=NULL; }
+    block8* wblocks(){ return planes?planes:allocPlanes(); }
+    color8* wcolors(){ return (planes?planes:allocPlanes())+CHUNK_SIZE3; }
+    void putBlock(int i,block8 t){ if(t||planes)wblocks()[i]=t; }
+    void putColor(int i,color8 c){ if(c||planes)wcolors()[i]=c; }
+    // A landing column's band: NULL = air. Two all-zero planes leave (or make) the chunk lazy.
+    void landPlanes(const block8* blocks,const color8* colors);
+    void dropPlanes();       // back to the air plane, storage freed
+    bool dropPlanesIfAir();  // dropPlanes() if both owned planes are all zero; TRUE if it dropped
     // MB.2 (SmallHost.h): the cells of every type-80 voxel in this chunk, sorted by CC index; empty for almost every
     // chunk. Written by the load (FileManager::readColumn), the host API (Terrain::setCell / clearHost) and the choke
     // in Terrain::setLand (a non-80 write onto a host erases its entry); emptied by setBounds and resetForReuse, so
@@ -104,8 +127,11 @@ public:
     // (SkyCycle::worldLight). rebuild2 records it in pendingNight; prepareVBO publishes it with the
     // upload. Colours only: the counting/fill passes never see it.
     bool bakedNight,pendingNight;
-	R::Buf    vertexBuffer,vertexBuffer2,elementBuffer;   // G.5b-6: renderer buffers (0 = none)
-    bool      idx32;   // FX-2: elementBuffer holds u32 indices (n_vertices > 65536), else u16
+	R::Buf    vertexBuffer,vertexBuffer2;   // G.5b-6: renderer buffers (0 = none)
+    // OPT.F8: what render() drew last, out of the shared quad index list (tc_quadIndices): its first index, and
+    // whether it was the u32 list (a chunk past 65,536 opaque vertices). vis_vertices is the index count.
+    int       drawFirst;
+    bool      idx32;
     // M3(a) (ROADMAP Phase M): byte capacity each GL buffer name is currently sized for, so
     // prepareVBO() can re-upload into a persistent name instead of delete/recreating it every
     // re-mesh. Never shrinks; reset to 0 wherever the name is actually deleted.
@@ -136,7 +162,12 @@ public:
     void dropGeometry();
     bool holdsGeometry() const;
     void prepareVBO();
+    void layoutBuckets();   // face_idx/face_idx2 from the counts (OPT.F8: opaque buckets in kOpaqueOrder)
     static bool testNoCeilingTop;   // QA.24 mutation: skip the world-ceiling top faces (rebuild2)
+    static bool testNoAlloc;        // OPT.F4 mutation: Terrain::setLand writes a lazy chunk's shared air plane
+private:
+    block8* planes;   // owned storage, CHUNK_SIZE3 types then CHUNK_SIZE3 paint; NULL = lazy
+    block8* allocPlanes();
 };
 
 typedef struct bnode{
@@ -152,6 +183,10 @@ typedef struct bnode{
 
 
 void tc_initGeometry();
+// OPT.F8: the shared quad index list ({4q,4q+1,4q+2, 4q+2,4q+1,4q+3} per quad q) covering at least `quads` quads,
+// u16 (<= 16,384 quads) or u32. Main thread, created on first use, never freed (like the object batches).
+R::Buf tc_quadIndices(bool u32,int quads);
+void tc_setTestNoAlloc();   // OPT.F4 mutation (TerrainChunk::testNoAlloc); before any chunk is allocated
 
 // Stage R / R.2: is a chunk's type plane all air? Word-at-a-time over the 4 KB plane (~0.1 us),
 // against the ~4 us (Mac) / ~11 us (A8X) rebuild2() scan it lets an empty chunk skip.
@@ -161,7 +196,7 @@ static inline bool tc_typesAllZero(const block8* blocks){
     for(int i=0;i<(int)(CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*sizeof(block8)/8);i++)acc|=w[i];
     return acc==0;
 }
-// Recompute the bit from the voxels. Main thread only.
+// Recompute the bit from the voxels. Main thread, or the load thread while it owns the terrain.
 static inline void tc_refreshTypesEmpty(TerrainChunk* chunk){
     if(chunk)chunk->typesEmpty=tc_typesAllZero(chunk->pblocks);
 }

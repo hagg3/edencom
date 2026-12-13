@@ -19,9 +19,6 @@
 
 
 extern Vector colorTable[256];
-static int v_idx=0;
-
-static int v_idx2=0;
 static Terrain* ter;
 
 // Stage R / R.2: the empty-chunk shortcut (TerrainChunk.h, typesEmpty). g_empty_shortcut is the
@@ -60,10 +57,49 @@ extern float zzzzColors[3*6*6];
 extern float cubeNormals[3*6*6];
 
 
+// OPT.F4 (TerrainChunk.h): the shared air plane. const, so a stray write through a const_cast faults instead of
+// putting a block into every lazy chunk (and from there into every all-air band the next save writes).
+alignas(16) static const block8 kAirPlane[2*CHUNK_SIZE3]={};
+alignas(16) static block8 kAirPlaneWritable[2*CHUNK_SIZE3];   // --empty-bit-mutate=noalloc only
+const block8* g_airPlane=kAirPlane;
+bool TerrainChunk::testNoAlloc=false;
+
+// The mutation puts the bug back the way it would ship (Terrain::setLand writing a lazy chunk without allocating) on
+// a writable copy of the plane, so the selftest sees every lazy chunk change instead of the run dying on the fault.
+// Before any chunk exists.
+void tc_setTestNoAlloc(){
+    TerrainChunk::testNoAlloc=true;
+    g_airPlane=kAirPlaneWritable;
+}
+
+block8* TerrainChunk::allocPlanes(){
+    planes=(block8*)calloc(2,CHUNK_SIZE3);
+    if(!planes){fprintf(stderr,"out of memory for chunk storage\n");abort();}
+    pblocks=planes;
+    pcolors=planes+CHUNK_SIZE3;
+    return planes;
+}
+void TerrainChunk::dropPlanes(){
+    free(planes);
+    planes=NULL;
+    pblocks=g_airPlane;
+    pcolors=g_airPlane+CHUNK_SIZE3;
+}
+bool TerrainChunk::dropPlanesIfAir(){
+    if(!planes||!tc_typesAllZero(planes)||!tc_typesAllZero(planes+CHUNK_SIZE3))return false;
+    dropPlanes();
+    return true;
+}
+void TerrainChunk::landPlanes(const block8* blocks,const color8* colors){
+    if(!blocks||(tc_typesAllZero(blocks)&&tc_typesAllZero(colors))){dropPlanes();return;}
+    memcpy(wblocks(),blocks,CHUNK_SIZE3);
+    memcpy(wcolors(),colors,CHUNK_SIZE3);
+}
+
 void TerrainChunk::resetForReuse(){
-    
-    memset(pblocks,0,sizeof(block8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
-    memset(pcolors,0,sizeof(color8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
+    // OPT.F4: owned planes are kept for the generator writing into this slot next; Terrain::addChunk frees them if
+    // the column lands all-air.
+    if(planes)memset(planes,0,2*CHUNK_SIZE3);
     std::vector<SmallHost>().swap(hosts);   // MB.2: the voxels are air now
     if(objects){free(objects);objects=NULL;}   // Q.1 F6
     num_objects=0;
@@ -75,20 +111,18 @@ void TerrainChunk::resetForReuse(){
 }
 TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
     rebuildCounter=0;
-	 
-		memset(pblocks,0,sizeof(block8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
-    
-    
+    planes=NULL;   // OPT.F4: born lazy
+    pblocks=g_airPlane;
+    pcolors=g_airPlane+CHUNK_SIZE3;
     num_objects=0;
     objects=NULL;
     needsVBO=false;
     modified=false;
     bakedNight=pendingNight=false;   // DN.5
     typesEmpty=false;   // R.2: "not known" until Terrain::addChunk sees what lands in it
-    
-    memset(pcolors,0,sizeof(color8)*CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE);
 	ter=terrain;
-	vertexBuffer=vertexBuffer2=elementBuffer=0;
+	vertexBuffer=vertexBuffer2=0;
+    drawFirst=0;
     idx32=false;
 	vbCapacity=vb2Capacity=0;
 
@@ -156,7 +190,7 @@ static int face_visibility[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE];
 #endif
 int g_mesh_fill_mismatch=0;   // FIX.1: rebuild2 meshes dropped by the post-fill invariant (selftests read it)
 bool g_test_count80=false;    // --mp-mutate=count80 (FIX.1): type 80 keeps its faces in the count pass again
-bool g_test_idx_cap=false;   // --render-mutate=u16cap (FIX.2): stock's 32,768-vertex cap on the drawn faces again
+bool g_test_idx_cap=false;   // --render-mutate=u16cap (FIX.2): a chunk past 65,536 vertices drawn through the u16 list
 bool g_test_lone_portal=false;   // --mp-mutate=loneportal (FIX.1): a portal top with no bottom registers again
 static short face_size[CHUNK_SIZE*CHUNK_SIZE*CHUNK_SIZE*6];
 
@@ -339,8 +373,6 @@ int TerrainChunk::rebuild2(){   //here be dragons//
     num_lamps=0;
     
    
-    v_idx=0;
-    v_idx2=0;
     for(int i=0;i<7;i++){
         num_vertices[i]=0;
         num_vertices2[i]=0;
@@ -613,9 +645,8 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                     for(int f=0;f<6;f++){	
                         
                         if( isvisible&(1<<f) ){
-                            n_vertices+=6;
-                            
-                            num_vertices[f]+=6;
+                            n_vertices+=FACE_VERTS;
+                            num_vertices[f]+=FACE_VERTS;
                         }
                     }
                     
@@ -686,8 +717,8 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                         if(blockinfo[type]&IS_ATLAS2){
                             for(int f=0;f<6;f++){		
                                 if( isvisible&(1<<f) ){
-                                    n_vertices2+=6;                          
-                                    num_vertices2[f]+=6;
+                                    n_vertices2+=FACE_VERTS;
+                                    num_vertices2[f]+=FACE_VERTS;
                                 }
                             }
                             
@@ -701,8 +732,8 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                                     TerrainChunk* c; bool skip;
                                     void face(int f,bool a2,const int*,int,int){
                                         if(skip){ skip=false; return; }   // --mesh-mutate=hostcount
-                                        if(a2){ c->n_vertices2+=6; c->num_vertices2[f]+=6; }
-                                        else{ c->n_vertices+=6; c->num_vertices[f]+=6; }
+                                        if(a2){ c->n_vertices2+=FACE_VERTS; c->num_vertices2[f]+=FACE_VERTS; }
+                                        else{ c->n_vertices+=FACE_VERTS; c->num_vertices[f]+=FACE_VERTS; }
                                     }
                                 } cs={this,g_test_hostcount};
                                 emitHost(*h,x+pbounds[0],z+pbounds[2],y+pbounds[1],cs);
@@ -715,11 +746,11 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                             for(int f=0;f<6;f++){	
                                 
                                 if( isvisible&(1<<f) ){
-                                    n_vertices+=6;
+                                    n_vertices+=FACE_VERTS;
                                     if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4&&f==angledFace[type-TYPE_STONE_RAMP1])
-                                        num_vertices[6]+=6;                
+                                        num_vertices[6]+=FACE_VERTS;
                                     else
-                                        num_vertices[f]+=6;
+                                        num_vertices[f]+=FACE_VERTS;
                                 }
                             }
                             
@@ -742,18 +773,7 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
         clearOldVerticesOnly=true;
         
         return 0;}
-    for(int i=1;i<7;i++){
-        face_idx[i]=num_vertices[i-1]+face_idx[i-1];
-        face_idx2[i]=num_vertices2[i-1]+face_idx2[i-1];
-        if(face_idx[i]>n_vertices){
-            printg("f1  %d>%d\n",face_idx[i],n_vertices);
-
-        }
-        if(face_idx2[i]>n_vertices2){
-            printg("f2  %d>%d\n",face_idx2[i],n_vertices2);
-
-        }
-    }
+    layoutBuckets();
     // FX-1: each face range's end as counted. The fill below never writes past one (a count/fill
     // disagreement drops the mesh instead of overrunning the heap), and must end exactly on each.
     int face_end[7],face_end2[7];
@@ -853,9 +873,9 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                     int ox,oy,oz,n; const float* light; const float* lt;
                     void face(int f,bool a2,const int* c,int t,int p){
                         int& at=a2?ch->face_idx2[f]:ch->face_idx[f];
-                        if(at+6>(a2?fe2:fe)[f]){ *over=true; return; }   // FX-1
+                        if(at+FACE_VERTS>(a2?fe2:fe)[f]){ *over=true; return; }   // FX-1
                         vertexStructSmall* va=(a2?ch->verticesbg2:ch->verticesbg)+at;
-                        at+=6;
+                        at+=FACE_VERTS;
                         int bf=blockTypeFaces[t][f];
                         int clr=(blockinfo[t]&IS_MISSING)?0:p;
                         float paint[3];
@@ -876,8 +896,9 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                         const CGPoint tp=res->getBlockTexShort(bf);
                         const int u=4/n,off[3]={ox,oy,oz};
                         const float* li=f==5?lt:light;
-                        for(int v=0;v<6;v++){
-                            const int sv=f*18+v*3;
+                        const int* qs=tc_quadSource(cubeShortVertices,f);
+                        for(int v=0;v<FACE_VERTS;v++){
+                            const int sv=f*18+qs[v]*3;
                             int g[3];
                             for(int k=0;k<3;k++){
                                 g[k]=c[k]+cubeShortVertices[sv+k];   // in cells
@@ -890,7 +911,6 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                             va[v].texs[0]=u*tu;
                             va[v].texs[1]=4*tp.x+u*tv*tp.y;
                             va[v].colors[3]=a2?255:0;
-                            if(a2)v_idx2++; else v_idx++;
                         }
                     }
                 } fs={this,res,face_end,face_end2,&fillOverrun,x,y,z,h->n,light,lt};
@@ -903,12 +923,11 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
             top_shadow-=0;
         }
         vertexStructSmall* vert_array=verticesbg;
-        int vert_c=v_idx;
+        int vert_c=0;   // the face's first vertex, set per face below
         bool is2=false;
         if(blockinfo[type]&IS_ATLAS2){
             is2=true;
             vert_array=verticesbg2;
-            vert_c=v_idx2;
         }
         
         int rtype;
@@ -1079,19 +1098,14 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
             
             
             if(!is2){
-                int ff=(f==specialFace)?6:f;
-                if(face_idx[ff]+6>face_end[ff]){fillOverrun=true;continue;}   // FX-1
-                if(f==specialFace){
-                    vert_c=face_idx[6];
-                    face_idx[6]+=6;
-                }else{
-                    vert_c=face_idx[f];
-                    face_idx[f]+=6;
-                }
+                const int ff=(f==specialFace)?6:f;
+                if(face_idx[ff]+FACE_VERTS>face_end[ff]){fillOverrun=true;continue;}   // FX-1
+                vert_c=face_idx[ff];
+                face_idx[ff]+=FACE_VERTS;
             }else{
-                if(face_idx2[f]+6>face_end2[f]){fillOverrun=true;continue;}   // FX-1
+                if(face_idx2[f]+FACE_VERTS>face_end2[f]){fillOverrun=true;continue;}   // FX-1
                 vert_c=face_idx2[f];
-                face_idx2[f]+=6;
+                face_idx2[f]+=FACE_VERTS;
 
             }
 
@@ -1144,7 +1158,9 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
             
             
             
-            for(int v=0;v<6;v++){
+            const int* qs=tc_quadSource(cubeVertices,f);   // OPT.F8: the face's 4 corners
+            for(int q=0;q<FACE_VERTS;q++){
+                const int v=qs[q];
                 int sv=sf+v*3;
                 // H.2: this vertex's top-face light -- the face's, or (Smooth) its corner's.
                 const float* lt=light_top;
@@ -1199,28 +1215,9 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                 
                 vert_array[vert_c].texs[1]=4*(cubeTextureCustom[st+1]*tp.y+tp.x);
                 if(!(blockinfo[type]&IS_ATLAS2)){
-                    v_idx++;
-                    if(vert_c>n_vertices){
-                        printg("!! vert_c:%d  n_vertices:%d\n",vert_c,n_vertices);
-                        if(f==specialFace){
-                             printg("!! face_idx6:%d\n",face_idx[6]-6);
-                           
-                        }else{
-                            printg("!! face_idx:%d\n",face_idx[f]-6);
-                           
-                        }
-                       
-                    }
                     vert_array[vert_c].colors[3]=0;
                 }
                 else{
-                    v_idx2++;
-                    
-                    if(vert_c>n_vertices2){
-                        printg("!!2 vert_c:%d  n_vertices2:%d\n",vert_c,n_vertices2);
-                         printg("!!2 face_idx2:%d\n",face_idx2[f]-6);
-                    }
-
                     if(blockinfo[type]&IS_WATER)vert_array[vert_c].colors[3]=145;
                     else
                         vert_array[vert_c].colors[3]=255;
@@ -1245,13 +1242,7 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
         return 0;
     }
 
-    face_idx[0]=0;
-    face_idx2[0]=0;
-    for(int i=1;i<7;i++){
-        face_idx[i]=num_vertices[i-1]+face_idx[i-1];
-        face_idx2[i]=num_vertices2[i-1]+face_idx2[i-1];
-
-    }
+    layoutBuckets();
     for(int i=0;i<7;i++)
         visibleFaces[i]=false;
     vis_vertices=0;
@@ -1262,16 +1253,68 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
     return 1;
 	
 }
+// OPT.F8: the opaque face buckets' order in vertexBuffer. render() draws one span, from the first to the last
+// visible bucket in this order; a hidden bucket inside it is back-facing from the eye (that is what hiding it
+// means), so the GPU culls it and the image is the same. The order keeps the span short: the y pair round the
+// always-drawn bucket 6, then z, then x (-x -z -y 6 +y +z +x). An eye outside the chunk on every axis sees one
+// bucket of each pair, and the span holds 0-2 hidden ones. The transparent buckets stay 0..5 (render2 draws them
+// as one span when all six are visible).
+static const int kOpaqueOrder[7]={2,0,4,6,5,1,3};
+void TerrainChunk::layoutBuckets(){
+    int at=0;
+    for(int k=0;k<7;k++){ face_idx[kOpaqueOrder[k]]=at; at+=num_vertices[kOpaqueOrder[k]]; }
+    face_idx2[0]=0;
+    for(int i=1;i<7;i++)face_idx2[i]=face_idx2[i-1]+num_vertices2[i-1];
+}
+
+// OPT.F8 (TerrainChunk.h): the quad index lists every chunk draws through, in place of 6 vertices a face and a
+// per-chunk identity index buffer re-uploaded whenever the eye crossed a chunk plane. Grown by doubling; the u16
+// list stops at 16,384 quads (65,536 vertices), a bigger chunk (small blocks) draws through the u32 one.
+R::Buf tc_quadIndices(bool u32,int quads){
+    static R::Buf buf[2];
+    static int cap[2];
+    const int k=u32?1:0;
+    const int most=u32?INT32_MAX/FACE_INDICES:65536/FACE_VERTS;
+    if(quads>most)quads=most;
+    if(buf[k]&&cap[k]>=quads)return buf[k];
+    int n=cap[k]?cap[k]:4096;
+    while(n<quads)n*=2;
+    if(n>most)n=most;
+    if(!buf[k])buf[k]=R::bufCreate(R::BK_INDEX,R::U_STATIC);
+    const int isz=u32?4:2;
+    unsigned char* idx=(unsigned char*)malloc((size_t)n*FACE_INDICES*isz);
+    if(!idx){fprintf(stderr,"out of memory for the quad index list\n");abort();}
+    static const int kPat[FACE_INDICES]={0,1,2,2,1,3};
+    for(int q=0;q<n;q++)
+        for(int i=0;i<FACE_INDICES;i++){
+            const unsigned v=(unsigned)(q*FACE_VERTS+kPat[i]);
+            if(u32)((uint32_t*)idx)[q*FACE_INDICES+i]=v;
+            else ((uint16_t*)idx)[q*FACE_INDICES+i]=(uint16_t)v;
+        }
+    R::bufData(buf[k],idx,n*FACE_INDICES*isz);
+    g_f3.up_bytes+=n*FACE_INDICES*isz;
+    free(idx);
+    cap[k]=n;
+    return buf[k];
+}
+
 // M3(a) (ROADMAP Phase M): persistent chunk VBOs. prepareVBO() used to glDeleteBuffers +
-// glGenBuffers all three names on every re-mesh -- a window reload re-meshes every resident chunk,
+// glGenBuffers its buffer names on every re-mesh -- a window reload re-meshes every resident chunk,
 // so a reload burst did ~1,500 buffer create/delete calls in a couple of seconds, and a WebGL
 // implementation may keep a deleted buffer alive until the GPU has drained it. Same fix row E3 gave
 // the object batches (TerrainRender.cpp objBatchDraw): keep the name, track its byte capacity, and
 // glBufferSubData when the new geometry fits, glBufferData (grow only, never shrink) when it does
-// not. prepareVBO() runs on the main thread, so an in-place
-// re-spec here is no less safe than the per-frame glBufferData render() already does on elementBuffer.
+// not. prepareVBO() runs on the main thread.
 // G.5b-6: the buffers are R::Buf (bufCreate/bufData/bufSubData/bufDestroy); same calls underneath.
+// OPT.F5: a slot that meshes to nothing frees its buffer, and one whose capacity exceeds twice the
+// new need is recreated at the new size, so a slot that streams from terrain to air or sparse keeps no
+// largest-ever buffer.
 static void chunkUploadArray(R::Buf* name,int* capBytes,const void* data,int bytes){
+    if(*name&&(bytes<=0||*capBytes>2*bytes)){
+        R::bufDestroy(*name);
+        *name=0;
+        *capBytes=0;
+    }
     if(bytes<=0)return;
     g_f3.up_bytes+=bytes;
     if(*name==0){
@@ -1351,11 +1394,8 @@ void TerrainChunk::prepareVBO(){
             R::bufDestroy(vertexBuffer2);
         if(vertexBuffer)
             R::bufDestroy(vertexBuffer);
-        if(elementBuffer)
-            R::bufDestroy(elementBuffer);
         vertexBuffer=0;
         vertexBuffer2=0;
-        elementBuffer=0;
         vbCapacity=vb2Capacity=0;
         
         if(verticesbg)
@@ -1372,15 +1412,8 @@ void TerrainChunk::prepareVBO(){
     // M3(a): re-upload into the persistent buffer names rather than delete/recreate them. render()
     // early-returns on n_vertices==0 and render2() is only called for chunks with n_vertices2>0
     // (TerrainRender.cpp), so a name left allocated with stale contents is never drawn.
-    if(n_vertices){
-        chunkUploadArray(&vertexBuffer, &vbCapacity, verticesbg, sizeof(vertexStructSmall)*n_vertices);
-        if(elementBuffer==0)
-            elementBuffer=R::bufCreate(R::BK_INDEX,R::U_STATIC);
-    }
-
-    if(n_vertices2){
-        chunkUploadArray(&vertexBuffer2, &vb2Capacity, verticesbg2, sizeof(vertexStructSmall)*n_vertices2);
-    }
+    chunkUploadArray(&vertexBuffer, &vbCapacity, verticesbg, sizeof(vertexStructSmall)*n_vertices);
+    chunkUploadArray(&vertexBuffer2, &vb2Capacity, verticesbg2, sizeof(vertexStructSmall)*n_vertices2);
     if(verticesbg)
         free(verticesbg);
     if(verticesbg2)
@@ -1407,7 +1440,7 @@ void TerrainChunk::setLand(int x,int z,int y,int type){
         ter->setLand(x+pbounds[0] ,z+pbounds[2] ,y+pbounds[1] ,type ,true);
 	}else{		
         
-		pblocks[x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE+y]=type;
+		putBlock(CC(x,z,y),(block8)type);
         if(type)typesEmpty=false;    // R.2 (TerrainChunk.h): never leave an empty bit on a block
 		ter->setLand(x+pbounds[0] ,z+pbounds[2] ,y+pbounds[1] ,type ,false);
 	}
@@ -1416,9 +1449,8 @@ void TerrainChunk::setLand(int x,int z,int y,int type){
 }
 
 
-// B.5b-1a (ring streaming). unbuild() minus the glDeleteBuffers: render() and render2() already
-// skip a chunk with zero counts, so a buffer name left holding stale contents is never drawn (the
-// M3(a) rule prepareVBO relies on), and the next upload reuses it instead of re-creating it. Also
+// B.5b-1a (ring streaming). unbuild(): OPT.F5 frees the GL buffers here too (a dropped slot that
+// stays empty would otherwise keep its largest-ever buffer; the next upload re-creates one). Also
 // resets the flags rebuild2() leaves behind (needsVBO, clearOldVerticesOnly, has_light), so a dropped
 // chunk is in the same state however it got here -- which is what lets a walked window and a fresh
 // load at the same spot hash equal (eden_debug_chunk_state). Main thread.
@@ -1436,6 +1468,10 @@ void TerrainChunk::dropGeometry(){
     }
     geomHash=0;
     fullHash=0;
+    if(vertexBuffer)R::bufDestroy(vertexBuffer);
+    if(vertexBuffer2)R::bufDestroy(vertexBuffer2);
+    vertexBuffer=vertexBuffer2=0;
+    vbCapacity=vb2Capacity=0;
     needsVBO=false;
     clearOldVerticesOnly=false;
     has_light=false;
@@ -1469,14 +1505,10 @@ TerrainChunk::~TerrainChunk(){
         R::bufDestroy(vertexBuffer2);
     if(vertexBuffer)
         R::bufDestroy(vertexBuffer);
-    
-    if(elementBuffer)
-        R::bufDestroy(elementBuffer);
     vertexBuffer=0;
     vertexBuffer2=0;
-    elementBuffer=0;
     vbCapacity=vb2Capacity=0;
-	
+    dropPlanes();   // OPT.F4
 }
 
 void TerrainChunk::clearMeshes(){
@@ -1505,62 +1537,41 @@ int TerrainChunk::render(){
 	R::mv().push();
 	R::mv().translate((pbounds[0]-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)*4, pbounds[1]*4, (pbounds[2]-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)*4);
     
-	// G.5b-6: one R::drawWorld below over vertexBuffer + elementBuffer (kFmtTerrain); the pass state,
+	// G.5b-6: one R::drawWorld below over vertexBuffer + the quad index list (kFmtTerrain); the pass state,
 	// fog and the atlas texture transform are Terrain::render's (Graphics::beginTerrain).
 	
 
     extern Vector g_cullEye;   // Q.1 F19: the eye, not the third-person pivot (TerrainRender.cpp)
     const Vector* cam=&g_cullEye;
-    bool curVis[7];
-    curVis[5]=cam->y>=pbounds[1]&&num_vertices[5]!=0;
-    curVis[1]=cam->z>=pbounds[2]&&num_vertices[1]!=0;
-    curVis[0]=cam->z<=pbounds[5]&&num_vertices[0]!=0;
-    curVis[3]=cam->x>=pbounds[0]&&num_vertices[3]!=0;
-    curVis[2]=cam->x<=pbounds[3]&&num_vertices[2]!=0;
-    curVis[4]=cam->y<=pbounds[4]&&num_vertices[4]!=0;
-    curVis[6]=num_vertices[6]!=0;
+    visibleFaces[5]=cam->y>=pbounds[1]&&num_vertices[5]!=0;
+    visibleFaces[1]=cam->z>=pbounds[2]&&num_vertices[1]!=0;
+    visibleFaces[0]=cam->z<=pbounds[5]&&num_vertices[0]!=0;
+    visibleFaces[3]=cam->x>=pbounds[0]&&num_vertices[3]!=0;
+    visibleFaces[2]=cam->x<=pbounds[3]&&num_vertices[2]!=0;
+    visibleFaces[4]=cam->y<=pbounds[4]&&num_vertices[4]!=0;
+    visibleFaces[6]=num_vertices[6]!=0;
 
-    bool rebuildIndices=false;
-    for(int i=0;i<7;i++){
-        if(curVis[i]!=visibleFaces[i]){
-            visibleFaces[i]=curVis[i];
-            rebuildIndices=true;
-        }
-    }
-    if(rebuildIndices){
-        // FX-2: the index list is filled arithmetically (a face bucket's vertices are consecutive, so
-        // its indices are face_idx[i] .. face_idx[i]+num_vertices[i]-1) into one scratch buffer shared
-        // by every chunk, u16 while the chunk's vertices fit in 16 bits and u32 above that. Stock copied
-        // runs of a u16 identity array allIndices[32768] into a per-chunk copy: a chunk with more than
-        // 32,768 opaque vertices (a 3-D checkerboard of blocks is 73,728) read past it. Still one draw
-        // per chunk; drawing each visible range as arrays instead measured 2.4x the opaque draw calls.
-        static unsigned char* scratch=NULL;
-        static int scratchBytes=0;
-        idx32=n_vertices>65536;
-        const int isz=idx32?4:2;
-        if(n_vertices*isz>scratchBytes){
-            free(scratch);
-            scratchBytes=n_vertices*isz;
-            scratch=(unsigned char*)malloc(scratchBytes);
-        }
-        int n=0;
-        for(int i=0;i<7;i++){
-            if(!visibleFaces[i])continue;
-            const int first=face_idx[i], count=num_vertices[i];
-            if(first<0||first+count>n_vertices||n+count>n_vertices)continue;   // counts disagree with the upload
-            if(g_test_idx_cap&&n+count>=32768)continue;
-            if(idx32){ uint32_t* d=(uint32_t*)scratch+n; for(int k=0;k<count;k++)d[k]=(uint32_t)(first+k); }
-            else     { uint16_t* d=(uint16_t*)scratch+n; for(int k=0;k<count;k++)d[k]=(uint16_t)(first+k); }
-            n+=count;
-        }
-        R::bufData(elementBuffer,scratch,isz*n);
-        g_f3.up_bytes+=isz*n;
-        vis_vertices=n;
+    // OPT.F8: one draw, the span of quads from the first to the last visible bucket (kOpaqueOrder), through the
+    // shared quad index list: u16 while the span ends inside 65,536 vertices, u32 past it (FX-2's big chunks).
+    int lo=-1,hi=-1;
+    for(int k=0;k<7;k++)
+        if(visibleFaces[kOpaqueOrder[k]]){ if(lo<0)lo=k; hi=k; }
+    vis_vertices=0;
+    if(lo>=0){
+        const int first=face_idx[kOpaqueOrder[lo]];
+        const int end=face_idx[kOpaqueOrder[hi]]+num_vertices[kOpaqueOrder[hi]];
+        const int q0=first/FACE_VERTS;
+        int nq=(end-first)/FACE_VERTS;
+        idx32=end>65536;
+        if(g_test_idx_cap&&idx32){ idx32=false; nq=MAX(0,MIN(nq,65536/FACE_VERTS-q0)); }
+        drawFirst=q0*FACE_INDICES;
+        vis_vertices=nq*FACE_INDICES;
     }
     if(vis_vertices!=0){
         R::Geometry g={};
-        g.fmt=&R::kFmtTerrain; g.vbuf=vertexBuffer; g.ibuf=elementBuffer; g.itype=idx32?R::I_U32:R::I_U16;
-        g.first=0; g.count=vis_vertices; g.prim=R::TRIANGLES;
+        g.fmt=&R::kFmtTerrain; g.vbuf=vertexBuffer; g.ibuf=tc_quadIndices(idx32,drawFirst/FACE_INDICES+vis_vertices/FACE_INDICES);
+        g.itype=idx32?R::I_U32:R::I_U16;
+        g.first=drawFirst; g.count=vis_vertices; g.prim=R::TRIANGLES;
         const R::Rgba white={1,1,1,1};
         R::uv().push(); R::uv().scale(0.25f,0.25f,1);   // texs are stored x4 (small blocks crop a tile to 1/4 steps)
         R::drawWorld(g,Resources::getResources->atlas->name,white);
@@ -1583,11 +1594,14 @@ void TerrainChunk::render2(){
 	
 	
 	// G.5b-6: R::drawWorld over vertexBuffer2 (kFmtTerrain, atlas2); Terrain::render2 states the rest.
+	// OPT.F8: vertex ranges drawn as their quads' ranges of the shared index list.
+	const bool i32=n_vertices2>65536;
 	R::Geometry g={};
-	g.fmt=&R::kFmtTerrain; g.vbuf=vertexBuffer2; g.itype=R::I_NONE; g.prim=R::TRIANGLES;
+	g.fmt=&R::kFmtTerrain; g.vbuf=vertexBuffer2; g.prim=R::TRIANGLES;
+	g.ibuf=tc_quadIndices(i32,n_vertices2/FACE_VERTS); g.itype=i32?R::I_U32:R::I_U16;
 	const R::Tex atlas2=Resources::getResources->atlas2->name;
 	const R::Rgba white={1,1,1,1};
-#define DRAW2(first_,count_) do{ g.first=(first_); g.count=(count_); R::drawWorld(g,atlas2,white); }while(0)
+#define DRAW2(first_,count_) do{ g.first=(first_)/FACE_VERTS*FACE_INDICES; g.count=(count_)/FACE_VERTS*FACE_INDICES; R::drawWorld(g,atlas2,white); }while(0)
 	
      extern Vector g_cullEye;   // Q.1 F19
      const Vector* cam=&g_cullEye;

@@ -69,7 +69,8 @@ void mergeSnapz(const MpRec* recs, size_t n);
 // build lands only in air or liquid, a mine makes air, a paint paints a non-air cell, a burn does
 // nothing; `server` restores are raw. who == "server" for restores.
 void applyAction(const char* who, int x, int y, int z, int mode, int extra);
-// SIGNP: upsert into the session trailer (wire y = height). Text is cut to 95 characters.
+// SIGNP: upsert into the session trailer (wire y = height). Text is cut to 95 characters; empty text
+// (also after cleaning) removes the sign on that face.
 void applySign(int x, int y, int z, int a, int b, int c, const char* text);
 
 // ---- landing and commit -----------------------------------------------------------------------

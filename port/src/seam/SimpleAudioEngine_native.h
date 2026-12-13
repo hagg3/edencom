@@ -23,6 +23,7 @@ void eden_native_audio_shutdown(void);
 void eden_native_audio_drop_clips(void);
 int eden_native_audio_clip_count(void);
 long long eden_native_audio_clip_bytes(void);
+void eden_native_audio_set_clip_cap(long long bytes);   // byte cap of the effects cache (OPT.F6)
 
 // --- probes, for --audio-selftest --------------------------------------------------------------
 // Decode `name` (through the same cache a real play uses) and report what came out. Returns 1 on

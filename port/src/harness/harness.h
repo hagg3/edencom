@@ -51,6 +51,7 @@ extern bool g_wp_test_skip_generator;   // FileManager.cpp (H.15), --props-mutat
 extern bool g_wp_test_skip_lighting;    // FileManager.cpp (LM.2), --props-mutate=nolamp
 extern Vector colorTable[256];               // --cmds-selftest: the night sky (palette 54)
 extern int g_load_thread_delay_ms; // World.cpp, QA.7: --mods-selftest leg 9
+extern int g_mesh_time_cuts;   // TerrainStream.cpp, OPT.F1: mesh passes the time cap cut short
 extern int g_ring_columns_landed, g_bulk_reloads, g_ring_evict_saves, g_ring_evict_held, g_ring_dynamics_dropped, g_autosaves; // TerrainStream.cpp, --evict-selftest
 #include "../../../Lighting.h"               // root Lighting.h: g_light_test_mutation (--light-mutate), the LM.1 profile
 extern int g_light_test_mutation;            // Lighting.cpp (B.5b-1c), --light-mutate
@@ -150,6 +151,7 @@ int   eden_console_setblock(int x, int z, int y, int type);
 const char* eden_debug_menu_state(void);
 const char* eden_debug_player_state(void);
 const char* eden_debug_terrain_geometry(void);
+const char* eden_debug_world_ram(void);   // OPT.1: the resident world by structure (probes.cpp)
 void eden_debug_baked_night(int* day, int* night);   // DN.5: meshed chunks by TerrainChunk::bakedNight
 const char* eden_debug_display_state(void);   // --touch-selftest reads `rmenu` out of this
 void        eden_native_gl_get_letterbox(int* x, int* y, int* w, int* h);
@@ -167,6 +169,7 @@ void  eden_set_save_inplace_threshold(unsigned long long);   // N.8
 void  eden_debug_set_light_selfcheck(int on);
 void  eden_debug_set_empty_selfcheck(int on);
 long long eden_debug_chunk_empty(int x, int z, int y);
+int   eden_debug_chunk_owns_planes(int x, int z, int y);   // OPT.F4
 int   eden_debug_build_block(int x, int z, int y, int type);
 void* eden_debug_world_trailer(void);                    // WorldTrailer* (D.3a)
 const char* eden_debug_world_file(void);
@@ -289,6 +292,7 @@ struct Options {
     std::string rejoinMutate;            // --rejoin-mutate=doubledestroy|elide: --rejoin-selftest's legs (X.32)
     std::string weatherMutate;           // --weather-mutate=lowatmo: --weather-selftest's `off` leg (QA.24)
     std::string evictMutate;             // --evict-mutate=nosave|nodrop: --evict-selftest's mutation legs
+    std::string emptyBitMutate;          // --empty-bit-mutate=noalloc: --empty-bit-selftest's OPT.F4 leg
     std::string signsMutate;             // --signs-mutate=bottom|nohook: --signs-selftest's mutation legs
     std::string cmdsMutate;              // --cmds-mutate=nodepth: --cmds-selftest's mutation leg
     std::string fitMutate;               // --fit-mutate=noreraster: --fit-selftest's UI.2 density leg
@@ -309,6 +313,10 @@ struct Options {
     bool drawable1x = false;             // --drawable=1x (PW.4): no HIGH_PIXEL_DENSITY, point-sized drawable, render scale 100
     int  renderScalePct = 0;             // --render-scale=50|75|100|125: 0 leaves the setting alone
     std::vector<std::pair<std::string,float>> sets;   // --set=KEY=VALUE (repeatable): a settings write once loaded (P.2a)
+    bool perfPaced = false;              // --perf-paced (OPT.0): --perf-probe sleeps out each 60 fps frame, untimed
+    bool noYield = false;                // --perf-probe (OPT.0): tick() skips its 1 ms SDL_Delay
+    std::string perfScenario;            // --perf-scenario=NAME (OPT.3): --perf-probe times one play situation instead
+    double perfSeconds = 10.0;           // --perf-seconds=S (OPT.3): wall time of that scenario's timed phase
     int  passFrames = 600;               // --pass-probe=N: timed frames per pose (P.1b)
     bool passTimers = false;             // --pass-timers: --stage1 --walk also prints `walk.passes`
     bool passFinish = false;             // --pass-finish: glFinish at every pass boundary (upper bound per pass)
@@ -457,6 +465,8 @@ using g_browser::run_browser_selftest;
 using g_browser::run_keybind_selftest;
 namespace g_session { int run_input_selftest(); int run_background_selftest(); int run_save_roundtrip(); int run_save_fail_selftest(); int run_load_fail_selftest(); }
 namespace g_weather { int run_weather_selftest(); }   // AT.1a
+namespace g_perf { int run_perf_probe(); }   // OPT.0
+using g_perf::run_perf_probe;
 using g_weather::run_weather_selftest;
 namespace g_small { int run_smallblocks_selftest(); }   // MB.2
 using g_small::run_smallblocks_selftest;

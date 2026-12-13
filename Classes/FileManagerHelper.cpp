@@ -147,23 +147,11 @@ void fmh_publishColumnFromDefault(int cx,int cz,const block8* blocks,const color
         if(cy>=bands){
             // Above the bundled map's top band: air, and no read at all (there is nothing there
             // to read -- the next bytes belong to the next column).
-            memset(chunk->pblocks,0,CHUNK_SIZE3*sizeof(block8));
-            memset(chunk->pcolors,0,CHUNK_SIZE3*sizeof(color8));
+            chunk->landPlanes(NULL,NULL);
         }else if(status[cy]==1){
-            memcpy(chunk->pblocks,blocks+(size_t)cy*CHUNK_SIZE3,CHUNK_SIZE3*sizeof(block8));
-            memcpy(chunk->pcolors,colors+(size_t)cy*CHUNK_SIZE3,CHUNK_SIZE3*sizeof(color8));
+            chunk->landPlanes(blocks+(size_t)cy*CHUNK_SIZE3,colors+(size_t)cy*CHUNK_SIZE3);
         }else if(status[cy]==2)putchar('>');
         else putchar('<');
-
-       /* for(int i=0;i<CHUNK_SIZE3;i++){
-            if(i%255==0){
-                chunk.pblocks[i]=TYPE_BRICK;
-                chunk.pcolors[i]=0;
-            }else{
-                chunk.pblocks[i]=0;
-                chunk.pcolors[i]=0;
-            }
-        }*/
 
         for(int x=0;x<CHUNK_SIZE;x++){
             for(int z=0;z<CHUNK_SIZE;z++){

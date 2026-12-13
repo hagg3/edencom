@@ -534,6 +534,7 @@ public:
         OK = 0,
         E_LEGACY,          // version field outside 1..1000: a 1.x file (the engine's own upgrade path)
         E_NEWER,           // version > 6
+        E_V6,              // a variable-size `EC61` column record (saved by a newer Eden): not readable here
         E_DIR_OFFSET,      // directory_offset < 192, or past the end of the stream
         E_SHORT,           // fewer than 192 bytes
         E_LAYOUT,          // creature block would start inside the header

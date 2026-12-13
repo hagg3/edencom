@@ -389,12 +389,12 @@ void checker(Terrain* t, int x, int z, int y, int n, int type) {
                 if (!((cx + cy + cz) & 1)) put(t, x, z, y, n, cx, cz, cy, type);
 }
 
-// The voxel (chunk-local) of a 6-vertex face in bucket f, and its vertices' positions inside that voxel.
+// The voxel (chunk-local) of a FACE_VERTS-vertex face in bucket f, and its vertices' positions inside that voxel.
 void face_voxel(const vertexStructSmall* v, int f, int vox[3]) {
     static const int ax[6] = {2, 2, 0, 0, 1, 1};
     for (int k = 0; k < 3; k++) {
         int m = v[0].position[k];
-        for (int i = 1; i < 6; i++) m = std::min(m, (int)v[i].position[k]);
+        for (int i = 1; i < FACE_VERTS; i++) m = std::min(m, (int)v[i].position[k]);
         vox[k] = (k == ax[f] && (f & 1)) ? (m - 1) / 4 : m / 4;
     }
 }
@@ -425,12 +425,12 @@ void section_mesh() {
         for (int pass = 0; pass < 2; pass++)
             for (int f = 0; f < 6; f++) {
                 const int t1 = ax[f] == 0 ? 1 : 0, t2 = ax[f] == 2 ? 1 : 2;
-                for (int i = c->face_idx[f]; i + 6 <= c->face_idx[f] + c->num_vertices[f]; i += 6) {
+                for (int i = c->face_idx[f]; i + FACE_VERTS <= c->face_idx[f] + c->num_vertices[f]; i += FACE_VERTS) {
                     const vertexStructSmall* v = c->verticesbg + i;
                     int vox[3];
                     face_voxel(v, f, vox);
                     const bool full = vox[0] == 4 && vox[2] == 4, small = vox[0] == 8 && vox[2] == 8;
-                    for (int k = 0; k < 6; k++) {
+                    for (int k = 0; k < FACE_VERTS; k++) {
                         const int l1 = v[k].position[t1] - 4 * vox[t1], l2 = v[k].position[t2] - 4 * vox[t2];
                         if (pass == 0 && full) {
                             fullUv[f][l1 / 4][l2 / 4][0] = v[k].texs[0];
@@ -449,9 +449,9 @@ void section_mesh() {
     });
     int seen = 0;
     for (bool b : facesSeen) seen += b;
-    std::snprintf(d, sizeof d, "%d vertices (want 96 + 36), %d face directions, corners %d match, %d differ, %d u outside the tile",
+    std::snprintf(d, sizeof d, "%d vertices (want (16 + 6) x 4), %d face directions, corners %d match, %d differ, %d u outside the tile",
                   total, seen, matched, wrong, outside);
-    check(total == 132 && seen == 6 && matched > 0 && wrong == 0 && outside == 0,
+    check(total == (16 + 6) * FACE_VERTS && seen == 6 && matched > 0 && wrong == 0 && outside == 0,
           "a 1/2 slab: 16 faces, each corner on the full face has the full block's uv (cropped, world-aligned)", d);
 
     // b: see-through cells draw in the second pass
@@ -459,21 +459,21 @@ void section_mesh() {
     int n2 = 0;
     int n1 = verts(chunk_at(t, at(-3), Z, y), &n2);
     std::snprintf(d, sizeof d, "%d opaque, %d see-through", n1, n2);
-    check(n1 == 0 && n2 == 96, "a 1/2 glass slab: 96 see-through vertices", d);
+    check(n1 == 0 && n2 == 16 * FACE_VERTS, "a 1/2 glass slab: 16 see-through faces", d);
 
     // c: checkerboards, the worst case of each size (24 and 192 faces)
     checker(t, at(-2), Z, y, 2, TYPE_STONE);
     checker(t, at(-2), Z, y - 6, 4, TYPE_STONE);
     n1 = verts(chunk_at(t, at(-2), Z, y));
-    std::snprintf(d, sizeof d, "%d (want 144 + 1152)", n1);
-    check(n1 == 144 + 1152, "1/2 and 1/4 checkerboards: every cell face drawn", d);
+    std::snprintf(d, sizeof d, "%d (want (24 + 192) x 4)", n1);
+    check(n1 == (24 + 192) * FACE_VERTS, "1/2 and 1/4 checkerboards: every cell face drawn", d);
 
     // d: a full block beside a slab: the slab's two cell faces toward it go, the block keeps its face toward the host
     slab(t, at(-1), Z, y, TYPE_STONE);
     t->updateChunks(at(-1) + 1, Z, y, TYPE_STONE);
     n1 = verts(chunk_at(t, at(-1), Z, y));
-    std::snprintf(d, sizeof d, "%d (want 96 - 12 + 36)", n1);
-    check(n1 == 120, "a full block beside a host: the host's faces culled, the block's face kept", d);
+    std::snprintf(d, sizeof d, "%d (want (16 - 2 + 6) x 4)", n1);
+    check(n1 == (16 - 2 + 6) * FACE_VERTS, "a full block beside a host: the host's faces culled, the block's face kept", d);
 
     // e: a 1/2 slab against a 1/4 host whose touching layer covers the slab's side exactly (both sides culled)
     slab(t, at(0), Z, y, TYPE_STONE);
@@ -481,8 +481,8 @@ void section_mesh() {
         for (int cz = 0; cz < 4; cz++) put(t, at(0) + 1, Z, y, 4, 0, cz, cy, TYPE_STONE);
     const SmallHost* q = t->hostAt(at(0) + 1, Z, y);
     n1 = verts(chunk_at(t, at(0), Z, y));
-    std::snprintf(d, sizeof d, "%d (want (16 + 28 - 10) x 6), host n %d", n1, q ? q->n : 0);
-    check(n1 == 204 && q && q->n == 4, "a 1/2 face against a 1/4 host: culled per touching cell", d);
+    std::snprintf(d, sizeof d, "%d (want (16 + 28 - 10) x 4), host n %d", n1, q ? q->n : 0);
+    check(n1 == (16 + 28 - 10) * FACE_VERTS && q && q->n == 4, "a 1/2 face against a 1/4 host: culled per touching cell", d);
 
     // f: six cubes round a slab: nothing of the host is drawn
     slab(t, at(1), Z, y, TYPE_STONE);
@@ -491,16 +491,16 @@ void section_mesh() {
         t->updateChunks(at(1) + dx[f], Z + dz[f], y + dy[f], TYPE_STONE);
     }
     n1 = verts(chunk_at(t, at(1), Z, y));
-    std::snprintf(d, sizeof d, "%d (want 6 x 36)", n1);
-    check(n1 == 216, "an enclosed host draws nothing; the cubes keep their faces toward it", d);
+    std::snprintf(d, sizeof d, "%d (want 6 x 6 x 4)", n1);
+    check(n1 == 6 * 6 * FACE_VERTS, "an enclosed host draws nothing; the cubes keep their faces toward it", d);
 
     // g: two slabs across a chunk border (the neighbour host is read from the other chunk)
     const int ex = bx + 3 * CHUNK_SIZE + CHUNK_SIZE - 1;
     slab(t, ex, Z, y, TYPE_STONE);
     slab(t, ex + 1, Z, y, TYPE_STONE);
     const int na = verts(chunk_at(t, ex, Z, y)), nb = verts(chunk_at(t, ex + 1, Z, y));
-    std::snprintf(d, sizeof d, "%d + %d (want 84 + 84)", na, nb);
-    check(na == 84 && nb == 84, "two slabs across a chunk border cull their shared faces", d);
+    std::snprintf(d, sizeof d, "%d + %d (want 14 x 4 each)", na, nb);
+    check(na == 14 * FACE_VERTS && nb == 14 * FACE_VERTS, "two slabs across a chunk border cull their shared faces", d);
 
     std::snprintf(d, sizeof d, "%d mesh(es) dropped", g_mesh_fill_mismatch - mis0);
     check(g_mesh_fill_mismatch == mis0, "count and fill agree on every host mesh", d);

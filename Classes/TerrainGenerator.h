@@ -61,8 +61,6 @@ public:
     TerrainGenerator(Terrain* parent);
     void generateColumn(int x,int z, bool bgthread);
     void generateEmptyColumn(int cx,int cz);
-    void generateCloud();
-    void placeTree(int x,int z,int y);
 
 
 	int LEVEL_SEED;

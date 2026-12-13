@@ -169,7 +169,7 @@ int eden_menu_create_world(void) {
     }
     if (!named) name = m->settings->getNewWorldName();
     nw->display_name = name;
-    nw->file_name = FileManager::newWorldFileName();   // always .emod (Stage S / S.8)
+    nw->file_name = FileManager::newWorldFileName(name);   // always .emod (Stage S / S.8)
     m->addWorld(nw);
     m->selected_world = nw;
     g_name_buf[0] = 0;

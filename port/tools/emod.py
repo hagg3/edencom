@@ -293,6 +293,11 @@ class Layout:
         return self.flags == 0
 
 
+V6_MAGIC = b'EC61'
+V6_MSG = ('this world was saved by a newer version of Eden (variable-size column records) that Emod '
+          "does not open. Share it from Eden instead.")
+
+
 def check_eden_header(path, h, size=None):
     """The header checks both readers make before trusting directory_offset."""
     if len(h) != EDEN_HEADER:
@@ -319,6 +324,11 @@ class Eden(Layout):
         _, dir_off = check_eden_header(path, h, size)
         self.f.seek(dir_off)
         Layout.__init__(self, path, h, size, self.f.read(size - dir_off))
+        if self.version == 6:
+            for x, z, o, span in self.cols:
+                self.f.seek(o)
+                if span >= 4 and self.f.read(4) == V6_MAGIC:
+                    die('%s: %s' % (path, V6_MSG))
         self.f.seek(self.block_end)
         self.creatures = self.f.read(ENT * self.slots)
         if len(self.creatures) != ENT * self.slots:
@@ -767,8 +777,7 @@ def parse_provenance(p):
     short = [struct.unpack_from('<iiI', p, o + 12 * i) for i in range(ns)]; o += 12 * ns
     nd = struct.unpack_from('<I', p, o)[0]; o += 4
     order = [struct.unpack_from('<ii', p, o + 8 * i) for i in range(nd)]; o += 8 * nd
-    if o != len(p):
-        raise ValueError('PROVENANCE has %d trailing bytes' % (len(p) - o))
+    # bytes after the three lists are another writer's counters: tolerated, kept verbatim
     return dict(version=ver, flags=flags, size=size, mtime=mtime, hash=h, source_version=sver, dir_rows=rows,
                 dead_bytes=dead, slots=slots, name=name, short=short, dir_order=order)
 
@@ -787,7 +796,10 @@ def write_converted(out, L, creatures, created, codec, column, quiet_label=None,
     with open(tmp, 'wb') as f:
         f.write(file_header(L.bands, created, FH_FLAG_BLOCK_PALETTE if palette else 0))
         w = Writer(f, 1, 0, codec, level)
-        w.rec(T_WORLD_HEADER, L.header, compress=False)
+        hdr = bytearray(L.header)
+        if struct.unpack_from('<i', hdr, 92)[0] == 6:   # a 6 stamp over fixed-stride columns is stored as 5
+            struct.pack_into('<i', hdr, 92, 5)
+        w.rec(T_WORLD_HEADER, bytes(hdr), compress=False)
         w.rec(T_CREATURES, creatures)
         if L.trailer:
             w.rec(T_SIGN_TRAILER, L.trailer)
@@ -959,6 +971,10 @@ class StreamConverter:
         self.spill.flush()
         L = Layout(self.name, bytes(self.hdr), self.pos, bytes(self.dir))
         self.bands, self.col = L.bands, L.col
+        if L.version == 6:
+            for x, z, o, span in L.cols:
+                if span >= 4 and self.read_source(o, 4) == V6_MAGIC:
+                    die('%s: %s' % (self.name, V6_MSG))
         creatures = self.read_source(L.block_end, ENT * L.slots)
         if len(creatures) != ENT * L.slots:
             die('%s: creature block runs past EOF' % self.name)

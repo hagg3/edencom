@@ -18,6 +18,10 @@ Finished one-off scripts (`bool-modernise`, `sm2-spelling`, `atlas-d2t`, `atlas-
 | `engine-sources.txt` | the engine source list CMake compiles | data |
 | `console-reference.py` | regenerates/`--check`s `docs/console-reference.md` (needs `--console-dump`) | generator, manual |
 | `atlas-k13.py`, `ui-icons.py`, `eden-icons.js`, `wonders-pack-art.py`, `example-pack-art.py`, `funfair-pack-art.py` | draw atlas tiles, icons, pack art (`funfair-pack-art.py SRC PACK_DIR`: the Moof Funfair example pack's tiles and its 64x64 menu icons) | generator |
+| `perf-probe.sh` | `--perf-probe` at radius 4/9/16, headless and windowed, plus a markdown table of the phases | manual |
+| `perf-cpu.sh` | `--perf-scenario` per play situation, paced: a timing run plus a macOS `sample` run each, ranked into `<scenario>.top.md` | manual |
+| `sample-top.py` | ranks a macOS `sample` report: main-thread busy time by function (self, charged to the calling engine function, inclusive) | manual |
+| `perf-tour-table.py` | tables from a `--perf-scenario=tour` or `load` log: per-segment frame percentiles (+ malloc counts) and the worst-frame list with causes | manual |
 | `shot-diff.py`, `power-{leg,report,sampler}`, `folders-{stage,getworlds}-gate.sh`, `mp-live-gate.sh`, `ui-device-shots.sh` | screenshots, power, device and live-server rounds | manual |
 | `vendor-lua.sh`, `vendor-zstd.sh` (+ `vendor-lua-emod.patch`) | refresh vendored libraries | manual |
 | `ring-walk-gate.sh`, `ring-light-gate.sh` | B.5b-1 ring-streaming walk/light gates (`EDEN_WINDOW_RADIUS`, `CLASSIC=` from the environment) | manual |

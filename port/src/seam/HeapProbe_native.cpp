@@ -176,6 +176,27 @@ const char* eden_debug_heap(void) {
     return buf;
 }
 
+// OPT.0 (--perf-probe): the OS's own lifetime peak, which a sampled peak can miss between samples.
+// Apple: task_vm_info.ledger_phys_footprint_peak (the jetsam ledger). Linux: VmHWM. Windows: PeakWorkingSetSize.
+uint64_t eden_mem_os_peak(void) {
+#if defined(__APPLE__)
+    task_vm_info_data_t vi;
+    std::memset(&vi, 0, sizeof(vi));
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &count) == KERN_SUCCESS)
+        return (uint64_t)vi.ledger_phys_footprint_peak;
+    return 0;
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc;
+    memset(&pmc, 0, sizeof(pmc));
+    pmc.cb = sizeof(pmc);
+    return GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) ? (uint64_t)pmc.PeakWorkingSetSize : 0;
+#else
+    uint64_t rss = 0, hwm = 0;
+    read_proc_status(&rss, &hwm);
+    return hwm;
+#endif
+}
 
 // The web twin warns as linear memory approaches -sMAXIMUM_MEMORY, because there the cap is a hard
 // abort. Native has no such cap — it has the OS, which is a different failure with a different

@@ -32,7 +32,10 @@
 //    * hurt does nothing with Health off; gold caps the purse at 999; sound N is 0..NUM_SOUNDS-1
 //      (0..78 since 6ef81de added sounds; 0..72 when D.4c shipped).
 //    * a statement that does not parse becomes a no-op that shows its message (e.g. "Unknown command:
-//      foo") when it runs; the rest of the script still runs.
+//      foo") when it runs; the rest of the script still runs. A word from a newer Eden's script language
+//      (repeat/while/else/end, let, clone, title, msg, weather, lightning, press, stop, or a `$` argument)
+//      says "Needs a newer Eden script feature: repeat" instead. A console verb of the same name (stop)
+//      still wins in the console.
 //    * at most WORK_PER_FRAME statements + filled cells a frame; past that every instance pauses to
 //      the next frame where it stands.
 //  Runtime state is never saved: a world that closes (or warps) stops every script.

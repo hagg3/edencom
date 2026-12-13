@@ -417,6 +417,18 @@ function openSource(inPath, opts) {
     const creature = deriveCreatureBlock(header, entries, colSize, bands);
     const sorted = computeSpans(entries, header, creature.bytes, colSize);
 
+    // Version 6 from a newer Eden: variable-size column records that start with the magic `EC61`.
+    // Read as fixed-stride blocks they would convert to garbage, so refuse (not even --force).
+    if (header.version === 6) {
+        const m = Buffer.alloc(4);
+        for (const e of sorted) {
+            if (e.span >= 4 && fs.readSync(fd, m, 0, 4, e.offset) === 4 && m.toString('latin1') === 'EC61') {
+                throw new Error("this world was saved by a newer version of Eden (variable-size column records) " +
+                                "that Emod does not open. Share it from Eden instead.");
+            }
+        }
+    }
+
     // The bundled Eden.eden template stores RLE-compressed columns of wildly varying length; this
     // tool does raw byte surgery only and would mangle it. Any file whose columns are not on a
     // clean record stride is either that, or damaged.

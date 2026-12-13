@@ -179,6 +179,25 @@ void fill(float x, float y, float w, float h, Color c) {
 
 void fill(CGRect r, Color c) { fill(r.origin.x, r.origin.y, r.size.width, r.size.height, c); }
 
+void FillBatch::add(float x, float y, float w, float h, Color c) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    const float s = uiScale();
+    const float x1 = x * s, y1 = y * s, x2 = (x + w) * s, y2 = (y + h) * s;
+    const V a = {x1, y1, -.5f, c.r, c.g, c.b, c.a}, b = {x2, y1, -.5f, c.r, c.g, c.b, c.a},
+            d = {x1, y2, -.5f, c.r, c.g, c.b, c.a}, e = {x2, y2, -.5f, c.r, c.g, c.b, c.a};
+    v_.push_back(a); v_.push_back(b); v_.push_back(d);
+    v_.push_back(b); v_.push_back(e); v_.push_back(d);
+}
+void FillBatch::border(CGRect r, float t, Color c) {
+    const float x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;
+    add(x, y, w, t, c); add(x, y + h - t, w, t, c); add(x, y, t, h, c); add(x + w - t, y, t, h, c);
+}
+void FillBatch::flush() {
+    if (v_.empty()) return;
+    Graphics::fillRects(&v_[0].x, (int)v_.size());
+    v_.clear();
+}
+
 // A `t`-thick border drawn INSIDE r, like CSS `box-shadow: inset 0 0 0 t`.
 void border(CGRect r, float t, Color c) {
     const float x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;

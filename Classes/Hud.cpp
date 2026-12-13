@@ -2009,13 +2009,6 @@ void Hud::renderBlockScreen(){
 // BlockIcon's, which draw in raw pass units (point x `sc`). No hit rects yet (UX.8-5).
 #include "eden_settings.h"   // the keybind accessors (QA.19)
 
-static void hb_box(CGRect r,float t,GLW::Color c){   // a t-thick border inside r
-    GLW::fill(r.origin.x,r.origin.y,r.size.width,t,c);
-    GLW::fill(r.origin.x,r.origin.y+r.size.height-t,r.size.width,t,c);
-    GLW::fill(r.origin.x,r.origin.y,t,r.size.height,c);
-    GLW::fill(r.origin.x+r.size.width-t,r.origin.y,t,r.size.height,c);
-}
-
 // UX.8-5: where the strip is this frame. Shared by renderHotbar and every hit test, so a cell is
 // exactly where it is drawn. `start` is the first visible slot (the window follows the selection until a
 // swipe or chevron slides it; the slide is dropped when the selection changes).
@@ -2211,13 +2204,22 @@ void Hud::renderHotbar(){
     static std::string hintTxt[Hotbar::SLOTS];
     static float hintPt=0;
     static GLW::Label chevL,chevR;
+    // OPT.F3: the shadows and fills of every slot are one draw, the dim veils and borders another; the icons
+    // between them keep their own order (a cell never reaches its neighbour's, so the pixels are the same).
+    GLW::FillBatch under,over;
+    for(int k=0;k<n;k++){
+        const int i=start+k;
+        const bool cur=(i==sel);
+        const CGRect r=CGRectMake(left+k*(cell+gap),y+(cur?2*u1:0),cell,cell);
+        under.add(r.origin.x+2*u1,r.origin.y-2*u1,r.size.width,r.size.height,GLW::rgb(0x000000,0.35f));   // the hard drop shadow
+        under.add(r,GLW::rgb(cur?0x2c2b2b:0x000000,cur?0.8f:0.55f));
+    }
+    under.flush();
     for(int k=0;k<n;k++){
         const int i=start+k;
         const HotbarSlot& sl=hb.slot(i);
         const bool cur=(i==sel);
         CGRect r=CGRectMake(left+k*(cell+gap),y+(cur?2*u1:0),cell,cell);
-        GLW::fill(r.origin.x+2*u1,r.origin.y-2*u1,r.size.width,r.size.height,GLW::rgb(0x000000,0.35f));   // the hard drop shadow
-        GLW::fill(r,GLW::rgb(cur?0x2c2b2b:0x000000,cur?0.8f:0.55f));
         const float pad=fmaxf(2.0f,floorf(cell*0.12f));
         const CGRect in=CGRectMake(r.origin.x+pad,r.origin.y+pad,r.size.width-pad*2,r.size.height-pad*2);
         const CGRect raw=CGRectMake(in.origin.x*sc,in.origin.y*sc,in.size.width*sc,in.size.height*sc);
@@ -2247,8 +2249,8 @@ void Hud::renderHotbar(){
             BlockIcon::drawEmpty(raw);
             Pen::textured(false);
         }
-        if(cur) hb_box(r,3*u1,GLW::rgb(0x89c31f,inUse?1.0f:0.45f));   // the picker's "chosen" lime; dim when the hand is a mine/burn tool
-        else    hb_box(r,2*u1,GLW::rgb(0x646464));
+        if(cur) over.border(r,3*u1,GLW::rgb(0x89c31f,inUse?1.0f:0.45f));   // the picker's "chosen" lime; dim when the hand is a mine/burn tool
+        else    over.border(r,2*u1,GLW::rgb(0x646464));
         if(!touch){   // key hint: the live binding of hotbarN
             char nm[16];
             std::snprintf(nm,sizeof(nm),"hotbar%d",i+1);
@@ -2260,6 +2262,7 @@ void Hud::renderHotbar(){
             }
         }
     }
+    over.flush();
     if(n<NS){   // more slots that way
         if(chevL.empty()){chevL.set("<",du(14),UITextAlignmentCenter);chevR.set(">",du(14),UITextAlignmentCenter);}
         if(start>0) chevL.drawCentered(left-du(6),y+cell*0.5f+chevL.height()*0.5f,GLW::kText);

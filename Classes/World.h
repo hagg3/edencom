@@ -53,6 +53,8 @@ public:
     // link and the background-save/convert guards, so it is atomic: the thread's store of 2 releases
     // everything it wrote (chunk tables, header, palette) to the main thread's load of it.
     std::atomic<int> doneLoading;
+    enum { WARM_PER_FRAME = 4 };
+    int warmStep=0;                // OPT.F9: next R::warmPipelines combination; -1 = all issued
     pthread_t loadThread;          // QA.7: joined in World::loadWorld's doneLoading==2 branch
     bool loadThreadLive=false;
     void joinLoadThread();          // QA.14: also at quit, so no load thread outlives main()

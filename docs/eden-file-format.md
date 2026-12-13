@@ -255,6 +255,9 @@ bytes):
 5. **Cap: the encoded trailer ≤ 1 MiB** (= `DIR_TRAILER_MAX` = the `.emod` limit). With no command
    blocks that is **6,553 signs** (`(786,432 − 24) / 120`); the next sign or command block is refused
    with a toast, never truncated.
+   **Over-cap rule:** a reader that holds fewer than a file carries must not lose the rest. Emod holds
+   every sign and command block it parses (a trailer of 2,049+ signs loads whole, though some other readers keep
+   2,048), edits only what the user changes, and writes an untouched or opaque trailer back byte for byte.
 6. Anchor index: signs and command blocks are hashed by anchor block, so "is anything anchored on this
    block" is O(1) (D.3c's removal hook). One sign per (anchor, face); one command block per block.
 7. Coordinates: file `(x, y, z)` = `Terrain` argument order `(x, z, y)` = engine `Vector (x, y_up=z, z=y)`;
@@ -371,9 +374,18 @@ entity data. **Derive the creature-block size from the file** —
 that makes the assumption self-checking, and it is also what copes with third-party writers
 that emit no creature block at all.
 
-Still unknown: what distinguishes `version` 6 from 5 (this engine treats 6 as 256z and
-**preserves** it on write, never normalising to 5); whether a 256z bundled template uses the
-same per-band RLE framing with 16 bands; whether anything is ever written into `reserved[]`.
+**Version 6** is what newer Eden builds write for their own local worlds: every column is a
+variable-size record that starts with the magic `EC61` (an 84-byte column header with slot and payload
+sizes, a CRC-32 and a present-chunk mask, then per-chunk raw or run-length payloads), and slots move
+when they grow. The directory and header are laid out as in version 5, but the columns are not
+fixed-stride blocks. Emod does not read these, and will not (they were never a released file format; `.emod` replaces them in official): when the header says 6 and a live column starts with
+`EC61`, the converters (`EdenEmodConverter`, `emod.py`, `eden-convert.js`) refuse the file with "this
+world was saved by a newer version of Eden … Share it from Eden instead", before writing
+anything. A version 6 stamp over ordinary fixed-stride columns (no `EC61`) is still read as 256z, and Emod
+**writes it as 5** everywhere (the `.emod` `WORLD_HEADER`, every `.eden` export), so nothing Emod makes carries a 6. Worlds that a newer Eden shares leave it as version 5.
+
+Still unknown: whether a 256z bundled template uses the same per-band RLE framing with 16 bands;
+whether anything is ever written into `reserved[]`.
 
 ### Height detection (S.3b, 2026-10-09)
 

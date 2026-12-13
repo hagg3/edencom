@@ -14,6 +14,9 @@
 #include "Vector.h"
 #include <vector>
 #define MAX_SOURCES 10
+// OPT.F2: ms of game-texture decode/upload per frame while a world loads (a texture is never split; at least one a frame).
+#define GAME_TEX_FRAME_MS 5.0f
+
 class Resources {
 public:
     static Resources *getResources;
@@ -47,6 +50,11 @@ public:
     void loadMenuTextures();
     void unloadMenuTextures();
     void loadGameAssets();
+    // Q.3 / OPT.F2: the game textures a slice at a time (<= `budgetMs`, at least one texture; <= 0 = all). True once the
+    // whole set is up. World::loadWorld steps it each frame while a world loads; loadGameAssets finishes whatever is left.
+    bool stepGameTextures(float budgetMs);
+    bool gameTexturesReady() const;
+    void abandonGameTextures();   // a failed load: free the half-built set
     void unloadGameAssets();
     void update(float etime);
     void playMenuTune();
@@ -82,6 +90,7 @@ private:
     std::vector<uint8_t> stockAtlasPx[2];   // K.2-4: decoded atlas.png / atlas2.png (empty until needed)
     std::vector<uint8_t> modAtlasPx[2];     // what the live atlas holds when it is not stock (empty: stock)
     int atlasUploadCount[2] = {0, 0};
+    int gameTexNext = 0;                    // OPT.F2: how many of the game set are loaded (kGameTexCount: all)
     void unloadGameTextures();
     void loadGameTextures();
 };

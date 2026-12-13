@@ -235,6 +235,16 @@ bool parseArgs(const CmdScript::Verb& v, const std::string& src, const std::vect
     return true;
 }
 
+// Words a newer Eden's script language added (blocks, variables, more verbs). A script that uses one
+// degrades like any unknown statement (a no-op with a message, the rest runs), but the message says why.
+bool newerEdenVerb(const std::string& c) {
+    static const char* const kNewer[] = {"repeat", "while", "else", "end", "let", "clone", "title",
+                                         "msg", "weather", "lightning", "press", "stop"};
+    for (const char* n : kNewer) if (c == n) return true;
+    return false;
+}
+std::string newerEden(const std::string& what) { return "Needs a newer Eden script feature: " + what; }
+
 // One statement (not a header). Returns false when it is OP_BAD.
 bool parseStmt(const std::string& src, CmdScript::Stmt* s, const CmdScript::ParseOptions& opts) {
     using CS = CmdScript;
@@ -242,6 +252,10 @@ bool parseStmt(const std::string& src, CmdScript::Stmt* s, const CmdScript::Pars
     const std::vector<std::string> w = words(src);
     const std::string c = lower(w[0]);
     if (const CS::Verb* v = CS::findVerb(c.c_str())) {
+        // A `$` argument is a newer Eden's variable or expression (say's text is taken as written).
+        if (v->kinds[0] != CS::ARG_TEXT)
+            for (size_t k = 1; k < w.size(); ++k)
+                if (w[k].find('$') != std::string::npos) return bad(s, newerEden(w[k]));
         double num = 0;
         if (!parseArgs(*v, src, w, s, opts.absolute, &num)) return false;
         // What a row can't say: the verbs' own ranges and clamps.
@@ -278,6 +292,7 @@ bool parseStmt(const std::string& src, CmdScript::Stmt* s, const CmdScript::Pars
             return true;
         }
     }
+    if (newerEdenVerb(c)) return bad(s, newerEden(w[0]));
     if (c[0] == '@')
         return bad(s, opts.triggers ? "A trigger must be the first statement: " + w[0]
                                     : std::string("Triggers only work in a command block"));

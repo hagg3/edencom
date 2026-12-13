@@ -43,7 +43,8 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   `loadMenuTextures`/`unloadMenuTextures`) to fit early-device memory.
   Q.3: the game set (106 textures, 14.9 MiB) is also deferred to world entry on every platform via the
   `DEFER_GAME_TEXTURES` global (default on; `LOW_MEM_DEVICE` does the same but turns lighting off);
-  `getTex` lazy-loads an empty set, and `--recolor-selftest` calls `loadGameAssets()` first.
+  `World::loadWorld` loads it a few ms a frame while the world loads (`stepGameTextures`, `GAME_TEX_FRAME_MS`; OPT.F2);
+  `getTex` finishes an incomplete set on first use, and `--recolor-selftest` calls `loadGameAssets()` first.
   Each load re-stores the recolour sources (`storedSkins`/`storedMasks`/`storedDoor`…, kept as
   `EdenImage*` since G.2b-1, `UIImage`s before), so `Texture2D.cpp` frees a slot's previous image before overwriting it; without
   that every world entry leaked ~5 MB (`--leak-probe`, 2026-10-22). Stock `Texture2D.mm` has the same

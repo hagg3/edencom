@@ -550,6 +550,15 @@ void Graphics::fillRect(float x1,float y1,float x2,float y2,float r,float g,floa
     R::Rgba tint = { r, g, b, a };
     R::draw2D(g_, 0, tint);
 }
+void Graphics::fillRects(const float* v,int n){
+    static const R::VertexFormat fmt = { 28, R::Attr{ R::A_F32, 3, 0 }, R::Attr{ R::A_F32, 4, 12 }, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{}, R::Attr{} };
+    R::State st = { R::B_ALPHA, false, false, false, 0.0f, 0.0f };
+    R::setState(st);
+    R::Geometry g_ = {};
+    g_.fmt = &fmt; g_.vmem = v; g_.itype = R::I_NONE; g_.first = 0; g_.count = n; g_.prim = R::TRIANGLES;
+    R::Rgba tint = { 1, 1, 1, 1 };
+    R::draw2D(g_, 0, tint);
+}
 void Graphics::fillScreen(float r,float g,float b,float a){
     float w = SCREEN_WIDTH, h = SCREEN_HEIGHT;
     if(IS_IPAD){

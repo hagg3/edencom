@@ -140,3 +140,12 @@ c if 0 -1 0 grass;video.fov 100
 c say hi;echo done
 x video.fov 90;frob
 x echo hi;@step
+# a newer Eden's script words: "Needs a newer Eden script feature" in both, the rest still parses
+x repeat 3;say hi;end
+x while 0 1 0 air;set 0 1 0 glass;end
+x let n 5
+x set $n 0 0 glass
+x title Welcome
+x weather rain
+x press 0 1 0
+B say costs $5

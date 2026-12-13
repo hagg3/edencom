@@ -12,7 +12,7 @@ file covers the two engine files that were seam-replaced (audio, textures) plus 
 ## Audio: `port/src/seam/SimpleAudioEngine_native.cpp`
 Replaces `Classes/SimpleAudioEngine.mm` (the CocosDenshion/OpenAL façade). The header comment of
 that file is the reference; in short:
-- **Effects** are decoded once, cached by name, and mixed as `SDL_AudioStream`s bound to one playback
+- **Effects** are decoded once, cached by name (a 16 MB byte LRU: the least recently played clip with no voice on it is dropped, and decodes again on its next play), and mixed as `SDL_AudioStream`s bound to one playback
   device; `setEffectsVolume`/`getEffectsVolume` scale every voice. Per-sound distance attenuation is
   **not** implemented (the `playEffect` overload for it is dead code in `Resources.cpp`).
 - **Five channels** stream long files: `0` = music, `1` = ambience bed, `2` = water/lava proximity,

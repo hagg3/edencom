@@ -213,8 +213,12 @@ menu and the MP join window read) is atomic too.
   `allocateMemory()`, if the world is 256z **and** `eden_low_memory()` is set, `loadWorld` reports
   `eden_report_load_failure(name, "TALL_WORLD_LOW_MEM")` and resets `doneLoading`/`menu->loading`
   without touching `Terrain`. Only the retired web page ever set that flag.
-- On completion: unload menu textures, `loadGameAssets` (since Q.3 this also decodes the 106 game
-  textures on every target, `DEFER_GAME_TEXTURES`; they were loaded at boot before), reset camera/player,
+- While it loads (`doneLoading` 1 and 2), `World::loadWorld` also decodes and uploads the game texture set (since Q.3
+  deferred to world entry on every target, `DEFER_GAME_TEXTURES`) a slice per frame on the main thread
+  (`Resources::stepGameTextures`, `GAME_TEX_FRAME_MS` = 5 ms, at least one texture a frame); a load that finishes first
+  waits in the loading state for the rest, so the join frame no longer pays the whole ~36 ms. A failed load frees the
+  half-built set (`abandonGameTextures`).
+- On completion: unload menu textures, `loadGameAssets` (finishes any textures left), reset camera/player,
   `LoadModels` (creatures' POD files), switch to WAIT→PLAY. The K.3-6 "This world uses mods that are off or
   missing" notice (`World::showModsNotice`) is said here, right after `loadGameAssets`, from the new world's
   palette (QA.7, A2-04: it ran at the top of the next `World::update`, i.e. on the load's first frame, reading

@@ -6,8 +6,8 @@ Windows must report the SAME geometry checksums the macOS leg already records.
 Not "similar", not "plausible" — the same 64-bit hashes, because the mesher is deterministic and
 every input to it is byte-defined by the save format.
 
-    64z   geom f5e8f8a8839a0032   full 72e5a3255ba99e4b
-    256z  geom 7b03abf778e097b2
+    64z   geom 6538f72899f4221c   full ed1aa1b153005e3f
+    256z  geom 0a4f4c89d5a2ba1c
 
 (WORKING/phase-n-stage1-results-2026-09-05.md §1. Anything else is a stop, per the plan's kill
 criteria — not a number to update here.)
@@ -17,6 +17,12 @@ window is centred on the nearest chunk corner and its outer ring of columns is n
 (render-distance-runtime-plan-2026-10-11.md §3). The new values were taken on macOS native and
 cross-checked against the (since retired, 2026-10-13) web build before being written here. The values
 before it were 64z c26fa4fd2a5b2660 / 49b71a4e16afb125, 256z b19d3e33a8717c60.
+
+Re-recorded deliberately by OPT.F8 (2026-12-13), which changed how a face is stored, not what is meshed:
+4 vertices per face (corners a,b,c,d) drawn through a shared quad index list as (a,b,c)(c,b,d), where stock
+wrote the 6 vertices a,b,c,c,b,d, and the opaque face buckets laid out -x -z -y 6 +y +z +x. Same triangles,
+so 2/3 of the vertices (199,050 -> 132,700 in the hashed set) and new hashes. The values before it were 64z
+f5e8f8a8839a0032 / 72e5a3255ba99e4b, 256z 7b03abf778e097b2, shadows full be26dca04464b8c9.
 
 Why a script rather than a `grep -q`: a grep for the expected hash passes silently when the line is
 ABSENT for some other reason (the binary crashed before meshing, diagnostics were compiled out, the
@@ -40,9 +46,9 @@ import json
 import re
 import sys
 
-EXPECTED_64 = {"geom": "f5e8f8a8839a0032", "full": "72e5a3255ba99e4b"}
-EXPECTED_256_GEOM = "7b03abf778e097b2"
-EXPECTED_64_SHADOWS = {"geom": EXPECTED_64["geom"], "full": "be26dca04464b8c9"}   # Classic
+EXPECTED_64 = {"geom": "6538f72899f4221c", "full": "ed1aa1b153005e3f"}
+EXPECTED_256_GEOM = "0a4f4c89d5a2ba1c"
+EXPECTED_64_SHADOWS = {"geom": EXPECTED_64["geom"], "full": "34c138986afbb150"}   # Classic
 
 # `[eden-stage1] world64.checksum {"chunks":1296,...,"geom":"...","full":"..."}`
 LINE = re.compile(r"\[eden-stage1\]\s+(\S+)\.checksum\s+(\{.*\})\s*$")

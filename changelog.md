@@ -1,5 +1,18 @@
 # Beta 0.8
 
+## New
+- **Newer Eden worlds are refused clearly:** a `.eden` saved by a newer Eden (its variable-size column format) now stops at import with "saved by a newer version of Eden … share it from Eden" instead of loading as garbage.
+- **Version 6 stamp never written:** a world stamped `version 6` over ordinary columns now converts and exports as version 5, so no Emod file carries a stamp that a newer Eden reads as its variable-size format.
+- **Newer command-block scripts explain themselves:** a script word from a newer Eden (`repeat`, `while`, `else`, `end`, `let`, `clone`, `title`, `msg`, `weather`, `lightning`, `press`, `stop`, or a `$` value) now says "Needs a newer Eden script feature: repeat" instead of "Unknown command". The rest of the script still runs, as before.
+- **Removed signs in multiplayer:** a sign a newer Eden player removes now disappears for you too (it used to stay as a blank sign).
+- **Named world folders:** a new, imported or converted world's folder is named after the world (e.g. `1764000000-cast` for "Castle") instead of random letters. Existing worlds keep their folders.
+
+## Performance
+- **No freeze when a world opens, and smoother flying and teleporting:** the world now builds its terrain a few chunks a frame, nearest to you first, instead of all at once. Opening a world no longer stalls for a moment (up to a few tenths of a second on older iPads at the default render distance); the far terrain fills in over the first fraction of a second.
+- **Tall worlds use about half the memory:** in a 256-high world, empty sky no longer takes up memory, so the loaded terrain needs roughly half the RAM it did (about 35 MB less at the default render distance, over 100 MB less at the farthest). Worlds and saves are unchanged.
+- **Terrain uses about a third less graphics memory:** each block face is now stored as 4 corners instead of 6, so the loaded terrain's GPU buffers shrink by about 35 % (about 5 MB at the default render distance, 17 MB at the farthest) and building terrain is about 15 % faster. Worlds and saves are unchanged.
+- **Sound effects use bounded memory:** decoded sound effects are now capped at 16 MB (they used to pile up to about 57 MB over a long session); a dropped sound is simply decoded again when it next plays.
+
 # Beta 0.7
 
 ## New

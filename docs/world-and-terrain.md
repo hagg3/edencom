@@ -277,9 +277,18 @@ used directly:
    slot still holds a stale, faraway chunk (see streaming below).
 
 Each `TerrainChunk` (`TerrainChunk.h`) owns:
-- `pblocks[4096]`, `pcolors[4096]` — authoritative type+color, layout `CC(x,z,y) =
+- `pblocks`, `pcolors` — authoritative type+color, 4096 bytes each, layout `CC(x,z,y) =
   x*256 + z*16 + y` (y fastest ⇒ vertical strips are contiguous, matching the save
-  format).
+  format). **They are read-only views (OPT.F4, lazy storage):** a chunk that has never held a
+  non-zero byte owns no storage and both point into one shared, read-only, all-zero `g_airPlane`.
+  Writers go through `putBlock`/`putColor` (a zero written into a lazy chunk allocates nothing),
+  `wblocks()`/`wcolors()` (allocate one 8 KB block on first use) or `landPlanes(blocks, colors)`
+  (a landing band: two all-zero planes, or `NULL` for air, leave the chunk lazy and free what it
+  owned). `Terrain::addChunk` frees the storage of a band that landed all-air through a per-voxel
+  path (`dropPlanesIfAir`); a chunk dug back to air keeps its storage until its slot takes a new
+  column. The `const` views make a writer that forgets the allocate a compile error; a `const_cast`
+  write faults (the plane is in read-only memory). Readers, the mesher and the save copy read
+  through the views and see the same bytes either way, so nothing on disk changes.
 - Mesh state (see [rendering.md](rendering.md)): staging vertex arrays, per-face
   vertex counts, GL buffer names — one copy (the `rt*`-prefixed twin set `prepareVBO()` used to
   publish into went in SM.8).
@@ -293,9 +302,17 @@ play; see [lighting-liquids-effects.md](lighting-liquids-effects.md). Skipped en
 `LOW_MEM_DEVICE` (set only by the stock iOS controller; no native target sets it).
 
 ### Memory budget
-blockarray ≈ 5.3 MB, chunk blocks+colors ≈ 10.6 MB, plus transient meshes (64z). Stock also had
+Measured on the default world (`--perf-probe`, headless, malloc in-use from menu to the end of a walk): the resident
+world costs `chunks × 336 B + owned × 8,192 B + (T_SIZE+1)² × (T_HEIGHT+1) B + ~8 MB`, where `chunks = (2R)² ×
+T_HEIGHT/16`, a chunk object is 336 B of bookkeeping and `owned` counts the chunks holding a non-zero byte (the
+lazy storage above; the `--perf-probe` ledger prints it as `plane_chunks`). On the default map 39 % of the
+resident chunks are all air at 64z and 85 % at 256z, so the 256z window costs little more than the 64z one beyond
+its `blockarray`. The fixed ~8 MB is decoded PNGs kept for the recolour pipeline, two buffers allocated in
+`Terrain::render` and fonts. Totals: 64z 15/25/50 MB and 256z 18/41/103 MB at R = 4/9/16 (before lazy storage
+every chunk owned 8.5 KB: 256z was 77 MB at R9, 126 MB at R12). Chunk meshes live in GL buffers, not malloc, and
+are not counted. Stock also had
 lightarray ≈ 15.9 MB, which is why `LOW_MEM_DEVICE` (< ~300 MB RAM) drops the light field and loads
-synchronously; with R.3's brick store the light costs ~12 KB per lit chunk, so that carve-out now
+synchronously; with R.3's brick store the light costs ~12 KB per lit chunk (none in the default world), so that carve-out now
 saves almost nothing (and it turns colored lighting off; do not wire it up on native "for memory").
 
 ## Reading and writing blocks (`TerrainOps.cpp`)
@@ -532,9 +549,7 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
      in chunks rather than columns so it stays flat at 256z, where a column is 4× the bytes and
      4× the mesh work. The file handle is reopened per slice, because an autosave in between
      renames a `.savetmp` over it.
-     The same budget also limits the mesh pass while `bulk_reload_active` **or `window_remesh_owed`**
-     (QA.9: a whole-window re-mesh request outside a reload, i.e. the day/night flip and sky painting;
-     `terrain_requestWindowRemesh`). Otherwise the mesh pass is unbudgeted (edits, explosions, a load).
+     The same budget limits every mesh pass (item 4), so a reload's meshing spreads over frames too.
      **Since Stage R / R.2b (2026-10-03) a landed column is charged its *occupied* chunks**
      (non-`typesEmpty` bands, at least 1), not `CHUNKS_PER_COLUMN`, and a frame reads at most the 64z
      column count (`BULK_RELOAD_CHUNK_BUDGET/4` = 24). Emptiness is only known after the read, so the
@@ -574,9 +589,16 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    streamed in, because `rebuild2()` reads one block across each side face and meshing early just
    builds geometry for data about to be replaced. **Since B.5b-1a this test runs every frame**, with
    no fold at the window edge, which is what leaves the outer ring unmeshed (2a); before, it ran only
-   mid-bulk-reload. And **while a bulk reload is in flight** (an edit, an explosion and the initial
-   world load still drain in one frame) the same 96-chunk budget caps the pass, reusing the deferral
-   the `list_max` guard already had.
+   mid-bulk-reload. And **every pass is budgeted (OPT.F1)**: a load's first frame, a bulk reload, the
+   ring, a flight, a whole-window re-mesh (`terrain_requestWindowRemesh`: the day/night flip, sky
+   painting, a Shadows change) and an edit alike. Dirty meshable columns are taken **nearest to the
+   player first**; the pass picks at most `BULK_RELOAD_CHUNK_BUDGET` (96) counted chunks, and the
+   rebuild loop stops once `Terrain::meshFrameMs` (`MESH_FRAME_BUDGET_MS`, 6 ms; the first chunk always
+   meshes) has gone, re-dirtying what it did not reach. Either limit sets `mesh_backlog`, which a bulk
+   reload waits on before it ends. A whole window in one frame costs 37–54 ms at radius 9 and ~140 ms
+   at 16 on an M2 (~0.2–0.4 s at radius 9 on an Air 2), so a warm load now fills in over a few frames
+   from the player outwards, as a cold load always has; an edit dirties a few chunks next to the
+   player and still meshes in its own frame. Harness: `--mesh-frame-ms=` (0 = chunk budget only).
    **Since Stage R / R.2 (2026-10-03) an all-air chunk (`typesEmpty`) does not count against that
    budget, and stays inline instead of going to a mesh worker.** `rebuild2()` returns for it before
    the scan, so it costs next to nothing. A chunk over budget is left dirty and the walk continues
@@ -602,7 +624,8 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
      before the next mesh decision. A write of air leaves it alone; the `rebuild2()` scan that
      the edit triggers sets it again if the chunk is now all air.
    - The constructor and `resetForReuse()` set FALSE until `addChunk` says otherwise.
-   - Anything new that writes `pblocks` owes one of these. `eden_debug_chunk_state()` reports
+   - Anything new that writes `pblocks` owes one of these, and goes through the chunk's write API
+     (`putBlock`, `wblocks()`, `landPlanes`: the lazy storage above). `eden_debug_chunk_state()` reports
      `stale` (the bit says empty, the voxels disagree: dropped geometry) and must read 0.
    The neighbourhood test means each chunk is meshed exactly once per reload — 1296 rebuilds and
    107 ms of mesh CPU per burst, against 1949 and 144 ms for a test that asked only about the

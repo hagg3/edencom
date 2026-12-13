@@ -187,12 +187,12 @@ public:
     // A dropped-in `.gz` / `.zip` (a compressed `.eden`): only ever a source for convertStep().
     static bool isArchiveName(const std::string& name);
     // The key for a brand-new world: "Worlds/<id>/world.emod" (K.0w; the folder is made by the first save).
-    static std::string newWorldFileName();
+    static std::string newWorldFileName(const std::string& displayName=std::string());
     // ---- K.0w world folders (WORKING/world-folders-plan-2026-10-30.md §3, §5.1) ----
     // A world key is a Documents-relative path. A folder world is "Worlds/<id>/world.emod"; a loose one
     // is its bare name. The id lives in the folder name only.
     static bool validWorldId(const std::string& id);               // [0-9A-Za-z_-]{1,64}, no leading dot
-    static std::string newWorldId(const std::string& documents);   // "<unix>-<4 a-z>", folder name free
+    static std::string newWorldId(const std::string& documents,const std::string& displayName=std::string());   // "<unix>-<name4>" (random 4 a-z when the name has no [A-Za-z0-9]), folder name free
     static std::string downloadWorldId(const std::string& documents,const std::string& serverId);
     static std::string worldKeyOfId(const std::string& id);        // "Worlds/<id>/world.emod"
     static std::string stagingDirOf(const std::string& id);        // "Worlds/.<id>.partial" (a Documents-relative path)
@@ -238,6 +238,9 @@ public:
     // that file; the `.emod` is untouched).
     std::string pairedEmodFor(const std::string& srcName);
     std::string originalOf(const std::string& emodName);
+    // EDN.16: every source file kept in a folder world (original.*, original-older.*, original.eden.pending), keys relative to Documents.
+    std::vector<std::string> originalFilesOf(const std::string& emodName);
+    long long originalBytesOf(const std::string& emodName);   // their total (0 = none)
     bool removeOriginal(const std::string& emodName);
     // Deletes stale `*.emod.converting` / `.spill` / `.creating` / `.compact` left by a killed run. A
     // `.creating` (loose, or a folder world's `world.emod.creating`) that holds a commit is adopted under its

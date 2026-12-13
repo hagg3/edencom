@@ -11,6 +11,11 @@ rationale, rejected alternatives and the roadmap live in
 `WORKING/emod-format-implementation-plan-2026-10-03.md`; this file states only what a file must
 look like and how to read it.
 
+**Revision 2026-12-11 (EDN.16).** This file is Emod's own copy of the spec it shares with the official Eden
+build, which also reads and writes `.emod`. Added since the first copy: the record-id ranges (96–175 official,
+176–255 joint), extra bytes after PROVENANCE's lists, the other game's files in a world folder, and the over-cap
+sign rule. Each sits where it applies below.
+
 `.emod` holds exactly the content of a [`.eden`](eden-file-format.md) world in a different
 container:
 - **column data** is compressed per column and stores only the occupied 16-block bands;
@@ -112,7 +117,7 @@ the version S.2 vendors. Offline artefacts (the bundled map) may use level 19.
 | type | name | key | payload (decoded) | codec | notes |
 |---|---|---|---|---|---|
 | 1 | `COLUMN` | `(x, z)` | for each set bit *b* of `band_mask`, ascending: that band's 8,192 bytes | any | decoded length **must** equal popcount(band_mask) × 8,192 |
-| 2 | `WORLD_HEADER` | singleton | the 192-byte `.eden` `WorldFileHeader`, verbatim | **0** | including 2.1.1-era garbage in `reserved[]`. Its `directory_offset` is stale and ignored; export recomputes it. Its `version` is kept verbatim and is 1–6; 5/6 ⇒ `bands` 16, **not the converse** — the 2026 game writes v2 256z worlds (S.3b), so a v1–v4 header may sit in a 4- or 16-band file. |
+| 2 | `WORLD_HEADER` | singleton | the 192-byte `.eden` `WorldFileHeader`, verbatim | **0** | including 2.1.1-era garbage in `reserved[]`. Its `directory_offset` is stale and ignored; export recomputes it. Its `version` is 1–6 and kept verbatim, except that a 6 is stored as 5 (6 means variable-size column records to a newer Eden, and a converted world never has them); 5/6 ⇒ `bands` 16, **not the converse** — the 2026 game writes v2 256z worlds (S.3b), so a v1–v4 header may sit in a 4- or 16-band file. |
 | 3 | `CREATURES` | singleton | the `.eden` creature block, verbatim: *slots* × 60 bytes | any | 0–400 slots; 0 is legal (the sibling editor writes none). For a `version` < 3 world the engine ignores it on load, as it does in `.eden`. |
 | 4 | `SIGN_TRAILER` | singleton | the opaque gate-failing directory tail, verbatim | any | a multiple of 16 bytes, ≤ 1 MiB. Absent ⇔ no trailer; a later empty one removes it. *Informative:* despite the name it carries every trailer section — command blocks (`CMB1`) as well as signs (`SGN1`); see eden-file-format.md "The trailer model". The name is kept because this spec is frozen; to the store the payload stays opaque. |
 | 5 | `PROVENANCE` | singleton | what the world was converted from (below) | any | written once by conversion; never by the engine's saves |
@@ -126,7 +131,7 @@ the version S.2 vendors. Offline artefacts (the bundled map) may use level 19.
 | 13 | `MOD_DATA` | singleton | ≤ 1 MiB (below) | any | K.6-5 (2026-11-15): what mod scripts saved with `eden.store`, per pack. Taken from the reserved range, so a reader that predates it ignores it. |
 | 14 | `LIGHTING` | singleton | 8 bytes (below) | **0** | LM.2 (2026-11-18): the world's lamp light mode, Legacy or New Dawn. Taken from the reserved range, so a reader that predates it ignores it. |
 | 16 | `SMALL_BLOCKS` | `(x, z)` | 4 + entries (below), ≤ 540,676 bytes | any | MB.1 (2026-11-29): the small-block hosts of the column with the same key. Only in a file with `flags` bit 1. 16, not 15, so the fixtures' example reserved type 15 keeps its meaning. |
-| 15, 17–255 | reserved | — | — | — | a reader treats one as a member of its batch and otherwise ignores it; `verify` reports it. Compaction keeps the newest record of each reserved type verbatim (K.6-5a, below); **builds up to 0.5 drop them when they compact**, so a world a newer build saved loses that build's records if one of those builds compacts it. |
+| 15, 17–255 | reserved | — | — | — | **96–175 are never allocated by Emod** (another implementation may use them; they are kept verbatim like any reserved type); new Emod types come from 17–95 or 176–255. A reader treats one as a member of its batch and otherwise ignores it; `verify` reports it. Compaction keeps the newest record of each reserved type verbatim (K.6-5a, below); **builds up to 0.5 drop them when they compact**, so a world a newer build saved loses that build's records if one of those builds compacts it. |
 
 ### BLOCK_PALETTE (K.1-2)
 
@@ -244,6 +249,7 @@ The fields are packed with no padding. All offsets after `name` vary with the na
 | u32, bytes | name_len, then the source file name (UTF-8, no path) |
 | u32, n × (i32 x, i32 z, u32 span) | short column spans |
 | u32, n × (i32 x, i32 z) | the live directory rows **in source row order** |
+| bytes | *optional:* anything after the last list is another writer's counters (the official build adds some). A reader ignores it, `verify` accepts it and compaction keeps the record verbatim. |
 
 | flag | meaning |
 |---|---|
@@ -713,6 +719,20 @@ An `.emod` is one file; the port keeps it in a folder with Emod-only sidecars: `
 (2026-game command-block trailer, `.adopted` once absorbed) and a reserved `world.json`. The folder name is the id
 and nothing inside the `.emod` records it, so the format, header and records are unchanged and the file can be
 moved out and opened alone. Rules and crash safety: `save-load.md` "World folders".
+
+The official build shares the folder layout and adds files Emod never writes; Emod keeps them all and counts them:
+- `original-older.<ext>` (a second source kept when the first was older) and `original.eden.pending` (a plain
+  source waiting for compression) are source files like `original.<ext>`. The list row's "(+X MB original kept)"
+  sums all of them and deleting the original removes all of them.
+- A world folder holding **`.adopt`** (the official post-commit adoption journal) is mid-move: the list skips it
+  until the journal is gone.
+- `Worlds/.mp/world.emod` (the official multiplayer scratch world) and `Caches/` (its private caches) are not
+  worlds: an id never starts with `.`, so neither is listed, and Emod never reads or deletes them.
+- Any other file in a folder is left alone (`save-load.md` "Other files in a world's folder are kept").
+
+**Sign caps.** A trailer over what a reader holds is never cut: Emod keeps every sign it parses, writes an
+untouched trailer back byte for byte, though the official build keeps only 2,048 signs
+([eden-file-format.md](eden-file-format.md) "Over-cap rule"; the export pre-flight is EDN.3).
 
 ### Target formats (S.5b, 2026-10-10) — not part of the container
 

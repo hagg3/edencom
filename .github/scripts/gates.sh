@@ -269,6 +269,9 @@ pgate "fit selftest ipadair2" all  $B --fit-selftest --device=ipadair2 --docs=@D
 pmutant "fit-noreraster" all 'every label drawn after a monitor move is rastered at the new density' $B --fit-selftest --fit-mutate=noreraster --docs=@DOCS@   # UI.2
 pgate "newblocks selftest" all    $B --newblocks-selftest --docs=@DOCS@
 pgate "empty-bit selftest" all    $B --empty-bit-selftest --docs=@DOCS@
+pgate "empty-bit selftest 256" every $B --empty-bit-selftest --height=256 --docs=@DOCS@   # OPT.F4: 256z is where chunks are lazy
+# OPT.F4: an edit that writes a lazy chunk's shared air plane instead of allocating must FAIL (the save carries it into other bands).
+pmutant "empty-noalloc"  all  'save -> reload puts the block in its own band only' $B --empty-bit-selftest --height=256 --empty-bit-mutate=noalloc --docs=@DOCS@
 pgate "photo selftest"    all     $B --photo-selftest --docs=@DOCS@
 pgate "trailer selftest"  all     $B --trailer-selftest --docs=@DOCS@
 # Each --*-mutate puts one fixed bug back and must FAIL that check (run_mutant, QA.11).

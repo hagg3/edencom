@@ -237,7 +237,7 @@ int run_sky_shot() {
     const Site site = build_site(player_state());
     SkyCycle::setEnabled(true);
     SkyCycle::setLocked(true);   // the clock holds still; setTime still sets it
-    Terrain::testUnbudgetedRemesh = g_opt.consoleMutate == "flipburst";   // QA.9 reference: the flip in one frame
+    Terrain::testUnbudgetedMesh = g_opt.consoleMutate == "flipburst";   // QA.9 reference: the flip in one frame
     const Pose poses[2] = { { -4.0f, 4.0f, 6.0f, 0.0f, 3.0f }, { -4.0f, 4.0f, 6.0f, 0.0f, 40.0f } };
     const char* names[2] = { "level", "up" };
     hold_pose(site, poses[0], 240);
@@ -638,10 +638,11 @@ int run_render_selftest() {
     std::snprintf(d, sizeof d, "%ld checks", checks);
     check(checks > 0, "the signs pass contract was checked in play", d);
 
-    // FIX.2 (FX-2): a chunk with more opaque vertices than u16 indices address. The chunk holding the
-    // eye becomes a 3-D checkerboard (2,048 cubes: up to 73,728 vertices, fewer where terrain hides an edge), is re-meshed
-    // and drawn by the engine's own frame; render() must cover every visible face (stock read past a
-    // 32,768-entry identity array and dropped the faces past it).
+    // FIX.2 (FX-2): a chunk with more opaque vertices than u16 indices address. The chunk holding the eye becomes a
+    // 3-D checkerboard (2,048 cubes, up to 12,288 faces) with a 1/4 checkerboard host (MB.3: up to 192 faces) in 64 of
+    // its air cells, past 16,384 quads at 4 vertices a face (OPT.F8). It is re-meshed and drawn by the engine's own
+    // frame; render() must draw through the u32 quad list and its span must cover every visible bucket (stock read
+    // past a 32,768-entry identity array and dropped the faces past it).
     {
         Terrain* t = World::getWorld->terrain;
         const Vector p = World::getWorld->player->pos;
@@ -652,14 +653,32 @@ int run_render_selftest() {
             for (int z = 0; z < CHUNK_SIZE; ++z)
                 for (int y = 0; y < CHUNK_SIZE; ++y)
                     c->setLand(x, z, y, ((x + y + z) & 1) ? TYPE_NONE : TYPE_DIRT);   // chunk + world array (neighbour tests)
+        int hosts = 0;
+        std::string why;
+        for (int i = 0; i < CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE && hosts < 64; ++i) {
+            const int x = i / (CHUNK_SIZE * CHUNK_SIZE), z = i / CHUNK_SIZE % CHUNK_SIZE, y = i % CHUNK_SIZE;
+            if (!((x + y + z) & 1)) continue;
+            bool placed = true;
+            for (int k = 0; k < 64; ++k)
+                if (!((k / 16 + k / 4 % 4 + k % 4) & 1))
+                    placed &= t->setCell(c->pbounds[0] + x, c->pbounds[2] + z, c->pbounds[1] + y, 4, k / 16, k / 4 % 4, k % 4,
+                                         TYPE_STONE, 0, &why);
+            hosts += placed;
+        }
         c->rebuild2();
         c->prepareVBO();
         tick(2);
-        int want = 0;
-        for (int i = 0; i < 7; ++i) if (c->visibleFaces[i]) want += c->num_vertices[i];
-        std::snprintf(d, sizeof d, "chunk %d,%d,%d: %d vertices, %d visible, %d drawn, %s indices", cx, cy, cz,
-                      c->n_vertices, want, c->vis_vertices, c->idx32 ? "u32" : "u16");
-        check(c->n_vertices > 65536 && want > 32768 && c->vis_vertices == want && c->idx32,
+        int vis = 0, inside = 0;
+        const int q0 = c->drawFirst / FACE_INDICES, q1 = q0 + c->vis_vertices / FACE_INDICES;
+        for (int i = 0; i < 7; ++i) {
+            if (!c->visibleFaces[i]) continue;
+            ++vis;
+            const int a = c->face_idx[i] / FACE_VERTS, b = (c->face_idx[i] + c->num_vertices[i]) / FACE_VERTS;
+            inside += a >= q0 && b <= q1;
+        }
+        std::snprintf(d, sizeof d, "chunk %d,%d,%d: %d hosts, %d vertices, %d/%d visible buckets drawn (quads %d..%d), %s indices",
+                      cx, cy, cz, hosts, c->n_vertices, inside, vis, q0, q1, c->idx32 ? "u32" : "u16");
+        check(c->n_vertices > 65536 && vis > 0 && inside == vis && c->idx32,
               "FIX.2: a chunk past 65,536 vertices draws every face", d);
     }
     ensure_hud_menu_open();

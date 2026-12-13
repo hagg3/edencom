@@ -96,6 +96,7 @@ struct Clip {
     std::vector<Sint16> pcm;   // interleaved
     int channels = 0;
     int rate = 0;
+    unsigned long long lastUse = 0;   // g_useTick at the last clip_for hit: the LRU key
     bool ok() const { return !pcm.empty() && channels > 0 && rate > 0; }
 };
 
@@ -161,11 +162,39 @@ bool ensure_device() {
     return true;
 }
 
+// OPT.F6: the decoded-PCM cache is bounded by bytes. A clip a voice still points at is never
+// evicted (a looping voice re-reads clip->pcm every tick); the clip just requested is exempt, so one
+// clip larger than the cap still plays. An evicted clip decodes again on its next play.
+long long g_clipCap = 16ll * 1024 * 1024;
+unsigned long long g_useTick = 0;
+
+void evict_clips_to_cap(const Clip* keep) {
+    for (;;) {
+        long long total = 0;
+        for (auto& kv : g_clips) total += (long long)kv.second.pcm.size() * (long long)sizeof(Sint16);
+        if (total <= g_clipCap) return;
+        auto victim = g_clips.end();
+        for (auto it = g_clips.begin(); it != g_clips.end(); ++it) {
+            const Clip* c = &it->second;
+            if (c == keep || c->pcm.empty()) continue;
+            bool busy = false;
+            for (const Voice& v : g_voices) if (v.clip == c) { busy = true; break; }
+            if (busy) continue;
+            if (victim == g_clips.end() || c->lastUse < victim->second.lastUse) victim = it;
+        }
+        if (victim == g_clips.end()) return;   // everything left is playing
+        g_clips.erase(victim);
+    }
+}
+
 const Clip* clip_for(const char* name) {
     if (!name || !*name) return nullptr;
     std::string key(name);
     auto it = g_clips.find(key);
-    if (it != g_clips.end()) return it->second.ok() ? &it->second : nullptr;
+    if (it != g_clips.end()) {
+        it->second.lastUse = ++g_useTick;
+        return it->second.ok() ? &it->second : nullptr;
+    }
 
     Clip c;
     const std::string path = resolve_path(name);
@@ -173,7 +202,9 @@ const Clip* clip_for(const char* name) {
         std::fprintf(stderr, "[eden-audio] cannot decode '%s'\n", name);
         c = Clip();                       // negative-cached: never retried
     }
+    c.lastUse = ++g_useTick;
     auto ins = g_clips.emplace(std::move(key), std::move(c));
+    evict_clips_to_cap(&ins.first->second);
     return ins.first->second.ok() ? &ins.first->second : nullptr;
 }
 
@@ -227,6 +258,10 @@ extern "C" long long eden_native_audio_clip_bytes(void) {
     long long n = 0;
     for (auto& kv : g_clips) n += (long long)kv.second.pcm.size() * (long long)sizeof(Sint16);
     return n;
+}
+extern "C" void eden_native_audio_set_clip_cap(long long bytes) {   // OPT.F6 selftest hook
+    g_clipCap = bytes;
+    evict_clips_to_cap(nullptr);
 }
 // SDL_EVENT_LOW_MEMORY: voices point into g_clips (a looping one re-reads clip->pcm every tick), so
 // they go first; the next playEffect decodes again. Streaming channels are untouched.

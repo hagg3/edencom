@@ -105,7 +105,7 @@ void tick(int n) {
         // The 1 ms yield is not frame pacing any more (setFixedEtime does that) — it is there so
         // the wall-clock-driven hold-to-act repeat in the input translator still gets a realistic
         // number of pulses per scripted second, and so a runaway loop is interruptible.
-        if (g_opt.mode) SDL_Delay(1);
+        if (g_opt.mode && !g_opt.noYield) SDL_Delay(1);   // --perf-probe times whole ticks: no yield in them
     }
 }
 

@@ -105,7 +105,10 @@ Plain C++ in `port/src/net/` (no `Classes/` includes; compiled into `eden_native
 - `MpSession` — one connection. `start()` runs a thread: connect (3 s) -> `JOIN:name:type:password:zr` (+ `SIGNQ`,
   `REGION` back to back, as retail) -> welcome (10 s) -> `PING` every 10 s, `PONG` silence > 30 s is `Lost`. Output is
   `MpSideEvent` (stage, welcome, rename, chat, spawn, caps, peer movement, pong RTT, the one terminal `Error`) and
-  `MpWorldEvent` (`ACTION`, `SIGNP`, `SNAPZ`, in server order) queues drained by the main thread. `MpError` carries the
+  `MpWorldEvent` (`ACTION`, `SIGNP`, `SNAPZ`, in server order) queues drained by the main thread. Any other verb is
+  ignored without an event or an error, including what newer servers relay for command blocks (`CMDP`, `CMDA`, `CMDQ`)
+  and PvP (`PVPMODE`, `PVPHP`, `PVPKO`); `--mp-selftest` sends each. This client neither runs nor relays command
+  blocks in a session. `MpError` carries the
   UI plan §7 causes (`ServerFull`, `WrongPassword`, `InvalidName`+reason, `NoWelcome`, `ServerClosed`+last `[Server]` line,
   `Lost`, ...). Name/password with `:` are refused locally; `characterType` is clamped to 0..10; `zr` is sent verbatim.
 - **Memory cap (Q.6, F21).** Every world event (`SNAPZ` records, and `ACTION`/`SIGNP` too) counts
@@ -149,7 +152,7 @@ Plain C++ in `port/src/net/` (no `Classes/` includes; compiled into `eden_native
   other two inputs. These are the offline path (`--mp-replay` legs 1, 2, 5); a live session queues (MP.3b, below).
 - **Landing**: the flat branch calls `MpWorld::applyDelta(column, cx, cz)` after the recipe and **before** the `GBLOCK` copy
   and `addChunk`, so `blockarray`, R.2's `typesEmpty`, light, shadows and portals all see final voxels. `resetForReuse` zeroes
-  `pcolors`, so a recycled slot never leaks paint. During the initial load this runs on the load pthread against a frozen
+  both planes (or leaves the chunk on the shared air plane), so a recycled slot never leaks paint. During the initial load this runs on the load pthread against a frozen
   overlay (nothing merges while `doneLoading==1`).
 - **Commit to RAM**: `saveWorld()`/`saveWorld(warp)` (bulk reload, warp, Save, exit) and `saveWorldKeepDynamics()` (the ring's
   evict-save, autosave) call `FileManager::commitSession`: the header follows the player, then `MpWorld::commitModified()` diffs
@@ -243,7 +246,8 @@ Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyAct
   blasts, fills and the 300-fire valve are never sent: the server simulates them, reconcile settles the difference.
 - **Signs in** (fixed 2026-10-17): `applySign` adds a server's sign with `addSign(…, asIs)`, keeping `a/b/c` as sent (server sidecars
   carry `b = 0`, which the editor's range check refused, so those signs never appeared), and cleans the text to SGN1's 95
-  printable ASCII (a UTF-8 sequence → one `?`; the server allows 256 bytes of any non-control text).
+  printable ASCII (a UTF-8 sequence → one `?`; the server allows 256 bytes of any non-control text). Empty text
+  (also after cleaning) removes the sign on that face and adds none: newer clients relay a removal as a `SIGNP` with empty text.
 - **Signs.** `SignTool::answer`, after a successful place or edit, sends `SIGNP:x:y:z:a:b:c:text` (the sign as stored: the
   wire's y is the trailer's z, §10). An emptied sign (removed) sends nothing, as retail.
 - **In.** A `server` restore and a peer's build stay state-level (`setCellState`). A peer's mine is `destroyBlock` (break
@@ -251,8 +255,15 @@ Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyAct
   resident cell (the fire, blast, firework or fill runs here, as on every retail client; nothing is sent, `mpLit` stays 0),
   a paint `paintBlock` on a non-air cell (doors in pairs; colour 0 strips). Non-resident cells keep the overlay rules.
   These are engine primitives, never `intent*`, so a relayed edit cannot be sent again.
+- **A peer's liquid flow.** Newer clients relay every cell their flow writes as an `ACTION` build of that level (types
+  20/23 full, 59–64 levels) plus a paint when the liquid is coloured, and every cell a drain clears as a mine. Those land
+  by the rules above: a full cell becomes a local source (`setCellState` → `addSource`), a level cell stays as sent, a
+  mine clears it. This client still sends only the source it places; its own flow is not relayed.
 - **Gates.** `--mp-replay` leg 6 (the lines each intent sends, E10's three cases, the sign line, a peer's paint/mine/burn
-  through the engine, nothing sent while applying them; `--mp-mutate=echo` fails it; an `mp.edits` line). Leg 6h (FIX.1):
+  through the engine, nothing sent while applying them; an empty `SIGNP` removes only that face's sign;
+  `--mp-mutate=echo` fails it; an `mp.edits` line). Leg 6i: a 25-cell relayed water flow (source, three levels, painted)
+  on a stone floor lands as sent and stays so through three liquid ticks, within the play budget; the relayed drain leaves
+  no liquid; nothing is sent. Leg 6h (FIX.1):
   a peer's and a server's type 80 are dropped, an 80 from world bytes meshes with count and fill agreeing, a server mine of a
   portal bottom takes the top and its portal, a lone portal top registers no portal (`--mp-mutate=allow80` / `count80` /
   `nopair` / `loneportal` each fail it). Live:

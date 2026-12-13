@@ -1710,14 +1710,14 @@ std::vector<std::string> EdenWorldStore::verify() {
         if (got < 0) { errs.push_back(fmt("record type %d does not decode", t)); damage_.push_back(errs.back()); }
         else if (back) { errs.push_back(fmt("record type %d does not decode; %d versions back does", t, back)); damage_.push_back(errs.back()); }
         if (t == T_PROVENANCE && got == i) {
-            // parse_provenance: 76 fixed bytes, then three length-prefixed lists ending exactly at the end
+            // parse_provenance: 76 fixed bytes, then three length-prefixed lists; bytes after them are another writer's counters (kept)
             uint64_t o = 76;
             bool okp = d.size() >= o;
             auto need = [&](uint64_t k) { if (okp && o + k > d.size()) okp = false; return okp; };
             if (need(4)) { uint64_t nl = rd32(&d[o]); o += 4; if (need(nl)) o += nl; }
             if (need(4)) { uint64_t ns = rd32(&d[o]); o += 4; if (need(12 * ns)) o += 12 * ns; }
             if (need(4)) { uint64_t nd = rd32(&d[o]); o += 4; if (need(8 * nd)) o += 8 * nd; }
-            if (!okp || o != d.size()) errs.push_back("PROVENANCE does not parse");
+            if (!okp) errs.push_back("PROVENANCE does not parse");
         }
     }
     // MB.1: SMALL_BLOCKS. S1: none in a file without bit 1. Then per live key (ascending): S3 (it decodes and
@@ -2188,6 +2188,18 @@ bool EdenEmodConverter::finish() {
     if (!parse_layout(hdr_, pos_, dir_, L)) return fail(E_LAYOUT, "creature block would start inside the header");
     bands_ = L.bands;                                   // the detected height, from here on
     col_ = L.col;
+    if ((int32_t)rd32(hdr_ + 92) == 6) {
+        // Newer Eden stamps version 6 on worlds whose columns are variable-size records that start with
+        // the magic `EC61` (84-byte header, CRC, per-chunk payload). Read as fixed-stride blocks they
+        // would convert to garbage, so refuse before anything is written.
+        std::vector<uint8_t> magic;
+        for (const LCol& c : L.cols) {
+            if (c.off < EDEN_HEADER || c.span < 4) continue;
+            if (!readSource(c.off, 4, magic)) return fail(E_IO, "cannot read the spill back");
+            if (magic.size() >= 4 && std::memcmp(magic.data(), "EC61", 4) == 0)
+                return fail(E_V6, "this world was saved by a newer version of Eden (variable-size column records) that Emod does not open. Share it from Eden instead.");
+        }
+    }
     std::vector<uint8_t> creatures, data, rec, payload, enc;
     if (!readSource(L.blockEnd, (uint64_t)EDEN_ENT * L.slots, creatures) || creatures.size() != (size_t)EDEN_ENT * L.slots)
         return fail(E_IO, "cannot read the creature block back from the spill");
@@ -2200,6 +2212,9 @@ bool EdenEmodConverter::finish() {
     const uint64_t outCol = (uint64_t)outBands * BAND;
     uint8_t hdrOut[EDEN_HEADER];
     std::memcpy(hdrOut, hdr_, EDEN_HEADER);
+    // A version 6 stamp over fixed-stride columns (the EC61 case was refused above) is the same layout as 5:
+    // store 5, so no Emod output carries a stamp that a newer Eden would read as variable-size records.
+    if ((int32_t)rd32(hdrOut + 92) == 6) wr32(hdrOut + 92, 5);
     if (up) {
         int32_t v = (int32_t)rd32(hdrOut + 92);
         if (v == 3) {

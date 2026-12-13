@@ -324,6 +324,7 @@ void applySign(int x, int y, int z, int a, int b, int c, const char* text) {
     const TrailerPos p = TrailerPos::fromEngine(x, y, z);
     const int i = tr->findSign(p, a);
     if (i >= 0) tr->removeSign((size_t)i);
+    if (n == 0) return;   // empty text removes the sign on that face (a newer server relays removals so)
     if (tr->addSign(p, a, b, c, t, true) != WorldTrailer::TR_OK) g_dropped++;
 }
 
@@ -338,8 +339,8 @@ void applyDelta(TerrainChunk** column, int cx, int cz) {
         if (y >= T_HEIGHT) continue;
         TerrainChunk* ch = column[y / CHUNK_SIZE];
         const int i = lx * (CHUNK_SIZE * CHUNK_SIZE) + lz * CHUNK_SIZE + (y % CHUNK_SIZE);
-        ch->pblocks[i] = (block8)entType(e);
-        ch->pcolors[i] = (color8)entColor(e);
+        ch->putBlock(i, (block8)entType(e));   // OPT.F4: a mined cell in an air band stays lazy
+        ch->putColor(i, (color8)entColor(e));
     }
 }
 

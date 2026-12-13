@@ -123,6 +123,17 @@ void cmds_parser_cases() {
         check(p.errors == 5 && p.firstError == "Unknown command: frob" && p.stmts.size() == 7 &&
               p.stmts[2].op == CmdScript::OP_SAY && p.stmts[5].op == CmdScript::OP_WAIT && p.stmts[5].f == 600.0f,
               "parse: unknown command, fill > 4096, late trigger, unknown block; wait capped at 600", d);
+        // A newer Eden's script words: their own message, each one a no-op, the rest of the line still runs.
+        CmdScript::parse("repeat 3; say hi; END; set $n 0 0 glass; say costs $5; stop; Weather rain", &p);
+        std::snprintf(d, sizeof(d), "errors %d, first '%s', texts '%s' '%s' '%s' '%s'", p.errors, p.firstError.c_str(),
+                      p.stmts.size() > 2 ? p.stmts[2].text.c_str() : "", p.stmts.size() > 3 ? p.stmts[3].text.c_str() : "",
+                      p.stmts.size() > 5 ? p.stmts[5].text.c_str() : "", p.stmts.size() > 6 ? p.stmts[6].text.c_str() : "");
+        check(p.errors == 5 && p.stmts.size() == 7 && p.firstError == "Needs a newer Eden script feature: repeat" &&
+                  p.stmts[1].op == CmdScript::OP_SAY && p.stmts[2].text == "Needs a newer Eden script feature: END" &&
+                  p.stmts[3].text == "Needs a newer Eden script feature: $n" && p.stmts[4].op == CmdScript::OP_SAY &&
+                  p.stmts[4].text == "costs $5" && p.stmts[5].text == "Needs a newer Eden script feature: stop" &&
+                  p.stmts[6].text == "Needs a newer Eden script feature: Weather",
+              "parse: a newer Eden's words say so; say keeps a literal $", d);
         // The last sound and one past it (NUM_SOUNDS grew from 73 to 79 in 6ef81de; this leg pinned 72/73).
         std::snprintf(d, sizeof(d), "fill 0 0 0 15 15 15 stone; spawn moof; spawn charger 1 2 3; spawn dragon; sound %d; "
                       "sound %d; time 0.5; time 2; paint 0 0 0 54; paint 0 0 0 55", NUM_SOUNDS - 1, NUM_SOUNDS);
@@ -736,7 +747,7 @@ int run_console_selftest() {
     CS::testAnchorFeet = g_opt.consoleMutate == "anchor";
     CS::testFlagMutant = g_opt.consoleMutate == "noflag";
     Console::testNoBridge = g_opt.consoleMutate == "noreg";
-    Terrain::testUnbudgetedRemesh = g_opt.consoleMutate == "flipburst";   // QA.9: the flip meshes in one frame again
+    Terrain::testUnbudgetedMesh = g_opt.consoleMutate == "flipburst";   // QA.9: the flip meshes in one frame again
     CS::trace = g_opt.cmdsTrace;
     char d[1024];
 
@@ -1609,6 +1620,8 @@ int run_console_selftest() {
         // QA.9: the flip streams in -- no mesh pass takes more than the bulk reload's chunk budget, and the
         // window is still whole within a bounded number of frames. (Counts, not milliseconds: CI timing flakes.)
         {
+            const double capMs = Terrain::meshFrameMs;
+            Terrain::meshFrameMs = 0;   // OPT.F1's time cap off: this leg counts the chunk budget's frames
             Terrain::meshPassWorst = 0;
             SkyCycle::setTime(0.0);
             int frames = 0, sDay = 0, sNight = 0;
@@ -1624,6 +1637,7 @@ int run_console_selftest() {
             check(total > Terrain::meshChunkBudget && sDay == 0 && sNight > 0 && Terrain::meshPassWorst > 0 &&
                       Terrain::meshPassWorst <= Terrain::meshChunkBudget && frames >= want && frames <= 2 * want + 4,   // buried chunks spend budget and bake nothing
                   "QA.9 a night flip streams in: no mesh pass over the chunk budget, every chunk re-baked in a few frames", d);
+            Terrain::meshFrameMs = capMs;
             SkyCycle::setTime(0.5);
             tick(600);
         }

@@ -42,25 +42,8 @@ void tgenInit(){
 static TerrainChunk* column[CHUNKS_PER_COLUMN_MAX];  //max-sized, only CHUNKS_PER_COLUMN used
 
 
-inline static int getLandt(int x,int z,int y){  
- 
-    if(x>=0&&y>=0&&z>=0&&x<CHUNK_SIZE&&z<CHUNK_SIZE&&y<T_HEIGHT)
-    
-        return column[(int)y/CHUNK_SIZE]->pblocks[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+(y-((int)y/CHUNK_SIZE)*CHUNK_SIZE)];
-    return 0;
-}
-
-
-inline static void setLandt(int x,int z,int y,int type){  
-  
-    
-    	column[(int)y/CHUNK_SIZE]->pblocks[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+(y-((int)y/CHUNK_SIZE)*CHUNK_SIZE)]=type;
-	
-}
-
-inline static void setColort(int x,int z,int y,int color){  
-	column[(int)y/CHUNK_SIZE]->pcolors[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+(y-((int)y/CHUNK_SIZE)*CHUNK_SIZE)]=color;
-	
+inline static void setLandt(int x,int z,int y,int type){
+    column[(int)y/CHUNK_SIZE]->putBlock(CC(x,z,y%CHUNK_SIZE),(block8)type);   // OPT.F4: allocates on a non-zero
 }
 extern int g_offcx,g_offcz;
 
@@ -90,13 +73,6 @@ void TerrainGenerator::generateEmptyColumn(int cx,int cz){
        
         
 		column[cy]=chunk;
-        /*  if(bgthread){
-         if(cy==0){
-         // printg("adding from bgthread to chunkmap\n");
-         }
-         [ter readdChunk:chunk:ocx:cy:ocz];
-         }else*/
-		//[ter addChunk:chunk:ocx:cy:ocz:TRUE];
         
     }
    
@@ -113,12 +89,6 @@ void TerrainGenerator::generateEmptyColumn(int cx,int cz){
     for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
         
         
-        /*  if(bgthread){
-         if(cy==0){
-         // printg("adding from bgthread to chunkmap\n");
-         }
-         [ter readdChunk:chunk:ocx:cy:ocz];
-         }else*/
         ter->addChunk(column[cy],ocx,cy,ocz,true);
     }
 }
@@ -149,7 +119,6 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
         if(old){chunk=old;
            chunk->resetForReuse();
             chunk->setBounds(bounds);
-            //printf("found old chunk\n");
              
         }
         else{
@@ -158,15 +127,8 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
         
        
 		column[cy]=chunk;
-      /*  if(bgthread){
-            if(cy==0){
-               // printg("adding from bgthread to chunkmap\n");
-            }
-        [ter readdChunk:chunk:ocx:cy:ocz];	 
-        }else*/
-		//[ter addChunk:chunk:ocx:cy:ocz:TRUE];		
 	}
-    if(/*TRUE||*/LEVEL_SEED==0){   // H.4: only the flat world now; any other seed is Classic (below)
+    if(LEVEL_SEED==0){   // H.4: only the flat world now; any other seed is Classic (below)
        for(int x=0;x<CHUNK_SIZE;x++){
             for(int z=0;z<CHUNK_SIZE;z++){
                  setLandt(x ,z ,0,TYPE_BEDROCK);
@@ -179,109 +141,12 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
                 for(int y=T_HEIGHT_DEFAULT/4;y<T_HEIGHT_DEFAULT/2;y++){
                     setLandt(x,z,y,TYPE_DIRT);
                 }
-              /*  int interval=4;
-                if((x/interval)%2==0){
-                    if((z/interval)%2==0){
-                        setColort(x,z,T_HEIGHT/2,8);
 
-                    }else
-                        setColort(x,z,T_HEIGHT/2,44);
-
-                }else{
-                    if((z/interval)%2!=0){
-                        setColort(x,z,T_HEIGHT/2,8);
-                        
-                    }else
-                        setColort(x,z,T_HEIGHT/2,44);
-                }*/
-              //  setColort(x,z,T_HEIGHT/2,8);
                 setLandt(x,z,T_HEIGHT_DEFAULT/2,TYPE_GRASS);
                 
             }
         }
-      /*  for(int x=0;x<CHUNK_SIZE*2;x++){
-         
 
-            for(int z=0;z<CHUNK_SIZE*2;z++){
-                int h=sin((x+ocx*CHUNK_SIZE*2)/40.0f)*T_HEIGHT/2+T_HEIGHT+2;
-                //int h2=sin((x+1+ocx*CHUNK_SIZE)/40.0f)*T_HEIGHT/4+T_HEIGHT/2+1;
-               // int h3=sin((x-1+ocx*CHUNK_SIZE)/40.0f)*T_HEIGHT/4+T_HEIGHT/2+1;
-                
-                int h2=T_HEIGHT+2-T_HEIGHT/2;
-                if(z>=10)h2=h;
-                setCustomt(x ,z ,0,TYPE_BEDROCK,0);
-                for(int y=1;y<T_HEIGHT/2;y++){
-                    setCustomt(x,z,y,TYPE_STONE,0);
-                }
-               
-                for(int y=T_HEIGHT/2;y<h2;y++){
-                    setCustomt(x,z,y,TYPE_DIRT,0);
-                }
-                
-                setCustomt(x,z,h2,TYPE_GRASS,0);
-                if(h==T_HEIGHT/2+T_HEIGHT+2-1)
-                setCustomt(x,z,h,TYPE_GRASS,0);
-                
-               // if(x==0&&z==0){
-               //     for(int y=0;y<CHUNKS_PER_COLUMN;y++)
-               //        setLandt(x,z,y*CHUNK_SIZE,TYPE_STONE);
-               // }
-            }
-        }
-        
-        //   if(!bgthread){
-        int dx[]={0,0,0,0,1,1,1,1};
-        int dy[]={0,0,1,1,0,0,1,1};
-        int dz[]={0,1,0,1,0,1,0,1};
-        int n=0;
-        for(int x=0;x<CHUNK_SIZE*2;x+=2){
-            for(int z=0;z<CHUNK_SIZE*2;z+=2){
-                for(int y=0;y<CHUNK_SIZE*CHUNKS_PER_COLUMN*2;y+=2){
-                    int sblock=getCustomt(x,z,y);
-                    int scolor=getCustomct(x,z,y);
-                    BOOL isSolid=TRUE;
-                    for(int d=1;d<8;d++){
-                        if(getCustomt(x+dx[d],z+dz[d],y+dy[d])!=sblock||
-                           getCustomct(x+dx[d],z+dz[d],y+dy[d])!=scolor){
-                            isSolid=FALSE;
-                            break;
-                        }
-                        
-                    }
-                    if(isSolid){
-                        setLandt(x/2,z/2,y/2,sblock);
-                        setColort(x/2,z/2,y/2,scolor);
-                    }else{
-                       setLandt(x/2,z/2,y/2,TYPE_STONE);
-                        n++;
-                        if(FALSE&&n<100){
-                          setLandt(x/2,z/2,y/2,TYPE_CUSTOM);
-                        int yy=y- ((int)(y/(CHUNK_SIZE*2))) *CHUNK_SIZE*2;
-                        TerrainChunk* chunk=column[(int)(y/2/CHUNK_SIZE)];
-                        SmallBlock* sb=malloc(sizeof(SmallBlock));
-                       // memset(sb,0,sizeof(SmallBlock));
-                    
-                        chunk.psblocks[(x/2)*CHUNK_SIZE*CHUNK_SIZE+(z/2)*CHUNK_SIZE+yy/2]=sb;
-                       
-                        for(int d=0;d<8;d++){
-                            int xx2=1-((x+dx[d])%2);
-                            int zz2=1-((z+dz[d])%2);
-                            int yy2=1-((y+dy[d])%2);
-                            
-                             sb->blocks[xx2*2*2+zz2*2+yy2]=getCustomt(x+dx[d],z+dz[d],y+dy[d]);
-                            
-                            sb->colors[xx2*2*2+zz2*2+yy2]=getCustomct(x+dx[d],z+dz[d],y+dy[d]);
-                            
-                            
-                        }
-                        }
-                         
-                    }
-                    
-                    //   return [column[(int)(y/CHUNK_SIZE)] setCustom:x:z:y-((int)(y/2)/CHUNK_SIZE)*CHUNK_SIZE*2];
-                }
-            }
-        }*/
         // MP.3a: a multiplayer session's column is flat + what the server said differs (Classes/MpWorld.h),
         // written here so the GBLOCK copy and addChunk (R.2's typesEmpty) below see the final voxels.
         if(MpWorld::active())MpWorld::applyDelta(column,ocx,ocz);
@@ -298,15 +163,8 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
         for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
            
           
-            /*  if(bgthread){
-             if(cy==0){
-             // printg("adding from bgthread to chunkmap\n");
-             }
-             [ter readdChunk:chunk:ocx:cy:ocz];	 
-             }else*/
             ter->addChunk(column[cy],ocx,cy,ocz,true);
         }
-      //  }
         return;
     }
     {
@@ -323,8 +181,8 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
                 const color8* cs=&ccolors[(x*CHUNK_SIZE+z)*T_HEIGHT];
                 for(int y=0;y<T_HEIGHT;y++){
                     int i=x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+(y-((int)y/CHUNK_SIZE)*CHUNK_SIZE);
-                    column[(int)y/CHUNK_SIZE]->pblocks[i]=ts[y];
-                    column[(int)y/CHUNK_SIZE]->pcolors[i]=cs[y];
+                    column[(int)y/CHUNK_SIZE]->putBlock(i,ts[y]);   // OPT.F4: air writes into a lazy band are skipped
+                    column[(int)y/CHUNK_SIZE]->putColor(i,cs[y]);
                     GBLOCK(x+boundx,z+boundz,y)=ts[y];
                 }
             }
@@ -335,113 +193,6 @@ void TerrainGenerator::generateColumn(int cx,int cz,bool bgthread){
         return;
     }
 }
-void TerrainGenerator::generateCloud(){
-    int num=arc4random()%4+4;
-    for(int rep=0;rep<num;rep++){
-        int x=arc4random()%7;
-        int y=arc4random()%7;
-        int w=arc4random()%(CHUNK_SIZE-x);
-        int h=arc4random()%(CHUNK_SIZE-y);
-        if(w<4)w=4;
-        if(h<4)h=4;
-        int d=arc4random()%2+2;
-        for(int i=0;i<w;i++)
-            for(int j=0;j<h;j++){
-                setLandt(i+x,j+y,T_HEIGHT-d,TYPE_CLOUD);
-            }
-    }
-
-}
-/*int xs=x/SPACING;
- int xsr=xs+1;
- int zs=z/SPACING;
- int zsr=zs+1;			
- 
- float fx=(float)x/SPACING;
- float fz=(float)z/SPACING;
- float dx=xsr-fx;
- float dz=zsr-fz;
- float ww1=(dx+dz)/2;
- float ww2=((1-dx)+dz)/2;
- float ww3=(dx+(1-dz))/2;
- float ww4=((1-dx)+(1-dz))/2;
- 
- float h=ww1*heights[xs][zs]+ww2*heights[xsr][zs]+
- ww3*heights[xs][zsr]+ww4*heights[xsr][zsr];
- h/=2;
- 
- [ter setLand:x :z :0 :TYPE_BEDROCK];
- for(int k=1;k<n-1;k++){
- [ter setLand:x :z :k :TYPE_DIRT];
- 
- }
- 
- [ter setLand:x :z :n-1 :TYPE_GRASS];
- */
-void TerrainGenerator::placeTree(int x,int z,int y){
-	//
-	if(arc4random()%TREE_SPACING!=0)return;
-	int tree_height=arc4random()%3+6;
-	if(y+tree_height>=T_HEIGHT) return;
-	for(int i=x-1;i<=x+1;i++){
-		for(int j=z-1;j<=z+1;j++){
-			int type=getLandt(i ,j ,y-1);
-			if(!(type==TYPE_GRASS||type==TYPE_GRASS2||type==TYPE_DIRT))
-				return;		
-            if(getLandt(i ,j ,y)!=TYPE_NONE)return;
-		}
-	}
-	for(int i=x-1;i<=x+1;i++){
-		for(int j=z-1;j<=z+1;j++){
-			for(int k=y;k<y+tree_height;k++){
-				int type=getLandt(i ,j ,k);
-				if(type==TYPE_NONE||type==TYPE_LEAVES)
-					continue;
-				break;
-							
-				
-			}
-		}
-		
-	}
-	
-	//NSLog(@"placing tree %d %d %d",x,z,y+i);
-	for(int i=0;i<3*tree_height/4;i++){
-		setLandt(x ,z ,y+i ,TYPE_TREE);
-	}
-	int color=arc4random()%4;
-	int ct[4]={0,19,20,21};
-    int type=TYPE_LEAVES;
-	
-	for(int i=x-2;i<=x+2;i++){
-		for(int j=z-2;j<=z+2;j++){
-			for(int k=y+2*tree_height/3;k<tree_height+y;k++){
-				if(getLandt(i ,j ,k)!=TYPE_TREE){
-					if(i==x-2||i==x+2||j==z-2||j==z+2){
-                        if((i==x-2||i==x+2)&&(j==z-2||j==z+2)&&(k==y+2*tree_height/3||k==y+tree_height-1)){
-                        }else
-						if(arc4random()%2==0){
-							setLandt(i ,j ,k ,type);
-                            setColort(i ,j ,k ,ct[color]);
-                        }
-					}
-					else {
-						setLandt(i ,j ,k ,type);
-                        setColort(i ,j ,k ,ct[color]);
-					}
-					
-				}
-			}
-		}
-	}
-	
-}
-
-
-
-
-
-
 #define lerp(q, w, y) ( w + q * (y - w) )
 
 

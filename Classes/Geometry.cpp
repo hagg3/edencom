@@ -6,6 +6,8 @@
 //  Copyright (c) 2012 __MyCompanyName__. All rights reserved.
 //
 #include "Geometry.h"
+#include <stdio.h>
+#include <stdlib.h>
 int16_t cubeTexture[] = {
 	
 	1,1,
@@ -694,4 +696,35 @@ void tc_initGeometry(){
             
         }
     
+    // OPT.F8: every face of every table must be a quad the shared index list can draw: the corners
+    // tc_quadSource drops are copies (position and texture) of ones it keeps. Static data, so a table edit
+    // that breaks it stops the first boot of any build rather than meshing wrong geometry.
+    const int16_t* const pos[10]={cubeShortVertices,cubeShortVertices,side1ShortVertices,side2ShortVertices,side3ShortVertices,side4ShortVertices,
+        ramp1ShortVertices,ramp2ShortVertices,ramp3ShortVertices,ramp4ShortVertices};
+    const int16_t* const tex[10]={cubeTexture,liquidTexture,side1Texture,side2Texture,side3Texture,side4Texture,
+        ramp1Texture,ramp2Texture,ramp3Texture,ramp4Texture};
+    for(int t=0;t<10;t++)
+        for(int f=0;f<6;f++){
+            const int* q=tc_quadSource(pos[t],f);
+            const int16_t* P=pos[t]+f*18;
+            const int16_t* T=tex[t]+f*12;
+            auto same=[&](int a,int b){
+                return P[a*3]==P[b*3]&&P[a*3+1]==P[b*3+1]&&P[a*3+2]==P[b*3+2]&&T[a*2]==T[b*2]&&T[a*2+1]==T[b*2+1];
+            };
+            bool ok;
+            if(q[0]==3) ok=true;   // a placeholder first triangle (one point): only (3,4,5) is drawn
+            else ok=same(3,2)&&same(4,1);
+            if(!ok){
+                fprintf(stderr,"tc_initGeometry: face table %d face %d is not a quad (a,b,c,c,b,d)\n",t,f);
+                abort();
+            }
+        }
+}
+
+const int* tc_quadSource(const int16_t* faceTable,int f){
+    static const int kQuad[4]={0,1,2,5};
+    static const int kHalf[4]={3,4,3,5};
+    const int16_t* P=faceTable+f*18;   // the placeholder is (-9,-9,-9) x3 in the stock tables, moved by tc_initGeometry's flips
+    const bool point=P[0]==P[3]&&P[0]==P[6]&&P[1]==P[4]&&P[1]==P[7]&&P[2]==P[5]&&P[2]==P[8];
+    return point?kHalf:kQuad;
 }

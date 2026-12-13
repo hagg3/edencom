@@ -14,6 +14,7 @@
 #include "Weather.h"   // AT.2d: rain ambience layer 4
 #include "Precip.h"
 #include "Camera.h"
+#include "port/src/shim/foundation/platform_shims.h"   // eden_platform_now_ms
 #include "eden_fs.h"   // K.2-4: eden_bundle_path (setModTiles)
 
 
@@ -760,8 +761,8 @@ void Resources::voSound(int action,int type,Vector location){
 }
 
 void Resources::loadGameAssets(){
-    if((LOW_MEM_DEVICE||DEFER_GAME_TEXTURES)&&textures.empty()){
-        loadGameTextures();
+    if((LOW_MEM_DEVICE||DEFER_GAME_TEXTURES)&&!gameTexturesReady()){
+        loadGameTextures();   // World::loadWorld normally stepped most of it already, while the world loaded
     }
   /*
    for(int i=0;i<NUM_SOUNDS;i++){
@@ -1271,416 +1272,61 @@ void Resources::unloadGameTextures(){
         }
         textures.pop_back();
     }
+    gameTexNext=0;
 }
 
-void Resources::loadGameTextures(){
-    clearSkinCache();
-   
-    
-    Texture2D* temp;
-  
-    temp=
-          new Texture2D("moof_icon.png",false);
-    
-    textures.push_back(temp);
-    temp=
-          new Texture2D("build.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("destroy.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("burn.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("save.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("cancel.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("home.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("jump.png",false);
-    textures.push_back(temp);
-    
-    
-    
-    temp=
-          new Texture2D("smoke_tex.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("analog_top.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("analog_bottom.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("camera.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("block_border.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("block_background.png",false);
-    textures.push_back(temp);
-    
-    temp=csbkg;
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("palette.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("block_border_pressed.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("color_border_pressed.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("color_border.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("sky_box.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("triangle_border_pressed.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("triangle_border.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build2.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("build3.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("destroy_active.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("paint_active.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build2_active.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("build3_active.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("burn_active.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("jump_depressed.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("Moof_Default.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("Moof_Rage.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Moof_Blink.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("Batty_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Batty_Rage.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Batty_Blink.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("Green_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Green_Rage.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Green_Blink.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("Nergle_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Nergle_Rage.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Nergle_Blink.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("Stumpy_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Stumpy_Rage.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Stumpy_Blink.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("shadow.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("menu_icon.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("door.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("sky_box_bw.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("golden_cube.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("golden_cube_bw.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("door_mask.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("flower_tex.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("portal.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("sphere_map.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build2_top.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("buildplus.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("uisave.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("uihome.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("uiphoto.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("uiexit.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("portal_twirl.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build3_top.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("blocktoggle1.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("blocktoggle2.png",false);
-    textures.push_back(temp);
-    
-    
-    temp=
-          new Texture2D("flower_icon.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("block_border2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("block_border_pressed2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("triangle_border2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("triangle_border_pressed2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build_under2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build_over2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build2_active2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build2_under2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build3_top2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("build3_active2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("digits.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("goldcube_icon.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("portal_icon2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("door_icon2.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("Charger_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Charger_Rage.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Charger_Blink.png",false);
-    textures.push_back(temp);
-    
-    temp=
-          new Texture2D("Stalker_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Stalker_Default.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Stalker_Blink.png",false);
-    textures.push_back(temp);
-    temp=
-          new Texture2D("Moof_DefaultMASK.png",false);
-    textures.push_back(temp);
-    if(LOW_MEM_DEVICE){
-    temp=
-          new Texture2D("Flame_256.png",false);
-    textures.push_back(temp);
-        
-    }else{
-        temp=
-              new Texture2D("Flame_512.png",false);
-        textures.push_back(temp);
-        
+// The game texture set, in ICO_* order. "" is the colour-picker background (csbkg, loaded at boot); "@flame" is
+// Flame_512.png (Flame_256.png on LOW_MEM_DEVICE). Moof_DefaultMASK.png and Stalker_Default.png appear twice on purpose:
+// the indices are the ICO_* values.
+static const char* const kGameTexFiles[]={
+    "moof_icon.png", "build.png", "destroy.png", "burn.png", "save.png", "cancel.png", "home.png", "jump.png",
+    "smoke_tex.png", "analog_top.png", "analog_bottom.png", "camera.png", "block_border.png", "block_background.png",
+    "", "palette.png", "block_border_pressed.png", "color_border_pressed.png", "color_border.png", "sky_box.png",
+    "triangle_border_pressed.png", "triangle_border.png", "build2.png", "build3.png", "destroy_active.png",
+    "paint_active.png", "build2_active.png", "build3_active.png", "burn_active.png", "jump_depressed.png",
+    "Moof_Default.png", "Moof_Rage.png", "Moof_Blink.png", "Batty_Default.png", "Batty_Rage.png", "Batty_Blink.png",
+    "Green_Default.png", "Green_Rage.png", "Green_Blink.png", "Nergle_Default.png", "Nergle_Rage.png", "Nergle_Blink.png",
+    "Stumpy_Default.png", "Stumpy_Rage.png", "Stumpy_Blink.png", "shadow.png", "menu_icon.png", "door.png",
+    "sky_box_bw.png", "golden_cube.png", "golden_cube_bw.png", "door_mask.png", "flower_tex.png", "portal.png",
+    "sphere_map.png", "build2_top.png", "buildplus.png", "uisave.png", "uihome.png", "uiphoto.png", "uiexit.png",
+    "portal_twirl.png", "build3_top.png", "blocktoggle1.png", "blocktoggle2.png", "flower_icon.png", "block_border2.png",
+    "block_border_pressed2.png", "triangle_border2.png", "triangle_border_pressed2.png", "build_under2.png",
+    "build_over2.png", "build2_active2.png", "build2_under2.png", "build3_top2.png", "build3_active2.png",
+    "digits.png", "goldcube_icon.png", "portal_icon2.png", "door_icon2.png", "Charger_Default.png", "Charger_Rage.png",
+    "Charger_Blink.png", "Stalker_Default.png", "Stalker_Default.png", "Stalker_Blink.png", "Moof_DefaultMASK.png",
+    "@flame", "text_numbers.png", "paint_mask.png", "goldcube_icon_mask.png", "flower_icon_mask.png", "door_icon2_mask.png",
+    "portal_icon2_mask.png", "goldcube_icon_active.png", "flower_icon_active.png", "door_icon2_active.png",
+    "portal_icon2_active.png", "block_border_active.png", "triangle_border_active.png", "Moof_BlinkMASK.png",
+    "Moof_DefaultMASK.png", "Batty_BlinkMASK.png", "Batty_DefaultMASK.png", "Green_BlinkMASK.png", "Green_DefaultMASK.png",
+    "Nergle_BlinkMASK.png", "Nergle_DefaultMASK.png", "Stumpy_BlinkMASK.png", "Stumpy_DefaultMASK.png",
+};
+static const int kGameTexCount=(int)(sizeof(kGameTexFiles)/sizeof(kGameTexFiles[0]));
+
+// Decodes and uploads the next game textures until `budgetMs` has gone (at least one per call; <= 0 = all of them).
+// World::loadWorld calls this a few ms a frame while the world loads, so the join frame no longer pays the whole
+// decode (~23 ms of a ~36 ms frame on the M2). Main thread only: the uploads are GL (rule 8).
+bool Resources::stepGameTextures(float budgetMs){
+    if(gameTexNext>=kGameTexCount)return true;
+    if(gameTexNext==0){
+        unloadGameTextures();   // a set an abandoned load left half-built
+        clearSkinCache();
+        textures.reserve(kGameTexCount);
     }
-    
-    temp=new Texture2D("text_numbers.png",false);
-    textures.push_back(temp);
-    
-    temp=new Texture2D("paint_mask.png",false);
-    textures.push_back(temp);
-    
-    temp=new Texture2D("goldcube_icon_mask.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("flower_icon_mask.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("door_icon2_mask.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("portal_icon2_mask.png",false);
-    textures.push_back(temp);
-    
-    temp=new Texture2D("goldcube_icon_active.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("flower_icon_active.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("door_icon2_active.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("portal_icon2_active.png",false);
-    textures.push_back(temp);
-    
-    temp=
-    new Texture2D("block_border_active.png",false);
-    textures.push_back(temp);
-    
-    temp=
-    new Texture2D("triangle_border_active.png",false);
-    textures.push_back(temp);
-    //////////MASKS
-    temp=new Texture2D("Moof_BlinkMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Moof_DefaultMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Batty_BlinkMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Batty_DefaultMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Green_BlinkMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Green_DefaultMASK.png",false);
-    textures.push_back(temp);
-    
-    temp=new Texture2D("Nergle_BlinkMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Nergle_DefaultMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Stumpy_BlinkMASK.png",false);
-    textures.push_back(temp);
-    temp=new Texture2D("Stumpy_DefaultMASK.png",false);
-    textures.push_back(temp);
-    
-   
+    const double t0=eden_platform_now_ms();
+    while(gameTexNext<kGameTexCount){
+        const char* f=kGameTexFiles[gameTexNext++];
+        if(!f[0])textures.push_back(csbkg);
+        else if(f[0]=='@')textures.push_back(new Texture2D(LOW_MEM_DEVICE?"Flame_256.png":"Flame_512.png",false));
+        else textures.push_back(new Texture2D(f,false));
+        if(budgetMs>0&&eden_platform_now_ms()-t0>=budgetMs)break;
+    }
+    return gameTexNext>=kGameTexCount;
+}
+bool Resources::gameTexturesReady() const{return gameTexNext>=kGameTexCount;}
+void Resources::abandonGameTextures(){unloadGameTextures();}   // a load that failed: free the half-built set
+
+void Resources::loadGameTextures(){
+    stepGameTextures(0);
 }
 
 int Resources::startedBurn(float length){
@@ -1952,7 +1598,7 @@ Texture2D* Resources::getTex(int idx){
        return csbkg;
     }
     // Q.3: a reader outside a world (headless probes, selftests) loads the set on first use.
-    if(textures.empty()&&DEFER_GAME_TEXTURES)loadGameTextures();
+    if(!gameTexturesReady()&&DEFER_GAME_TEXTURES)loadGameTextures();
 	return textures[idx];
 }
 
