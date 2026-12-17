@@ -88,7 +88,7 @@ void Firework::render(){
         
          
          if(fireworks[i].fuse<0){
-            Resources::getResources->playSound(S_FIREWORK_EXPLODE);
+            Resources::getResources->playSoundAt(S_FIREWORK_EXPLODE,fireworks[i].pos,EXPLOSION_SOUND_RANGE);
              Vector skyc=World::getWorld->terrain->skycolor;
              skyc.x+=.3f;
              skyc.y+=.3f;

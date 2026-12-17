@@ -741,20 +741,15 @@ void Resources::voSound(int action,int type,Vector location){
    
     
     
-    float distance=v_length2(v_sub(location,World::getWorld->player->pos));
-    float distance_fade=12.0f;
-    if(distance<distance_fade*distance_fade){
-       // distance=sqrtf(distance);
+    const float gain=distanceGain(location,12.0f);
+    if(gain>0){
         int variation;
         //type=M_STUMPY;
         variation=arc4random()%voNumVariations[type][action];
         if(variation==voLastVariation[type][action])
             variation=(voLastVariation[type][action]+1)%voNumVariations[type][action];
         voLastVariation[type][action]=variation;
-        distance_fade=sqrtf(distance_fade);
-        //float vol=(distance_fade-sqrtf(sqrtf(distance)))/(distance_fade);
-        //audio->playEffect(voFiles[type][action][variation],FALSE,1.0f,0.0f,vol*1.4f);
-        audio->playEffect(voFiles[type][action][variation]);
+        audio->playEffect(voFiles[type][action][variation],false,gain);
     }
  
     
@@ -811,7 +806,16 @@ void Resources::playThunder(int variation){
     if(variation>=sfxNumVariations[S_THUNDER])variation=sfxNumVariations[S_THUNDER]-1;
     audio->playEffect(soundFiles[S_THUNDER][variation], false);
 }
-int Resources::playSound(int soundid){
+// AUD.3b: the one distance rule: full volume at the source, linear to silence at `range` blocks from the player.
+float Resources::distanceGain(Vector pos,float range){
+    const float d=sqrtf(v_length2(v_sub(pos,World::getWorld->player->pos)));
+    return d>=range?0.0f:(range-d)/range;
+}
+int Resources::playSoundAt(int soundid,Vector pos,float range){
+    const float g=distanceGain(pos,range);
+    return g>0?playSound(soundid,g):0;
+}
+int Resources::playSound(int soundid,float gain){
     
 	if(playsound&&!firstframe&&soundid!=lasteffectplayed){
 		lasteffectplayed=soundid;
@@ -834,7 +838,7 @@ int Resources::playSound(int soundid){
         
         
         
-        return audio->playEffect(soundFiles[soundid][variation], false);
+        return audio->playEffect(soundFiles[soundid][variation], false, gain);
        // return [[SimpleAudioEngine sharedEngine] playEffect:soundFiles[soundid][variation] loop:FALSE];
 	}
 
@@ -921,7 +925,9 @@ static int target_prox;
 static int current_prox=TYPE_NONE;
 static float proxvolume=2.0f;
 static float proxtargetvolume=0;
+static const float kLiquidRange=7.0f;   // Player::update's water/lava scan reaches ~6 blocks
 
+bool Resources::testSharedLayer=false;
 void Resources::soundEventProximity(int actionid,Vector location){
     if(!playmusic||World::getWorld->game_mode!=GAME_MODE_PLAY)return;
     if(actionid>=-1&&actionid<NUM_AMBIENT){
@@ -931,24 +937,14 @@ void Resources::soundEventProximity(int actionid,Vector location){
         proxtargetvolume=0.0f;
     }
     if(target_prox!=current_prox&&proxvolume==0){
-        float distance=sqrtf(v_length2(v_sub(location,World::getWorld->player->pos)));
-        float distance_fade=12.0f;
-
-        if(distance>distance_fade)distance=distance_fade;
-        proxtargetvolume=2.0f*(distance_fade-distance)/distance_fade;
-        if(target_prox!=AMBIENT_RIVER&&target_prox!=AMBIENT_OPEN)
-            proxtargetvolume*=2;
+        proxtargetvolume=distanceGain(location,kLiquidRange);
         current_prox=target_prox;
-        audio->stopAmbience(1);
+        const int layer=testSharedLayer?0:1;
+        audio->stopAmbience(layer);
         if(target_prox!=AMBIENT_NONE)
-    audio->playAmbience(1,ambientFiles[target_prox],true);
+    audio->playAmbience(layer,ambientFiles[target_prox],true);
     }else if(target_prox==current_prox){
-        float distance=sqrtf(v_length2(v_sub(location,World::getWorld->player->pos)));
-        float distance_fade=12.0f;
-         if(distance>distance_fade)distance=distance_fade;
-        proxtargetvolume=2.0f*(distance_fade-distance)/distance_fade;
-        if(target_prox!=AMBIENT_RIVER&&target_prox!=AMBIENT_OPEN&&target_prox<6)
-            proxtargetvolume*=2;
+        proxtargetvolume=distanceGain(location,kLiquidRange);
     }
 
 }
@@ -961,10 +957,7 @@ void Resources::soundEventPortalProximity(bool active,Vector location){
     if(!playmusic||World::getWorld->game_mode!=GAME_MODE_PLAY){active=false;}
     portalwanted=active;
     if(active){
-        float distance=sqrtf(v_length2(v_sub(location,World::getWorld->player->pos)));
-        float distance_fade=15.0f;
-        if(distance>distance_fade)distance=distance_fade;
-        portaltargetvolume=(distance_fade-distance)/distance_fade;
+        portaltargetvolume=distanceGain(location,15.0f);
         if(!portalplaying){
             audio->playAmbience(2,"ambience_nearby_portal.mp3",true);
             portalplaying=true;
@@ -979,10 +972,7 @@ void Resources::soundEventTreasureProximity(bool active,Vector location){
     if(!playmusic||World::getWorld->game_mode!=GAME_MODE_PLAY){active=false;}
     treasurewanted=active;
     if(active){
-        float distance=sqrtf(v_length2(v_sub(location,World::getWorld->player->pos)));
-        float distance_fade=15.0f;
-        if(distance>distance_fade)distance=distance_fade;
-        treasuretargetvolume=(distance_fade-distance)/distance_fade;
+        treasuretargetvolume=distanceGain(location,15.0f);
         if(!treasureplaying){
             audio->playAmbience(3,"ambience_nearby_treasure_cube.mp3",true);
             treasureplaying=true;
@@ -1012,6 +1002,8 @@ static float rainWanted(bool playmusic){
 }
 #define NS_BURN 1000
 static float burnin[NS_BURN]={};
+static Vector burnpos[NS_BURN];
+static const float kBurnRange=20.0f;
 static int sidx=0;
 extern bool SUPPORTS_OGL2;
 
@@ -1329,13 +1321,21 @@ void Resources::loadGameTextures(){
     stepGameTextures(0);
 }
 
-int Resources::startedBurn(float length){
+// The loop is one voice for every fire in the window: as loud as the nearest burning node.
+static float burnGain(){
+    float g=0;
+    for(int i=0;i<NS_BURN;i++)
+        if(burnin[i]>0)g=fmaxf(g,Resources::distanceGain(burnpos[i],kBurnRange));
+    return g;
+}
+int Resources::startedBurn(float length,Vector pos){
    
 	if(burnSoundTimer<length){
 		burnSoundTimer=length;
 	}
 	sidx=(sidx+1)%NS_BURN;
 	burnin[sidx]=length;
+	burnpos[sidx]=pos;
 	
 	return sidx;
 	
@@ -1363,7 +1363,7 @@ void Resources::endBurn(){
 	playing=burnSoundTimer=0;
 }
 
-#define FADE_SPEED .1f
+#define FADE_PER_SECOND 6.0f   // was .1 a frame at 60 fps; now frame-rate independent (AUD.3b)
 #define TIME_BETWEEN_SONGS (60*5)
 static int lastsongplayed=-1;
 
@@ -1385,6 +1385,7 @@ void Resources::musicToggled(bool on){
 
 void Resources::update(float etime){
     lasteffectplayed=-1;
+    const float FADE_SPEED=FADE_PER_SECOND*etime;
     if(playmusic){
         
            
@@ -1565,9 +1566,9 @@ void Resources::update(float etime){
 				if(playing<0)
 				{
 					
-					burn_id=playSound(S_FLAMELOOP);
+					burn_id=playSound(S_FLAMELOOP,burnGain());
 					playing=10;
-				}
+				}else audio->setEffectGain(burn_id,burnGain());
 			
 		}
 	}

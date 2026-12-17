@@ -294,6 +294,8 @@ struct Options {
     std::string evictMutate;             // --evict-mutate=nosave|nodrop: --evict-selftest's mutation legs
     std::string emptyBitMutate;          // --empty-bit-mutate=noalloc: --empty-bit-selftest's OPT.F4 leg
     std::string signsMutate;             // --signs-mutate=bottom|nohook: --signs-selftest's mutation legs
+    std::string audioMutate;             // --audio-mutate=shared-layer: --audio-selftest's mutation leg (AUD.3c)
+    std::string backgroundMutate;        // --background-mutate=audio: the lifecycle watch skips the audio suspend (AUD.1)
     std::string cmdsMutate;              // --cmds-mutate=nodepth: --cmds-selftest's mutation leg
     std::string fitMutate;               // --fit-mutate=noreraster: --fit-selftest's UI.2 density leg
     std::string consoleMutate;           // --console-mutate=anchor|noreg|flipburst: --console-selftest's mutation legs (C.1, C.2, QA.9)
@@ -316,6 +318,7 @@ struct Options {
     bool perfPaced = false;              // --perf-paced (OPT.0): --perf-probe sleeps out each 60 fps frame, untimed
     bool noYield = false;                // --perf-probe (OPT.0): tick() skips its 1 ms SDL_Delay
     std::string perfScenario;            // --perf-scenario=NAME (OPT.3): --perf-probe times one play situation instead
+    std::string audioBench;              // --audio-bench=WHAT (AUD.0): "" = library + mp3, "session"
     double perfSeconds = 10.0;           // --perf-seconds=S (OPT.3): wall time of that scenario's timed phase
     int  passFrames = 600;               // --pass-probe=N: timed frames per pose (P.1b)
     bool passTimers = false;             // --pass-timers: --stage1 --walk also prints `walk.passes`
@@ -444,6 +447,7 @@ using g_mp::run_mp_join;
 namespace g_look { int run_look_selftest(); int run_touch_selftest(); }
 using g_look::run_look_selftest;
 using g_look::run_touch_selftest;
+namespace g_audio { int run_audio_bench(); }
 namespace g_display { int run_recolor_selftest(); int run_display_selftest(); int run_convert64_selftest(); int run_audio_selftest(); int run_leak_probe(); int run_rejoin_selftest(); }
 using g_display::run_recolor_selftest;
 using g_display::run_display_selftest;

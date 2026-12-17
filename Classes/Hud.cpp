@@ -733,13 +733,15 @@ static bool hbDone[MAX_TOUCHES],hbMoved[MAX_TOUCHES];
 
 // MB.4: the grid the pick, preview and edit use right now. 1 for whole blocks and wherever the size does not apply: a
 // multiplayer session, a creature in hand, a tool, a block that cannot be small (D9), and every mode but build, mine, paint.
+bool SMALL_BLOCKS_ENABLED=false;   // Settings > Experiments > Small blocks (default off): off = whole blocks only, existing hosts stay
 int Hud::smallDiv(){
-    if(buildDiv==1||MpWorld::active()||holding_creature)return 1;
+    if(!SMALL_BLOCKS_ENABLED||buildDiv==1||MpWorld::active()||holding_creature)return 1;
     if(mode==MODE_BUILD)return (hud_picker_is_tool(blocktype)||hud_picker_is_mod(blocktype)||!trait_smallCellAllowed(blocktype))?1:buildDiv;
     if(mode==MODE_MINE||mode==MODE_PAINT)return buildDiv;
     return 1;
 }
 void Hud::cycleBuildDiv(){
+    if(!SMALL_BLOCKS_ENABLED){buildDiv=1;sb->setStatus("Small blocks are off (Settings > Experiments)",2.0f);return;}
     if(MpWorld::active()){sb->setStatus("Small blocks are single-player only",2.0f);return;}
     buildDiv=sp_nextDiv(buildDiv);
     sb->setStatus(buildDiv==1?"Whole blocks":(buildDiv==2?"Half blocks":"Quarter blocks"),1.5f);
@@ -2485,7 +2487,7 @@ void Hud::render(){
 
 
 
-    if(buildDiv!=1&&!MpWorld::active()&&!inmenu){   // MB.4: the size badge on Build, and on Mine and Paint, which it also applies to
+    if(buildDiv!=1&&SMALL_BLOCKS_ENABLED&&!MpWorld::active()&&!inmenu){   // MB.4: the size badge on Build, and on Mine and Paint, which it also applies to
         static GLW::Label lbl[2];
         const int k=buildDiv==2?0:1;
         static float lblPt=0;

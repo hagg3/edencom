@@ -72,11 +72,19 @@ static inline void sp_target(const float p[3], int face, int m, bool outward, in
 }
 
 // The cell of host h that the 1/m cell (cx, cz, cy) names: the cell itself when the host is as fine or finer-grained than
-// m asks for, the first of the n/m cells per axis it covers when it is coarser. Type and paint.
+// m asks for; when it is coarser (a 1/2 cell on a 1/4 host) the first NON-AIR of the cells it covers, else the first.
+// A pick at 1/2 can hit a 1/4 cell that is not the covered corner, so the corner alone would read air and the block
+// could never be mined. Type and paint.
 static inline int sp_hostIndex(const SmallHost& h, int m, int cx, int cz, int cy) {
     const int n = h.n;
     if (m >= n) { const int f = m / n; return sh_index(n, cx / f, cz / f, cy / f); }
     const int k = n / m;
+    for (int a = 0; a < k; a++)
+        for (int b = 0; b < k; b++)
+            for (int c = 0; c < k; c++) {
+                const int i = sh_index(n, cx * k + a, cz * k + b, cy * k + c);
+                if (h.type(i)) return i;
+            }
     return sh_index(n, cx * k, cz * k, cy * k);
 }
 static inline int sp_cellType(const SmallHost& h, int m, int cx, int cz, int cy) { return h.type(sp_hostIndex(h, m, cx, cz, cy)); }

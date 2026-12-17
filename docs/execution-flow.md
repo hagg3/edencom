@@ -29,7 +29,9 @@ everything below it are shared.
   design**: `IS_IPAD`/`SCALE_*` are the layout point space here, not the resolution.
 - **Lifecycle**: `SDL_EVENT_QUIT` and (via the event watch) `SDL_EVENT_WILL_ENTER_BACKGROUND` /
   `SDL_EVENT_TERMINATING` call `App::onPageHide()` — save the open world
-  (`eden_app_will_background()`, docs/save-load.md "Save-on-background"), then `stopAnimation()`.
+  (`eden_app_will_background()`, docs/save-load.md "Save-on-background"), then `stopAnimation()`, then
+  `eden_native_audio_suspend(1)` closes all audio (and the iOS session); `SDL_EVENT_DID_ENTER_FOREGROUND` reopens it
+  and replays the channels that were playing (port/docs/resources-and-audio.md).
   Focus loss only pauses the loop (`onVisibilityHidden`, no save); focus gain / foreground resume it.
 - **Idle branch (QA.8)**: the interactive loop body is `interactive_iteration()` (`port/src/harness/core.cpp`).
   While `!isAnimating()` it draws nothing and calls no `World::update`: it blocks in

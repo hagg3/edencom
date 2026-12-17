@@ -271,6 +271,7 @@ int run_input_selftest() {
 // path with no window and no OS involvement.
 int run_background_selftest() {
     g_selftestTag = "eden-background";
+    if (!mutation_known("eden-background", "--background-mutate", g_opt.backgroundMutate, {"audio"})) return 2;
     const char* name = g_opt.world.empty() ? "background-selftest" : g_opt.world.c_str();
 
     check(eden_app_will_background() == 1, "on the menu: refuses (NO_WORLD)", "");
@@ -385,9 +386,79 @@ int run_background_selftest() {
     SDL_PushEvent(&ev);
     check(eden_app_background_save_count() == 3, "foreground then background saves again", "");
 
+    // AUD.1: audio leaves with the app and comes back with it. Audio is off in scripted modes, so it is
+    // switched on here (CI runs with SDL_AUDIO_DRIVER=dummy) and the Music setting toggled so Resources
+    // starts the bed afresh. Then a looping effect (never drains on its own) and music while "another
+    // app" plays: the music channel is silent, the bed is not. Background: no voice, no channel, no
+    // device. Foreground with the other app quiet: the same bed within 5 frames, music audible again.
+    {
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_DID_ENTER_FOREGROUND;
+        ev.common.timestamp = SDL_GetTicksNS();
+        SDL_PushEvent(&ev);
+        eden_native_audio_set_enabled(1);
+        int mu = -1;
+        for (int i = 0; i < eden_settings_count(); ++i)
+            if (std::strcmp(eden_settings_key(i), "music") == 0) mu = i;
+        if (mu >= 0) { eden_settings_set(mu, 0.0f); tick(2); eden_settings_set(mu, 1.0f); }
+        CocosDenshion::SimpleAudioEngine* a = CocosDenshion::SimpleAudioEngine::sharedEngine();
+        for (int i = 0; i < 600 && !(a->isAmbiencePlaying(0) && eden_native_audio_channel_volume(1) > 0.0f); ++i) tick(1);
+        const std::string bed = eden_native_audio_channel_name(1);
+        eden_native_audio_test_other_audio(1);
+        a->setBackgroundMusicVolume(1.0f);
+        a->setBackgroundMusicFade(1.0f);   // the toggle left Resources' song fade at 0; no in-world songs write it
+        a->playBackgroundMusic("title-new.mp3", true);
+        const unsigned int loopId = a->playEffect("block_break_stone_1.caf", true);
+        char d[200];
+        std::snprintf(d, sizeof d, "bed %s vol %.2f, music vol %.2f, loop voice %u, %d voice(s)", bed.c_str(),
+                      eden_native_audio_channel_volume(1), eden_native_audio_channel_volume(0), loopId,
+                      eden_native_audio_voice_count());
+        std::printf("[%s] audio before: %s\n", g_selftestTag, d);
+        check(!bed.empty() && a->isAmbiencePlaying(0) && loopId != 0 && eden_native_audio_device_open(),
+              "audio on in the world: a bed, a looping effect, the device open", d);
+        check(a->isBackgroundMusicPlaying() && eden_native_audio_channel_volume(0) == 0.0f &&
+                  eden_native_audio_channel_volume(1) > 0.0f,
+              "other audio playing: music silent, the bed audible", d);
+
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_WILL_ENTER_BACKGROUND;
+        ev.common.timestamp = SDL_GetTicksNS();
+        SDL_PushEvent(&ev);
+        int live = 0;
+        for (int ch = 0; ch < 6; ++ch) live += eden_native_audio_channel_volume(ch) >= 0.0f ? 1 : 0;
+        std::snprintf(d, sizeof d, "%d voice(s), %d channel(s) loaded, device open %d", eden_native_audio_voice_count(),
+                      live, eden_native_audio_device_open());
+        check(eden_native_audio_voice_count() == 0 && live == 0 && !eden_native_audio_device_open(),
+              "WILL_ENTER_BACKGROUND ends all audio: no voice, no channel, the device closed", d);
+
+        eden_native_audio_test_other_audio(0);
+        SDL_zero(ev);
+        ev.type = SDL_EVENT_DID_ENTER_FOREGROUND;
+        ev.common.timestamp = SDL_GetTicksNS();
+        SDL_PushEvent(&ev);
+        int frames = 0;
+        auto bedBack = [&] { return a->isAmbiencePlaying(0) && bed == eden_native_audio_channel_name(1); };
+        while (frames < 5 && !bedBack()) { tick(1); ++frames; }
+        std::snprintf(d, sizeof d, "after %d frame(s): bed %s playing %d vol %.2f; music %s vol %.2f", frames,
+                      eden_native_audio_channel_name(1), a->isAmbiencePlaying(0) ? 1 : 0,
+                      eden_native_audio_channel_volume(1), eden_native_audio_channel_name(0),
+                      eden_native_audio_channel_volume(0));
+        std::printf("[%s] audio after: %s\n", g_selftestTag, d);
+        check(bedBack() && eden_native_audio_channel_volume(1) > 0.0f,
+              "DID_ENTER_FOREGROUND replays the same bed within 5 frames", d);
+        check(a->isBackgroundMusicPlaying() && eden_native_audio_channel_volume(0) > 0.0f,
+              "...and the music, audible now that the other app is quiet", d);
+        const unsigned int id = a->playEffect("block_break_stone_1.caf", false);
+        check(id != 0 && eden_native_audio_device_open(), "...and an effect opens the device again", "");
+        a->stopBackgroundMusic(false);
+        eden_native_audio_test_other_audio(-1);
+        eden_native_audio_set_enabled(0);
+    }
+
+    const int savesBeforeQuit = eden_app_background_save_count();   // 4: the audio leg backgrounded once more
     if (!quit_to_menu()) return 1;
     check(eden_app_will_background() == 1, "back on the menu: refuses again (NO_WORLD)", "");
-    check(eden_app_background_save_count() == 3, "quitting to the menu counted no extra save", "");
+    check(eden_app_background_save_count() == savesBeforeQuit, "quitting to the menu counted no extra save", "");
 
     std::printf("[eden-background] %s (%d failure(s))\n",
                 g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);

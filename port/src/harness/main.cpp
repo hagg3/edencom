@@ -64,6 +64,10 @@
 //                        played effect reaches the mixer, drains, and that a music channel
 //                        streams. Headless (no window needed) but it DOES open the audio device
 //                        and make noise — that is the point.
+//   --audio-bench[=session] AUD.0: audio measurements, no assertions (port/src/harness/mode_audio.cpp): every bundle
+//                        sound decoded (count, PCM bytes, ms), dr_mp3 stream-decode cost per long mp3; =session plays a
+//                        world in real time for --perf-seconds with every audio layer busy and prints the backend's
+//                        counters and process CPU each minute. On iOS it also prints the AVAudioSession state.
 //   --touch-selftest     Stage 4.3: pushes SDL finger events at the engine's OWN reported HUD rect
 //                        and asserts the tap reaches Hud::inmenu. The only test of the touch path
 //                        outside a browser.
@@ -93,7 +97,9 @@
 //                        and must FAIL it. Headless.
 //   --background-selftest Stage 4.2: pushes SDL_EVENT_WILL_ENTER_BACKGROUND and asserts the event
 //                        WATCH (not the poll loop -- see eden_lifecycle_event_watch) reaches
-//                        eden_app_will_background() and a real world file lands on disk.
+//                        eden_app_will_background() and a real world file lands on disk. AUD.1: audio leaves
+//                        with the app (no voice, channel or device) and the bed comes back; music is silent
+//                        while "other audio" plays. --background-mutate=audio skips the suspend and must FAIL.
 //   --save-roundtrip     criterion 4: create a world, edit a block, save, quit, reload, and print
 //                        the geometry checksum on both sides plus the saved file's path so the
 //                        bytes can be diffed against a web-written save.
@@ -572,7 +578,8 @@ static const char* const kModeHelp[][2] = {
     {"--shot", "capture a UI page or scene to a PNG (see the header for the options)"},
     {"--scene-shot", "capture a world scene to a PNG"},
     {"--audio-selftest", "decode each shipped sound format; mixer and music streaming (opens the audio device)"},
-    {"--background-selftest", "app-lifecycle events: backgrounding saves and pauses"},
+    {"--audio-bench[=session]", "audio measurements: library decode, mp3 stream cost, a real-time session's counters (AUD.0)"},
+    {"--background-selftest", "app-lifecycle events: backgrounding saves, pauses and closes audio"},
     {"--base-selftest", "string and path helpers"},
     {"--bundled-map-selftest", "every column of the bundled default map decodes and meshes"},
     {"--browser-selftest", "Get Worlds, offline against fixtures: lists, downloads, refusals"},
@@ -644,6 +651,9 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--save-bench="))     { g_opt.mode = "save-bench"; g_opt.headless = true; g_saveBenchList = a + 13; }
         else if (!std::strcmp(a, "--input-selftest")) { g_opt.mode = "input-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--audio-selftest")) { g_opt.mode = "audio-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--audio-bench") || starts_with(a, "--audio-bench=")) {
+            g_opt.mode = "audio-bench"; g_opt.headless = true; g_opt.audioBench = a[13] == '=' ? a + 14 : "";
+        }
         else if (!std::strcmp(a, "--gamepad-selftest")) { g_opt.mode = "gamepad-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--touch-selftest")) { g_opt.mode = "touch-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--look-selftest"))  { g_opt.mode = "look-selftest"; g_opt.headless = true; }
@@ -669,6 +679,8 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--settings-dump")) g_opt.settingsDump = true;
         else if (starts_with(a, "--signs-mutate="))  g_opt.signsMutate = a + 15;
         else if (!std::strcmp(a, "--cmds-selftest"))  { g_opt.mode = "cmds-selftest"; g_opt.headless = true; }
+        else if (starts_with(a, "--audio-mutate="))  g_opt.audioMutate = a + 15;
+        else if (starts_with(a, "--background-mutate=")) g_opt.backgroundMutate = a + 20;
         else if (starts_with(a, "--cmds-mutate="))   g_opt.cmdsMutate = a + 14;
         else if (starts_with(a, "--fit-mutate="))    g_opt.fitMutate = a + 13;
         else if (!std::strcmp(a, "--cmds-trace"))     g_opt.cmdsTrace = true;
@@ -1049,7 +1061,7 @@ static int eden_main_after_args(int argc, char** argv) {
     // --input-selftest run thousands of frames in a few seconds, so real playback would be every
     // sound the engine fires, decoded and queued at ~50x real time — and --smoke/--shot open a
     // window but are still measurements, not a session.
-    if (g_opt.mode && std::strcmp(g_opt.mode, "audio-selftest") != 0)
+    if (g_opt.mode && std::strcmp(g_opt.mode, "audio-selftest") != 0 && std::strcmp(g_opt.mode, "audio-bench") != 0)
         eden_native_audio_set_enabled(0);
 
     // The EVENTS subsystem, always. Video is initialised later by eden_gl_context_create() and only
@@ -1191,6 +1203,7 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "browser-selftest")) rc = run_browser_selftest(false);
         else if (!std::strcmp(g_opt.mode, "net-live-selftest")) rc = run_browser_selftest(true);
         else if (!std::strcmp(g_opt.mode, "audio-selftest")) rc = run_audio_selftest();
+        else if (!std::strcmp(g_opt.mode, "audio-bench")) rc = g_audio::run_audio_bench();
         else if (!std::strcmp(g_opt.mode, "gamepad-selftest")) rc = run_gamepad_selftest();
         else if (!std::strcmp(g_opt.mode, "touch-selftest")) rc = run_touch_selftest();
         else if (!std::strcmp(g_opt.mode, "look-selftest")) rc = run_look_selftest();

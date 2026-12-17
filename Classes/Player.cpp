@@ -1167,12 +1167,20 @@ bool Player::postMove(float etime){
 		}
 		
 	}
+    // AUD.3b: underwater and sky-high skip the proximity scans below, so switch those layers off here or they freeze.
+    auto soundProximityOff=[&](){
+        Resources::getResources->soundEventProximity(AMBIENT_NONE,pos);
+        Resources::getResources->soundEventPortalProximity(false,pos);
+        Resources::getResources->soundEventTreasureProximity(false,pos);
+    };
     if(World::getWorld->hud->underLiquid){
         Resources::getResources->soundEventBed(AMBIENT_UNDERWATER);
+        soundProximityOff();
     }else if(pos.y>T_HEIGHT-9){
         Vector v=pos;
         v.y=T_HEIGHT-1;
         Resources::getResources->soundEventBed(AMBIENT_SKYHIGH,v);
+        soundProximityOff();
     }else{
         int x=pos.x;
         int z=pos.z;

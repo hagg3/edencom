@@ -11,7 +11,7 @@ Fails when
 import os, re, sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-WALLS = {'port/src/seam/AppleNet_native.mm', 'port/src/seam/AppleAudio_native.mm', 'port/src/seam/IOSKeyboard_native.mm'}
+WALLS = {'port/src/seam/AppleNet_native.mm', 'port/src/seam/AppleSession_native.mm', 'port/src/seam/IOSKeyboard_native.mm'}
 ROOTS = ['Classes', 'port/src']
 SKIP_DIRS = {'zstd', 'vendor'}          # third-party code
 

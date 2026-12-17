@@ -39,10 +39,13 @@ public:
     //Texture2D* getPaintedTex(int color);
     Texture2D* getMenuTex(int idx);
     int getSkin(int model_type,int color,int state);
-    int playSound(int soundid);
+    int playSound(int soundid,float gain=1.0f);
+    // AUD.3b: the one distance rule (1 at the source, linear to 0 at `range` blocks from the player) and a one-shot at a point.
+    static float distanceGain(Vector pos,float range);
+    int playSoundAt(int soundid,Vector pos,float range);
     void playThunder(int variation);   // AT.4: S_THUNDER variation 0 close .. 2 distant (no repeat filter)
     int playLoopedSound(int soundid);
-    int startedBurn(float length);
+    int startedBurn(float length,Vector pos);
     void endBurnId(int idx);
     void stopSound(int soundId);
     void endBurn();
@@ -64,6 +67,7 @@ public:
     void soundEventBed(int actionid,Vector location);
     void soundEventProximity(int actionid);
     void soundEventProximity(int actionid,Vector location);
+    static bool testSharedLayer;   // AUD.3c --audio-mutate=shared-layer: proximity on the bed's layer (stock 2.1's bug)
     // Two more independent point-source proximity ambiences, each its own channel (see
     // docs/resources-and-audio.md) so they never fight the bed/water-lava-proximity layers or each
     // other. Unlike soundEventProximity these aren't part of the AMBIENT_* enum/ambientFiles table --

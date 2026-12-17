@@ -1,5 +1,8 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "display".
 #include "harness.h"
+#include <algorithm>
+#include <filesystem>
+#include <vector>
 #include "../../../Classes/Renderer.h"   // X.32: the texture ledger
 #include "eden_fs.h"                    // X.32: the pack toggle
 
@@ -453,6 +456,8 @@ int run_convert64_selftest() {
 // IMA4 .caf is 428 of the 436 effects, the others are a handful each.
 int run_audio_selftest() {
     g_selftestTag = "eden-audio";
+    if (!mutation_known("eden-audio", "--audio-mutate", g_opt.audioMutate, {"shared-layer"})) return 2;
+    Resources::testSharedLayer = g_opt.audioMutate == "shared-layer";
     struct Probe { const char* file; const char* what; };
     const Probe probes[] = {
         {"block_break_stone_1.caf",              ".caf (Apple IMA4 — 428 of 436 effects)"},
@@ -477,6 +482,26 @@ int run_audio_selftest() {
         // cache, and the cache is meant for short sounds. Nothing in the engine plays a music
         // track as an effect; only this probe does, and only to prove the decoder reads mp3.
         CocosDenshion::SimpleAudioEngine::sharedEngine()->unloadEffect(p.file);
+    }
+
+    // AUD.3a: every audio file in the bundle decodes to > 0 frames. dr_mp3 0.7.4 returned none for twelve
+    // short LAME files (Linux/Windows menu clicks were silent); Apple's decoder passes either way.
+    {
+        std::vector<std::string> bad;
+        int n = 0;
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(eden_platform_bundle_root(), ec)) {
+            std::string f = e.path().filename().string(), x = e.path().extension().string();
+            std::transform(x.begin(), x.end(), x.begin(), ::tolower);
+            if (x != ".caf" && x != ".wav" && x != ".mp3" && x != ".aif" && x != ".aiff") continue;
+            ++n;
+            int fr = 0, ch = 0, rate = 0;
+            if (!eden_native_audio_probe(f.c_str(), &fr, &ch, &rate) || fr <= 0) bad.push_back(f);
+            CocosDenshion::SimpleAudioEngine::sharedEngine()->unloadEffect(f.c_str());
+        }
+        std::snprintf(detail, sizeof(detail), "%d file(s), %d silent%s%s", n, (int)bad.size(),
+                      bad.empty() ? "" : ": ", bad.empty() ? "" : bad[0].c_str());
+        check(n > 0 && bad.empty(), "every bundle sound decodes to > 0 frames", detail);
     }
 
     // OPT.F6: the effects cache is a byte LRU. Cap it at the largest clip, play five, and the
@@ -522,7 +547,7 @@ int run_audio_selftest() {
         check(eden_native_audio_voice_count() == 0, "the voice drains and is reaped", detail);
     }
 
-    // A streaming channel. isBackgroundMusicPlaying() is AVAudioPlayer's own view of itself, so
+    // A streaming channel. isBackgroundMusicPlaying() is the stream's own view of itself, so
     // this is "the file opened, decoded and is running", not "we called play".
     {
         CocosDenshion::SimpleAudioEngine* a = CocosDenshion::SimpleAudioEngine::sharedEngine();
@@ -532,6 +557,8 @@ int run_audio_selftest() {
         const bool playing = a->isBackgroundMusicPlaying();
         std::snprintf(detail, sizeof(detail), "isBackgroundMusicPlaying=%d", playing ? 1 : 0);
         check(playing, "the music channel streams", detail);
+        std::snprintf(detail, sizeof(detail), "SDL device id %u", eden_native_audio_channel_device(0));
+        check(eden_native_audio_channel_device(0) != 0, "the music channel plays through an SDL device (one audio path)", detail);
         a->stopBackgroundMusic(false);
     }
 
@@ -604,6 +631,104 @@ int run_audio_selftest() {
                 check(!titlePlaying,
                       "Music switched on in a world does not play a title track", detail);
             }
+        }
+    }
+
+    // AUD.3c: one layer, one channel. Lava two blocks away plays on its own channel (2) and never cuts
+    // the bed (channel 1); stock 2.1 played every layer on one channel, so lava replaced the bed.
+    {
+        World* w = World::getWorld;
+        if (w && w->player) {
+            const char* bed0 = eden_native_audio_channel_name(1);
+            const std::string bedFile = bed0 ? bed0 : "";
+            const Vector p = w->player->pos;
+            eden_console_setblock((int)p.x + 2, (int)p.z, (int)p.y - 1, TYPE_LAVA);
+            bool lavaOn = false, bedKept = true;
+            float bedMin = 99.0f;
+            for (int i = 0; i < 120; ++i) {
+                tick(1);
+                const char* l = eden_native_audio_channel_name(2);
+                if (l && std::strstr(l, "lava") && eden_native_audio_channel_volume(2) > 0.0f) lavaOn = true;
+                const char* b = eden_native_audio_channel_name(1);
+                if (!b || bedFile != b) bedKept = false;
+                if (lavaOn) bedMin = std::min(bedMin, eden_native_audio_channel_volume(1));
+            }
+            std::snprintf(detail, sizeof(detail), "bed %s kept=%d min vol %.2f; ch2 %s vol %.2f",
+                          bedFile.c_str(), bedKept ? 1 : 0, lavaOn ? bedMin : -1.0f,
+                          eden_native_audio_channel_name(2) ? eden_native_audio_channel_name(2) : "(none)",
+                          eden_native_audio_channel_volume(2));
+            check(!bedFile.empty() && lavaOn && bedKept && bedMin > 0.0f,
+                  "lava plays on its own channel and the bed keeps playing", detail);
+            eden_console_setblock((int)p.x + 2, (int)p.z, (int)p.y - 1, 0);
+            float bedMin2 = 99.0f; bool kept2 = true;
+            for (int i = 0; i < 120; ++i) {
+                tick(1);
+                const char* b = eden_native_audio_channel_name(1);
+                if (!b || bedFile != b) kept2 = false;
+                bedMin2 = std::min(bedMin2, eden_native_audio_channel_volume(1));
+            }
+            std::snprintf(detail, sizeof(detail), "kept=%d min vol %.2f", kept2 ? 1 : 0, bedMin2);
+            check(kept2 && bedMin2 > 0.0f, "the bed never changed file or dipped after the lava went", detail);
+        }
+    }
+
+    // AUD.3b: one distance rule. Creature voices, explosions, water and the burn loop all get louder nearer.
+    {
+        World* w = World::getWorld;
+        Resources* r = Resources::getResources;
+        if (w && w->player && r) {
+            const Vector p = w->player->pos;
+            auto at = [&](float dx) { Vector v = p; v.x += dx; return v; };
+            // A creature voice at 2 vs 10 blocks (range 12: 0.83 vs 0.17).
+            r->voSound(0, 0, at(2));
+            const float v2 = eden_native_audio_voice_gain(0);
+            r->voSound(0, 0, at(10));
+            const float v10 = eden_native_audio_voice_gain(0);
+            r->voSound(0, 0, at(14));
+            const float vFar = eden_native_audio_voice_gain(0);   // out of range: no new voice, still the 10-block one
+            std::snprintf(detail, sizeof(detail), "2 blocks %.2f, 10 blocks %.2f, 14 blocks plays nothing new (%.2f)", v2, v10, vFar);
+            check(v2 > 0.7f && v10 > 0.05f && v2 > 3.0f * v10 && vFar == v10, "a creature voice is louder near than far", detail);
+            // An explosion at 3 vs 40 blocks (range 48), none at 60.
+            r->playSoundAt(S_EXPLODE, at(3), EXPLOSION_SOUND_RANGE);
+            const float e3 = eden_native_audio_voice_gain(0);
+            tick(1);
+            r->playSoundAt(S_EXPLODE, at(40), EXPLOSION_SOUND_RANGE);
+            const float e40 = eden_native_audio_voice_gain(0);
+            tick(1);
+            const int none = r->playSoundAt(S_EXPLODE, at(60), EXPLOSION_SOUND_RANGE);
+            std::snprintf(detail, sizeof(detail), "3 blocks %.2f, 40 blocks %.2f, 60 blocks id %d", e3, e40, none);
+            check(e3 > 0.9f && e40 > 0.05f && e3 > 5.0f * e40 && none == 0, "an explosion fades with distance and is silent out of range", detail);
+            // Water at 1 vs 4 blocks: the proximity channel (2) volume.
+            float wv[2] = {-1, -1};
+            const float dist[2] = {1, 4};
+            for (int k = 0; k < 2; ++k) {
+                eden_console_setblock((int)p.x + (int)dist[k], (int)p.z, (int)p.y - 1, TYPE_WATER);
+                tick(150);
+                wv[k] = eden_native_audio_channel_volume(2);
+                eden_console_setblock((int)p.x + (int)dist[k], (int)p.z, (int)p.y - 1, 0);
+                tick(150);
+            }
+            std::snprintf(detail, sizeof(detail), "channel 2 at 1 block %.2f, at 4 blocks %.2f", wv[0], wv[1]);
+            check(wv[0] > 0.0f && wv[1] > 0.0f && wv[0] > wv[1] + 0.2f, "water is louder near than far (no longer on/off)", detail);
+            // A fire 10 blocks away: the loop starts at (20-10)/20 of full.
+            r->startedBurn(5.0f, at(10));
+            tick(3);
+            const float bg = eden_native_audio_voice_gain(r->burn_id);
+            std::snprintf(detail, sizeof(detail), "burn loop gain %.2f (want 0.5)", bg);
+            check(std::fabs(bg - 0.5f) < 0.1f, "the burn loop follows the nearest fire", detail);
+            r->endBurn();
+            // Fades per second: one 60 fps frame fades twice as far as one 120 fps frame (the same amount per second).
+            eden_console_setblock((int)p.x + 1, (int)p.z, (int)p.y - 1, TYPE_WATER);
+            tick(150);
+            eden_console_setblock((int)p.x + 1, (int)p.z, (int)p.y - 1, 0);
+            tick(1);   // the target is now 0; the volume has moved one frame
+            const float f0 = eden_native_audio_channel_volume(2);
+            r->update(1.0f / 60.0f);
+            const float f1 = eden_native_audio_channel_volume(2);
+            r->update(1.0f / 120.0f);
+            const float f2 = eden_native_audio_channel_volume(2);
+            std::snprintf(detail, sizeof(detail), "%.3f -> %.3f after a 60 fps frame, -> %.3f after a 120 fps frame", f0, f1, f2);
+            check(f0 > 0.2f && std::fabs((f0 - f1) - 2.0f * (f1 - f2)) < 0.02f && f1 - f2 > 0.04f, "a fade takes the same time at 60 and 120 fps", detail);
         }
     }
 

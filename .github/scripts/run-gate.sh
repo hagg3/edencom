@@ -60,7 +60,8 @@ run_gate() {
 #      usage, not 127, not a signal death);
 #   2. the log has the `mutation: <name>` banner (the mode accepted the name: mutation_known());
 #   3. the log has a FAIL line matching <fail-regex> (the check the mutation is meant to trip).
-# <label> is `<mode>-<name>`; the banner is searched for as `mutation: <name>`. The log is
+# <label> is `<mode>-<name>`; the banner is searched for as `mutation: <name>`, where a dashed name
+# (`audio-shared-layer` = `shared-layer`) matches on its last word. The log is
 # gate-mutant-<label>.log, tailed on a red leg.
 run_mutant() {
   local label="$1" regex="$2"; shift 2
@@ -70,7 +71,7 @@ run_mutant() {
   "$@" > "$log" 2>&1 || rc=$?
   if   [ "$rc" -eq 0 ]; then why="PASSED: the gate cannot see that mutation"
   elif [ "$rc" -ne 1 ]; then why="exited $rc, not 1 (2 = unknown mutation name, >128 = crash): not a caught mutation"
-  elif ! grep -Eq "mutation: $name\$" "$log"; then why="no 'mutation: $name' banner: the mode did not run the mutation"
+  elif ! grep -Eq "mutation: ([a-z0-9]+-)*$name\$" "$log"; then why="no 'mutation: $name' banner: the mode did not run the mutation"
   elif ! grep -E ' FAIL' "$log" | grep -Eq "$regex"; then why="failed, but no FAIL line matches /$regex/: caught by the wrong check"
   fi
   if [ -z "$why" ]; then

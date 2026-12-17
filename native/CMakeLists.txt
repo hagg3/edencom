@@ -9,14 +9,14 @@
 # the seams off Objective-C, G.3 deleted the port's own GNU-ABI ObjC runtime, its Foundation/UIKit
 # shims and the framework/ header trampolines; plan WORKING/de-objc-plan-2026-10-24.md). The only
 # Objective-C left is on Apple, in three platform walls compiled as their own object libraries with
-# real SDK headers (AppleAudio, AppleNet, IOSKeyboard; see "The Apple audio wall" below). Until G.3
+# real SDK headers (AppleNet, AppleSession, IOSKeyboard; see "The Apple walls" below). Until G.3
 # the `if(APPLE)`/`else()` split here was the ObjC runtime (clang cannot lower any GNU ObjC ABI to
 # Mach-O, so Apple used libobjc + real Foundation and Linux/Windows ran the shim); that history is
 # in git and in port/docs/history/objc-runtime.md.
 #
 # The remaining differences between the targets are small and local: a GL entry-point loader on the
 # two non-Apple targets (port/src/render/gl/gl_loader_native.h explains why Windows cannot do without
-# one), the audio and HTTP backends (Apple frameworks vs PortableAudio + the portable GET), the heap
+# one), the HTTP backend (NSURLSession vs the portable GET), the heap
 # probe's three implementations, and the filesystem root.
 #
 # HOW THIS RELATES TO THE RETIRED web-port-final:web/CMakeLists.txt — read this before adding a source here.
@@ -204,7 +204,7 @@ set(EDEN_SHARED_OTHER
 # ---------------------------------------------------------------------------------------------
 # G.4: the --*-selftest harness, one file per mode group (port/src/harness/harness.h)
 set(EDEN_HARNESS_SOURCES main core mode_boot mode_shots mode_world mode_props mode_cmds mode_light mode_mp
-  mode_look power mode_display mode_input mode_ui mode_browser mode_session mode_render mode_folders mode_registry mode_content mode_packs mode_mods mode_hotbar mode_lua mode_weather mode_smallblocks mode_perf EdenWorldStoreSelftest CreatureModelSelftest)
+  mode_look power mode_display mode_input mode_ui mode_browser mode_session mode_render mode_folders mode_registry mode_content mode_packs mode_mods mode_hotbar mode_lua mode_weather mode_smallblocks mode_perf mode_audio EdenWorldStoreSelftest CreatureModelSelftest)
 list(TRANSFORM EDEN_HARNESS_SOURCES PREPEND "${EDEN_PORT_DIR}/src/harness/")
 list(TRANSFORM EDEN_HARNESS_SOURCES APPEND ".cpp")
 set(EDEN_NATIVE_SOURCES
@@ -236,16 +236,15 @@ set(EDEN_NATIVE_SOURCES
 # The frame's autorelease-pool push/drain: libobjc's pool on Apple (the seam walls below still
 # autorelease), a no-op elsewhere (G.3). Plain C++ on every target.
 list(APPEND EDEN_NATIVE_SOURCES ${EDEN_PORT_DIR}/src/seam/AutoreleasePool_native.cpp)
+# Audio on every platform (AUD.2): dr_mp3/dr_wav plus a hand-written IMA4-CAF and AIFF decoder behind the plain-C
+# wall PortableAudio_native.h; the mixer, voice pool, channel model and façade above it are SimpleAudioEngine_native.cpp.
+list(APPEND EDEN_NATIVE_SOURCES ${EDEN_PORT_DIR}/src/seam/PortableAudio_native.cpp)
 if(NOT APPLE)
   list(APPEND EDEN_NATIVE_SOURCES
     # The GL entry-point table. Mandatory on Windows (opengl32.dll is GL 1.1 and nothing more) and
     # used on Linux too, deliberately, so the two non-Apple legs differ in nothing but the object
     # format. See src/render/gl/gl_loader_native.h.
     ${EDEN_PORT_DIR}/src/render/gl/gl_loader_native.cpp
-    # Audio without Apple's frameworks: dr_mp3/dr_wav plus a hand-written IMA4-CAF decoder, behind
-    # the SAME plain-C wall AppleAudio_native.h defines. The mixer, voice pool, channel model and
-    # facade above it are shared and unchanged.
-    ${EDEN_PORT_DIR}/src/seam/PortableAudio_native.cpp
   )
 endif()
 
@@ -257,28 +256,11 @@ if(EDEN_DIAGNOSTICS)
   list(APPEND EDEN_NATIVE_SOURCES ${EDEN_PORT_DIR}/src/seam/LiveCommands_native.cpp)
 endif()
 
-# ---------------------------------------------------------------------------------------------
-# The Apple audio wall — its own object library, and that is load-bearing
-# ---------------------------------------------------------------------------------------------
-# src/seam/AppleAudio_native.mm is the ONE file that must see the REAL <AudioToolbox/...> and
-# <AVFoundation/...>. It is kept out of the main target because those frameworks pull in CoreServices,
-# whose CarbonCore/AIFF.h defines `ChunkHeader`, which the engine also does (measured; until G.3 the
-# main target also shadowed both frameworks with type-only stubs in port/src/shim/foundation/framework/).
-# Mixing the two would put CoreServices into ~80 engine translation units.
-#
-# So: separate compilation, SDK headers only, a plain-C interface (src/seam/AppleAudio_native.h)
-# and no include path from this project except its own directory. If this ever fails to compile
-# with a `ChunkHeader` redefinition, something has added an engine include path to it. These walls
-# (with AppleNet and IOSKeyboard) are the only Objective-C the project compiles (G.3).
-#
-# NON-APPLE TARGETS HAVE NO SUCH PROBLEM AND NO SUCH LIBRARY. There is no CoreServices to collide
-# with, so src/seam/PortableAudio_native.cpp is an ordinary member of the
-# main target. It implements the same AppleAudio_native.h wall — which is why that wall was built.
+# The Apple walls (AppleNet, AppleSession, IOSKeyboard) are the only Objective-C the project compiles (G.3). Each is its
+# own object library with the SDK's real headers, because the main target shadows <AVFoundation/...> (and the frameworks
+# that pull CoreServices in, whose CarbonCore/AIFF.h defines a `ChunkHeader` the engine also has) with type-only stubs.
+# If one fails to compile with a `ChunkHeader` redefinition, something has added an engine include path to it.
 if(APPLE)
-  add_library(eden_apple_audio OBJECT ${EDEN_PORT_DIR}/src/seam/AppleAudio_native.mm)
-  set_source_files_properties(${EDEN_PORT_DIR}/src/seam/AppleAudio_native.mm PROPERTIES
-    LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++")
-  target_compile_features(eden_apple_audio PRIVATE cxx_std_17)
   # ROADMAP 5.9: the world browser's HTTP backend (NSURLSession), behind the same kind of plain-C
   # wall (src/seam/NetBackend_native.h) and for the same reason — real SDK headers, kept apart from
   # the engine's. ARC, because it is new code with blocks and delegates and no reason to count.
@@ -286,7 +268,7 @@ if(APPLE)
   set_source_files_properties(${EDEN_PORT_DIR}/src/seam/AppleNet_native.mm PROPERTIES
     LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
   target_compile_features(eden_apple_net PRIVATE cxx_std_17)
-  set(EDEN_AUDIO_OBJECTS $<TARGET_OBJECTS:eden_apple_audio> $<TARGET_OBJECTS:eden_apple_net>)
+  set(EDEN_AUDIO_OBJECTS $<TARGET_OBJECTS:eden_apple_net>)
   # G.5b-4: --lit-oracle's fixed-function half (a CGL legacy 2.1 context), macOS only. Its own object
   # library for the same reason as the walls above: it needs the real <OpenGL/gl.h>, none of the shim's.
   if(NOT IOS)
@@ -297,6 +279,12 @@ if(APPLE)
   endif()
   # C.4: the iOS keyboard-frame observer (real UIKit, the same wall shape).
   if(IOS)
+    # The iOS audio session: AUD.1's deactivate/reactivate and the silence hint, AUD.0's read-out (--audio-bench).
+    add_library(eden_apple_session OBJECT ${EDEN_PORT_DIR}/src/seam/AppleSession_native.mm)
+    set_source_files_properties(${EDEN_PORT_DIR}/src/seam/AppleSession_native.mm PROPERTIES
+      LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++")
+    target_compile_features(eden_apple_session PRIVATE cxx_std_17)
+    list(APPEND EDEN_AUDIO_OBJECTS $<TARGET_OBJECTS:eden_apple_session>)
     add_library(eden_ios_keyboard OBJECT ${EDEN_PORT_DIR}/src/seam/IOSKeyboard_native.mm)
     set_source_files_properties(${EDEN_PORT_DIR}/src/seam/IOSKeyboard_native.mm PROPERTIES
       LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
@@ -594,21 +582,15 @@ else()
 endif()
 
 if(APPLE)
-  # Foundation + libobjc, for the Apple walls (AppleNet's NSURLSession, AppleAudio) and the frame's
+  # Foundation + libobjc, for the Apple walls (AppleNet's NSURLSession, AppleSession) and the frame's
   # autorelease pool. The main target includes only <objc/objc.h> and CGGeometry.h (eden_base.h), and
   # images are the port's own EdenImage, so CoreGraphics is not linked on macOS.
   find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
   target_link_libraries(eden_native PRIVATE ${FOUNDATION_FRAMEWORK} objc)
-
-  # Audio (Stage 2, src/seam/SimpleAudioEngine_native.cpp). AudioToolbox decodes — including the
-  # IMA4 .caf that 428 of the 436 effects use, which is exactly the format a browser cannot read
-  # and the web port therefore hand-decodes. AVFoundation streams the five long channels.
-  # BOTH ARE APPLE-ONLY BY DESIGN, and are the only pieces of that file that are: the mixer is
-  # SDL, and the decode/stream calls sit behind one function each so the non-Apple legs replace
-  # those bodies rather than the file. See the file's own header before swapping either out.
-  find_library(AUDIOTOOLBOX_FRAMEWORK AudioToolbox REQUIRED)
-  find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
-  target_link_libraries(eden_native PRIVATE ${AUDIOTOOLBOX_FRAMEWORK} ${AVFOUNDATION_FRAMEWORK})
+  if(IOS)
+    find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)   # AppleSession_native.mm
+    target_link_libraries(eden_native PRIVATE ${AVFOUNDATION_FRAMEWORK})
+  endif()
 else()
   # NO OBJC RUNTIME AND NO FOUNDATION: these targets compile no Objective-C at all (G.3), and the
   # audio decoders are vendored single headers. Beyond SDL3 + OpenGL + zlib + pthreads there is

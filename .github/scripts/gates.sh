@@ -178,6 +178,7 @@ pmutant() { local n="$1" p="$2"; shift 2; row 1 mutant "$n" "$p" "$@"; }
 # MANUAL: --convert-prompt-selftest — needs a 64z .eden fixture and --convert-answer=upgrade|keep|cancel; columnsToUpdate is zeroed since REL.3, so it could become a row
 # MANUAL: --signs-selftest — needs a world with signs (--world= --at); run on the Mac
 # MANUAL: --render-selftest-gl — needs a window (the GL leg of --render-selftest); run on the Mac
+# MANUAL: --audio-bench — measurements, not a gate (no assertions): library decode, dr_mp3 stream cost, a real-time session's counters; port/docs/harness-modes.md
 # EXTERNAL: --net-live-selftest — the real HTTP backend; informational step in native.yml (depends on remote servers)
 # ---------------------------------------------------------------------------------------------------
 
@@ -375,6 +376,8 @@ mutant "console-anchor"   all  'the anchor is the cell under the player.s feet' 
 mutant "console-noreg"    all  'gate 3: every Settings row'                      $B --console-selftest --console-mutate=noreg --docs=@DOCS@
 mutant "console-flipburst" all 'QA\.9 a night flip streams in'                   $B --console-selftest --console-mutate=flipburst --docs=@DOCS@
 mutant "console-unbound"  all  'QA\.19 every settings value row is bound'         $B --console-selftest --console-mutate=unbound --docs=@DOCS@
+mutant "audio-shared-layer" all  'lava plays on its own channel and the bed keeps playing' $B --audio-selftest --audio-mutate=shared-layer
+mutant "background-audio" all  'WILL_ENTER_BACKGROUND ends all audio' $B --background-selftest --world=bg --docs=@DOCS@ --background-mutate=audio
 mutant "console-noflag"   all  'QA\.20 every edit verb is refused'                 $B --console-selftest --console-mutate=noflag --docs=@DOCS@
 # C.5 gate 6: --live-cmds drives legacy verbs and `/` console lines; output pinned.
 gate "live-cmds gate"     all     ../port/tools/live-cmds-gate.sh $B @DOCS@

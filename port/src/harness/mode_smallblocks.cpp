@@ -42,6 +42,8 @@
 #include "../../../Classes/SignTool.h"
 #include "../../../Classes/Liquids.h"
 
+extern bool SMALL_BLOCKS_ENABLED;   // Classes/Hud.cpp
+
 extern bool g_test_hostcount;
 extern "C" int eden_pick_block_at_crosshair(void);   // port/src/seam/Input.cpp
 extern "C" void eden_set_move_input(float forward, float strafe, float speedMul);   // port/src/seam/Input.cpp
@@ -546,6 +548,11 @@ void section_edit() {
         sh_set(q4, 4, 2, 0, 2, TYPE_STONE, 3);
         check(sp_cellType(q4, 2, 1, 0, 1) == TYPE_STONE && sp_cellPaint(q4, 2, 1, 0, 1) == 3 && sp_cellType(q4, 4, 2, 0, 2) == TYPE_STONE &&
               sp_cellType(q4, 4, 0, 0, 0) == 0, "sp_cellType: a 1/2 cell names the first 1/4 cell it covers", "");
+        SmallHost lone;   // MB.11: only a non-corner 1/4 cell is filled: the 1/2 cell around it still names it
+        sh_fill(lone, 4, 0, 0);
+        sh_set(lone, 4, 3, 3, 3, TYPE_STONE, 5);
+        check(sp_cellType(lone, 2, 1, 1, 1) == TYPE_STONE && sp_cellPaint(lone, 2, 1, 1, 1) == 5 && sp_cellType(lone, 2, 0, 0, 0) == 0,
+              "sp_cellType: a 1/2 cell on a 1/4 host names a covered cell that is not air", "");
         SmallHost h2;
         sh_fill(h2, 2, 0, 0);
         sh_set(h2, 2, 1, 0, 1, TYPE_WOOD, 0);
@@ -674,6 +681,18 @@ void section_edit() {
     check(all9 && t->getColor(WX, Z, y) == 0 && t->getLand(WX, Z, y) == TYPE_CUSTOM, "a size-1 paint takes every cell of the host; the voxel byte stays 0", "");
     MpWorld::intentMine(WX, Z, y);
     check(t->getLand(WX, Z, y) == 0 && !t->hostAt(WX, Z, y), "a size-1 mine takes the whole host", "");
+    {   // MB.11: mining at 1/2 on a 1/4 host breaks the whole octant, even when only a non-corner 1/4 cell is there
+        std::string why;
+        t->setCell(WX, Z, y, 4, 3, 3, 3, TYPE_STONE, 0, &why);
+        t->setCell(WX, Z, y, 4, 0, 0, 0, TYPE_WOOD, 0, &why);
+        Point3D hp = {WX, y, Z};
+        const FwcCell half = {2, 1, 1, 1};
+        pl->smallEdit(MODE_MINE, hp, half);
+        const SmallHost* q = t->hostAt(WX, Z, y);
+        check(q && q->type(sh_index(4, 3, 3, 3)) == 0 && q->type(sh_index(4, 2, 2, 2)) == 0 && q->type(sh_index(4, 0, 0, 0)) == TYPE_WOOD,
+              "Player::smallEdit mines a 1/2 cell on a 1/4 host: all 8 1/4 cells in it, wherever the block sits", "");
+        MpWorld::intentMine(WX, Z, y);
+    }
     hud->mode = MODE_BUILD;
     look(0, 0.3f, 0.6f);
     p = pick(FC_PLACE);
@@ -707,6 +726,14 @@ void section_edit() {
     for (int i = 0; i < 3; i++) { hud->cycleBuildDiv(); seq[i] = hud->buildDiv; }
     std::snprintf(d, sizeof d, "%d %d %d", seq[0], seq[1], seq[2]);
     check(seq[0] == 2 && seq[1] == 4 && seq[2] == 1, "cycleBuildDiv: 1/2, 1/4, whole", d);
+    ::SMALL_BLOCKS_ENABLED = false;
+    hud->buildDiv = 2;
+    hud->mode = MODE_BUILD;
+    hud->blocktype = TYPE_STONE;
+    const bool offDiv = hud->smallDiv() == 1;
+    hud->cycleBuildDiv();
+    check(offDiv && hud->buildDiv == 1, "Small blocks off: smallDiv is 1 and the size cycle refuses", "");
+    ::SMALL_BLOCKS_ENABLED = true;
     hud->buildDiv = 1;
     fly_set_state(0);
 }
@@ -933,6 +960,7 @@ int run_budget() {
 }  // namespace
 
 int run_smallblocks_selftest() {
+    ::SMALL_BLOCKS_ENABLED = true;   // the toggle defaults off; the legs below drive the feature
     g_selftestTag = "eden-small";
     if (!mutation_known("eden-small", "--emod-mutate", g_opt.emodMutate, {"dropsmall"})) return 2;
     if (!mutation_known("eden-small", "--export-mutate", g_opt.exportMutate, {"keep80"})) return 2;

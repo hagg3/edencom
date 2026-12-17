@@ -331,10 +331,21 @@ port/tools/hostile-world-gate.sh <eden_native> <abs scratch> [python with zstand
                                                                   # (worst, >=100 ms; `settled` skips the first 60)
 ./build/eden_native --input-selftest                              # Stage 2: synthetic SDL events
 ./build/eden_native --gamepad-selftest                            # Stage 2: SDL VIRTUAL gamepad
-./build/eden_native --audio-selftest                              # Stage 2: decoders + mixer; in a
+./build/eden_native --audio-selftest                              # Stage 2: decoders (every bundle sound > 0 frames) + mixer; in a
                                                                   # world: the Music volume setting
                                                                   # survives the engine's crossfade,
                                                                   # Music on = an in-game song
+SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0, measurements, no asserts:
+                                                                  # every bundle sound decoded (count, PCM
+                                                                  # bytes, ms) and dr_mp3 stream cost per long
+                                                                  # mp3 (ms per audio second; Apple builds
+                                                                  # compile dr_mp3 for it). =session plays a
+                                                                  # world in real time for --perf-seconds with
+                                                                  # every layer busy (mute with
+                                                                  # --set=master_volume=0) and prints the
+                                                                  # backend counters + process CPU per minute.
+                                                                  # On iOS each step also prints the
+                                                                  # AVAudioSession category/options/hint.
 ./build/eden_native --background-selftest --world=bg              # Stage 4.2: save-on-background,
                                                                   # via the SDL event WATCH; QA.8: a pushed
                                                                   # FOCUS_LOST, 1 s of the real loop: 3..20 passes
@@ -639,6 +650,11 @@ through an `SDL_AddEventWatch()` callback rather than the poll loop. `SDL_events
 ("This event must be handled in a callback set with SDL_AddEventWatch()") because on iOS they are
 delivered synchronously from inside UIKit's background callbacks and the main loop may never run
 again. That difference is invisible in review and pushing the event is the only way to find out.
+Its audio leg (AUD.1; audio on for the leg, run with `SDL_AUDIO_DRIVER=dummy`): with a bed, a looping effect and
+music playing while "another app" plays (`eden_native_audio_test_other_audio(1)`), the music channel is at volume 0
+and the bed is not; after `WILL_ENTER_BACKGROUND` no voice, no channel and no device remain; after
+`DID_ENTER_FOREGROUND` (other app quiet) the same bed plays within 5 frames, the music is audible and an effect
+reopens the device. `--background-mutate=audio` skips the suspend and must FAIL.
 
 `--input-selftest` pushes real `SDL_Event`s through `SDL_PushEvent` so they come back out of the
 same pump a physical key does, then asserts the ENGINE moved — position, yaw, hotbar selection, HUD

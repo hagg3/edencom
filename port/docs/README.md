@@ -15,7 +15,7 @@ native check replaced each web test.
 - `harness/`: `main()`, the interactive SDL loop and every `--*` mode (`eden_native --help`).
 - `seam/`: replacement files for stock engine files, and the `eden_*` C accessors a host drives the engine through
   (settings, menu, storage, input, display profile, app lifecycle, dev console). `*_native.cpp` are the SDL-side halves.
-- The three Apple **walls** (`seam/AppleNet_native.mm`, `AppleAudio_native.mm`, `IOSKeyboard_native.mm`): the only
+- The three Apple **walls** (`seam/AppleNet_native.mm`, `AppleSession_native.mm` (iOS), `IOSKeyboard_native.mm`): the only
   Objective-C, each its own object library behind a plain-C header. `tools/objc-surface.py` enforces it.
 - `shim/`: plain-C++ implementations of what a target lacks: `foundation/` (files, prefs, images, `eden_base.h`)
   and `vendor/` (stb, zstd, Lua).

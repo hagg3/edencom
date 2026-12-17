@@ -27,15 +27,20 @@ eden_native::App* g_app = nullptr;
 // the compiler's default happens to be.
 bool SDLCALL eden_lifecycle_event_watch(void*, SDL_Event* ev) {
     if (!g_app) return true;
+    // AUD.1: audio leaves with the app (all I/O closed, the iOS session deactivated) and comes back with it.
+    // --background-mutate=audio skips it (the bug: audio running on in the background), which must FAIL.
+    const bool audioLifecycle = g_opt.backgroundMutate != "audio";
     switch (ev->type) {
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
         case SDL_EVENT_TERMINATING:
             g_app->onPageHide();          // save the open world, then stop the loop
+            if (audioLifecycle) eden_native_audio_suspend(1);
             break;
         case SDL_EVENT_LOW_MEMORY:
             eden_app_low_memory();        // QA.18: save + drop caches, keep running
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
+            if (audioLifecycle) eden_native_audio_suspend(0);
             g_app->onVisibilityVisible(); // ...and start it again on the way back
             break;
         default:

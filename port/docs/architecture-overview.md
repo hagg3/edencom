@@ -44,7 +44,7 @@ the last of that code. Reach for a direct edit when the same change would be wan
 - `port/src/shim/foundation/` — plain C++ on every target since G.3 (the Foundation subset, UIKit stubs
   and framework/ trampolines are gone): `eden_base.h`, `eden_fs`, `eden_prefs.h`, `eden_image.h`,
   `save_backup`, `platform_shims`, `md5.cpp`.
-- `port/src/seam/SimpleAudioEngine_native.cpp` + `AppleAudio_native.mm` / `PortableAudio_native.cpp`
+- `port/src/seam/SimpleAudioEngine_native.cpp` + `PortableAudio_native.cpp`
   ([resources-and-audio.md](resources-and-audio.md)). (`port/src/shim/audio/`'s failing AudioToolbox
   stubs went in G.3: nothing compiled called them.)
 - `port/src/seam/Net_native.cpp` + one backend (`AppleNet`, `NetWinHttp`, `NetCurl`, `NetNone`) —

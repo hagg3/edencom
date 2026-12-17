@@ -6,10 +6,10 @@
 //
 //   * EFFECTS are short, overlap, and need low latency -> decoded once, cached by name, and mixed
 //     as SDL_AudioStreams bound to one playback device. Same role Web Audio's AudioBuffers play.
-//   * The FIVE CHANNELS (0 = music, 1-4 = ambience beds/proximity layers) are minutes long ->
-//     streamed by AVAudioPlayer, which is the role the <audio> element plays on web. Decoding a
-//     4-minute mp3 into PCM would cost ~40 MB per channel, which is half of Stage 1's entire
-//     in-world RSS budget.
+//   * The SIX CHANNELS (0 = music, 1-5 = ambience bed, proximity layers, rain) are minutes long ->
+//     streamed by PortableAudio (one SDL logical device stream each, decoded as it plays), the
+//     role the <audio> element plays on web. Decoding a 4-minute mp3 into PCM would cost ~40 MB
+//     per channel.
 //
 // The engine passes BARE FILENAMES with no directory ("explosion.caf", "Eden_title.mp3", and one
 // with a space in it — "block break_leaves_1.caf"). On iOS those resolved against the flat app
@@ -17,46 +17,30 @@
 // tree flat for exactly this reason. That is why this file needs no equivalent of web's
 // public/audio-manifest.json.
 //
-// ---------------------------------------------------------------------------------------------
-// WHERE THIS DEPARTS FROM THE PLAN, AND WHY
-// ---------------------------------------------------------------------------------------------
-// native-migration-plan-2026-09-04.md says to port SimpleAudioEngine_web.mm's hand-rolled LPCM
-// .caf decoder, "portable C", behind miniaudio or SDL_audio. Two facts make that the wrong first
-// move on THIS leg, both established by looking at what the engine actually asks for:
+// Decoding sits behind ONE function, `decode_file()`: path in, interleaved 16-bit PCM + rate +
+// channels out, by PortableAudio_native.cpp (dr_mp3, dr_wav, hand-written CAF/IMA4 and AIFF) on every
+// platform. The library is 436 .caf (428 Apple IMA4), 16 .wav, 1 .aif and 104 .mp3.
 //
-//   1. **The hand-rolled decoder would not be enough.** It exists on web because Chrome's
-//      decodeAudioData refuses LPCM CAF — a browser constraint, not a format problem. But the
-//      sound library is 436 .caf (428 of them Apple IMA4, not LPCM), 16 .wav, 1 .aif, and
-//      **104 .mp3** (every creature voice, every ambience bed, all 8 music tracks). Porting the
-//      CAF half would leave the mp3s — i.e. all music and all creature sound — silent, and mp3
-//      needs a decoder this tree does not vendor.
-//   2. **This leg already runs on Apple's real frameworks**, which was itself forced (Stage 1's
-//      finding: no GNU ObjC ABI lowers to Mach-O). AudioToolbox's ExtAudioFile decodes all five
-//      formats, including IMA4 CAF, in ~40 lines and with no vendored third-party code.
-//
-// So decoding sits behind ONE function, `decode_file()`, whose contract is "path in, interleaved
-// 16-bit PCM + rate + channels out". That is the seam the Linux leg plugs into — and when it
-// does, the plan's portable CAF decoder plus an mp3 decoder go THERE, with the mixer, the voice
-// pool, the channel model and the whole façade below already written and exercised. The mixer is
-// SDL, so that half is already portable today.
-//
-// ---------------------------------------------------------------------------------------------
-// WHAT HAS NO EQUIVALENT HERE (all of it web-host policy, not engine behaviour)
-// ---------------------------------------------------------------------------------------------
-// The autoplay gesture gate, the AudioContext resume dance, the mediaSession key handlers, and
-// the pause-on-visibility-hidden logic are all answers to browser rules. A desktop app has none
-// of them: the device opens when the engine first asks for a sound and stays open.
+// The device opens when the engine first asks for a sound. The app-lifecycle policy (AUD.1) is
+// eden_native_audio_suspend(): leaving the foreground closes every voice, channel and device (and, on
+// iOS, deactivates the session); coming back replays the channels that were playing. On iOS the session
+// is SDL's, category Ambient (mixes with other apps, obeys the silent switch, ducks nobody), and the
+// music channel stays silent while another app's audio asks for it (secondaryAudioShouldBeSilencedHint).
 
 #include "../../../Classes/SimpleAudioEngine.h"
 #include "SimpleAudioEngine_native.h"
-// The Apple frameworks are reached ONLY through this C wall — see AppleAudio_native.h for why
-// they cannot be #imported here (the port shadows <AudioToolbox/...> and <AVFoundation/...> on
-// purpose, and unshadowing them would pull CoreServices into ~80 engine translation units).
-#include "AppleAudio_native.h"
+#include "PortableAudio_native.h"
 
 #include "../../../port/src/shim/foundation/platform_shims.h"   // eden_platform_bundle_root
 
 #include <SDL3/SDL.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IOS
+extern "C" int eden_ios_audio_secondary_silenced(void);   // AppleSession_native.mm
+extern "C" int eden_ios_audio_set_active(int on);
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -74,8 +58,30 @@ namespace {
 // a few seconds, so every sound the engine fires would be decoded and queued at ~50x real time.
 bool g_enabled = true;
 bool g_deviceTried = false;
+bool g_suspended = false;         // AUD.1: between eden_native_audio_suspend(1) and (0): no device, no sound
 SDL_AudioDeviceID g_device = 0;
 SDL_AudioSpec g_deviceSpec = {SDL_AUDIO_F32, 2, 48000};
+
+// Every SDL audio open goes through here first. The category hint is read by SDL's iOS backend at each
+// device open (UpdateAudioSession), so it is set before the first one; other platforms ignore it.
+bool init_audio_subsystem() {
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "ambient");
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) return true;
+    std::fprintf(stderr, "[eden-audio] SDL_InitSubSystem(AUDIO) failed: %s\n", SDL_GetError());
+    return false;
+}
+
+// AUD.1: another app's audio asks games to keep their soundtrack quiet. Read at each music track start
+// and on the way back to the foreground; only channel 0 obeys it (ambience and effects still play).
+int g_otherAudioOverride = -1;    // --background-selftest's stand-in for the iOS hint; -1 = ask the OS
+bool other_audio_silences_music() {
+    if (g_otherAudioOverride >= 0) return g_otherAudioOverride != 0;
+#if defined(__APPLE__) && TARGET_OS_IOS
+    return eden_ios_audio_secondary_silenced() != 0;
+#else
+    return false;
+#endif
+}
 
 // ---------------------------------------------------------------------------------------------
 // Path resolution
@@ -100,14 +106,13 @@ struct Clip {
     bool ok() const { return !pcm.empty() && channels > 0 && rate > 0; }
 };
 
-// path in, interleaved signed-16 PCM out. The platform half lives behind AppleAudio_native.h;
-// the Linux leg replaces THAT and leaves everything below untouched.
+// path in, interleaved signed-16 PCM out (PortableAudio_native.h).
 bool decode_file(const std::string& path, Clip* out) {
     Sint16* pcm = nullptr;
     int frames = 0, channels = 0, rate = 0;
-    if (!eden_apple_audio_decode(path.c_str(), &pcm, &frames, &channels, &rate)) return false;
+    if (!eden_audio_decode(path.c_str(), &pcm, &frames, &channels, &rate)) return false;
     out->pcm.assign(pcm, pcm + (size_t)frames * (size_t)channels);
-    eden_apple_audio_free(pcm);
+    eden_audio_free(pcm);
     out->channels = channels;
     out->rate = rate;
     return out->ok();
@@ -129,6 +134,7 @@ struct Voice {
     const Clip* clip = nullptr;
     bool loop = false;
     bool paused = false;
+    float gain = 1.0f;    // AUD.3b: the engine's per-voice distance gain, times the effects slider and master
 };
 std::vector<Voice> g_voices;
 unsigned int g_nextVoiceId = 1;
@@ -137,18 +143,23 @@ unsigned int g_nextVoiceId = 1;
 // noise with no throttle of its own, and a TNT chain reaction can ask for dozens in one frame.
 constexpr size_t kMaxVoices = 48;
 
+// AUD.0: what the backend did, for --audio-bench (and any run that wants the numbers). Diagnostics only: plain
+// counters on the main thread, nothing reads them back.
+struct Stats {
+    int voicePeak = 0, voicesRefused = 0, decodes = 0, channelOpens = 0;
+    double decodeMs = 0, decodeMsMax = 0, channelOpenMsMax = 0, tickMsMax = 0;
+} g_stats;
+double ms_since(Uint64 t0) { return (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency(); }
+
 // Defined with the channel model further down; declared here because shutdown has to reach it.
 void destroy_all_channels();
 
 bool ensure_device() {
-    if (!g_enabled) return false;
+    if (!g_enabled || g_suspended) return false;
     if (g_device) return true;
     if (g_deviceTried) return false;
     g_deviceTried = true;
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "[eden-audio] SDL_InitSubSystem(AUDIO) failed: %s\n", SDL_GetError());
-        return false;
-    }
+    if (!init_audio_subsystem()) return false;
     g_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
     if (!g_device) {
         std::fprintf(stderr, "[eden-audio] SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
@@ -198,7 +209,13 @@ const Clip* clip_for(const char* name) {
 
     Clip c;
     const std::string path = resolve_path(name);
-    if (path.empty() || !decode_file(path, &c)) {
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    const bool decoded = !path.empty() && decode_file(path, &c);
+    const double ms = ms_since(t0);
+    ++g_stats.decodes;
+    g_stats.decodeMs += ms;
+    if (ms > g_stats.decodeMsMax) g_stats.decodeMsMax = ms;
+    if (!decoded) {
         std::fprintf(stderr, "[eden-audio] cannot decode '%s'\n", name);
         c = Clip();                       // negative-cached: never retried
     }
@@ -225,6 +242,7 @@ extern "C" void eden_native_audio_set_enabled(int on) {
 // this the pool fills up and the 48-voice ceiling starts refusing new sounds after a few minutes.
 extern "C" void eden_native_audio_tick(void) {
     if (!g_device) return;
+    const Uint64 t0 = SDL_GetPerformanceCounter();
     for (size_t i = 0; i < g_voices.size();) {
         Voice& v = g_voices[i];
         const int avail = SDL_GetAudioStreamAvailable(v.stream);
@@ -239,6 +257,8 @@ extern "C" void eden_native_audio_tick(void) {
         }
         ++i;
     }
+    const double ms = ms_since(t0);
+    if (ms > g_stats.tickMsMax) g_stats.tickMsMax = ms;
 }
 
 extern "C" int eden_native_audio_probe(const char* name, int* frames, int* channels, int* rate) {
@@ -251,6 +271,20 @@ extern "C" int eden_native_audio_probe(const char* name, int* frames, int* chann
 }
 
 extern "C" int eden_native_audio_voice_count(void) { return (int)g_voices.size(); }
+extern "C" float eden_native_audio_voice_gain(unsigned int id) {   // AUD.3b; 0 = the newest voice
+    if (g_voices.empty()) return -1.0f;
+    if (id == 0) return g_voices.back().gain;
+    for (const Voice& v : g_voices) if (v.id == id) return v.gain;
+    return -1.0f;
+}
+
+extern "C" int eden_native_audio_stats(char* buf, int n) {
+    return std::snprintf(buf, (size_t)n,
+        "{\"clips\":%d,\"clip_bytes\":%lld,\"voices\":%d,\"voice_peak\":%d,\"voices_refused\":%d,\"decodes\":%d,"
+        "\"decode_ms\":%.1f,\"decode_ms_max\":%.2f,\"channel_opens\":%d,\"channel_open_ms_max\":%.2f,\"tick_ms_max\":%.3f}",
+        (int)g_clips.size(), eden_native_audio_clip_bytes(), (int)g_voices.size(), g_stats.voicePeak, g_stats.voicesRefused,
+        g_stats.decodes, g_stats.decodeMs, g_stats.decodeMsMax, g_stats.channelOpens, g_stats.channelOpenMsMax, g_stats.tickMsMax);
+}
 
 // QA.18: the decoded-PCM cache, for --mem-trace and the low-memory path.
 extern "C" int eden_native_audio_clip_count(void) { return (int)g_clips.size(); }
@@ -280,7 +314,7 @@ extern "C" void eden_native_audio_shutdown(void) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The six streaming channels (0 = music, 1-5 = ambience), AVAudioPlayer-backed
+// The six streaming channels (0 = music, 1-5 = ambience), PortableAudio streams
 // ---------------------------------------------------------------------------------------------
 // The volume split is web's, exactly: `userVolume` is the settings slider, `engineFade` is the
 // per-frame crossfade Resources::update computes, and the player's volume is their product. They
@@ -289,61 +323,90 @@ extern "C" void eden_native_audio_shutdown(void) {
 namespace {
 
 constexpr int kChannelCount = 6;   // AT.2d: channel 5 = ambience layer 4 (rain)
-EdenApplePlayer* g_players[kChannelCount] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+EdenAudioPlayer* g_players[kChannelCount] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
 std::string g_channelName[kChannelCount];
 float g_channelUserVolume[kChannelCount] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 float g_channelFade[kChannelCount] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+bool g_musicSilenced = false;     // AUD.1: channel 0 started while other audio asked for quiet
+// AUD.1: while suspended there are no players; what each channel should play on the way back lives here
+// (filled by the suspend, kept current by the engine's play/stop calls in between).
+std::string g_resumeName[kChannelCount];
+bool g_resumeLoop[kChannelCount] = {};
 
 float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+float voice_gain(const Voice& v) { return clamp01(g_effectsVolume) * master_gain() * clamp01(v.gain); }
+
+// The channel's own volume: slider x engine fade x the music gate. Master is applied on top.
+float channel_level(int ch) {
+    return (ch == 0 && g_musicSilenced) ? 0.0f : clamp01(g_channelUserVolume[ch]) * clamp01(g_channelFade[ch]);
+}
 
 void apply_channel_volume(int ch) {
     if (ch < 0 || ch >= kChannelCount || !g_players[ch]) return;
-    eden_apple_player_set_volume(g_players[ch],
-                                 clamp01(g_channelUserVolume[ch]) * clamp01(g_channelFade[ch]) * master_gain());
+    eden_audio_player_set_volume(g_players[ch], channel_level(ch) * master_gain());
+}
+
+// A music track is starting: decide the gate for it (stock 2.1's "effects, plus music if no other audio").
+void gate_music(int ch) {
+    if (ch != 0) return;
+    g_musicSilenced = other_audio_silences_music();
+    if (g_musicSilenced) std::fprintf(stderr, "[eden-audio] other audio is playing: music stays silent\n");
 }
 
 void play_channel(int ch, const char* name, bool loop) {
     if (!g_enabled || ch < 0 || ch >= kChannelCount || !name || !*name) return;
+    if (g_suspended) { g_resumeName[ch] = name; g_resumeLoop[ch] = loop; return; }
     // Same as the web twin: asking for the track that is already on this channel is a resume, not
-    // a restart. Resources::update re-asserts the current ambience bed on every frame it is in
-    // range, so restarting here would retrigger the file 60 times a second.
+    // a restart (Resources re-issues the rain play every 60 frames while it reports not playing).
+    // A channel only starts a new file when its layer switches.
     if (g_players[ch] && g_channelName[ch] == name) {
-        eden_apple_player_set_loop(g_players[ch], loop ? 1 : 0);
-        if (!eden_apple_player_is_playing(g_players[ch])) eden_apple_player_play(g_players[ch]);
+        g_resumeLoop[ch] = loop;
+        eden_audio_player_set_loop(g_players[ch], loop ? 1 : 0);
+        if (!eden_audio_player_is_playing(g_players[ch])) {
+            gate_music(ch);
+            apply_channel_volume(ch);
+            eden_audio_player_play(g_players[ch]);
+        }
         return;
     }
     const std::string path = resolve_path(name);
-    if (path.empty()) return;
-    EdenApplePlayer* p = eden_apple_player_create(path.c_str());
+    if (path.empty() || !init_audio_subsystem()) return;
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    EdenAudioPlayer* p = eden_audio_player_create(path.c_str());
+    const double openMs = ms_since(t0);
+    ++g_stats.channelOpens;
+    if (openMs > g_stats.channelOpenMsMax) g_stats.channelOpenMsMax = openMs;
     if (!p) {
-        const char* e = eden_apple_audio_last_error();
+        const char* e = eden_audio_last_error();
         std::fprintf(stderr, "[eden-audio] channel %d cannot open '%s': %s\n",
                      ch, name, e ? e : "?");
         return;
     }
-    if (g_players[ch]) eden_apple_player_destroy(g_players[ch]);
+    if (g_players[ch]) eden_audio_player_destroy(g_players[ch]);
     g_players[ch] = p;
     g_channelName[ch] = name;
-    eden_apple_player_set_loop(p, loop ? 1 : 0);
+    g_resumeLoop[ch] = loop;
+    eden_audio_player_set_loop(p, loop ? 1 : 0);
+    gate_music(ch);
     apply_channel_volume(ch);
-    eden_apple_player_play(p);
+    eden_audio_player_play(p);
     // Worth a line: which file a channel switched to is the only externally visible trace of the
     // engine's ambience-bed selection, and a bed that never starts and a bed that starts silently
     // look identical from outside.
     std::fprintf(stderr, "[eden-audio] channel %d -> %s (loop=%d, vol=%.2f)\n",
-                 ch, name, loop ? 1 : 0,
-                 clamp01(g_channelUserVolume[ch]) * clamp01(g_channelFade[ch]));
+                 ch, name, loop ? 1 : 0, channel_level(ch));
 }
 
 void stop_channel(int ch) {
-    if (ch < 0 || ch >= kChannelCount || !g_players[ch]) return;
-    eden_apple_player_stop(g_players[ch]);
+    if (ch < 0 || ch >= kChannelCount) return;
+    if (g_suspended) g_resumeName[ch].clear();
+    if (g_players[ch]) eden_audio_player_stop(g_players[ch]);
 }
 
 void destroy_all_channels() {
     for (int ch = 0; ch < kChannelCount; ++ch) {
         if (!g_players[ch]) continue;
-        eden_apple_player_destroy(g_players[ch]);
+        eden_audio_player_destroy(g_players[ch]);
         g_players[ch] = nullptr;
         g_channelName[ch].clear();
     }
@@ -351,10 +414,52 @@ void destroy_all_channels() {
 
 }  // namespace
 
+// AUD.1. Leaving the foreground ends all audio I/O, because on iOS an app whose session stays active with
+// its I/O running keeps the volume buttons on media volume and holds the session: voices go (as on
+// SDL_EVENT_LOW_MEMORY; the next play makes new ones), channels go but are remembered, the device closes
+// (a paused logical device leaves the physical one running), then the session is deactivated. Coming back
+// reactivates it and replays the remembered channels from the start, the music gate decided afresh.
+extern "C" void eden_native_audio_suspend(int on) {
+    if ((on != 0) == g_suspended) return;
+    if (on) {
+        for (int ch = 0; ch < kChannelCount; ++ch) {
+            const bool playing = g_players[ch] && eden_audio_player_is_playing(g_players[ch]);
+            g_resumeName[ch] = playing ? g_channelName[ch] : std::string();
+        }
+        for (Voice& v : g_voices) SDL_DestroyAudioStream(v.stream);
+        g_voices.clear();
+        destroy_all_channels();
+        if (g_device) { SDL_CloseAudioDevice(g_device); g_device = 0; }
+        g_deviceTried = false;    // the next effect after the return opens it again
+        g_suspended = true;
+#if defined(__APPLE__) && TARGET_OS_IOS
+        eden_ios_audio_set_active(0);
+#endif
+        return;
+    }
+    g_suspended = false;
+#if defined(__APPLE__) && TARGET_OS_IOS
+    eden_ios_audio_set_active(1);
+#endif
+    for (int ch = 0; ch < kChannelCount; ++ch) {
+        if (g_resumeName[ch].empty()) continue;
+        const std::string name = g_resumeName[ch];
+        g_resumeName[ch].clear();
+        play_channel(ch, name.c_str(), g_resumeLoop[ch]);
+    }
+}
+
+extern "C" int eden_native_audio_device_open(void) { return g_device ? 1 : 0; }
+extern "C" void eden_native_audio_test_other_audio(int playing) { g_otherAudioOverride = playing; }
+
 // Channel probes, defined here because they read the channel model just above.
 extern "C" float eden_native_audio_channel_volume(int ch) {
     if (ch < 0 || ch >= kChannelCount || !g_players[ch]) return -1.0f;
-    return clamp01(g_channelUserVolume[ch]) * clamp01(g_channelFade[ch]);
+    return channel_level(ch);
+}
+
+extern "C" unsigned int eden_native_audio_channel_device(int ch) {
+    return (ch < 0 || ch >= kChannelCount) ? 0 : eden_audio_player_device(g_players[ch]);
 }
 
 extern "C" const char* eden_native_audio_channel_name(int ch) {
@@ -381,12 +486,12 @@ SimpleAudioEngine* SimpleAudioEngine::sharedEngine() {
 
 void SimpleAudioEngine::end() { eden_native_audio_shutdown(); }
 
-unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop) {
+unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop, float gain) {
     if (!g_enabled || !pszFilePath) return 0;
     if (!ensure_device()) return 0;
     const Clip* c = clip_for(pszFilePath);
     if (!c) return 0;
-    if (g_voices.size() >= kMaxVoices) return 0;    // drop rather than stall; see kMaxVoices
+    if (g_voices.size() >= kMaxVoices) { ++g_stats.voicesRefused; return 0; }   // drop rather than stall; see kMaxVoices
 
     SDL_AudioSpec srcSpec;
     srcSpec.format = SDL_AUDIO_S16;
@@ -394,7 +499,7 @@ unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop) 
     srcSpec.freq = c->rate;
     SDL_AudioStream* s = SDL_CreateAudioStream(&srcSpec, &g_deviceSpec);
     if (!s) return 0;
-    SDL_SetAudioStreamGain(s, clamp01(g_effectsVolume) * master_gain());
+    SDL_SetAudioStreamGain(s, clamp01(g_effectsVolume) * master_gain() * clamp01(gain));
     SDL_PutAudioStreamData(s, c->pcm.data(), clip_bytes(*c));
     if (bLoop) SDL_PutAudioStreamData(s, c->pcm.data(), clip_bytes(*c));   // one copy of headroom
     if (!SDL_BindAudioStream(g_device, s)) { SDL_DestroyAudioStream(s); return 0; }
@@ -404,8 +509,15 @@ unsigned int SimpleAudioEngine::playEffect(const char* pszFilePath, bool bLoop) 
     v.stream = s;
     v.clip = c;
     v.loop = bLoop;
+    v.gain = gain;
     g_voices.push_back(v);
+    if ((int)g_voices.size() > g_stats.voicePeak) g_stats.voicePeak = (int)g_voices.size();
     return v.id;
+}
+
+void SimpleAudioEngine::setEffectGain(unsigned int nSoundId, float gain) {
+    for (Voice& v : g_voices)
+        if (v.id == nSoundId) { v.gain = gain; SDL_SetAudioStreamGain(v.stream, voice_gain(v)); return; }
 }
 
 void SimpleAudioEngine::stopEffect(unsigned int nSoundId) {
@@ -469,11 +581,11 @@ void SimpleAudioEngine::unloadEffect(const char* pszFilePath) {
 float SimpleAudioEngine::getEffectsVolume() { return g_effectsVolume; }
 void SimpleAudioEngine::setEffectsVolume(float volume) {
     g_effectsVolume = clamp01(volume);
-    for (Voice& v : g_voices) SDL_SetAudioStreamGain(v.stream, g_effectsVolume * master_gain());
+    for (Voice& v : g_voices) SDL_SetAudioStreamGain(v.stream, voice_gain(v));
 }
 
 static void reapply_all_volumes() {
-    for (Voice& v : g_voices) SDL_SetAudioStreamGain(v.stream, g_effectsVolume * master_gain());
+    for (Voice& v : g_voices) SDL_SetAudioStreamGain(v.stream, voice_gain(v));
     for (int ch = 0; ch < kChannelCount; ++ch) apply_channel_volume(ch);
 }
 
@@ -483,12 +595,12 @@ void SimpleAudioEngine::playBackgroundMusic(const char* pszFilePath, bool bLoop)
     play_channel(0, pszFilePath, bLoop);
 }
 void SimpleAudioEngine::stopBackgroundMusic(bool bReleaseData) { (void)bReleaseData; stop_channel(0); }
-void SimpleAudioEngine::pauseBackgroundMusic()  { if (g_players[0]) eden_apple_player_pause(g_players[0]); }
-void SimpleAudioEngine::resumeBackgroundMusic() { if (g_players[0]) eden_apple_player_play(g_players[0]); }
-void SimpleAudioEngine::rewindBackgroundMusic() { if (g_players[0]) eden_apple_player_rewind(g_players[0]); }
+void SimpleAudioEngine::pauseBackgroundMusic()  { if (g_players[0]) eden_audio_player_pause(g_players[0]); }
+void SimpleAudioEngine::resumeBackgroundMusic() { if (g_players[0]) eden_audio_player_play(g_players[0]); }
+void SimpleAudioEngine::rewindBackgroundMusic() { if (g_players[0]) eden_audio_player_rewind(g_players[0]); }
 bool SimpleAudioEngine::willPlayBackgroundMusic() { return true; }
 bool SimpleAudioEngine::isBackgroundMusicPlaying() {
-    return g_players[0] && eden_apple_player_is_playing(g_players[0]);
+    return g_players[0] && eden_audio_player_is_playing(g_players[0]);
 }
 // Music has the same user/fade split as the ambience channels: Volume is the settings slider,
 // Fade is Resources::update's song crossfade. (They used to share one knob, last write wins, and
@@ -511,7 +623,7 @@ void SimpleAudioEngine::stopAmbience(int layer) { stop_channel(layer + 1); }
 bool SimpleAudioEngine::isAmbiencePlaying(int layer) {
     const int ch = layer + 1;
     return ch >= 0 && ch < kChannelCount && g_players[ch] &&
-           eden_apple_player_is_playing(g_players[ch]) != 0;
+           eden_audio_player_is_playing(g_players[ch]) != 0;
 }
 void SimpleAudioEngine::setAmbienceFade(int layer, float fade) {
     const int ch = layer + 1;

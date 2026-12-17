@@ -25,6 +25,7 @@ extern int CAMERA_VIEW;
 #define THIRD_PERSON (CAMERA_VIEW!=0)
 
 #define EXPLOSION_RADIUS 5
+#define EXPLOSION_SOUND_RANGE 48.0f   // blocks: a TNT or firework burst is heard out to here (Resources::distanceGain)
 
 // STOCK_BLOCK_MAX: the highest stock block id. 127 since Stage D.2a (2026-10-10): ids 112-127 are
 // the blocks the 2026 game added to NewFormat256z worlds. The stock id space is FULL -- the next

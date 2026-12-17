@@ -15,8 +15,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   `Classes/SimpleAudioEngine.mm` (C++ wrapper) over `SimpleAudioEngine_objc` / `CocosDenshion` /
   `CDAudioManager` (OpenAL). *Port:* none of that is compiled; `port/src/seam/SimpleAudioEngine_native.cpp`
   implements the contract (effects decoded once and mixed as `SDL_AudioStream`s; music + five ambience
-  layers streamed), decoding through `AppleAudio_native.mm` (Apple) or `PortableAudio_native.cpp`
-  (Linux/Windows). Gate: `--audio-selftest` (CI; decoders, mixer, slider vs fade).
+  layers streamed), decoding and streaming through `PortableAudio_native.cpp` on every platform. Gate: `--audio-selftest` (CI; decoders, mixer, slider vs fade).
 - Sound assets: the hundreds of `.caf`/`.mp3` files under `media/` (block break/build per material
   with up to 8 variants, footsteps, creature voice sets per species×emotion×5, ambience loops, UI
   clicks, music: only `media/music/title-new.mp3`, the Suno-made title track; the stock Eden tracks were removed in LG.5).
@@ -168,14 +167,23 @@ the entire audio layer (sound effects, ambience, music, creature voices).
     is actually being left — see `docs/world-and-terrain.md`.
   - The touch-only sounds below additionally needed a settings toggle and a real
     touch-vs-synthetic check — see the touch-controls paragraph.
-- Burn loop management: `startedBurn(length)/endBurnId/endBurn` reference-count the
+- Burn loop management: `startedBurn(length, pos)/endBurnId/endBurn` reference-count the
   fire loop so 50 burning blocks don't play 50 loops.
 - `soundEventBed(action[, location])`/`soundEventProximity(action[, location])` —
-  positional triggers (distance attenuation), one call per independent ambience layer
-  (see below). `soundEvent` (singular) no longer exists as of the web port's
+  one call per independent ambience layer (see below). The bed's distance term (`2·(12−d)/12`, ×2 for
+  most types) barely moves for the locations the callers pass (the player's own position or a point at
+  most 9 blocks above or below it), and values over 1 clamp: the bed is 0.7 for open land and the
+  biomes, 0.14 for the oasis, 1 for cave/underwater/sky. Water/lava, portal and golden-cube
+  layers use `Resources::distanceGain` (below). `soundEvent` (singular) no longer exists as of the web port's
   audio-channel split — every call site names the layer it means.
+- **One distance rule:** `Resources::distanceGain(pos, range)` is 1 at the source and falls linearly to 0
+  at `range` blocks from the player. Creature voices (`voSound`, 12), TNT and firework bursts
+  (`playSoundAt`, `EXPLOSION_SOUND_RANGE` 48), the fire loop (one voice at the gain of the nearest burning
+  node, 20, refreshed each frame from `Resources::update`), water/lava (7) and the portal and golden-cube
+  layers (15) all use it. The façade carries it as a per-voice gain (`playEffect(name, loop, gain)`,
+  `setEffectGain(id, gain)`) that the effects slider and master volume multiply.
 - `voSound(action, creatureType, location)` — creature voice lines
-  (`VO_*` actions × 7 species × 5 variants).
+  (`VO_*` actions × 7 species × 5 variants), at `distanceGain(location, 12)`; none beyond 12 blocks.
 - Ambience: `NUM_AMBIENT 17` environment loops (`AMBIENT_UNDERWATER`, `_CAVE`,
   `_GRASSLANDS`, `_PYRAMID`, `_NIGHT`…), split into **four** independent, simultaneously-
   audible layers (plus the rain layer 4 below) (each with its own crossfade state, stepped every frame in
@@ -238,7 +246,12 @@ the entire audio layer (sound effects, ambience, music, creature voices).
     fully independent channels now (see `Classes/SimpleAudioEngine.h`'s `playAmbience`/
     `setAmbienceFade`/`setAmbienceVolume` family, a port addition implemented in
     `SimpleAudioEngine_native.cpp`; see `port/docs/resources-and-audio.md`). `playAmbience`'s `layer` parameter: 0=bed,
-    1=water/lava proximity, 2=portal proximity, 3=treasure-cube proximity.
+    1=water/lava proximity, 2=portal proximity, 3=treasure-cube proximity, 4=rain. Each layer is written only through its
+    own layer number and a channel play replaces only that channel, which is why one layer can never cut another off
+    (stock 2.1 played every ambience through the one music channel, so lava near a biome replaced its bed).
+  - Fades step 6 per second (`FADE_PER_SECOND`, scaled by the frame time), so they take the same time at any frame rate.
+    While the player is underwater or above `T_HEIGHT−9`, `Player.cpp` skips the proximity scans and
+    switches the proximity, portal and golden-cube layers off instead, so they fade out rather than freeze.
 - Music: `playMenuTune/stopMenuTune` — title screen rotates randomly (no immediate
   repeat) through `NUM_TITLE_SONGS 1` track (`titleSongFiles`: `title-new.mp3`; LG.5 removed the stock tracks),
   cued non-looping and advanced to the next random track by a per-frame
@@ -249,6 +262,8 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   and the Music setting's side effect is `Resources::musicToggled()` — title tune in the menu, the
   next in-game song in a world. The port used to call `playMenuTune()` on every switch-on, which
   started a title track over gameplay.
+  On iOS a track started while another app plays audio stays silent (the port's music gate,
+  port/docs/resources-and-audio.md).
 - User toggles `playmusic`/`playsound` come from the settings menu.
 
 ## Lifecycle

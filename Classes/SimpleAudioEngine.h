@@ -203,10 +203,12 @@ public:
     @param pszFilePath The path of the effect file,or the FileName of T_SoundResInfo
     @bLoop Whether to loop the effect playing, default value is false
     */
-    unsigned int playEffect(const char* pszFilePath, bool bLoop);
+    unsigned int playEffect(const char* pszFilePath, bool bLoop, float gain = 1.0f);
     unsigned int playEffect(const char* pszFilePath) {
-    	return this->playEffect(pszFilePath, false);
+    	return this->playEffect(pszFilePath, false, 1.0f);
     }
+    // AUD.3b: a voice's own gain (distance), 0..1; the effects slider and master multiply it.
+    void setEffectGain(unsigned int nSoundId, float gain);
 
     /**
     @brief Pause playing sound effect

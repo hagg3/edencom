@@ -236,6 +236,7 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // relaunch. Console name stays video.sharp_ui; drawn on the Experiments tab.
   { "sharp_ui",          "Force sharp UI",    "Video",     KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL, NULL, "Experiments" },
   // MB.4: the small-blocks size control (Build long-press, key X) exists only while this is on (default off).
+  { "small_blocks",      "Small blocks",      "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Half and quarter blocks (Build long-press, key X). Off hides the size control; existing small blocks stay.", NULL },
   { "developer_tools",   "Developer tools",   "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Developer console and debug menu", NULL },
   // DN.2 (WORKING/day-night-cycle-plan-2026-10-31.md U1): the clock runs and is saved per world, but
     // MP.8: comma-separated matchmaker addresses (host[:port], default 27020); empty = no Matchmakers tab.
@@ -549,6 +550,7 @@ static void apply_preset_knob(int i, float, bool) { eden_preset_sync(i); }
 static void apply_atmo_element(int, float, bool commit) { if (commit) eden_atmo_sync(); }
 static Player* settings_player(void) { return World::getWorld ? World::getWorld->player : nullptr; }
 extern bool DEV_TOOLS_ALLOWED;   // Classes/DebugMenu.cpp
+extern bool SMALL_BLOCKS_ENABLED;   // Classes/Hud.cpp
 extern bool touchControlsSoundEnabled;
 extern bool nightAmbienceEnabled;
 static const SettingBinding kBindings[] = {
@@ -668,6 +670,7 @@ static const SettingBinding kBindings[] = {
   { "display_layout",  &eden_display_layout, [](int, float, bool) { eden_display_refresh(); } },
 
   { "camera_view",     nullptr, [](int, float v, bool) { eden_set_camera_view((int)lroundf(v)); } },
+  { "small_blocks",    nullptr, [](int, float v, bool) { SMALL_BLOCKS_ENABLED = on(v); } },
   { "developer_tools", nullptr, [](int, float v, bool) { DEV_TOOLS_ALLOWED = on(v); } },   // SIM.6: one row drives the console button and the Debug menu
 
   { "autosave",        nullptr, [](int, float v, bool) {

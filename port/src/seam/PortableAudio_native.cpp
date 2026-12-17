@@ -1,13 +1,5 @@
-// PortableAudio_native.cpp — the non-Apple implementation of AppleAudio_native.h's wall.
-// Phase N Stage 3.5 (WORKING/phase-n-stage3plus-plan-2026-09-05.md).
-//
-// AppleAudio_native.h was written in Stage 2 with this file in mind: it names exactly the two jobs
-// the audio backend cannot do without a platform ("decode any format" and "stream one long file")
-// and nothing else. Everything above it — the voice pool, the clip cache, the five-channel model,
-// the user/fade volume split, the SimpleAudioEngine façade — is in
-// src/seam/SimpleAudioEngine_native.cpp, is already portable, and is UNCHANGED by this file's
-// existence. That is the whole point of the wall, and it is why the biggest item in Stage 3 is
-// one new file rather than a second audio backend.
+// PortableAudio_native.cpp — the one audio backend under SimpleAudioEngine_native.cpp, on every platform
+// (macOS and iOS included since AUD.2): decode a file, stream a long one. See PortableAudio_native.h.
 //
 // WHAT THE LIBRARY ACTUALLY IS — measured, not assumed, because Stage 2 already learned that
 // guessing here is expensive (the plan's "port the LPCM decoder" advice would have left every
@@ -39,7 +31,7 @@
 // "44100 vs 22050" is not this file's problem, and a decoder here must report the file's true rate
 // rather than normalising it.
 
-#include "AppleAudio_native.h"
+#include "PortableAudio_native.h"
 
 #include <SDL3/SDL.h>
 
@@ -400,7 +392,7 @@ bool decode_aiff(const std::vector<unsigned char>& buf, std::vector<int16_t>* pc
 // =============================================================================================
 extern "C" {
 
-int eden_apple_audio_decode(const char* path, int16_t** pcm, int* frames, int* channels,
+int eden_audio_decode(const char* path, int16_t** pcm, int* frames, int* channels,
                             int* rate) {
   if (!path || !pcm || !frames || !channels || !rate) return 0;
   g_lastError[0] = '\0';
@@ -439,8 +431,7 @@ int eden_apple_audio_decode(const char* path, int16_t** pcm, int* frames, int* c
     const bool ok = (kind == CONTAINER_CAF) ? decode_caf(buf, &out, frames, channels, rate)
                                             : decode_aiff(buf, &out, frames, channels, rate);
     if (!ok || out.empty()) return 0;
-    // malloc, not new[]: eden_apple_audio_free is a plain C free on the Apple implementation too,
-    // and the header's contract says the buffer belongs to the caller.
+    // malloc, not new[]: eden_audio_free is a plain C free and the header says the buffer belongs to the caller.
     const size_t bytes = out.size() * sizeof(int16_t);
     int16_t* mem = (int16_t*)malloc(bytes);
     if (!mem) { set_error("out of memory decoding '%s'", path); return 0; }
@@ -453,21 +444,21 @@ int eden_apple_audio_decode(const char* path, int16_t** pcm, int* frames, int* c
   return 0;
 }
 
-void eden_apple_audio_free(int16_t* pcm) { free(pcm); }
+void eden_audio_free(int16_t* pcm) { free(pcm); }
 
-const char* eden_apple_audio_last_error(void) { return g_lastError[0] ? g_lastError : nullptr; }
+const char* eden_audio_last_error(void) { return g_lastError[0] ? g_lastError : nullptr; }
 
 }  // extern "C"
 
 // =============================================================================================
 // The streaming player
 // =============================================================================================
-// AVAudioPlayer's replacement, and structurally a much smaller thing than the name suggests: five
+// One streaming channel, structurally a much smaller thing than the name suggests: five
 // of these ever exist (music plus four ambience beds), each plays one file, and the only states
 // are playing / paused / stopped / finished.
 //
 // SDL_OpenAudioDeviceStream gives a LOGICAL device with a pull callback, which is exactly the
-// AVAudioPlayer shape — SDL asks for more bytes, this decodes some. It is deliberately NOT bound
+// pull shape — SDL asks for more bytes, this decodes some. It is deliberately NOT bound
 // to the effects device SimpleAudioEngine_native.cpp opens: SDL3 multiplexes logical devices onto
 // one physical device itself, and keeping them separate means a music track cannot be affected by
 // the effects voice pool's stream churn.
@@ -495,7 +486,7 @@ struct StreamSource {
 
 }  // namespace
 
-struct EdenApplePlayer {
+struct EdenAudioPlayer {
   SDL_AudioStream* stream = nullptr;
   StreamSource src;
   std::vector<int16_t> scratch;
@@ -533,7 +524,7 @@ bool source_open(StreamSource* s, const char* path) {
   // what "stream" means for a format whose decoder is already whole-file.
   int16_t* pcm = nullptr;
   int frames = 0, ch = 0, rate = 0;
-  if (!eden_apple_audio_decode(path, &pcm, &frames, &ch, &rate)) return false;
+  if (!eden_audio_decode(path, &pcm, &frames, &ch, &rate)) return false;
   s->mem.assign(pcm, pcm + (size_t)frames * (size_t)ch);
   free(pcm);
   s->kind = StreamSource::MEMORY;
@@ -575,7 +566,7 @@ size_t source_read(StreamSource* s, int16_t* dst, size_t frames) {
 
 void SDLCALL stream_callback(void* userdata, SDL_AudioStream* stream, int additional, int total) {
   (void)total;
-  EdenApplePlayer* p = (EdenApplePlayer*)userdata;
+  EdenAudioPlayer* p = (EdenAudioPlayer*)userdata;
   if (!p || additional <= 0 || !p->playing || p->finished) return;
 
   const int frameBytes = p->src.channels * (int)sizeof(int16_t);
@@ -607,7 +598,7 @@ void SDLCALL stream_callback(void* userdata, SDL_AudioStream* stream, int additi
 
 extern "C" {
 
-EdenApplePlayer* eden_apple_player_create(const char* path) {
+EdenAudioPlayer* eden_audio_player_create(const char* path) {
   if (!path) return nullptr;
   g_lastError[0] = '\0';
 
@@ -616,7 +607,7 @@ EdenApplePlayer* eden_apple_player_create(const char* path) {
     return nullptr;
   }
 
-  EdenApplePlayer* p = new EdenApplePlayer();
+  EdenAudioPlayer* p = new EdenAudioPlayer();
   if (!source_open(&p->src, path) || p->src.channels <= 0 || p->src.rate <= 0) {
     delete p;
     return nullptr;
@@ -635,18 +626,18 @@ EdenApplePlayer* eden_apple_player_create(const char* path) {
     delete p;
     return nullptr;
   }
-  // Opened paused, like AVAudioPlayer: the caller sets loop and volume before -play.
+  // Opened paused: the caller sets loop and volume before -play.
   return p;
 }
 
-void eden_apple_player_destroy(EdenApplePlayer* p) {
+void eden_audio_player_destroy(EdenAudioPlayer* p) {
   if (!p) return;
   if (p->stream) SDL_DestroyAudioStream(p->stream);   // unbinds and joins the callback first
   source_close(&p->src);
   delete p;
 }
 
-void eden_apple_player_play(EdenApplePlayer* p) {
+void eden_audio_player_play(EdenAudioPlayer* p) {
   if (!p || !p->stream) return;
   SDL_LockAudioStream(p->stream);
   if (p->finished) { source_rewind(&p->src); p->finished = false; }
@@ -655,7 +646,7 @@ void eden_apple_player_play(EdenApplePlayer* p) {
   SDL_ResumeAudioStreamDevice(p->stream);
 }
 
-void eden_apple_player_pause(EdenApplePlayer* p) {
+void eden_audio_player_pause(EdenAudioPlayer* p) {
   if (!p || !p->stream) return;
   SDL_PauseAudioStreamDevice(p->stream);
   SDL_LockAudioStream(p->stream);
@@ -663,7 +654,7 @@ void eden_apple_player_pause(EdenApplePlayer* p) {
   SDL_UnlockAudioStream(p->stream);
 }
 
-void eden_apple_player_stop(EdenApplePlayer* p) {
+void eden_audio_player_stop(EdenAudioPlayer* p) {
   if (!p || !p->stream) return;
   SDL_PauseAudioStreamDevice(p->stream);
   SDL_LockAudioStream(p->stream);
@@ -672,11 +663,11 @@ void eden_apple_player_stop(EdenApplePlayer* p) {
   source_rewind(&p->src);
   SDL_UnlockAudioStream(p->stream);
   // Drop whatever was already queued, or a later -play resumes with stale audio from before the
-  // rewind. AVAudioPlayer's -stop has no such buffer; this is the one place the two differ.
+  // rewind.
   SDL_ClearAudioStream(p->stream);
 }
 
-void eden_apple_player_rewind(EdenApplePlayer* p) {
+void eden_audio_player_rewind(EdenAudioPlayer* p) {
   if (!p || !p->stream) return;
   SDL_LockAudioStream(p->stream);
   source_rewind(&p->src);
@@ -685,21 +676,25 @@ void eden_apple_player_rewind(EdenApplePlayer* p) {
   SDL_ClearAudioStream(p->stream);
 }
 
-void eden_apple_player_set_loop(EdenApplePlayer* p, int loop) {
+void eden_audio_player_set_loop(EdenAudioPlayer* p, int loop) {
   if (!p || !p->stream) return;
   SDL_LockAudioStream(p->stream);
   p->loop = (loop != 0);
   SDL_UnlockAudioStream(p->stream);
 }
 
-void eden_apple_player_set_volume(EdenApplePlayer* p, float v) {
+void eden_audio_player_set_volume(EdenAudioPlayer* p, float v) {
   if (!p || !p->stream) return;
   if (v < 0.0f) v = 0.0f;
   if (v > 1.0f) v = 1.0f;
   SDL_SetAudioStreamGain(p->stream, v);
 }
 
-int eden_apple_player_is_playing(EdenApplePlayer* p) {
+unsigned int eden_audio_player_device(EdenAudioPlayer* p) {
+  return (p && p->stream) ? (unsigned int)SDL_GetAudioStreamDevice(p->stream) : 0;
+}
+
+int eden_audio_player_is_playing(EdenAudioPlayer* p) {
   if (!p || !p->stream) return 0;
   SDL_LockAudioStream(p->stream);
   const int r = (p->playing && !p->finished) ? 1 : 0;

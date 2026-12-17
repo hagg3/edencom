@@ -2,7 +2,7 @@
 
 > **HISTORY. Deleted in G.3 (2026-10-25)** with the Foundation/UIKit shims, `-fobjc-legacy-dispatch` and
 > `--objc-selftest`: Stage G.2b took the engine and every seam off Objective-C, so no target compiles
-> ObjC except the Apple-only walls in `port/src/seam/` (AppleNet, AppleAudio, IOSKeyboard), which use
+> ObjC except the Apple-only walls in `port/src/seam/` (AppleNet, AppleAudio until AUD.2, IOSKeyboard), which use
 > Apple's libobjc. Read the sources at the commit before G.3 (`git log -- port/src/shim/objc`).
 > Written for the web build (retired 2026-10-13), then run by Linux and Windows until G.3.
 

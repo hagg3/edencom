@@ -368,7 +368,7 @@ void Terrain::burnBlock(int x,int z,int y,bool causedByExplosion){
 		
         }else
 			node->life=6;
-		node->sid=Resources::getResources->startedBurn(node->life);
+		node->sid=Resources::getResources->startedBurn(node->life,MakeVector(x+.5f,y+.5f,z+.5f));
 		node->time=node->life;	
 		
 		node->pid=World::getWorld->effects->addFire(x ,z ,y ,0 ,node->life+.3);
@@ -827,7 +827,7 @@ void Terrain::blocktntexplode(int x,int z,int y,int btype){
     //if(color!=0)
     //    Resources::getResources->playSound:S_GOOP_EXPLODE];
     //else
-        Resources::getResources->playSound(S_EXPLODE);
+        Resources::getResources->playSoundAt(S_EXPLODE,MakeVector(x+.5f,y+.5f,z+.5f),EXPLOSION_SOUND_RANGE);
     
     Vector v=MakeVector(x+.5f,y+.5f,z+.5f);
     
@@ -1031,9 +1031,9 @@ void Terrain::explode(int x,int z,int y){
 	
     int color=getColor(x,z,y);
     if(color!=0)
-         Resources::getResources->playSound(S_GOOP_EXPLODE);
+         Resources::getResources->playSoundAt(S_GOOP_EXPLODE,MakeVector(x+.5f,y+.5f,z+.5f),EXPLOSION_SOUND_RANGE);
     else
-        Resources::getResources->playSound(tntSoundForBlast(x,z,y));
+        Resources::getResources->playSoundAt(tntSoundForBlast(x,z,y),MakeVector(x+.5f,y+.5f,z+.5f),EXPLOSION_SOUND_RANGE);
     
     Vector v=MakeVector(x+.5f,y+.5f,z+.5f);
     
