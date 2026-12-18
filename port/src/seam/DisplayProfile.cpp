@@ -198,7 +198,8 @@ static int eden_device_class_override(void) {   // -1 = none
     if (!std::strcmp(e, "desktop"))    return EDEN_DEVICE_DESKTOP;
     if (!std::strcmp(e, "mobile"))     return EDEN_DEVICE_MOBILE;
     if (!std::strcmp(e, "mobile_low")) return EDEN_DEVICE_MOBILE_LOW;
-    std::fprintf(stderr, "[eden-display] EDEN_DEVICE_CLASS=%s ignored (desktop, mobile or mobile_low)\n", e);
+    if (!std::strcmp(e, "mobile_high")) return EDEN_DEVICE_MOBILE_HIGH;
+    std::fprintf(stderr, "[eden-display] EDEN_DEVICE_CLASS=%s ignored (desktop, mobile, mobile_low or mobile_high)\n", e);
     return -1;
 }
 
@@ -209,7 +210,8 @@ extern "C" int eden_device_class(void) {
     if (cached >= 0) return cached;
 #if defined(EDEN_PLATFORM_IOS)
     const int ram_mib = SDL_GetSystemRAM();   // 0 when SDL can't tell: not low
-    cached = (eden_hw_air2_list() || (ram_mib > 0 && ram_mib <= 3072)) ? EDEN_DEVICE_MOBILE_LOW : EDEN_DEVICE_MOBILE;
+    cached = (eden_hw_air2_list() || (ram_mib > 0 && ram_mib <= 3072)) ? EDEN_DEVICE_MOBILE_LOW
+           : ram_mib >= 5500 ? EDEN_DEVICE_MOBILE_HIGH : EDEN_DEVICE_MOBILE;   // 6 GB reports a little under 6144
 #else
     cached = EDEN_DEVICE_DESKTOP;   // N.6-2a: Android = mobile, low at <= 3 GB, once the platform macro exists
 #endif

@@ -660,6 +660,29 @@ int run_shot() {
     }
     tick(20);
     capture("hud-newblock");
+    {   // UI.17: each flat type armed (the button's art only; no copy of it in the 3D view), one painted,
+        // and one out of build mode (the button without its active frame)
+        Hud* hud = World::getWorld->hud;
+        static const int kFlat[] = {TYPE_GOLDEN_CUBE, TYPE_DOOR_TOP, TYPE_PORTAL_TOP, TYPE_FLOWER};
+        static const char* const kName[] = {"hud-arm-gold", "hud-arm-door", "hud-arm-portal", "hud-arm-flower"};
+        const int keepType = hud->blocktype, keepPaint = hud->block_paintcolor, keepMode = hud->mode;
+        for (int i = 0; i < 4; ++i) {
+            hud->blocktype = kFlat[i];
+            tick(10);
+            capture(kName[i]);
+        }
+        hud->blocktype = TYPE_DOOR_TOP;
+        hud->block_paintcolor = 14;
+        tick(10);
+        capture("hud-arm-door-painted");
+        hud->mode = MODE_MINE;
+        tick(10);
+        capture("hud-arm-door-mine");
+        hud->blocktype = keepType;
+        hud->block_paintcolor = keepPaint;
+        hud->mode = keepMode;
+        tick(2);
+    }
     // D.3c: SIGN armed (the HUD's current-block button shows its caption), then its prompt.
     if (Hud::pickerToolEnabled(HUD_TOOL_SIGN)) {
         tap_hud(1);

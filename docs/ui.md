@@ -432,7 +432,10 @@ is in the pass's **raw units** (the HUD's ortho units, i.e. already ×`SCALE_*` 
   as long as the vertex array.
 - **`BlockIcon::flat`** (flower, golden cube, door top, portal top: `isFlat`) is the recoloured picture
   (`Resources::getPaintedTex`, 16-entry LRU) scaled into the box with `drawInRect` (which multiplies by
-  `SCALE_*` on an iPad: `flat` divides first). Those icon textures load with a world, not in the menu.
+  `SCALE_*` on an iPad: `flat` divides first), so its rect is in raw pass units like the rest of `BlockIcon`.
+  The build button's rect is in points, so `renderBlockAndBorder` draws the same texture with stock's
+  `drawTextHalfsies(recto)` instead (a point rect given to `flat` lands at half position and size: UI.17's
+  floating icon). Those icon textures load with a world, not in the menu.
 - **`cubeMod` / `drawMod(name, colour, rect)`:** a mod block as the same iso cube from its `BlockDef`
   (faces, atlas, tint, `paint_art` ICON); nothing if undefined. The build button's mod branch still draws the
   flat `mod_icon` in `Hud.cpp` (UX.8-4 may switch it).

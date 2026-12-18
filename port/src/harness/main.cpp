@@ -28,7 +28,9 @@
 //                        PREFIX-menu.bmp / -kit.bmp (U.1: every GL kit control, every state) /
 //                        -settings.bmp (+ -settings-pN.bmp per page) /
 //                        -keybinds.bmp / -hud.bmp / -pausemenu.bmp / -dialog.bmp /
-//                        -menu-world.bmp / -rename.bmp (default prefix eden-shot), -hud-sign.bmp / -sign-prompt.bmp
+//                        -menu-world.bmp / -rename.bmp (default prefix eden-shot), -hud-sign.bmp / -sign-prompt.bmp,
+//                        -hud-arm-{gold,door,portal,flower,door-painted,door-mine}.bmp (UI.17: the build button
+//                        with each flat type armed)
 //                        (H.15: -props-world-nophoto.bmp / -props-world.bmp / -props-terrain.bmp, World
 //                        Properties after an H.16 photo; --classic=SEED makes the Terrain tab the Classic rows)
 //                        (D.3c, where GL text entry exists), and since 5.9

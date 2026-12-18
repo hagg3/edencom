@@ -1795,9 +1795,11 @@ int run_ui_selftest() {
 #if defined(EDEN_PLATFORM_IOS)
         const float highD = 6.0f;                              // radius 10 (P.4 decision 6)
         const float lowS = 0.0f;                               // Low is 50% on iOS (FT.16)
+        const float defD = 5.0f;                               // Default: radius 9
 #else
         const float highD = 8.0f;                              // radius 16 (kRenderRadius[8])
         const float lowS = 1.0f;                               // 75%
+        const float defD = 7.0f;                               // Default: radius 12 (RD.4)
 #endif
         bool ok = iP >= 0 && iD >= 0 && iS >= 0 && settings_index("view_distance") < 0;
         if (ok) {
@@ -1805,8 +1807,8 @@ int run_ui_selftest() {
             ok = eden_settings_get(iD) == 1.0f && eden_settings_get(iS) == lowS && eden_settings_get(iP) == 1.0f;
             eden_settings_set(iP, 3.0f);                       // High: the larger window
             ok = ok && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f;
-            eden_settings_set(iP, 2.0f);                       // Default restores radius 9
-            ok = ok && eden_settings_get(iD) == 5.0f && eden_settings_get(iP) == 2.0f;
+            eden_settings_set(iP, 2.0f);                       // Default restores the default radius
+            ok = ok && eden_settings_get(iD) == defD && eden_settings_get(iP) == 2.0f;
             eden_settings_set(iD, 2.0f);                       // the radius by hand -> Custom
             ok = ok && eden_settings_get(iP) == 0.0f;
             eden_settings_set(iD, d0); eden_settings_set(iS, s0); eden_settings_set(iP, p0);

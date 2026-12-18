@@ -7,7 +7,6 @@ ambience_volume	n:0
 ambient	n:1000
 atmosphere	n:3000
 auto_lamp_light	n:0
-server_lamp_light	n:0
 autosave	n:0
 block_preview	n:0
 camera_view	n:2000
@@ -52,8 +51,10 @@ precip	n:0
 reduce_flashing	n:1000
 render_radius	n:8000
 render_scale	n:3000
+server_lamp_light	n:0
 shadow_lamp_tint	n:1000
 shadows	n:2000
+small_blocks	n:0
 snowline	n:1000
 splash	n:0
 storms	n:3000

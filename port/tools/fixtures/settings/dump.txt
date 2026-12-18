@@ -62,6 +62,7 @@ row fullscreen=1
 row display_layout=2
 row camera_view=2
 row sharp_ui=1
+row small_blocks=0
 row developer_tools=0
 row autosave=0
 row upgrade_256z=1

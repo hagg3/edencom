@@ -198,6 +198,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `experiments.crouch` | on / off | off | at once | Crouch mode |
+| `experiments.small_blocks` | on / off | off | at once | Half and quarter blocks (Build long-press, key X). Off hides the size control; existing small blocks stay. |
 | `experiments.developer_tools` | on / off | off | at once | Developer console and debug menu |
 
 #### `weather.`

@@ -1464,15 +1464,15 @@ int run_settings_selftest() {
             check(di >= 0 && eden_settings_index_of("view_distance") < 0, "SIM.T3: render_radius exists; view_distance is gone", "");
             struct Case { const char* name; const char* prefs; int want; };
             const Case cases[] = {
-                {"no old key", "fly\tn:0\n", 5},
-                {"view Auto", "view_distance\tn:0\n", 5},
+                {"no old key", "fly\tn:0\n", 7},
+                {"view Auto", "view_distance\tn:0\n", 7},
                 {"view 4 -> R5", "view_distance\tn:1000\n", 1},
                 {"view 7 -> R8", "view_distance\tn:4000\n", 4},
-                {"view 8 -> no change", "view_distance\tn:5000\n", 5},
+                {"view 8 -> no change", "view_distance\tn:5000\n", 7},
                 {"view 9 at R16 -> no change", "view_distance\tn:6000\nrender_radius\tn:8000\n", 8},
                 {"view 5 at R16 -> R6", "view_distance\tn:2000\nrender_radius\tn:8000\n", 2},
                 {"view 6 at R4 -> R4 kept", "view_distance\tn:3000\nrender_radius\tn:0\n", 0},
-                {"already merged", "view_distance\tn:1000\nview_distance_merged\tn:1000\n", 5},
+                {"already merged", "view_distance\tn:1000\nview_distance_merged\tn:1000\n", 7},
             };
             const std::string pf = g_opt.docs + "/prefs-viewdist";
             for (const Case& c : cases) {

@@ -165,13 +165,13 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // (Graphics::viewDistanceZFAR), so a lower value culls at once inside a world.
   // B.5b-2: the resident window's radius in chunks (kRenderRadius[] below), read once per world
   // entry by eden_window_radius_for_world() -- the arrays are sized from it, so it cannot change
-  // under an open world. 9 is stock. iOS offers 12 at most, opt-in (P.4 decision 5): T.B16 measured
+  // under an open world. 9 is stock. iOS offers 12 at most, opt-in (P.4 decision 5; RD.5: 16 on the >= 6 GB class): T.B16 measured
   // the iPad Air 2 at R12 160 MiB (64z) and 240 MiB (Quarry-dense 256z), under the 300 MB bar.
   // X.17: 4-8 added below 9 (T_RADIUS_MIN is 4; the runtime window ran ASan clean at R4). The stored value is an
   // INDEX, so prepending options needed a new key: "render_radius" replaced "render_distance" (9,10,12,16 = old
   // indexes 0-3 = new 5-8), migrated once in eden_settings_init.
   // N.6-2b: this is the desktop list; a mobile device class drops the 16 (kMobileRows[] below).
-  { "render_radius",     "Render distance",   "Video",     KIND_ENUM,   0,   8,   1,   5,  NULL, "4,5,6,7,8,9,10,12,16" },
+  { "render_radius",     "Render distance",   "Video",     KIND_ENUM,   0,   8,   1,   7,  NULL, "4,5,6,7,8,9,10,12,16" },
   // Audit item #6 (§4a/§4c.1-2): the drawable used to be pinned to 1136x640 with devicePixelRatio
   // never read at all, so on any modern display the game was a small buffer upscaled — permanently
   // blurry. These two rows are the knobs on the now-dynamic drawable that public/eden-st.html
@@ -266,17 +266,22 @@ static const int kSettingCount = (int)(sizeof(kSettings) / sizeof(kSettings[0]))
 // N.6-2b: the three rows whose option list is per device class. kSettings[] holds the desktop lists; a mobile class
 // (eden_device_class() != EDEN_DEVICE_DESKTOP) swaps in these once, at static-init time, before any reader runs. The
 // stored value is an INDEX, so these lists are a wire format: change them only with a migration (see fps_cap_v2).
-struct MobileRow { const char* key; float max; const char* options; };
+struct MobileRow { const char* key; float max; const char* options; float def; };
 static const MobileRow kMobileRows[] = {
-    { "render_radius", 7, "4,5,6,7,8,9,10,12" },          // no 16 (P.4 decision 5)
-    { "render_scale",  2, "50%,75%,100%" },               // no 125% (N.4.11b)
-    { "fps_cap",       2, "Uncapped,30,60" },             // no 45 (P.14)
+    { "render_radius", 7, "4,5,6,7,8,9,10,12", 5 },       // no 16 (P.4 decision 5); default stays radius 9
+    { "render_scale",  2, "50%,75%,100%", 2 },            // no 125% (N.4.11b)
+    { "fps_cap",       2, "Uncapped,30,60", 0 },          // no 45 (P.14)
 };
 static bool eden_apply_device_rows(void) {
     if (eden_device_class() == EDEN_DEVICE_DESKTOP) return false;
     for (const MobileRow& m : kMobileRows)
         for (int i = 0; i < kSettingCount; i++)
-            if (!std::strcmp(kSettings[i].key, m.key)) { kSettings[i].max = m.max; kSettings[i].options = m.options; }
+            if (!std::strcmp(kSettings[i].key, m.key)) {
+                if (eden_device_class() != EDEN_DEVICE_MOBILE_HIGH || std::strcmp(m.key, "render_radius")) {
+                    kSettings[i].max = m.max; kSettings[i].options = m.options;   // MOBILE_HIGH keeps the desktop list (16)
+                }
+                kSettings[i].def = m.def;
+            }
     return true;
 }
 [[maybe_unused]] static const bool kMobileLists = eden_apply_device_rows();
@@ -310,7 +315,7 @@ extern "C" int eden_settings_index_of(const char* key) { return eden_setting_ind
 // gluPerspective wrap below.
 float eden_look_sensitivity = 1.0f;   // read by eden_apply_look_delta
 float eden_fov_degrees      = 80.0f;  // read by Graphics::prepareScene
-float eden_render_distance  = 5.0f;   // B.5b-2: enum index into kRenderRadius[], read by eden_window_radius_for_world
+float eden_render_distance  = 7.0f;   // B.5b-2: enum index into kRenderRadius[], read by eden_window_radius_for_world
 // PC controls audit Phase 3/4/6 — plain mutable globals in the same style, read by
 // Input.cpp/eden-st.html.
 float eden_mouse_sensitivity_y = 1.0f;   // read by eden_apply_look_delta (Y axis)
@@ -513,10 +518,12 @@ static SettingsMenu* eden_engine_settings(void) {
 // meshed edge (56 blocks) is the old cull's 64 less half a chunk, with a smaller window as well.
 // AT.1a: atmosphere -1 = the device default.
 struct GfxPreset { int render_scale, render_distance, atmosphere; };
-static const GfxPreset kPresetsDesktop[] = { {0, 5, 0}, {1, 1, 0}, {2, 5, -1}, {2, 8, 2} };   // Custom, Low, Default, High
+static const GfxPreset kPresetsDesktop[] = { {0, 5, 0}, {1, 1, 0}, {2, 7, -1}, {2, 8, 2} };   // Custom, Low, Default (radius 12), High
 static const GfxPreset kPresetsMobile[]  = { {0, 5, 0}, {0, 1, 0}, {2, 5, -1}, {2, 6, 2} };   // N.6-2b: picked by device class
+static const GfxPreset kPresetsMobileHigh[] = { {0, 5, 0}, {0, 1, 0}, {2, 5, -1}, {2, 8, 2} };   // RD.5: >= 6 GB, High = radius 16
 static const int kPresetCount = 4;
-static const GfxPreset* const kPresets = eden_is_mobile() ? kPresetsMobile : kPresetsDesktop;
+static const GfxPreset* const kPresets =
+    eden_device_class() == EDEN_DEVICE_MOBILE_HIGH ? kPresetsMobileHigh : eden_is_mobile() ? kPresetsMobile : kPresetsDesktop;
 static const int kRenderRadius[] = { 4, 5, 6, 7, 8, 9, 10, 12, 16 };
 static int eden_preset_render_scale(int p) {
     return p == 2 ? eden_device_render_scale_default(kPresets[2].render_scale) : kPresets[p].render_scale;

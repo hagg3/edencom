@@ -6,10 +6,12 @@
 - **Newer Eden worlds are refused clearly:** a `.eden` saved by a newer Eden (its variable-size column format) now stops at import with "saved by a newer version of Eden … share it from Eden" instead of loading as garbage.
 - **Version 6 stamp never written:** a world stamped `version 6` over ordinary columns now converts and exports as version 5, so no Emod file carries a stamp that a newer Eden reads as its variable-size format.
 - **Newer command-block scripts explain themselves:** a script word from a newer Eden (`repeat`, `while`, `else`, `end`, `let`, `clone`, `title`, `msg`, `weather`, `lightning`, `press`, `stop`, or a `$` value) now says "Needs a newer Eden script feature: repeat" instead of "Unknown command". The rest of the script still runs, as before.
+- **No more floating door or golden cube:** choosing a door, golden cube, portal or flower to build no longer leaves a small copy of its icon floating in the middle of the screen.
 - **Removed signs in multiplayer:** a sign a newer Eden player removes now disappears for you too (it used to stay as a blank sign).
 - **Named world folders:** a new, imported or converted world's folder is named after the world (e.g. `1764000000-cast` for "Castle") instead of random letters. Existing worlds keep their folders.
 
 ## Performance
+- **Farther view by default on desktop:** the Default graphics preset (and new installs) now loads 12 chunks around you instead of 9, close to the original game's view. Players who chose a render distance keep theirs; iPhone and iPad keep 9. Applies the next time a world is opened.
 - **No freeze when a world opens, and smoother flying and teleporting:** the world now builds its terrain a few chunks a frame, nearest to you first, instead of all at once. Opening a world no longer stalls for a moment (up to a few tenths of a second on older iPads at the default render distance); the far terrain fills in over the first fraction of a second.
 - **Tall worlds use about half the memory:** in a 256-high world, empty sky no longer takes up memory, so the loaded terrain needs roughly half the RAM it did (about 35 MB less at the default render distance, over 100 MB less at the farthest). Worlds and saves are unchanged.
 - **Terrain uses about a third less graphics memory:** each block face is now stored as 4 corners instead of 6, so the loaded terrain's GPU buffers shrink by about 35 % (about 5 MB at the default render distance, 17 MB at the farthest) and building terrain is about 15 % faster. Worlds and saves are unchanged.
@@ -38,6 +40,7 @@
 - The hotbar key hints on desktop are larger.
 - **Sharp UI** is now Experiments › *Force sharp UI*, and starts on for every device: on an iPad Air 2 it showed On while the game drew at the lower resolution.
 - **Developer tools:** Experiments › *Allow developer console* and *Debug menu* are one option. It starts on if you had either one on.
+- **Render distance on newer iPhones and iPads:** devices with 6 GB of RAM or more (recent iPhones, M-series iPads) offer up to 16 chunks, and the High preset uses it. Older ones keep 12 at most.
 - **Render distance:** Video › *View distance* is merged into it, and lowering it takes effect at once inside a world. If View distance was 4–7, Render distance starts one step above it; Graphics preset Low uses 5.
 - **Frame-rate normalize** is gone; walking speed is always the same at any refresh rate (it was on by default).
 - Downloads keep the game's files in a `data` folder, so the unpacked `Emod` folder shows the program right away (`Emod.exe` on Windows, `emod` on Mac and Linux).

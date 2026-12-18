@@ -1632,16 +1632,8 @@ void Hud::renderBlockAndBorder(CGRect recto){
         }
         
         if(mode==MODE_BUILD||mode==MODE_PICK_BLOCK){
-            /*
-             ICOICO_GOLDCUBE_ACTIVE=94,
-             ICOICO_FLOWER_ACTIVE=95,
-             ICOICO_DOOR_ACTIVE=96,
-             ICOICO_PORTAL_ACTIVE=97,
-             */
             int tid=ICOICO_FLOWER_ACTIVE;   // QA.23: a flat type outside the four (palette block) gets the flower icon
-            if(type==TYPE_FLOWER){
-                tid=ICOICO_FLOWER_ACTIVE;
-            }else if(type==TYPE_GOLDEN_CUBE){
+            if(type==TYPE_GOLDEN_CUBE){
                 tid=ICOICO_GOLDCUBE_ACTIVE;
             }else if(type==TYPE_PORTAL_TOP){
                 tid=ICOICO_PORTAL_ACTIVE;
@@ -1652,31 +1644,13 @@ void Hud::renderBlockAndBorder(CGRect recto){
             offrect.origin.x-=offsetx;
             offrect.origin.y-=offsety;
             Resources::getResources->getTex(tid)->drawTextHalfsies(offrect);
-            BlockIcon::flat(type,block_paintcolor,recto);
-          
-        }else{
-            
-            int tid=ICO_FLOWER_ICO;   // QA.23: a flat type outside the four (palette block) gets the flower icon
-            if(type==TYPE_FLOWER){
-                tid=ICO_FLOWER_ICO;
-            }else if(type==TYPE_GOLDEN_CUBE){
-                tid=ICO_GOLDCUBE;
-            }else if(type==TYPE_PORTAL_TOP){
-                tid=ICO_PORTAL2;
-            }else if(type==TYPE_DOOR_TOP){
-                tid=ICO_DOOR2;
-            }
-
-            BlockIcon::flat(type,block_paintcolor,recto);
-            
-            
         }
+        // UI.17: recto is in points, so this is stock's drawTextHalfsies (the art's own size), not
+        // BlockIcon::flat, which takes raw pass units and drew a half-scale copy in the 3D view.
+        Resources::getResources->getPaintedTex(type,block_paintcolor)->drawTextHalfsies(recto);
         Resources::getResources->getTex(ICO_BUILD_PLUS)->drawTextHalfsies(recto);
         if(type==TYPE_GOLDEN_CUBE){
-           // printg("wtf\n");
             CGRect num_rect=recto;
-            //recto.origin.x/=2;
-            //recto.origin.y/=2;
             num_rect.origin.x+=18;
             if(goldencubes!=10){
                 num_rect.origin.x+=3;
@@ -1688,7 +1662,6 @@ void Hud::renderBlockAndBorder(CGRect recto){
                 Pen::color(1.0f,1.0f,1.0f,1.0f);
             }else{
                 Resources::getResources->getTex(TEXT_NUMBERS)->drawNumbers(num_rect,goldencubes);
-                
             }
         }
         return;
