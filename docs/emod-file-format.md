@@ -836,7 +836,8 @@ Results: `WORKING/archive/s1-results-2026-10-09.md`.
 - **Fixtures:** `emod.py fixtures` writes synthetic `.eden` files covering:
   - a paint-only band;
   - an all-air column;
-  - a 0-slot creature block, in a v6 and a v2 world;
+  - a 0-slot creature block, in a v6 and a v2 world (the v6 one round-trips logically, not byte for
+    byte: its stamp comes back as 5);
   - a sign trailer;
   - a short span;
   - a dead record, a duplicate key and an interior bad row;

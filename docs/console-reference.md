@@ -249,7 +249,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, render scale and atmosphere. |
-| `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 9 | when a world opens | Render distance |
+| `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 12 | when a world opens | Render distance |
 | `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Render scale |
 | `video.shadows` | Off, Classic, Smooth | Classic | at once | Shadows |
 | `video.shadow_lamp_tint` | on / off | off | at once | Lamp light colours shadows, even by day. |

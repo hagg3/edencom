@@ -284,13 +284,15 @@ class Layout:
         if offsets != canon or self.dir_off != EDEN_HEADER + n * self.col + ENT * slots:
             self.flags |= PF_NONCANONICAL_LAYOUT
             self.notes.append('columns are not packed from offset 192 at full stride (%d dead bytes)' % self.dead_bytes)
+        if self.version == 6:
+            self.notes.append('version 6 stamp stored and exported as 5')
         hs = hashlib.sha256()
         hs.update(h)
         hs.update(raw)
         self.source_hash = hs.digest()
 
     def identical_expected(self):
-        return self.flags == 0
+        return self.flags == 0 and self.version != 6
 
 
 V6_MAGIC = b'EC61'
@@ -1587,10 +1589,13 @@ def export(src, out, force=False, quiet=False):
 
 # ================================================================== logical comparison
 def logical(path):
-    """The engine-visible content of a .eden: header minus directory_offset, creatures, trailer, columns."""
+    """The engine-visible content of a .eden: header minus directory_offset (and a version 6 stamp read as the
+    5 that conversion stores), creatures, trailer, columns."""
     e = Eden(path)
     h = bytearray(e.header)
     h[32:40] = bytes(8)
+    if e.version == 6:
+        struct.pack_into('<i', h, 92, 5)
     cols = {}
     for c in e.cols:
         cols[(c[0], c[1])] = hashlib.sha256(e.column(c)).digest()
@@ -2280,9 +2285,9 @@ def make_fixtures(d):
     cols = [((4100 + i % 4, 3950 + i // 4), _column(rnd, 16, rnd.choice((2, 3, 4, 7, 12)), 5 if i == 1 else None)) for i in range(8)]
     p = os.path.join(d, 'f256-trailer.eden'); write_eden(p, 5, cols, 400, [3, 0, 6, 1, 7, 2, 5, 4],
                                                          trailer=sign_trailer(['HELLO', 'EMOD S.1'])); out.append((p, True))
-    # 256z with no creature block (the sibling editor's shape), version 6
+    # 256z with no creature block (the sibling editor's shape), version 6: the stamp comes back as 5
     cols = [((10 + i, 20), _column(rnd, 16, 4)) for i in range(4)]
-    p = os.path.join(d, 'f256-v6-noslots.eden'); write_eden(p, 6, cols, 0); out.append((p, True))
+    p = os.path.join(d, 'f256-v6-noslots.eden'); write_eden(p, 6, cols, 0); out.append((p, False))
     # version 2: no creature block either
     cols = [((300, 300 + i), _column(rnd, 4, 3)) for i in range(3)]
     p = os.path.join(d, 'f64-v2.eden'); write_eden(p, 2, cols, 0); out.append((p, True))
