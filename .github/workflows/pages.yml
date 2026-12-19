@@ -6,6 +6,10 @@ on:
   push:
     branches: [main]
     paths: ['site/**', 'docs/**', 'changelog.md', 'VERSION.txt', '.github/workflows/pages.yml']
+  release:
+    types: [published, edited, deleted]
+  schedule:
+    - cron: '17 */6 * * *'  # releases made with GITHUB_TOKEN fire no release event
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check and build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 -I site/build.py --check
           python3 -I site/build.py

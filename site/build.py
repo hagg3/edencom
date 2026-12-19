@@ -70,17 +70,42 @@ def read_page(path):
     return meta, body.strip()
 
 
-def news_html():
-    """Sidebar news: the `# ` headings of changelog.md with the first sentence of each intro."""
-    text = (REPO / "changelog.md").read_text(encoding="utf-8")
+def fetch_releases():
+    """Published (non-draft) releases of the public repo, newest first; [] if GitHub is unreachable."""
+    import os, urllib.request
+    req = urllib.request.Request(GITHUB.replace("github.com/", "api.github.com/repos/") + "/releases?per_page=30",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "site-build"})
+    if os.environ.get("GITHUB_TOKEN"):
+        req.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            rels = json.load(r)
+    except Exception as e:
+        print("site: GitHub releases unavailable (%s); falling back to VERSION.txt, no Updates" % e)
+        return []
+    return [x for x in rels if not x.get("draft")]
+
+
+def release_version(rels):
+    """The download version: the newest full (non-pre-release) release tag without its `v`."""
+    for x in rels:
+        if not x.get("prerelease") and re.fullmatch(r"v\d+(\.\d+)*", x.get("tag_name", "")):
+            return x["tag_name"][1:]
+    return (REPO / "VERSION.txt").read_text().strip()
+
+
+def news_html(rels):
+    """Sidebar Updates: the three newest full releases, name linked to the release plus its first bullet."""
     items = []
-    for block in re.split(r"(?m)^# ", text)[1:4]:
-        title, _, rest = block.partition("\n")
-        intro = next((p for p in rest.strip().split("\n\n") if p and not p.startswith("#")), "")
-        intro = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", intro)
-        intro = re.split(r"(?<=[.!?])\s", intro.strip())[0]
-        items.append(f"<li><a href=\"{GITHUB}/blob/main/changelog.md\">{html.escape(title.strip())}</a>: "
-                     f"{html.escape(intro)}</li>")
+    for x in [r for r in rels if not r.get("prerelease")][:3]:
+        body = x.get("body") or ""
+        m = re.search(r"(?m)^[-*]\s+(.*\S)", body)
+        intro = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", m.group(1)) if m else ""
+        intro = re.sub(r"[*`_]", "", intro).strip()
+        intro = re.split(r"(?<=[.!?])\s", intro)[0]
+        title = x.get("name") or x["tag_name"]
+        items.append(f"<li><a href=\"{html.escape(x['html_url'])}\">{html.escape(title.strip())}</a>"
+                     + (f": {html.escape(intro)}" if intro else "") + "</li>")
     return "<ul>" + "".join(items) + "</ul>"
 
 
@@ -211,9 +236,10 @@ def build(out):
     for f in sorted(ROOT_FILES.glob("*")) if ROOT_FILES.is_dir() else ():
         shutil.copy2(f, out / f.name)
     layout = (TPL / "layout.html").read_text(encoding="utf-8")
-    version = (REPO / "VERSION.txt").read_text().strip()
+    rels = fetch_releases()
+    version = release_version(rels)
     updated = datetime.date.today().strftime("%-d %b %Y")
-    news = news_html()
+    news = news_html(rels)
     pages = []
     for path in sorted(SRC.rglob("*.html")):
         rel = path.relative_to(SRC)
