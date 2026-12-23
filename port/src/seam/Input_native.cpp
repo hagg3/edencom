@@ -74,6 +74,7 @@ void eden_tap_hud_button_begin(int which);
 int  eden_picker_page_step(int delta);   // Input.cpp (D.2p)
 void eden_tap_hud_button_end(int which);
 int  eden_menu_back(void);              // Menu.cpp (QA.22): Escape over any menu screen = Menu::back()
+int  eden_picker_close(void);           // Input.cpp (PAD.1): 1 = a block / colour picker was open
 int  eden_chat_open(int slash);          // Menu.cpp (MP.7): the Console screen on its Chat tile, in a session
 int  eden_console_menu_toggle(void);     // Menu.cpp (C.3): the `console` key
 int  eden_ui_captures_keys(void);        // Menu.cpp (C.3): the Console owns the keyboard, field focused or not
@@ -273,6 +274,10 @@ HoldAction g_hold;
 // straddle-a-tick requirement.
 int  g_jumpFrames = 0;
 
+// A GL text field has the keyboard, and the bytes waiting for it (see "Text input" below).
+bool        g_textActive = false;
+std::string g_textQueue;
+
 // Lets go of everything the keyboard and mouse are holding: the hold-to-act pulse (closing an
 // outstanding begin), every continuous key, the jump touch. Called when a GL text field takes the
 // keyboard: from then on the field swallows key-downs AND the mouse is out of capture, so the
@@ -435,6 +440,7 @@ double g_padLastLookMs = 0.0;
 // Edge tracking. Indexed by SDL_GamepadButton, so it is dense and needs no map.
 bool g_padPrev[SDL_GAMEPAD_BUTTON_COUNT] = {false};
 int  g_padHeldTrigger = -1;              // SDL_GAMEPAD_AXIS_LEFT/RIGHT_TRIGGER, or -1
+bool g_padHolds[A_COUNT] = {false};      // the g_down[] entries a pad button set, so only those are let go
 
 bool gamepad_on() { return g_pad != nullptr && eden_gamepad_enabled != 0.0f; }
 
@@ -459,11 +465,21 @@ void apply_deadzone(float x, float y, float dz, float* ox, float* oy, float* oma
 
 bool trigger_pressed(SDL_GamepadAxis a) { return axis01(a) > kTriggerThreshold; }
 
-// Release everything the pad is holding. Fires on disconnect and whenever the pad stops being
-// the input source — leaving a stick latched behind a closed menu is the same stuck-input bug
-// Input.cpp's header warns about for touches.
-void gamepad_release_all() {
-    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) g_padPrev[b] = false;
+// A held action from a pad button. The pad writes the keyboard's g_down[] so the two compose, and
+// releases only what it pressed. Jump also owns a synthetic touch (eden_set_jump), which tick()
+// ends itself while g_jumpFrames is still counting.
+void pad_hold(int action, bool down) {
+    if (!down && !g_padHolds[action]) return;
+    g_padHolds[action] = down;
+    g_down[action] = down;
+    if (action != A_JUMP) return;
+    if (down) { eden_set_jump(1); g_jumpFrames = 2; }
+    else if (g_jumpFrames <= 0) eden_set_jump(0);
+}
+
+// Let go of the sticks, the held buttons and a held trigger's mine / build pulse.
+void gamepad_drop_holds() {
+    for (int a = 0; a < A_COUNT; ++a) pad_hold(a, false);
     if (g_padHeldTrigger >= 0) {
         if (g_hold.active) {
             if (g_hold.pendingEnd) eden_click_end(g_hold.isBuild ? 1 : 0);
@@ -474,6 +490,13 @@ void gamepad_release_all() {
     g_padForward = g_padStrafe = 0.0f;
     g_padSpeedMul = 1.0f;
     g_padLastLookMs = 0.0;
+}
+
+// Fires on disconnect and when the *Gamepad* setting goes off: leaving a stick latched behind a
+// closed menu is the same stuck-input bug Input.cpp's header warns about for touches.
+void gamepad_release_all() {
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) g_padPrev[b] = false;
+    gamepad_drop_holds();
 }
 
 void gamepad_open(SDL_JoystickID id) {
@@ -493,80 +516,48 @@ void gamepad_close(SDL_JoystickID id) {
     g_pad = nullptr;
     g_padId = 0;
     std::fprintf(stderr, "[eden-input] gamepad disconnected\n");
+    // Another pad that was plugged in all along takes over (its ADDED event is long gone).
+    int count = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; ++i) if (ids[i] != id) gamepad_open(ids[i]);
+        SDL_free(ids);
+    }
 }
 
-// Edge-triggered button work. Returns nothing; the continuous ones (sprint, jump, crouch,
-// flyDown) are folded into the per-frame state in gamepad_tick() instead, because that is what
-// rule 3 wants for anything the engine re-derives each frame.
-void gamepad_button_edges() {
-    struct Bind { SDL_GamepadButton btn; int hudTap; };
-    // The one-shots, mapped onto the SAME HUD button rects the keyboard uses (indices are
-    // Input.cpp's: 0 = menu, 1 = blocks, 2 = colours, 7 = fire) — so a pad press and a key
-    // press are indistinguishable from the engine's side.
-    static const Bind kTaps[] = {
-        {SDL_GAMEPAD_BUTTON_WEST,  1},   // X -> block picker
-        {SDL_GAMEPAD_BUTTON_START, 0},   // Start -> in-game menu
-        {SDL_GAMEPAD_BUTTON_BACK,  0},   // Back/Select -> same; native has no separate settings UI
-        {SDL_GAMEPAD_BUTTON_DPAD_UP,   7},   // fire tool
-        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 2},   // colour picker
-    };
-    for (const Bind& b : kTaps) {
-        const bool down = SDL_GetGamepadButton(g_pad, b.btn);
-        if (down && !g_padPrev[b.btn]) hud_tap(b.hudTap);
-        g_padPrev[b.btn] = down;
-    }
-
-    // Y cycles fly mode, same as V on the keyboard.
-    {
-        const bool down = SDL_GetGamepadButton(g_pad, SDL_GAMEPAD_BUTTON_NORTH);
-        if (down && !g_padPrev[SDL_GAMEPAD_BUTTON_NORTH])
-            eden_cycle_fly_mode();
-        g_padPrev[SDL_GAMEPAD_BUTTON_NORTH] = down;
-    }
-
-    // Hotbar: shoulders and d-pad left/right, both edges, both directions.
-    struct Scroll { SDL_GamepadButton btn; int dir; };
-    static const Scroll kScroll[] = {
-        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,  1},
-        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,  -1},
-        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,      1},
-        {SDL_GAMEPAD_BUTTON_DPAD_LEFT,      -1},
-    };
-    int scroll = 0;
-    for (const Scroll& sc : kScroll) {
-        const bool down = SDL_GetGamepadButton(g_pad, sc.btn);
-        if (down && !g_padPrev[sc.btn]) scroll += sc.dir;
-        g_padPrev[sc.btn] = down;
-    }
-    if (scroll) eden_hotbar_scroll(scroll > 0 ? 1 : -1);
+// B, Start and Back over a menu or a picker: what Escape does there, then close the pause menu or
+// the picker. No other pad button does anything in one: a HUD tap would press a button hidden
+// under the screen.
+void gamepad_menu_back() {
+    if (g_textActive) { g_textQueue += '\x1b'; return; }   // the field's cancel first, as the key does
+    if (eden_menu_back()) return;
+    if (eden_hud_in_menu()) hud_tap(0);
+    else eden_picker_close();
 }
 
 void gamepad_tick() {
-    if (!gamepad_on()) return;
+    if (!g_pad) return;
+    if (!gamepad_on()) { gamepad_release_all(); return; }
 
+    // Read every button once a frame, in menus too, so one still held when a menu closes is not a
+    // new press in play.
+    bool down[SDL_GAMEPAD_BUTTON_COUNT], was[SDL_GAMEPAD_BUTTON_COUNT];
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
+        was[b] = g_padPrev[b];
+        down[b] = g_padPrev[b] = SDL_GetGamepadButton(g_pad, (SDL_GamepadButton)b);
+    }
+    const auto pressed = [&](SDL_GamepadButton b) { return down[b] && !was[b]; };
 
     // The engine's own menus own input while they are up — the native counterpart of
     // eden-gamepad.js's `bridge.isBlocked()`, which asks the same question about DOM panels.
-    // Movement and look are released; the buttons are NOT, because Start has to be able to close
-    // the menu it opened.
-    const bool uiOwnsInput = (eden_ui_wants_cursor() != 0) || (eden_hud_in_menu() != 0);
-
-    const float dz = eden_gamepad_deadzone > 0.0f ? eden_gamepad_deadzone : 0.15f;
-
-    if (uiOwnsInput) {
-        g_padForward = g_padStrafe = 0.0f;
-        g_padSpeedMul = 1.0f;
-        g_padLastLookMs = 0.0;
-        if (g_padHeldTrigger >= 0) {
-            if (g_hold.active) {
-                if (g_hold.pendingEnd) eden_click_end(g_hold.isBuild ? 1 : 0);
-                g_hold = HoldAction{};
-            }
-            g_padHeldTrigger = -1;
-        }
-        gamepad_button_edges();
+    if (eden_ui_wants_cursor() != 0 || eden_hud_in_menu() != 0) {
+        gamepad_drop_holds();
+        if (pressed(SDL_GAMEPAD_BUTTON_EAST) || pressed(SDL_GAMEPAD_BUTTON_START) ||
+            pressed(SDL_GAMEPAD_BUTTON_BACK))
+            gamepad_menu_back();
         return;
     }
+
+    const float dz = eden_gamepad_deadzone > 0.0f ? eden_gamepad_deadzone : 0.15f;
 
     // --- left stick: move ---
     float sx = 0.0f, sy = 0.0f, smag = 0.0f;
@@ -574,7 +565,7 @@ void gamepad_tick() {
                    dz, &sx, &sy, &smag);
     g_padStrafe  = sx;
     g_padForward = -sy;                       // stick Y is +down
-    g_padSpeedMul = SDL_GetGamepadButton(g_pad, SDL_GAMEPAD_BUTTON_LEFT_STICK) ? 1.3f : 1.0f;
+    g_padSpeedMul = down[SDL_GAMEPAD_BUTTON_LEFT_STICK] ? 1.3f : 1.0f;
 
     // --- right stick: look, integrated against real elapsed time ---
     const double now = eden_platform_now_ms();
@@ -593,34 +584,34 @@ void gamepad_tick() {
         eden_apply_look_delta(rx * rate, ry * rate);
     }
 
-    // --- continuous buttons: fold into the same held-key state the keyboard writes ---
-    // A/South is jump (and fly-up), B/East is crouch, R3 is fly-down, L3 is sprint (folded into
-    // g_padSpeedMul above). Writing g_down[] rather than a parallel set is what makes a pad and a
-    // keyboard compose instead of fight: recompute_move() and the thrust/crouch calls below read
-    // one state, not two.
-    const bool padJump = SDL_GetGamepadButton(g_pad, SDL_GAMEPAD_BUTTON_SOUTH);
-    if (padJump != g_padPrev[SDL_GAMEPAD_BUTTON_SOUTH]) {
-        g_padPrev[SDL_GAMEPAD_BUTTON_SOUTH] = padJump;
-        g_down[A_JUMP] = padJump;
-        // The same synthetic-touch pair the Space key posts, straddle rule and all (rule 2).
-        if (padJump) { eden_set_jump(1); g_jumpFrames = 2; }
-    }
-    // NOTE THE EDGE, not a bare `if (down) set = true`. A latch that only ever sets leaves the
-    // player permanently crouched after one B press, and it looks exactly like a physics bug. The
-    // edge also means a key and a pad button can both hold the same action without one clearing
-    // the other's hold — only the source that pressed it releases it.
-    const bool padCrouch = SDL_GetGamepadButton(g_pad, SDL_GAMEPAD_BUTTON_EAST);
-    if (padCrouch != g_padPrev[SDL_GAMEPAD_BUTTON_EAST]) {
-        g_padPrev[SDL_GAMEPAD_BUTTON_EAST] = padCrouch;
-        g_down[A_CROUCH] = padCrouch;
-    }
-    const bool padDown = SDL_GetGamepadButton(g_pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
-    if (padDown != g_padPrev[SDL_GAMEPAD_BUTTON_RIGHT_STICK]) {
-        g_padPrev[SDL_GAMEPAD_BUTTON_RIGHT_STICK] = padDown;
-        g_down[A_FLYDOWN] = padDown;
-    }
+    // --- held buttons: A is jump (and fly-up), B is crouch, R3 is fly-down ---
+    // Edges, not levels, so a key and a pad button can hold the same action.
+    static const struct { SDL_GamepadButton btn; int action; } kHeld[] = {
+        {SDL_GAMEPAD_BUTTON_SOUTH, A_JUMP},
+        {SDL_GAMEPAD_BUTTON_EAST, A_CROUCH},
+        {SDL_GAMEPAD_BUTTON_RIGHT_STICK, A_FLYDOWN},
+    };
+    for (const auto& h : kHeld)
+        if (down[h.btn] != was[h.btn]) pad_hold(h.action, down[h.btn]);
 
-    gamepad_button_edges();
+    // --- one-shots, on the SAME HUD button rects the keyboard uses (indices are Input.cpp's:
+    // 0 = menu, 1 = blocks, 2 = colours, 7 = fire) ---
+    static const struct { SDL_GamepadButton btn; int hudTap; } kTaps[] = {
+        {SDL_GAMEPAD_BUTTON_WEST,  1},        // X -> block picker
+        {SDL_GAMEPAD_BUTTON_START, 0},        // Start -> in-game menu
+        {SDL_GAMEPAD_BUTTON_BACK,  0},        // Back/Select -> same
+        {SDL_GAMEPAD_BUTTON_DPAD_UP,   7},    // fire tool
+        {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 2},    // colour picker
+    };
+    for (const auto& t : kTaps)
+        if (pressed(t.btn)) hud_tap(t.hudTap);
+
+    if (pressed(SDL_GAMEPAD_BUTTON_NORTH)) eden_cycle_fly_mode();   // Y, same as V on the keyboard
+
+    // Hotbar: shoulders and d-pad left/right.
+    const int scroll = pressed(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) + pressed(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+                     - pressed(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) - pressed(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    if (scroll) eden_hotbar_scroll(scroll > 0 ? 1 : -1);
 
     // --- triggers -> mine/build, through the MOUSE's hold-to-act machine ---
     // Only one at a time, and the one that started it is the one that ends it: g_hold ignores a
@@ -654,6 +645,10 @@ void gamepad_tick() {
 
 }  // namespace
 
+// For Joystick::update (the on-screen stick): while the pad's left stick is pushed, an untouched
+// screen stick must not zero the speed it set (PAD.1, B1).
+extern "C" int eden_pad_stick_moving(void) { return g_padForward != 0.0f || g_padStrafe != 0.0f; }
+
 // For --touch-selftest, and only for it: the mouse hold-to-act slot's state. A touch-synthesised
 // mouse button claiming this slot IS the "one tap, two block edits" bug, and there is no other way
 // to see it from outside without waiting for a terrain diff.
@@ -672,8 +667,6 @@ int eden_native_input_debug_hold_active(void) { return g_hold.active ? 1 : 0; }
 namespace {
 // C.4: Classes/GLWidgets.h's EDEN_TEXT_KEY_* (that header is Objective-C++; this file is not).
 const char kKeyTab = 0x09, kKeyUp = 0x11, kKeyDown = 0x12, kKeyBackTab = 0x13;   // 0x13: Shift-Tab (UX.7)
-bool        g_textActive = false;
-std::string g_textQueue;
 bool        g_dropGrave = false;        // C.3: see SDL_EVENT_TEXT_INPUT
 char        g_dropChat = 0;             // MP.7: the one 't' / '/' the chat key may deliver after the field took focus
 float       g_keep[4] = {0, 0, 0, 0};   // eden_text_input_keep_visible(), point space
@@ -853,8 +846,11 @@ extern "C" int eden_ui_take_wheel(void) {
     g_uiWheel -= (float)n;
     return n;
 }
-// UX.7: the focus model scrolls a list with the wheel's own path (GLW::Focus, Classes/GLWidgets.h).
-extern "C" void eden_ui_push_wheel(int notches) { g_uiWheel += (float)notches; }
+extern "C" float eden_ui_take_scroll(void) {   // UI.23: a list scrolls by the fraction too
+    const float n = g_uiWheel;
+    g_uiWheel = 0.0f;
+    return n;
+}
 
 // UX.7: the mouse pointer, for the kit's hover tint. Point space, y UP. Known only from a real mouse
 // motion with the cursor free; a finger, a held button, mouse-look or the cursor leaving the window

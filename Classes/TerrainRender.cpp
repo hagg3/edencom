@@ -34,6 +34,7 @@ void calculateLighting();
 #include "Renderer.h"     // G.5b-6: the terrain passes draw through R::
 #include "port/src/shim/foundation/platform_shims.h"   // eden_platform_now_ms
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
+#include "Horizon.h"      // RD.7c
 #include "EdenWorldStore.h"   // MB.2: emod::SMALL_MAX_PER_CHUNK
 #include <algorithm>
 bool calculateLightingSlice();
@@ -95,12 +96,15 @@ static void renderTree(int state){
     const float mistCull=Graphics::mistCullDistance();
     const float mistCull2=(mistCull+1.0f)*(mistCull+1.0f);
     const Vector eye=g_cullEye;
+    const bool far=horizon::drawn();   // RD.7c: the columns past the voxels' window are the horizon's
+    const horizon::VoxelWindow vw=far?horizon::voxelWindow():horizon::VoxelWindow{0,0,0};
     for(int i=0;i<n;i++){
         TerrainChunk* chunk=chunkTablec[i];
         chunk->in_view=false;
         bool want1=chunk->n_vertices!=0||chunk->num_objects!=0;
         bool want2=chunk->n_vertices2!=0;
         if(!want1&&!want2)continue;
+        if(far&&!vw.contains(chunk->pbounds[0]/CHUNK_SIZE,chunk->pbounds[2]/CHUNK_SIZE))continue;
         if(mistCull>0){
             const int* b=chunk->pbounds;
             const float dx=eye.x<b[0]?b[0]-eye.x:eye.x>b[3]?eye.x-b[3]:0.0f;
@@ -764,6 +768,13 @@ void Terrain::render(){
     const R::Tex portalTex=Resources::getResources->getTex(ICO_PORTAL)->name;
     objBatchDraw(&g_portalBatch,vert,portalTex,false);
     pass_end(P_R_OBJECTS);
+    const bool far=horizon::drawn();
+    if(far){
+        pass_begin(P_R_HORIZON);
+        horizon::render();
+        pass_end(P_R_HORIZON);
+        R::depthRange(0,1);   // the sky, the sun and the clouds stay at the back, behind the horizon
+    }
     
     
     
@@ -868,6 +879,7 @@ void Terrain::render(){
     R::mv().pop();
     R::proj().pop();
     Clouds::render();   // AT.6: after the sky, sun and moon, depth-tested against the opaque terrain (plan P5)
+    if(far)R::depthRange(0,horizon::kVoxelDepth);
     ////////////////sky
     pass_end(P_R_SKY);
     pass_begin(P_R_OBJECTS);

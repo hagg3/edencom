@@ -20,7 +20,7 @@ ICONS = ["wrench", "volume-2", "gamepad-2", "keyboard", "monitor", "flask-conica
          "zap", "cable", "box", "package", "hammer", "pickaxe", "map", "compass", "flag", "star", "heart", "shield", "key",
          "gift", "clock", "sun", "moon", "cloud", "flame", "droplet", "leaf", "bug", "home", "door-open", "arrow-up",
          "arrow-down", "arrow-left", "arrow-right", "check", "x", "plus", "minus", "search", "trash-2", "pencil", "eye",
-         "bell", "music", "book", "coins"]
+         "bell", "music", "book", "coins", "rotate-cw"]
 assert len(ICONS) <= 64 and len(set(ICONS)) == len(ICONS)
 FILLED = {"play"}
 CELL, SS, GRID, STROKE = 64, 8, 8, 2.4

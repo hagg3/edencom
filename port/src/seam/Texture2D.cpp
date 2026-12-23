@@ -71,13 +71,11 @@
 #include <cstring>
 #include <algorithm>
 
-// Texture2D.cpp's kMaxTextureSize is a private #define local to that .mm, not in the header —
-// redeclared here under a distinct name to avoid any accidental collision if that header ever
-// changes.
-static const int kMaxTextureSize_Eden = 1024;
+// The widest box a line of text is rastered in; a wider one loses density (the text constructor below).
+static const int kMaxTextureSize_Eden = 4096;   // as the images' below: a line of text on a 3x screen passes 2048
 // D.2t: the PNG path's cap. The block atlases grew to 32 x 2048 (64 tiles); under the 1024 cap they
 // were halved to 16 x 1024 -- UVs still right, every tile half-res. 2048 is the ES 2.0-class floor every
-// target clears (WebGL2 and ES 3.0 guarantee it). Strings keep kMaxTextureSize_Eden.
+// target clears (WebGL2 and ES 3.0 guarantee it).
 // H.14: the atlases are now 32 x 4096 (128 tiles), so the cap is 4096 -- at 2048 they were halved
 // again. Every desktop GPU and every iOS device this port targets (A5 and later) does 4096.
 static const int kMaxImageTextureSize_Eden = 4096;
@@ -514,10 +512,6 @@ Texture2D::Texture2D(const std::string& string, CGSize dimensions, UITextAlignme
     // A label that would outgrow the texture cap gets less density, never a clipped raster.
     if (dimensions.width  * density > kMaxTextureSize_Eden) density = kMaxTextureSize_Eden / (float)dimensions.width;
     if (dimensions.height * density > kMaxTextureSize_Eden) density = kMaxTextureSize_Eden / (float)dimensions.height;
-    if (density == 1.0f) {
-        initFromString(string, dimensions, alignment, fontSize);
-        return;
-    }
     int W = (int)lroundf((float)dimensions.width * density);
     int H = (int)lroundf((float)dimensions.height * density);
     if (W > kMaxTextureSize_Eden) W = kMaxTextureSize_Eden;

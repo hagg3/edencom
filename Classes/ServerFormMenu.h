@@ -2,17 +2,17 @@
 //  ServerFormMenu.h
 //  Eden
 //
-//  MP.6 (WORKING/multiplayer-ui-plan-2026-10-17.md §3, §4): the Add / Edit server form and the
-//  Profile form, one class in two modes, opened from the server list (ServerListMenu). The panel is
-//  GLW::railFrame()'s with no rail: TwoLineRows on the white content surface, a titlebar Back · title
-//  · Save, and (Add/Edit) a foot of Delete · Move up · Move down · Join now.
+//  MP.6: the server form (Add / Edit / a listed server's details) and the Profile page, one class,
+//  opened from the server list (ServerListMenu). The panel is GLW::railFrame()'s with no rail: a
+//  GLW::RowList on the content surface and a bar of Back · title · Join now · Save. Edit ends in Move
+//  up · Move down · Remove; Profile is the name and a radio row per character.
 //
 //  Add/Edit write servers.txt through the MpServers.h seam. Join now joins with the typed values and
 //  saves nothing (list plan §6: direct connect). Profile stores mp_name / mp_character.
 //
 //  Keyboard avoidance (§3.2, the Console's rule): when the on-screen keyboard reaches into the
-//  panel, the rows are laid out from just above it, the focused one the lowest visible, and the foot
-//  hides until the keyboard goes. Save stays in the titlebar, so it is always reachable.
+//  panel, the list shrinks to what is above it and scrolls to the focused field. Save stays in the
+//  bar, so it is always reachable.
 //
 #ifndef Eden_ServerFormMenu_h
 #define Eden_ServerFormMenu_h
@@ -24,7 +24,7 @@ class ServerListMenu;
 
 class ServerFormMenu {
 public:
-    enum Mode { MODE_ADD, MODE_EDIT, MODE_PROFILE };
+    enum Mode { MODE_ADD, MODE_EDIT, MODE_PUBLIC, MODE_PROFILE };
     // What closed the form, for the list (ServerListMenu::formClosed).
     enum Outcome { OUT_BACK, OUT_SAVED, OUT_DELETED, OUT_JOIN_NOW, OUT_PROFILE_SAVED };
 
@@ -33,6 +33,7 @@ public:
 
     void openAdd();
     void openEdit(int row);
+    void openPublic(int listed);       // a matchmaker row, filled in: Save adds it to the saved servers
     void openProfile(bool thenJoin);   // thenJoin: the first Join opened it; Save continues the join
     void close(Outcome o);
     bool isOpen() const      { return m_open; }
@@ -44,17 +45,16 @@ public:
 
     // Join now's values (valid after OUT_JOIN_NOW).
     std::string joinHost, joinPassword, joinLabel;
-    int joinPort;
+    int joinPort, joinLocked;    // joinLocked: -1 unknown, 0 open, 1 password
     bool joinRemember;
 
     // --- harness surface: point space, y up -----------------------------------------------------
-    // controlRect: "back", "save", "label", "address", "password", "remember", "delete", "up",
-    // "down", "joinnow", "name", "character.dec", "character.inc".
+    // controlRect: "back", "save", "joinnow", "label", "address", "password", "remember", "up",
+    // "down", "delete", "name", "character.0" .. "character.6". A row is scrolled into view first.
     CGRect controlRect(const char* which);
     bool   saveEnabled() const;
     const char* hint(const char* which) const;   // "address" / "name": the validation hint shown
     GLW::TextField* field(const char* which);
-    bool   footShown() const { return m_footShown; }
     void   blurFields();
 
 private:
@@ -62,40 +62,39 @@ private:
     ServerFormMenu& operator=(const ServerFormMenu&);
 
     void open(Mode m);
+    void build();
+    std::string text(int row) const;
     std::string snapshot() const;
     void layout();
     void validate();
     void save();
     void joinNow();
-    int  nRows() const;
-    GLW::TextField* fieldAt(int k);
+    void confirmRemove();
+    void applyChange(int row, GLW::RowList::Event ev);
 
     ServerListMenu* m_list;
     bool  m_open, m_thenJoin;
     Mode  m_mode;
     int   m_row;                 // MODE_EDIT: the row being edited
     int   m_character;           // MODE_PROFILE: 0..6
+    int   m_locked;              // MODE_PUBLIC: what the matchmaker said
     float m_builtU;
-    Mode  m_builtMode;
     std::string m_snap;          // snapshot() at open: dirty() compares against it
+    // What the fields open with, and the line about the server above them ("" = none).
+    std::string m_initLabel, m_initAddr, m_initPass, m_initName, m_labelHolder, m_about;
+    bool  m_initRemember;
 
-    GLW::Label      m_title;
-    GLW::Label      m_joinHint;     // UX.2 (P5): why Join now is disabled
-    std::string     m_joinHintText;
-    CGRect          m_joinHintRect;
-    GLW::Button     m_back, m_save, m_del, m_up, m_down, m_join;
-    GLW::TwoLineRow m_rowUi[4];
-    GLW::TextField  m_label, m_addr, m_pass, m_name;
-    GLW::Toggle     m_remember;
-    GLW::Stepper    m_charStep;
-    std::string     m_addrHint, m_nameHint;
-    bool            m_valid, m_addrErr, m_addrWarn, m_footShown;
-    int             m_rowShown[4];    // visible rows this frame (keyboard avoidance), -1 = hidden
+    // Row indexes, -1 = this mode has no such row.
+    int   m_iLabel, m_iAddr, m_iPass, m_iRemember, m_iUp, m_iDown, m_iRemove, m_iName, m_iChar;
+
+    GLW::Label   m_title;
+    GLW::Button  m_back, m_save, m_join;
+    GLW::RowList m_rl;
+    std::string  m_addrHint, m_nameHint;
+    bool         m_valid;
     CGRect m_panel, m_content;
-    float  m_titleY;
-    bool   m_decHeld, m_incHeld;
-    int    m_shownChar;
-    float  m_shownCharU;
+    float  m_titleY, m_kbTop;
+    int    m_kbRow;              // the focused row the list was last scrolled to
 };
 
 #endif

@@ -161,6 +161,7 @@ std::string mmSetting() {
 void mmReload() {
     g_mmAddrs.clear();
     if (g_mock == 1) { g_mmAddrs = {{"match.example", 27020}, {"lan.example", 27020}}; return; }
+    if (g_mock == 2) { g_mmAddrs.clear(); return; }   // the empty list: no matchmaker to ask
     std::string e;
     if (!parseMatchmakers(mmSetting(), g_mmAddrs, &e)) g_mmAddrs.clear();   // a bad hand-edit: off
 }
@@ -436,21 +437,6 @@ int eden_mp_matchmaker_error(char* buf, int cap) {
     }
     if (buf && cap > 0) copyStr(buf, (size_t)cap, s);
     return s.empty() ? 0 : 1;
-}
-
-// Copies a listed server into servers.txt (label = its name). The new row's index; the existing
-// row's index for a duplicate; -1 when the list is full.
-int eden_mp_matchmaker_save(int i) {
-    EdenMpServerRow r;
-    if (!eden_mp_matchmaker_get(i, &r)) return -1;
-    const int dup = eden_mp_servers_find(r.host, r.port, -1);
-    if (dup >= 0) return dup;
-    const int idx = eden_mp_servers_add(r.label, r.host, r.port, "");
-    if (idx < 0) return -1;
-    eden_mp_servers_set_locked(idx, r.locked);
-    eden_mp_servers_save();
-    eden_mp_servers_refresh(idx);
-    return idx;
 }
 
 // Experiments › Matchmakers' Save: "" in `err` and the cleaned text in `clean` when valid.

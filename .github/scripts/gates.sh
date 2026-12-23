@@ -152,7 +152,7 @@ row() {   # row <parallel 0|1> gate|mutant <name> <platforms> [<regex>] <cmd…>
   fi
   flush
   local tries=0 max=0
-  case "$name" in "touch selftest"|"gamepad selftest") max="$GATE_RETRY" ;; esac
+  case "$name" in "touch selftest"|"gamepad selftest"|"gamepad selftest touch") max="$GATE_RETRY" ;; esac
   until exec_gate "$kind" "$name" "$@"; do
     if [ "$tries" -lt "$max" ]; then
       tries=$((tries + 1)); RETRIED="$RETRIED
@@ -177,6 +177,7 @@ pmutant() { local n="$1" p="$2"; shift 2; row 1 mutant "$n" "$p" "$@"; }
 # MANUAL: --cmds-selftest — needs the gitignored 3-bit adder world (--world= --at); run on the Mac, see port/docs/harness-modes.md
 # MANUAL: --convert-prompt-selftest — needs a 64z .eden fixture and --convert-answer=upgrade|keep|cancel; columnsToUpdate is zeroed since REL.3, so it could become a row
 # MANUAL: --signs-selftest — needs a world with signs (--world= --at); run on the Mac
+# MANUAL: --horizon-shot — needs a window (the horizon's look); run on the Mac
 # MANUAL: --render-selftest-gl — needs a window (the GL leg of --render-selftest); run on the Mac
 # MANUAL: --audio-bench — measurements, not a gate (no assertions): library decode, dr_mp3 stream cost, a real-time session's counters; port/docs/harness-modes.md
 # EXTERNAL: --net-live-selftest — the real HTTP backend; informational step in native.yml (depends on remote servers)
@@ -194,6 +195,7 @@ gate "dead exports"       macos   $PY -I ../port/tools/dead-exports.py   # QA.21
 # LG.7: the shipped .edm creature models are exactly pod2edm.py's conversion of the .pod art.
 gate "pod2edm check"      linux   $PY -I ../port/tools/pod2edm.py --check
 # G.5b-7: no live GL call outside the renderer.   FT.4: no non-ASCII bytes in UI string literals.
+gate "horizon asset"      linux   $PY -I ../port/tools/emod.py verify-horizon ../Eden.eden ../media/horizon/eden-4.png
 gate "gl call gate"       linux   $PY -I ../port/tools/gl-call-gate.py
 gate "ui string gate"     linux   $PY -I ../port/tools/ui-string-gate.py
 # QA.26: the public reading set links only public files and leaks no /Users/ path.
@@ -248,6 +250,8 @@ pmutant "small-dropsmall" all 'save -> reload keeps every host.s cells' $B --sma
 pmutant "small-keep80"    all 'no type byte in any output column is 80' $B --smallblocks-selftest --export-mutate=keep80 --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
 # MB.3: the mesher's count pass missing a host face must drop the mesh (rule 7, FX-1 backstop).
 pmutant "small-hostcount" all 'count and fill agree on every host mesh' $B --smallblocks-selftest --mesh-mutate=hostcount --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
+# RD.7b: the horizon grid (Classes/Horizon): its sources, the save hook, and the same `.emod` bytes with it on.
+pgate "horizon selftest"  every $B --horizon-selftest --docs=@DOCS@
 pgate "classic selftest"  all $B --classic-selftest --docs=@DOCS@
 pgate "look selftest"     every     $B --look-selftest --docs=@DOCS@
 pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
@@ -266,6 +270,7 @@ pgate "load-fail selftest" all    $B --load-fail-selftest --docs=@DOCS@
 pgate "keybind selftest"  all     $B --keybind-selftest --docs=@DOCS@
 pgate "fit selftest"      all     $B --fit-selftest --docs=@DOCS@
 pgate "fit selftest iphone16" all $B --fit-selftest --device=iphone16 --docs=@DOCS@
+pgate "fit selftest iphonese1" all $B --fit-selftest --device=iphonese1 --docs=@DOCS@
 pgate "fit selftest ipadair2" all  $B --fit-selftest --device=ipadair2 --docs=@DOCS@
 pmutant "fit-noreraster" all 'every label drawn after a monitor move is rastered at the new density' $B --fit-selftest --fit-mutate=noreraster --docs=@DOCS@   # UI.2
 pgate "newblocks selftest" all    $B --newblocks-selftest --docs=@DOCS@
@@ -319,6 +324,8 @@ pmutant "mp-allow80"      all  'leg 6h: a peer.s or server.s type 80'           
 pmutant "mp-nopair"       all  'leg 6h: a server mine of a portal bottom'          $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nopair --docs=@DOCS@
 pmutant "mp-count80"      all  'leg 6h: a type-80 cell meshes'                     $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=count80 --docs=@DOCS@
 pmutant "render-u16cap"    all  'FIX.2: a chunk past 65,536 vertices draws every face' $B --render-selftest --render-mutate=u16cap --docs=@DOCS@
+pmutant "render-clipleak"  all  'invariants hold: pause menu [+] console'          $B --render-selftest --render-mutate=clipleak --docs=@DOCS@   # UI.23
+pmutant "render-depthleak" all  'invariants hold: the horizon on'                 $B --render-selftest --render-mutate=depthleak --docs=@DOCS@   # RD.7c
 pmutant "mp-loneportal"   all  'leg 6h: a portal top with no bottom'               $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=loneportal --docs=@DOCS@
 
 # ---- content: the pinned stock dump, and the binary's own validator over the mod fixtures -----
@@ -338,7 +345,9 @@ gate "registry selftest 256" linux $B --registry-selftest --height=256 --docs=@D
 
 # ---- the serial gates: time, ports, SDL, or heavy ---------------------------------------------
 gate "input selftest"     all     $B --input-selftest
-gate "gamepad selftest"   all     $B --gamepad-selftest
+gate "gamepad selftest"   all     $B --gamepad-selftest --docs=@DOCS@
+# PAD.1: the touch profile (iOS), where the on-screen stick runs after the pad's.
+gate "gamepad selftest touch" all $B --gamepad-selftest --touch-profile --docs=@DOCS@
 # Stage 4.3: SDL finger events at the engine's own reported HUD rect (the translator is shared).
 gate "touch selftest"     all     $B --touch-selftest
 gate "audio selftest"     all     $B --audio-selftest

@@ -118,7 +118,12 @@ profile drives the layout ([ui.md](ui.md) "The point space"); gates: `--touch-se
 --touch-profile`, `--display-selftest`.
 
 ## Gamepad
-The web build's `eden-gamepad.js` translator (browser Gamepad API → the keybind action vocabulary) is retired. Native gamepad input is `port/src/seam/Input_native.cpp` (SDL3), gated by `--gamepad-selftest`; button mapping and numbers are in `../../native/README.md`. `Classes/Gamepad.cpp` (2010 iOS MFi plumbing) is still untouched.
+The web build's `eden-gamepad.js` translator (browser Gamepad API → the keybind action vocabulary) is retired. Native gamepad input is `port/src/seam/Input_native.cpp` (SDL3), gated by `--gamepad-selftest`; button mapping and numbers are in `../../native/README.md`.
+
+Three rules keep the pad from fighting the other inputs:
+- **Menus and pickers** (`eden_ui_wants_cursor()` or `eden_hud_in_menu()`): no button posts a HUD tap, because the HUD's rects are under whatever is on screen. B, Start and Back send a focused text field its cancel, else `eden_menu_back()`, else close the pause menu or the picker.
+- **Held actions** share the keyboard's `g_down[]`; `pad_hold` releases only what the pad pressed, and opening a menu, unplugging or turning *Gamepad* off drops them all.
+- **The on-screen stick** (`Joystick::update`) runs after the pad's tick and zeroes the speed when no finger is on it, so it skips that while `eden_pad_stick_moving()`. `Classes/Gamepad.cpp` (2010 iOS MFi plumbing) is still untouched.
 
 ## Frame-rate-dependent movement
 `Player::setSpeed` reads `walk_dir`'s MAGNITUDE as the target velocity, so a unit-length direction means a player who does not move. `eden_movement_scale_walk_dir()` (`src/seam/Movement.cpp`: frame-rate factor (always on) × `walk_speed`) is the one implementation; `eden_set_move_input` (`Input.cpp`) applies it on the keyboard/gamepad path. (The web build also `--wrap`ped `Player::setSpeed`/`preupdate` for the touch path and the opt-in bunny-hop; those wraps were removed in W.1.)

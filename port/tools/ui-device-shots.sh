@@ -6,7 +6,7 @@ set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 BIN="$ROOT/native/build/eden_native"
 [ -x "$BIN" ] || { echo "build native first: $BIN missing" >&2; exit 1; }
-PRESETS=${*:-iphone16 iphone16promax iphonese ipadair2 ipadpro11}
+PRESETS=${*:-iphone16 iphone16promax iphonese iphonese1 ipadair2 ipadpro11}
 for p in $PRESETS; do
   d="$ROOT/TESTERS/iphone-ui/$p"; mkdir -p "$d"
   if [ "$p" = desktop ]; then dev=""; else dev="--device=$p"; fi

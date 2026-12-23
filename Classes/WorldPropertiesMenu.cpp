@@ -52,7 +52,7 @@ static std::string wp_thousands(long long v){
     }
     return v<0?"-"+out:out;
 }
-static std::string wp_bytes(unsigned long long n){
+std::string wp_bytes(unsigned long long n){
     char b[32];
     const double v=(double)n;
     if(v>=1073741824.0) std::snprintf(b,sizeof(b),"%.1f GB",v/1073741824.0);
@@ -74,8 +74,8 @@ static std::string wp_date(long long t){
     strftime(s,sizeof(s),a.tm_year==b.tm_year?"%d %b":"%d %b %Y",&a);
     return s[0]=='0'?std::string(s+1):std::string(s);
 }
-static const char* wp_heightName(int h){ return h>=T_HEIGHT_MAX?"New Dawn 256":"Original 64"; }
-static std::string wp_typeName(const WorldProps& p){
+const char* wp_heightName(int h){ return h>=T_HEIGHT_MAX?"New Dawn 256":"Original 64"; }
+std::string wp_typeName(const WorldProps& p){
     if(p.kind!=WP_KIND_EMOD&&p.type==WP_TYPE_CLASSIC) return "Classic";
     if(p.type==WP_TYPE_FLAT) return "Flat";
     if(p.type==WP_TYPE_NORMAL) return "Normal";
@@ -221,7 +221,7 @@ void WorldPropertiesMenu::buildRows(){
     }
     addRow(TAB_TERRAIN,WPK_VALUE,"lead",wp_typeName(p).c_str(),
            "");
-    addRow(TAB_TERRAIN,WPK_CHOICE,"hills","Hilliness","","",kHills,5);
+    addRow(TAB_TERRAIN,WPK_SLIDER,"hills","Hilliness","","",kHills,5);
     addRow(TAB_TERRAIN,WPK_CHOICE,"caves","Caves","","",kCaves,3);
     addRow(TAB_TERRAIN,WPK_CHOICE,"trees","Trees","","",kTrees,4);
     addRow(TAB_TERRAIN,WPK_TOGGLE,"flowers","Flowers","");
@@ -265,24 +265,27 @@ bool WorldPropertiesMenu::open(WorldNode* node){
 
 // The world's last in-game photo: camera mode writes `<world file>.png` beside the world (H.16).
 // Sized from its IHDR for the aspect fit, as Get Worlds' preview is.
-void WorldPropertiesMenu::loadPhoto(){
-    delete m_photo;
-    m_photo=NULL;
-    m_photoAspect=1.5f;
-    const std::string path=World::getWorld->fm->documents+"/"+FileManager::photoPathOf(m_fileName);
+Texture2D* wp_loadPhoto(const std::string& key,float* aspect){
+    const std::string path=World::getWorld->fm->documents+"/"+FileManager::photoPathOf(key);
     FILE* f=fopen(path.c_str(),"rb");
-    if(!f) return;
+    if(!f) return NULL;
     unsigned char b[24];
     const bool ok=fread(b,1,24,f)==24;
     fclose(f);
-    if(!ok||!(b[0]==0x89&&b[1]=='P'&&b[2]=='N'&&b[3]=='G')) return;
+    if(!ok||!(b[0]==0x89&&b[1]=='P'&&b[2]=='N'&&b[3]=='G')) return NULL;
     const unsigned w=(b[16]<<24)|(b[17]<<16)|(b[18]<<8)|b[19];
     const unsigned h=(b[20]<<24)|(b[21]<<16)|(b[22]<<8)|b[23];
-    if(!w||!h) return;
+    if(!w||!h) return NULL;
     Texture2D* t=new Texture2D(path,false);
-    if(!t->name){ delete t; return; }
-    m_photo=t;
-    m_photoAspect=(float)w/(float)h;
+    if(!t->name){ delete t; return NULL; }
+    *aspect=(float)w/(float)h;
+    return t;
+}
+
+void WorldPropertiesMenu::loadPhoto(){
+    delete m_photo;
+    m_photoAspect=1.5f;
+    m_photo=wp_loadPhoto(m_fileName,&m_photoAspect);
 }
 
 void WorldPropertiesMenu::close(){
@@ -341,7 +344,6 @@ void WorldPropertiesMenu::editedGenerator(ClassicGen* g) const{
         const Row& R=m_rows[r];
         if(R.kind==WPK_CHOICE){
             const int v=R.opts[choiceOf(r)].value;
-            if(!std::strcmp(R.key,"hills")) g->hilliness=(unsigned char)v;
             if(!std::strcmp(R.key,"caves")) g->caves=(unsigned char)v;
             if(!std::strcmp(R.key,"trees")) g->trees=(unsigned char)v;
             if(!std::strcmp(R.key,"size"))  g->size=(unsigned char)v;
@@ -349,7 +351,8 @@ void WorldPropertiesMenu::editedGenerator(ClassicGen* g) const{
             if(!std::strcmp(R.key,"flowers")) g->flowers=m_rl.row(r).on?1:0;
             if(!std::strcmp(R.key,"clouds"))  g->clouds=m_rl.row(r).on?1:0;
         }else if(R.kind==WPK_SLIDER){
-            g->scale4=(unsigned char)R.opts[choiceOf(r)].value;
+            const unsigned char v=(unsigned char)R.opts[choiceOf(r)].value;
+            if(!std::strcmp(R.key,"hills")) g->hilliness=v; else g->scale4=v;
         }
     }
     if(g->caves!=m_props.gen.caves) g->flags&=~1;   // no longer the detected caves
@@ -465,7 +468,6 @@ void WorldPropertiesMenu::buildList(){
             row.kind=GLW::RowList::SEGMENT;
             for(int j=0;j<R.nOpts;j++) row.options.push_back(R.opts[j].label);
             int c=0;
-            if(!std::strcmp(R.key,"hills")) c=classic_option_index(kHills,5,g.hilliness);
             if(!std::strcmp(R.key,"lamplight")) c=classic_option_index(kLamp,2,p.lampMode);
             if(!std::strcmp(R.key,"caves")) c=classic_option_index(kCaves,3,g.caves);
             if(!std::strcmp(R.key,"trees")) c=classic_option_index(kTrees,4,g.trees);
@@ -476,8 +478,8 @@ void WorldPropertiesMenu::buildList(){
         case WPK_SLIDER:
             row.kind=GLW::RowList::SLIDER;
             row.min=0; row.max=(float)(R.nOpts-1); row.step=1;
-            row.value=(float)classic_option_index(kScales,5,g.scale4);
-            row.trackW=260; row.readoutW=0;
+            row.value=(float)(!std::strcmp(R.key,"hills")?classic_option_index(kHills,5,g.hilliness):classic_option_index(kScales,5,g.scale4));
+            row.notched=true; row.readoutW=72;
             break;
         default:   // WPK_TOGGLE
             row.kind=GLW::RowList::TOGGLE;
@@ -495,26 +497,26 @@ void WorldPropertiesMenu::buildList(){
 void WorldPropertiesMenu::buildLabels(){
     using namespace GLW;
     m_labelsBuilt=true;
-    m_builtU=u();
+    m_builtU=osPt(1);
     m_builtTab=m_tab;
     const std::string t=wp_clip(m_props.name,24)+" Properties";
-    m_title.set(t.c_str(),du(32),UITextAlignmentCenter);
-    m_back.setLabel("Back",du(20));
+    m_title.set(t.c_str(),TXT_TITLE, UITextAlignmentCenter);
+    m_back.setLabel("Back");
     m_back.sizeToFit();
-    m_save.setLabel("Save",du(20));
+    m_save.setLabel("Save");
     m_save.setTone(GLW::Button::TONE_POSITIVE);
     m_save.sizeToFit();
     // The photo row's text: the name, then height, type and file size.
-    m_photoName.set(wp_clip(m_props.name,28).c_str(),du(26),UITextAlignmentLeft);
-    m_photoLine[0].set(wp_heightName(m_props.height),du(16),UITextAlignmentLeft,0,FACE_BODY);
-    m_photoLine[1].set(wp_typeName(m_props).c_str(),du(16),UITextAlignmentLeft,0,FACE_BODY);
-    m_photoLine[2].set(wp_bytes(m_props.fileBytes).c_str(),du(16),UITextAlignmentLeft,0,FACE_BODY);
-    m_noPhoto.set("No picture yet. Take one in camera mode.",textPt(14,FACE_BODY),UITextAlignmentCenter,du(150),FACE_BODY);
+    m_photoName.set(wp_clip(m_props.name,28).c_str(),TXT_TITLE, UITextAlignmentLeft);
+    m_photoLine[0].set(wp_heightName(m_props.height),TXT_BODY, UITextAlignmentLeft);
+    m_photoLine[1].set(wp_typeName(m_props).c_str(),TXT_BODY, UITextAlignmentLeft);
+    m_photoLine[2].set(wp_bytes(m_props.fileBytes).c_str(),TXT_BODY, UITextAlignmentLeft);
+    m_noPhoto.set("No picture yet. Take one in camera mode.",TXT_BODY, UITextAlignmentCenter,osPt(150));
 }
 
 void WorldPropertiesMenu::layout(){
     using namespace GLW;
-    if(!m_labelsBuilt||m_builtTab!=m_tab||m_builtU!=u()) buildLabels();
+    if(!m_labelsBuilt||m_builtTab!=m_tab||m_builtU!=osPt(1)) buildLabels();
     const RailFrame f=railFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
@@ -527,18 +529,21 @@ void WorldPropertiesMenu::layout(){
     m_rail.setRect(f.rail);
     m_rail.setSelected(m_tab);
     m_content=f.content;
-    for(int r=0;r<m_nAll;r++) m_rl.setHidden(r,m_rows[r].tab!=m_tab);
+    for(int r=0;r<m_nAll;r++){
+        m_rl.setHidden(r,m_rows[r].tab!=m_tab);
+        if(m_rows[r].kind==WPK_SLIDER) m_rl.setSliderReadout(r,m_rows[r].opts[choiceOf(r)].label);
+    }
     m_rl.setKeepVisible(m_panel);
     m_rl.layout(m_content,f.bar);
 
     // The photo at the fixed 3:2 frame (H.16's aspect), full row height, at the row's left.
     m_photoRect=CGRectMake(0,0,0,0);
-    const float photoH=du(110), photoPad=du(8);
+    const float photoH=osPt(110), photoPad=osPt(8);
     for(int r=0;r<m_nAll;r++){
         CGRect rr;
         if(m_rows[r].kind!=WPK_PHOTO||!m_rl.rowRect(r,&rr)) continue;
         m_photoRowTop=rr.origin.y+rr.size.height;
-        m_photoRect=CGRectMake(m_content.origin.x+du(12),m_photoRowTop-photoPad-photoH,photoH*1.5f,photoH);
+        m_photoRect=CGRectMake(m_content.origin.x+osPt(12),m_photoRowTop-photoPad-photoH,photoH*1.5f,photoH);
     }
 }
 
@@ -546,18 +551,18 @@ void WorldPropertiesMenu::layout(){
 // input (NewWorldMenu::update's shape)
 // ---------------------------------------------------------------------------------------------
 void WorldPropertiesMenu::update(float etime){
-    (void)etime;
     if(!m_open) return;
+    m_rail.update(etime);
     layout();
     using namespace GLW;
 
     // Return in the name field is Save (when there is something to save). Escape only leaves it.
-    m_rl.update();
+    m_rl.update(etime);
     {
         int k; RowList::Event ev;
         while(m_rl.takeChange(&k,&ev)) if(ev==RowList::EV_COMMIT){ save(); return; }
     }
-    if(int wheel=eden_ui_take_wheel()) m_rl.scrollBy(-wheel);
+    if(float wheel=eden_ui_take_scroll()) m_rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
@@ -628,8 +633,9 @@ void WorldPropertiesMenu::render(){
     m_rl.render();
     if(m_photoRect.size.width>0){
         const CGRect& P=m_photoRect;
+        clipTo(m_rl.contentRect());
         bevel(P,BEVEL_SUNKEN);
-        const float in=du(3);
+        const float in=osPt(3);
         const CGRect I=CGRectMake(P.origin.x+in,P.origin.y+in,P.size.width-2*in,P.size.height-2*in);
         if(m_photo){
             // Aspect-fit inside the frame (a photo at H.16's 3:2 fills it exactly).
@@ -643,10 +649,11 @@ void WorldPropertiesMenu::render(){
             fill(I,kKeyline);
             m_noPhoto.drawCentered(I.origin.x+I.size.width*0.5f,I.origin.y+(I.size.height+m_noPhoto.height())*0.5f,kWhite);
         }
-        float x=P.origin.x+P.size.width+du(14), y=P.origin.y+P.size.height;
+        float x=P.origin.x+P.size.width+osPt(14), y=P.origin.y+P.size.height;
         m_photoName.draw(x,y,kText);
-        y-=m_photoName.height()+du(4);
-        for(int i=0;i<3;i++){ m_photoLine[i].draw(x,y,kTextSecondary); y-=m_photoLine[i].height()+du(2); }
+        y-=m_photoName.height()+osPt(4);
+        for(int i=0;i<3;i++){ m_photoLine[i].draw(x,y,kTextSecondary); y-=m_photoLine[i].height()+osPt(2); }
+        clipOff();
     }
 
     GLW::end2D();

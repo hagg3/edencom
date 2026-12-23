@@ -1427,6 +1427,32 @@ return table.concat(r, ","))");
         tick(2);
         const int before = eden_console_getblock(bx, bz, by);
 
+        {   // a choice of more than four is an arrow row: its page of radio rows, then Back up one level
+            ModMenu::Spec sp;
+            sp.title = "Long";
+            sp.tabs.resize(1);
+            ModMenu::Row r;
+            r.type = ModMenu::R_CHOICE; r.id = "size"; r.label = "Size"; r.options = {"Tiny", "Small", "Medium", "Large", "Huge"}; r.choice = 0;
+            sp.tabs[0].rows = {r};
+            ModMenuScreen::open(-1, sp, 0);
+            tick(2);
+            ui_tap_rect(rowRect(0));
+            tick(2);
+            const int radios = ModMenuScreen::rowCount();
+            ui_tap_rect(rowRect(3));
+            tick(2);
+            ModMenuScreen::back();
+            tick(2);
+            const bool up = ModMenuScreen::isOpen() && ModMenuScreen::rowCount() == 1;
+            ui_tap_rect(rowRect(0));
+            tick(2);
+            const bool again = ModMenuScreen::rowCount() == 5 && ModMenuScreen::rowTitle(3) == "Large";
+            std::snprintf(dd, sizeof dd, "radios %d up %d again %d", radios, (int)up, (int)again);
+            check(radios == 5 && up && again, "a long mod-menu choice opens a radio page; Back returns to the row", dd);
+            ModMenuScreen::close();
+            tick(2);
+        }
+
         // a. the mod command opens it; the world keeps running (eden.clock advances), the rail shows two tiles
         const std::string o = mod("uimenu", {std::to_string(bx), std::to_string(by), std::to_string(bz)});
         tick(2);
@@ -1462,10 +1488,8 @@ return table.concat(r, ","))");
         sl.size.width *= 0.6f;
         ui_tap_rect(sl);
         tick(2);
-        CGRect ch = rowRect(5);   // the stepper's right arrow (its right end)
-        const float aw = std::min((float)ch.size.height, (float)ch.size.width * 0.3f);
-        ch.origin.x += ch.size.width - aw;
-        ch.size.width = aw;
+        CGRect ch = CGRectMake(0, 0, 0, 0);   // the third segment
+        ModMenuScreen::optionRect(5, 2, &ch);
         ui_tap_rect(ch);
         tick(2);
         const std::string l2 = mod("last");

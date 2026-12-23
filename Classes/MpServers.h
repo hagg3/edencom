@@ -100,7 +100,6 @@ int  eden_mp_matchmakers_poll(void);                          // applies results
 int  eden_mp_matchmaker_rows(void);
 int  eden_mp_matchmaker_get(int i, EdenMpServerRow* out);     // label = name, motd = "via host:port"
 int  eden_mp_matchmaker_error(char* buf, int cap);            // 1 = some matchmaker failed; the sentence
-int  eden_mp_matchmaker_save(int i);                          // into servers.txt; its index, -1 = full
 int  eden_mp_matchmakers_validate(const char* text, char* clean, int cleanCap, char* err, int errCap);   // 1 = valid
 // --- harness: canned rows + probe results (--mp-mock), no sockets, nothing written ---
 void eden_mp_servers_mock(int on);                           // 1 = the 7-row fixture, 2 = empty, 0 = servers.txt

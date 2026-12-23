@@ -301,7 +301,7 @@ Other players arrive as `POS` / `VEL` / `POSVEL:name:type:…` lines (the server
 
 ## Server list and join screens (Stage MP, MP.6)
 
-The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, detail pane, Connecting window, error dialogs) and
+The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, Connecting window, error dialogs) and
 `Classes/ServerFormMenu` (Add/Edit server, Profile). They reach the network side only through the C seam
 `Classes/MpServers.h` (implemented by `port/src/seam/MpServers_native.cpp` over `port/src/net/ServerList`, and by
 `MpLink_native.cpp` for the join's progress), so `Classes/` still never includes `port/src/net`.
@@ -341,15 +341,14 @@ The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, detail pane,
 - **Fetch** (`port/src/net/ServerList`): `fetchMatchList` = connect (3 s), `LIST\n`, read `SERVER:<name>:<ip>:<port>:<locked>[:<players>[:<flag6>]]`
   lines (the 4-, 6- and 7-field forms) to `END` (5 s), close. `MatchFetcher` runs one short-lived thread per address (≤ 8), results
   are plain data on a locked queue drained by `eden_mp_matchmakers_poll`; a generation counter drops results after a cancel. It runs
-  when the Matchmakers tab is shown and on Refresh, never polled. Rows from all matchmakers merge, de-duplicated by `ip:port`, players
+  when the screen leaves Custom (or opens off it) and on refresh, never polled. Rows from all matchmakers merge, de-duplicated by `ip:port`, players
   descending then name; a matchmaker that fails adds to "n of m matchmakers did not answer" (the empty state).
-- **Screen**: with at least one address the list screen's titlebar shows a `TabRail` **My servers · Matchmakers** in place of the
-  title. A listing is a row with no ping (name; `host:port - via <matchmaker>`; players; lock), the pane says what little it knows, the bar
-  is **Save** (copies the row into `servers.txt` with its name, lock state and a probe, then shows My servers with it selected) ·
-  Refresh · **Join** (a direct connect: a locked listing prompts for the password, a failure offers "Save server"). Plan §2.3's per-matchmaker
-  group headings are not drawn; the source is on each row's second line.
+- **Screen**: with at least one address the list screen has the tabs **Suggested · Show all · Custom**. A listing is a row with
+  no ping (name; players, or `host:port` if the matchmaker sends none; lock). Its → button opens the server form pre-filled
+  (Save adds it to `servers.txt` with its lock state and a probe, then shows Custom with it selected). Join is a direct
+  connect: a locked listing prompts for the password, a failure offers "Save server".
 - Seam: `Classes/MpServers.h` `eden_mp_matchmaker*`; `--mp-mock` gives two addresses and four canned listings.
-  Gates: `--ui-selftest` (setting cleaned / rejected / capped, tab, sort, Save), `--shot` `mp-list-matchmakers`.
+  Gates: `--ui-selftest` (setting cleaned / rejected / capped, tabs, sort, Save), `--shot` `mp-list-matchmakers`.
 
 ## Chat (Stage MP, MP.7)
 

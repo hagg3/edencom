@@ -1,303 +1,185 @@
 # UI Architecture
 
 ## Purpose
-Every pixel of UI — HUD, menus, world browser, sharing screens, keyboard — is drawn
-with OpenGL by the game itself. There is **no UIKit UI** beyond the GL view (and
-`UIAlertView`-era code in `Alert.mm`). Text is rendered by rasterizing strings through
-`Texture2D`'s string initializer and caching the textures. On the port the GL UI is the
-*only* UI on every target (the retired web build drew DOM screens; see
-[port/docs/ui.md](../port/docs/ui.md) for that history).
+Every pixel of UI (HUD, menus, world browser, dialogs) is drawn by the game itself, through the renderer. Text is
+rasterised string by string into textures (`Texture2D`'s string constructors) and cached. The one thing the platform
+draws is the on-screen keyboard. The look and its rules: [design-system.md](../port/docs/design-system.md).
 
 ## Building blocks
-- `Texture2D` (`Classes/Texture2D.mm`; on the port seam-excluded for `port/src/seam/Texture2D.cpp`,
-  which rasterises through the `eden_text_raster_*` seam) — Apple's classic texture class, extended with
-  string rendering and `drawSky`/`drawInRect` helpers. UI text = one texture per
-  string (regenerated when the string changes — expensive if done per frame).
-- `Button` (struct in `Texture2D.h` area; used via `inbox2/inbox3` in `Util.cpp`) —
-  rectangle + pressed/animation state.
-- `statusbar` (`Classes/statusbar.cpp`) — the reusable toast/progress line
-  (`setStatus(text, seconds)` with a `const std::string&` since G.2b-2, `clear()`; `seconds >= 1000` never expires, so the engine's `999`
-  messages do, after ~16 min); instances owned by Hud and Menu.
-  **Modified from stock (N.5.11, 2026-10-10): Hud's bar calls `useToast()` and draws as
-  `GLW::Toast`** (GLWidgets.h; the design system's `.eden-toast`): a dark 85% box with the 2u grey
-  keyline, white Jersey 10 text, shrink-wrapped to the text and centred `du(16)` above the bottom
-  edge, 0.2 s fade in/out. Every `hud->sb->setStatus()` ("World Saved", "Loading World 47%") is
-  therefore a toast, and that is the call a new in-game message makes. The stock line was a
-  screen-wide body-face raster with a 1 px shadow — hard to read over terrain, and it printed
-  twice at opposite ends of the screen. `pos` is ignored in toast
-  mode; Menu's bar (no toast) only holds its message and the kit draws `current()` (CUT.4: the stock
-  raster line, its alignment argument and `renderPlain` are gone). The pill's width comes from the raster
-  seam's `eden_text_raster_measure()` (native: the stb_truetype advance loop the rasteriser
-  itself uses; 0 headless, where `GLW::Label::width()` falls back to
-  the `kAvgGlyph` estimate). `--shot`'s `hud-status` is the artefact; `--ui-selftest` covers the
-  lifetime rules.
-- **Warp cover (P.5, 2026-10-13).** `Hud::awarpHome` arms `delayedtimer=2`/`delayedaction=6`; while it counts down
-  (two frames before the synchronous `warpToHome`) `Hud::render` draws an 80 % black overlay (the same quad as
-  `fade_out`) and redraws the status bar on top, so the 220–330 ms freeze reads as "Saving and warping home..".
-  Death warps already fade to black via `fade_out`.
-- `Alert` (`Classes/Alert.mm`) — the original iOS `UIAlertView` modals (delete world, warp-home
-  menu, pick-world-type). **Seam-excluded on every port target**; `port/src/seam/AlertDialogs_native.cpp`
-  supplies the `showAlert*` functions over `GLDialog` (below).
-- `GLWidgets` (`Classes/GLWidgets.{h,mm}`) — **added Phase N Stage 5.1.** The engine-side GL
-  widget kit: `port/docs/design-system.md` transcribed into `Graphics::drawRect` fills. It owns the
-  `GLW::u()` scale unit (the CSS `--u`, but against POINT space), the palette, the three bevel
-  mechanics (`BEVEL_RAISED`/`SUNKEN`/`PRESSED`) plus the two surfaces (`WINDOW`/`CONTENT`), a
-  word-wrapping `GLW::Label`, `GLW::Button`, and since Stage 5.4 / N.4.5 (2026-10-04) the value
-  controls `GLW::Toggle` (the stock split-pill art, `ipad~menu_on.png`/`ipad~menu_off.png`), `GLW::Slider` (SUNKEN track + RAISED thumb, a
-  beginDrag/dragTo/endDrag protocol that reports only snapped changes), `GLW::Stepper` (`[-] value
-  [+]`, which is also the kit's cycler) and `GLW::TextField` (below). **Stage 5.6 (2026-10-06)
-  added** `GLW::ListRow` (I.5 `setDetail`: a right-aligned muted date, drawn only when it fits; UI.3: the title ends in "..." when cut, via `Label::setClip`; a selectable list entry: hairline separator, the CSS selection TINT plus a
-  4u lime bar), `GLW::ScrollView` (a list's scroll model + `.eden-scrollbar`; **row-snapped**,
-  because the kit has no clipping — no scissor through the translator's letterboxed, render-scaled
-  FBO path — so a half-visible row would draw outside its box), `Button::setTone()` (positive /
-  danger faces) and `Button::setEnabled()` (solid chrome, grey label, never hits). Wheel notches
-  reach a GL list through `eden_ui_take_wheel()` (native counts them only while the mouse is not
-  captured — captured, the wheel is the hotbar's). **Stage 5.9 (2026-10-07) added**
-`GLW::TabRail` (a horizontal row of equal RAISED tiles, the selected one PRESSED — the design
-system's "pressed == selected"; the design system's `.eden-tabrail` is the vertical icon rail
-(`GLW::IconRail`, below), this is its few-words sibling) and `GLW::progressBar()` (`.eden-progress`: SUNKEN track, lime
-12% fill; a negative fraction draws an indeterminate block). **Stage U.1 (2026-10-12) added** the
-pieces the settings / New World rebuild (U.3, U.5) is laid out from, all drawn on the `kit` page of
-`--shot`: `GLW::icon(id, rect, colour)` (one cell of the Lucide atlas `media/ui/ui_icons.png`, ids in
-generated `Classes/UIIcons.h`, white art tinted at draw time; ids from `UIICON_PACK_BASE` (64) are cells of the world's pack-icon atlas, a 512×256 RGBA texture `GLW::setPackIcons` is handed at world entry by `ContentPack::loadMods` and builds on first draw, K.7-3c; loaded on first use **with mips** — since
-P.15 a non-mip load builds no chain, and its `LINEAR_MIPMAP_LINEAR` filter then sampled an incomplete
-texture: every icon a black square until U.5 caught it — LINEAR + clamped unlike the engine's NEAREST art; X.32 found a
-second way to the same black squares, another texture's upload landing in the atlas, and `--rejoin-selftest` checks
-the atlas through `eden_ui_icon_atlas_name()`), `GLW::IconRail` (the vertical `.eden-tabrail`: 64u RAISED icon
-tiles in a 72u rail, selected/held PRESSED, disabled tiles muted and inert, no count cap — it scrolls
-by whole tiles of its own when they overflow; I.6: a dark fade + chevron over the clipped end says so), the toggle drawn from the stock
-`menu_text/ipad~menu_on.png`/`ipad~menu_off.png` art (`Toggle::designW()/designH()` = 115×34u, the PNG's 169:50) with
-a **muted** state (the pill washed 55% toward white, still opaque, display-only), `Button::sizeToFit(padX)` (`.eden-btn--sm`
-**FT.9 fit rule (`Button::rebuildLabel`):** a label wider than its room steps its point size down (×0.92 per step, floor 70%) to stay on one line; a fixed-width button only wraps again below the floor, and a `sizeToFit` button takes `setMaxWidth(w)` (0 = none) as its room (the MP *Playing as NAME* button). Text and width alone decide the size, so nothing flickers. Not yet done: a per-menu extent-vs-rect selftest sweep and the Settings Jersey sizing pass.
-shrink-wrap from `Label::width()`, 64u floor; `fitWidth()` for right-aligning) and
-`Button::setIcon()` (a 16u leading icon, or a centred tile icon with no label), **variable row
-heights** in `GLW::ScrollView` (`setRowHeights()`: `visible()` is how many whole rows from `first()`
-fit, a row taller than the view still shows; `rowOffset()`; content drags walk the real heights;
-`setRows()` is the unchanged uniform mode), and `GLW::TwoLineRow` (32u display title over a wrapping
-15u body hint, hairline, indent, muted palette; reserves a right-hand control column and reports
-`controlRect()` and a `height()` taken from the built labels). **Two faces (2026-10-05):** `GLW::Label` takes a `GLW::Face` —
-  `FACE_DISPLAY` (the default: Jersey, the design system's pixel face, for every piece of
-  chrome) or `FACE_BODY` (Rubik, for descriptive sentences — `GLDialog`'s body). The
-  face reaches the raster through a sticky seam switch, `eden_text_raster_set_face()`, which
-  `Label` sets around its own rasters and puts back to body, so other callers' text is
-  unchanged. Native loads `Jersey10/15/20/25-Regular.ttf` from the bundle (linked there by
-  `native/CMakeLists.txt` from `media/fonts/`): one cap height, four pixel grids (10, 15, 20, 25 cells), and
-  `face_scale` (`TextRaster_native.cpp`) uses the grid whose cell is nearest a whole device pixel at the asked size,
-  Jersey 10 whenever it is within 4%. Jersey 10 is required: if it is missing, chrome falls back to the body face
-  (the other three are optional). **Density (2026-10-05):**
-  `GLW::touchFloor()` is the 44pt floor on the touch profile and 0 otherwise, and the floor
-  raises HIT BOXES, not art — `Button`/`Toggle`/`Slider`/`Stepper` take `setHitRect()` — so a
-  desktop screen lays rows out at ~30u and a touch one at 44pt. **I.3 (2026-10-17; modified):
-  the 44 is OS points** (iOS pt, macOS pt), converted by the seam's
-  `eden_display_window_pt_per_point()`: ~36 engine points on an iPhone 16 (1.23 iOS pt each), 38
-  on an iPhone SE, 24 on an iPad Air 2 (1.80), 44 headless. It was 44 *engine* points = 54/79 iOS
-  pt, the phone's "huge padding" finding. `u()`'s
-  0.70 floor stays: 0.55 on touch was tried from shots and dropped (hint text ~10 iOS pt, the
-  `railFrame` panel narrower than the phone, labels built at the old scale clipped). Every kit
-  control's `render()` feeds `GLW::debugRecordControls`/`debugControlsOutside`, `--fit-selftest`'s
-  recorder; UX.2 added `debugControlsOverlap` (two leaf controls drawn over each other by >1 pt, one inside the other excused for a Stepper's arrows; modal dialogs `rename`/`sign-prompt` skipped), a second check per screen. The collapsed Console strip now anchors to `safeRect()` (the gate found it under the
-  island). **It applies the `SCALE_*` corrections itself**, so
-  the caller works entirely in point space with y up — the `sm_fill`/`gldialog_fill` idiom that used
-  to be copy-pasted into every screen. Adding a widget? Add it here, not in a screen.
-  - **Menu density tokens (UI.4b, 2026-11-23; menus only, the HUD keeps its sizes).** Art and hit used to be one size, so every touch menu drew 44 OS pt buttons. The kit now has `GLW::tok(Tok)` (art size, engine
-    points), `txt(Txt)` (a control label's size), `textPt(designU, face)` (free text), `osPt()`, `hitFor(art)` and
-    `splitHits()`. On touch a token is a fixed number of OS points on **every** device (an iPad draws the
-    phone's size, as iOS 6 did): `TOK_BAR` 32, `TOK_BAR_BTN` 26, `TOK_BTN`/`TOK_FIELD` 30, `TOK_ROW`/`TOK_ROW2` 44,
-    gutter/margin/inset 8. On a pointer it is design units (bar 29, button/field 30, row 28 / two-line 48, gutter
-    8, margin 12, inset 9). Text tokens on touch: button/tab 17, title 22, row 18, detail 13, field 16 OS pt (a `TextField` draws Rubik at pt / 1.28, so 16 reads as 12.5 body).
-    **Hit boxes stay 44 OS pt** (`hitFor`, set through `setHitRect`; `TabRail` tiles, `TextField` and
-    `titlebarHit()` use it), and stacked tappables keep their centres ≥ 44 OS pt apart (the *pitch rule*: a 32 pt bar over
-    a 30 pt field needs a 13 pt gap, not 8; `tokGapBetween(artH)` is that gap between two stacked tappables); `splitHits` makes overlapping neighbours meet in the middle.
-    A control in a column (the pause menu, the Console's rows) sits in a floor-sized slot: the slot is the hit, the token-sized art is centred in it.
-    **Text floor:** body ≥ 12 OS pt, display (Jersey) ≥ 15, on every profile. `Button`'s FT.9 shrink stops there
-    too; a shrink-wrapped button then ends in "..." (`Label::setClip`), a fixed one wraps. `--fit-selftest`
-    checks, per screen, **text at or above the floor**, **touch hit boxes 44 pt and apart** (touch) and **chrome
-    at token size** (touch: no button, tab or field drawn taller than its token + 1 pt), from
-    `GLW::debugTextUnderFloor` / `debugHitsBad` / `debugChromeOverToken` (the recorder also takes each
-    `Label::draw` and each tappable's art + hit). They fail on every screen.
-    The home tiles (`Button::setTile`) and multi-line fields are exempt from the chrome cap.
-  - **One frame for Mods, Get Worlds and Multiplayer (UI.5).** `GLW::menuFrame()` gives the panel (safe rect
-    less `TOK_MARGIN`, at most 900u wide; on touch a 4 pt vertical inset, so Get Worlds fits six 44 pt rows on
-    an iPhone SE and an iPhone 16, fifteen on an Air 2), a `TOK_BAR` titlebar and the body under it.
-    `barButton()` places a bar button (`TOK_BAR_BTN`, centred on the bar), `tokGapBelow(artH)` is the gap that
-    keeps a control's 44 pt hit off the next one (the pitch rule), and `spreadHits(buttons, field)` grows a row
-    of tappables to their hit boxes and splits the overlaps. Back sits at the bar's left and the tabs (or the
-    title, in Mods without the catalogue) in the middle; there is no title above the tabs. **Get Worlds:** the
-    source tabs in the bar, the Featured/Recent tabs + search field + Search under it, the list 60 % wide, and a
-    detail pane that drops what the row shows (date, author) and carries More, Download and the status line.
-    **Mods:** Install from file... and Settings (Refresh on Get Mods) at the bar's right, one footer row (Turn
-    off, Up and Down as arrow icon buttons, Remove) with the status note beside it; the pane no longer repeats
-    the state. **Multiplayer:** rows on `TOK_ROW2`; the pane drops the ping and the lock the row shows. All
-    three are on the density ratchet (`browser*`, `mods`, `mods-get`/`-refused`/`-skipped`, `mp-list*`);
-    `--fit-selftest` also asserts Get Worlds shows at least six rows on every touch device.
-  - **Text is rasterised at the drawable's real density (N.4.8, 2026-10-04; modified from stock).**
-    The 2D ortho is `SCREEN_* x SCALE_*` units and is *not* the drawable: an iPad Air 2's touch
-    profile puts 1136x852 units across a 2046x1536 px box. Stock text rasters are one texel per
-    unit, so every label was magnified 1.8x through `GL_MAG_FILTER NEAREST` (doubled, uneven pixels;
-    the "dialogs are slightly blurry" report). `GLW::Label`, `SettingsMenu`'s `sm_text` and `statusbar` (the IS_IPAD branch) now build
-    through `Texture2D(string, dims, align, font, density)` with `eden_ui_raster_density()`
-    (`port/src/seam/DisplayProfile.cpp`: drawable height / ortho height, clamped 0.5–4, **1 headless**
-    so no hash moves; the floor was 1 until X.20, 2026-10-17, which minified every label 0.625x through
-    NEAREST in a default window on a 1x Mac monitor). Since Q.2 (2026-10-22) such a label is uploaded at its W × H raster, not padded into a POT buffer.
-    The texture remembers its `_density`; `drawText` and `drawAtPoint` divide the quad by it
-    (`drawText` also snaps the origin to a device pixel), so the layout in ortho units is unchanged. Any other
-    `new Texture2D(NSString*, …)` site still rasterises at 1 texel/unit and
-    can opt in the same way. `GLW::Label` measures its width at the size the texture was rasterised at
-    (`pt * s * Texture2D::density()`, back to points; UI.1): measuring at `pt * s` put the display face's
-    grid snap at a different pixel size from the raster's, so on the Air 2 (density 1.8) text drew wider
-    than measured.
-  - **A raster follows the density after it was built (UI.2, 2026-11-23).** The density can change with
-    no relayout: a window moved from a 1x to a 2x monitor keeps its point space (1136x640 on both), so
-    `eden_display_apply()` returns early and no screen re-sets its labels. `eden_ui_raster_generation()`
-    (same seam file) bumps whenever `eden_ui_raster_density()` answers differently from the last call;
-    it is derived lazily, not bumped inside `eden_display_apply()`, because the host sets the drawable
-    after the apply. `GLW::Label` keeps its `set()` arguments and, in `width()`, `draw()` and
-    `drawCentered()`, re-sets itself once when its generation is stale (so `Toast` and every kit
-    control follow); `statusbar`'s stock line (Menu's "Loading" and world name) does the same in
-    `render()`. `ModsMenu` and `WorldBrowser` re-set their fixed labels when `u()` moves (`builtU`), as
-    every other kit screen does. Gate: `--fit-selftest`'s density leg (`port/docs/harness-modes.md`).
-  - **A text box wider than the 1024-texel cap renders at a density below 1 (2026-10-06, Stage 5.6;
-    modified from stock behaviour on the port).** `Texture2D.cpp` clamped the TEXTURE to the cap
-    but kept the box as its content size, so `_maxS` came out above 1 and `GL_REPEAT` drew the text
-    two-and-a-bit times side by side — the "status line printed twice" on the main menu and on the
-    HUD (`statusbar` boxes are screen-wide: 2276 ortho units on a 1138-point window). Such a box now
-    rasterises at `cap / width` texels per unit and draws at its full width. Proven with the fix
-    reverted (`--shot`'s `-hud-status` capture shows the second copy) and restored. **Bitmap art (HUD icons, menu atlases) is not covered**; it is
-    @2x art and stays magnified, so making it crisper means a filter choice or new art.
-- `GLDialog` (`Classes/GLDialog.{h,mm}`) — **added Phase N Stage 2.5, rebuilt on `GLWidgets` in
-  5.1.** An engine-drawn centred modal (display-face title, an optional wrapped body sentence, up
-  to `GLDIALOG_MAX_BUTTONS` buttons in a TWO-COLUMN grid, a C-function callback) for hosts with no
-  native dialog layer. **An odd final button spans both columns** — that is what puts "Cancel" on
-  its own full-width row, so the order the seam passes buttons in is a layout decision. `World::update` routes input to it and freezes the screen underneath while
-  `GLDialog::active()`; `World::render`'s tail draws it on top. The native seam
-  (`port/src/seam/AlertDialogs_native.cpp`) points `showAlertWorldType()` (a chained
-  type→height pair; since U.5 only for a world not made through `NewWorldMenu`, which parks both answers), `showAlertWarpHome()`, since 5.6 `showAlertDeleteConfirm()`, and since S.5 `showAlertDeleteOriginal()`
-  (Share › Remove original) and `showAlertConvertHeight()` (convert-on-play's Upgrade to 256 · Keep 64 · Cancel) at it.
-  `GLDialog::buttonRect(j, &r)` (5.6) tells a harness where button j is. **UX.9:** Escape over any open dialog is its **last button** (`GLDialog::escape()`, first in the Escape chain: the seam's `eden_menu_back` tries it before `Menu::back()`; a prompt's field does this itself), so put Cancel / Keep editing last.
-  `eden_ui_wants_cursor()` returns true while a `GLDialog` is up, so the native mouse-capture
-  predicate releases the pointer for it — needed because `Hud::handlePickMenu` clears `inmenu` in
-  the same breath as `showAlertWarpHome()`, so the "in a menu" term alone would not cover it.
-  **`GLDialog::prompt()` (N.4.5)** is the same dialog with a `GLW::TextField` above the buttons,
-  focused on show: Return picks button 0, Escape the LAST one, and the callback gets the text.
-  Callers check `GLDialog::textEntryAvailable()` first (true on every native target). `GLDialog::dismiss()` closes
-  without a callback — the harness's way out of a modal.
-  **Mod dialogs (K.7-1b).** `GLDialog::setOwner(token, footer, link, onEnd)`, called right after `show()`/`prompt()`, marks a
-  dialog as a mod's: a muted footer line (`Mod: <pack>`) and, when `link` is given, a footer link that is **not** a grid
-  button (so Escape still picks the script's own last button; `footerLinkRect()` for a harness). A dialog that ends without
-  one of its buttons tells its owner through `onEnd(token, why)` — `END_REPLACED` when a `show()`/`prompt()` opens over it or
-  `dismiss()` closes it, `END_LINK` when the link was tapped (the callback must not run script code). **The body is clamped
-  (finding C-8):** `layout()` cuts it with `...` to the safe height left after the title, field, buttons and footer, so mod
-  text can no longer push the buttons off screen (a single unbroken word longer than the panel still overflows sideways).
-  Gate: `--lua-selftest` leg 25 (`--lua-mutate=dialognoclamp` must fail).
-- `KeybindsMenu` (`Classes/KeybindsMenu.{h,mm}`) — **added Phase N Stage 5.3; since U.4 (2026-10-12)
-  the CONTENT of `SettingsMenu`'s Keys tab, not a screen.** Every rebindable action against its current key,
-  grouped Movement/Actions/Interface/Hotbar: a small grey heading per group, then a `GLW::TwoLineRow` per action
-  (title · "also X" as the second line · a 96×29u key button; on touch the button's hit box is the row's height),
-  in its own variable-height `GLW::ScrollView`. `SettingsMenu` owns the panel, the titlebar (Back · "Keys
-  Settings" · **Defaults**), the rail, the touch claim, the wheel and the drag/scrollbar gestures, and forwards
-  row taps (`down()`/`up()`: pressed on the down edge, a capture armed on release, so a drag that starts on a
-  button still scrolls). While a capture is armed the whole screen is inert and any tap cancels it; the
-  "Press a key" modal (`renderCapture`) is a second full-screen scrim. `SettingsMenu::showKeybinds()` selects the tab; `keyRect(action, &r)` /
-  `defaultsRect()` are `--ui-selftest`'s handles. The paged standalone screen (its own Back, pager,
-  `fit()`) is gone, and so is the `--shot` `-keybinds` image (it is `-settings-keys`).
-  - **The data is not here.** Bindings live in the shared keybind model — see the KEYBINDS section
-    below — and this screen only reads `eden_keybind_*`.
-  - **`Button::setRect()` re-wraps only on a width change** (5.4). Every converted screen lays out
-    per frame, and until then each button re-rasterised its label — a texture upload, plus N.4.9's
-    `glFlush`, per button per frame.
-- **Text entry — `GLW::TextField` + the `eden_text_input_*` seam (N.4.5, 2026-10-04).** The first
-  **FT.10 (2026-10-27):** field text is Rubik (`FACE_BODY`, pt/1.28 so it reads like the old Jersey size) at a 1.15 em line pitch (`Label::setLead`); a one-line field drops the head of an over-long text so the caret end shows (an over-wide raster used to hit the texture cap and shrink with every character). Scrollbar/slider thumbs draw their top highlight as a fixed 2u strip (FT.12).
-  text entry on any port target (`VKeyboard.mm` is a UIKit overlay and is seam-excluded
-  everywhere). The field draws itself; the platform supplies composed UTF-8 through six C calls
-  declared at the bottom of `GLWidgets.h`: native implements them in
-  `port/src/seam/Input_native.cpp` over `SDL_StartTextInput` (which raises the **system keyboard
-  on iOS**) and `SDL_EVENT_TEXT_INPUT`, and **while a field has focus every key belongs to it** —
-  Escape cancels the edit instead of opening the pause menu, "w" does not walk. Three
-  things to know: **the caret is a glyph** (`"name|"`, rasterised with the text — written before the
-  raster seam had `eden_text_raster_measure`, when a drawn caret would have drifted); editing is append/backspace only,
-  UTF-8-aware and capped in **bytes**; and the platform ending input on its own (the iOS keyboard
-  dismissed) is `EV_BLURRED`, distinct from Return (`EV_COMMIT`) and Escape (`EV_CANCEL`).
-  `GLDialog::prompt()` is the dialog form of it. **Keyboard avoidance (T.B1, 2026-10-08):** the only
-  thing iOS does about an on-screen keyboard is SDL's — it shifts the whole view up until the
-  *bottom of the text-input area* meets the keyboard — so a field also takes
-  `setKeepVisible(rect)`, which the sixth call (`eden_text_input_keep_visible`) folds into
-  that area on iOS only. `GLDialog` passes its whole panel, which keeps its buttons above the
-  keyboard; desktops ignore it so the IME candidate window stays anchored on the field.
-  FT.6: on iOS the area is clamped by `eden_text_input_clamp_keep` to the field plus ~38 % of the screen height (rows below the field first), because SDL slides the view until the area's bottom meets the keyboard and a taller panel pushed the field off the top.
-  FT.5: a strip layout must reset `titlebarHit()` boxes left by the full layout (Back/Menu).
-  `railFrame().titlebar` stops 6u short of the panel's right pad so a right-hand action (Save, Play, Defaults) keeps a margin like Back's; the Console's keyboard-aware frame does the same. The server form shows why Join now is off ("Enter an address") left of it. Get Worlds' search field keeps itself and the list head above the keyboard (`setKeepVisible`), a failed download raises a toast and draws its status red, and the Mods footer shows a refused pack's reason in red.
-  **C.4 (2026-10-16)** added three calls for a screen that lays itself out instead:
-  `eden_text_input_keyboard_top()` (the keyboard's top in point space; iOS only, from a
-  `UIKeyboardWillChangeFrameNotification` observer in `port/src/seam/IOSKeyboard_native.mm`),
-  `eden_text_input_start_code()` (no autocorrect/autocapitalisation; `TextField::setCodeMode`) and the
-  Tab/Up/Down key bytes a code field hands the screen through `takeKey()`. The Console is the one user
-  ([console.md](console.md), *The on-screen keyboard*).  - **Rebind capture is armed in the model, not in the screen** (`eden_keybind_capture_begin`).
-    The engine's `Input` carries touches and nothing else, so the key that closes a capture arrives
-    on a path no GL screen can see: on native it comes through SDL and
-    `port/src/seam/Input_native.cpp` feeds it to `eden_keybind_capture_feed()` **ahead of every
-    other dispatch**, which is what stops the key you are binding also walking the player. Escape
-    cancels (and therefore cannot be bound from this screen — the trade is deliberate: it is the
-    one key every keyboard has, and a capture with no exit strands the player in a modal).
-  - Only the PRIMARY binding is rebindable. A fixed secondary (arrow keys, the right-hand
-    modifiers) is shown as dim "also X" text beside the button rather than on it — visible, because
-    it is live input, but plainly not the control.
-- `Joystick` (`Classes/Joystick.cpp`) — virtual analog stick, owned by Hud.
-- `Graphics::fillScreen` (G.5b-2) — a full-screen `fillRect` in the 2D point space: the HUD's liquid/damage-flash/fade overlays and the menu fade; the crosshair arms are `fillRect`s too. ChatFeed's feed and button push GLW's ortho with `R::begin2D` and pop only the matrices (`hudBegin/hudEnd`), because they draw inside the HUD. **Never nest `GLW::begin2D/end2D` inside `Graphics::beginHud`** (X.31): `kitEnd` sets blend off and depth on, so everything the HUD draws after it (toasts, the version tag, the joystick nub) loses alpha and draws its texture rect opaque. Inside the HUD set the pen like `Hud::renderMenuScreen` (`Pen::blend(true)`, `Pen::blendFunc(R::B_ALPHA)`); the HUD ortho is already GLW's space.
-- `Graphics::beginHud/endHud`, `prepareMenu/endMenu` — orthographic projection setup, on `R::begin2D`/`R::end2D` and the renderer's matrix stacks (G.5b-1). Full-screen kit screens open with `GLW::begin2D()`/`end2D()` (`Graphics::kitBegin/kitEnd`; point-space ortho, depth off, alpha blend), not hand-written matrix code; `GLW::fill` draws through `Graphics::fillRect` → `R::draw2D` and states its own blend/depth/cull. The brackets and every other 2D site set the **pen** (G.5b-7, `Pen::` in `Graphics.h`): the colour, blend, depth, cull and texture the ES 1.1 code used to set with `glColor4f`/`glEnable`/`glBlendFunc`/`glBindTexture`, one `Pen::` call per old call, in the same order. Text and icons (`Texture2D` quads) and `Pen::strip` (the Hud's picker faces and block-and-border quads, the GLW icon) draw with it; nothing else reads it. A new 2D site either sets the pen before a `Texture2D` draw or states its own `R::State` and tint on an `R::draw2D`; no UI file calls GL (`port/tools/gl-call-gate.py`).
-  All layout code branches on `IS_IPAD`/`IS_WIDESCREEN` with hard-coded coordinates
-  in a 480×320 / 568×320 / 1024×768 space.
+- `Texture2D` (`port/src/seam/Texture2D.cpp`): Apple's classic texture class with string rendering and draw helpers. UI
+  text is one texture per line, rebuilt only when the string, its width or the density changes.
+- `Button` (the plain struct behind `inbox2`/`inbox3` in `Util.cpp`): the HUD's rectangle + pressed state. The menus'
+  button is `GLW::Button`.
+- `statusbar` (`Classes/statusbar.cpp`): the status line, `setStatus(text, seconds)` / `clear()`; `seconds >= 1000` never
+  expires, so the engine's `999` messages do, after ~16 min. Hud's bar calls `useToast()` and draws as **`GLW::Toast`**: a
+  dark 85 % box with a 2u grey keyline, white Jersey 10 text, shrink-wrapped and centred `du(16)` above the bottom edge
+  (`Toast::setLift` raises it over the hotbar), 0.2 s fade in and out. So `hud->sb->setStatus()` is the call a new in-game
+  message makes. Menu's bar only holds its message: the screen draws `current()`. `--shot`'s `hud-status` is the
+  artefact; `--ui-selftest` covers the lifetime rules.
+- **Warp cover.** `Hud::awarpHome` arms `delayedtimer=2`/`delayedaction=6`; while it counts down (two frames before the
+  synchronous `warpToHome`) `Hud::render` draws an 80 % black overlay (the same quad as `fade_out`) and redraws the
+  status bar on top, so the 220-330 ms freeze reads as "Saving and warping home..". Death warps fade to black via `fade_out`.
+- `showAlert*` (delete world, warp home, world type and height, ...): `port/src/seam/AlertDialogs_native.cpp`, over `GLDialog`.
+- `Joystick` (`Classes/Joystick.cpp`): the virtual analog stick, owned by Hud.
+- **The 2D brackets.** `Graphics::beginHud/endHud` and `prepareMenu/endMenu` set up the orthographic pass on
+  `R::begin2D`/`R::end2D`; a full-screen kit screen opens with `GLW::begin2D()`/`end2D()` (point-space ortho, depth off,
+  alpha blend). They and every other 2D site set the **pen** (`Pen::` in `Graphics.h`: colour, blend, depth, cull, texture),
+  which `Texture2D` quads and `Pen::strip` draw with; `GLW::fill` and `Graphics::fillRect` state their own. A new 2D site
+  either sets the pen before a `Texture2D` draw or states its own `R::State` on an `R::draw2D`; no UI file calls GL
+  (`port/tools/gl-call-gate.py`). **Never nest `GLW::begin2D/end2D` inside `Graphics::beginHud`:** it leaves blend off and
+  depth on, so everything the HUD draws after it loses alpha. Inside the HUD set the pen like `Hud::renderMenuScreen`
+  (`Pen::blend(true)`, `Pen::blendFunc(R::B_ALPHA)`). `ChatFeed` pushes the ortho with `R::begin2D` and pops only the
+  matrices for the same reason.
+- `Graphics::fillScreen`: a full-screen `fillRect`: the liquid, damage-flash and fade overlays.
 
-> **MODIFIED FROM STOCK (2026-07-31) — the point space is no longer a device constant.**
-> `SCREEN_WIDTH`/`SCREEN_HEIGHT` are still the layout coordinate system every rect below is written
-> in, and every number in this file is still correct *at* 568×320. What changed is that 568×320 is
-> now one value among many: the port derives the point space from the real window aspect and a
-> UI-scale setting (`port/src/seam/DisplayProfile.cpp`, audit rows D1/D4; first built for the web port), so the same rect
-> arithmetic runs at, say, 1024×640 on a desktop window. Three engine-side consequences:
->
-> - **The rect math moved out of the constructors.** `Hud::layoutForScreen()` and
->   `Menu::layoutForScreen()` hold everything that reads `SCREEN_*`; the constructors now do state
->   init, build the owned objects (`statusbar`, `Joystick`) and call the layout method once. Both are
->   re-runnable and **must stay idempotent** — `Hud.cpp`'s file-static margins (`marginLeft2`,
->   `marginVert`, `marginLeft`) are mutated by the layout body and are reset at the top of the
->   method so a second call does not compound them.
-> - **Edge anchors use the SAFE rect (I.2, 2026-10-17; modified from stock).** `GLW::safeRect()` is
->   the point space less the window's unsafe insets (Dynamic Island, rounded corners, home bar;
->   `eden_safe_rect()` in `DisplayProfile.cpp`), the whole screen where there are none, so every
->   number is stock without insets. `Hud::layoutForScreen` anchors the right-hand mode column,
->   jump/crouch/fly-cycle (render + hit), `rmenu`, the status line, the picker/colour grids (centred on the
->   safe rect; the picker's page strip is clamped above the home bar) and calls
->   `Joystick::layoutForScreen()`, which puts the pad 20 points in from the safe corner (its knob
->   clamps are now pad-relative, and the stick vector's y reads `default_pos.origin.y`: stock read
->   `.x`, equal only while the pad sat at 20,20). `GLW::railFrame()`, `GLDialog`, `WorldBrowser`'s
->   panel, the main-menu window and logo, the Console's keyboard frame, the toast and the version
->   tag frame themselves in it; the pause column centres in it (whether it *fits* is I.4). The world
->   and full-screen scrims stay full-bleed. Gate: `--touch-selftest --device=iphone16`.
-> - **The two hand-tuned widescreen offsets are now width-derived.** The block/colour picker's
->   `marginLeft2 += 57` and the in-game menu card's `+50 / SCREEN_WIDTH-300` were tuned for the
->   88 extra points the iPhone-5 profile had over the 480 one. They keep those exact values at 568
->   points and split any further width evenly, so the picker stays put relative to the screen centre
->   and the menu card keeps its 268×240 size and centres rather than stretching.
-> - **Two vertical couplings that only 320 points held together.** Both found in live play and both
->   invisible at the stock height, which is what makes them worth reading before adding UI here:
->   - `rpaintframe` — the 402×282 card drawn *behind* the colour/block picker grid — was anchored to
->     the BOTTOM of the screen by a constant `marginVert+10`, while the grids it backs are anchored
->     to the TOP (every one of their Y values is `SCREEN_HEIGHT - margins - …`). At 320 points those
->     coincide; anywhere else the card slid out from under its own contents and rendered as an empty
->     panel with swatches floating above it. It now takes the same anchor the grids use.
->     `Hud::renderBlockScreen` used to rebuild a byte-identical local copy of that rect — it reuses
->     `rpaintframe` now, because one copy of the arithmetic is the only version that can stay right.
->   - The four mode buttons (build/mine/burn/paint) were spread PROPORTIONALLY down the right edge
->     (`k*SCREEN_HEIGHT/HUDR_NUM - HUD_BOX_SIZE - roffy`, k = 5…2). At 320 points that is a 64-point
->     pitch running from the top edge and it reads as one toolbar; in a taller point space the
->     buttons stay 45 points while the gaps grow with the screen. They now keep the 320-point pitch
->     and stay anchored to the top edge.
-> - **`Menu_background`'s scrolling strips are loops now** rather than a hand-written count of two
->   ground tiles (three if widescreen) and two tree pairs. Same output at both stock widths; covers
->   whatever `SCREEN_WIDTH` is.
->
-> native `--display-selftest` (W.2 c; was the web `headless-display-profile-test.js`) pins the stock 568×320 rects byte-exact
-> and the idempotence property. At 568×320 every number here is what it always was (the stock iOS
-> shell is not built; the native iOS target goes through the same display profile).
+## The widget kit (`Classes/GLWidgets*.{h,cpp}`)
+
+`GLW::` is the design system as code. The caller works in **point space with y up**; the kit applies the `SCALE_*`
+corrections itself. A new control goes here, not in a screen. `--shot`'s `kit` and `kit-parts` pages draw every part in
+every state.
+
+- **Drawing:** the palette (`kWindowFace`, `kPanelLine`, ...), `bevel()` with `BEVEL_RAISED`/`SUNKEN`/`PRESSED` and the two
+  surfaces `WINDOW`/`CONTENT`, `icon(id, rect, colour)` (a cell of the Lucide atlas `media/ui/ui_icons.png`, ids in the
+  generated `Classes/UIIcons.h`, white art tinted at draw time; ids from `UIICON_PACK_BASE` (64) are the world's pack icons,
+  a 512x256 texture `setPackIcons` gets from `ContentPack::loadMods`). The atlas must load **with mips**: its mipmap filter
+  over a texture without a chain draws every icon as a black square. `--rejoin-selftest` checks it.
+- **`Label`:** one or more lines in a style, wrapped by measuring each line at the size it is drawn; `setClip(w)` ends a
+  one-line label in "..." instead. **`Button`:** a label, an icon or both; `setTone()`, `setEnabled()` (solid chrome, grey
+  label, no hit), `sizeToFit()` (shrink-wrapped; `setMaxWidth`, `fitWidth()` for right-aligning), `setHitRect()`.
+  **Fit rule** (`Button::rebuildLabel`): a large label wider than its room steps down to the small style; past that a
+  shrink-wrapped button ends in "..." and a fixed one wraps. Dialog buttons side by side step down together. `setRect()`
+  re-wraps only on a width change, because screens lay out every frame.
+- **`Toggle`** (the stock on/off art at 85x25 pt; muted = washed toward white, still opaque), **`Slider`** (SUNKEN track, amber
+  fill, 14x20 pt thumb; `beginDrag/dragTo/endDrag` report only snapped changes; `setNotches` marks each step),
+  **`TextField`** (below), **`TabRail`** (a segmented control: equal RAISED tiles 2 pt apart in a 1 pt frame, the selected one
+  PRESSED; at most `GLW_MAX_TABS` = 8), **`IconRail`** (44 pt icon tiles in a 50 pt rail; it scrolls when they overflow, and
+  the tile cut off at its end says so), `progressBar()` (a negative fraction is an indeterminate block), `badge()` (BETA,
+  EXP, MOD), `radio()`, `arrowTile()`, `categoryHeader()`, `titlebarFace()`.
+- **Lists:** `ListRow` (one selectable line, `setDetail` for a right-aligned date), `TwoLineRow` (title over a wrapping
+  hint, with a control column), `ScrollView` (*Lists and scrolling* below) and **`RowList`**, the data-driven list the form
+  screens are made of.
+
+### Menu sizes are OS points
+Menus only; the HUD, toasts and chat keep `u()`/`du()`.
+
+- `osPt(n)` is n OS points in engine points, times the desktop *UI scale* (`eden_display_menu_scale()`: the setting over
+  125 %, capped so the window still holds a 568x320 menu; 1 on touch), so a control is the same physical size on every
+  device and in every window size. `keyline(n)` is that rounded to whole device pixels, for borders and shadows.
+- `tok(Tok)` is a control's drawn size: `TOK_BAR` 35, `TOK_BAR_BTN`/`TOK_BTN`/`TOK_FIELD` 24, `TOK_BTN_L` 40, `TOK_ROW` 30 with
+  a mouse and 36 on touch (one- and two-line rows alike), gutter/margin/inset 6.
+- Text is set by style, never by number: `Label::set(text, Txt, align, maxW)`, where a `Txt` carries face and size: `TXT_BTN`
+  SemiBold 12 em, `TXT_BTN_L` SemiBold 18, `TXT_BODY` Rubik 12, `TXT_DIALOG` Rubik 16, `TXT_ROW`/`TXT_BADGE` Jersey at 1 pt per
+  font pixel, `TXT_TITLE` Jersey at 1.5. (`Label`'s unit is ascender to descender: 1.185 em in Rubik, 20 font pixels in
+  Jersey.) The float-size overload, `textPt()` and `Button::setHudLabel` are for the HUD.
+- **Hit boxes are 44 OS pt on touch** (`touchFloor()`, 0 with a mouse), whatever the art's size: `hitFor()` through
+  `setHitRect()`; `titlebarHit()` keeps a bar button's box off the body. In a list the row is the hit box and a control in it
+  is as tall as its row. Other stacked tappables keep their centres 44 OS pt apart (the *pitch rule*: `tokGapBetween(artH)`,
+  `tokGapBelow(artH)`); `spreadHits(buttons, field)` grows a group to its hit boxes and splits what overlaps in the middle.
+- **Text floor:** body 12 OS pt, Jersey 15, on every profile.
+- `--fit-selftest` checks all of it per screen from a recorder that every control's `render()` and every `Label::draw` feeds:
+  controls inside the safe rect, no two overlapping, text at or above the floor, touch hit boxes 44 pt (or their row) and
+  apart, no button, tab or field drawn taller than its token (multi-line fields exempt).
+
+### Rows (`GLW::RowList`)
+Each `Row` is plain data (`title`, `hint`, a kind, its value) and ends in one control:
+
+| Kind | Draws |
+|---|---|
+| `TOGGLE`, `SLIDER` | the control; a slider's value stands left of its track. `notched` = one stop per option, reported once on release |
+| `SEGMENT` | equal tiles, no frame |
+| `CHOICE` | a `SEGMENT` when up to four options fit, else a -> row whose page the owner shows (`RowList::choicePage`) |
+| `RADIO` | consecutive rows are one group; the whole row is the target, and a tap reports `EV_CHOICE` on the row now chosen |
+| `ITEM` | a tappable line: optional icon, right-aligned `detail`; `arrow` for a row that opens a page |
+| `TEXT`, `BUTTON` | a button (`danger` = the destructive tone); `TEXT`'s owner opens a prompt |
+| `FIELD` | a `TextField`, with an optional button beside it |
+| `VALUE` | read-only text at the right |
+| `SECTION`, `HEADING` | a category header (18 pt grey strip) / a muted title |
+| `PARAGRAPH` | text alone, as tall as it needs |
+| `CUSTOM`, or any row with `fixedH` | a space the owner draws into |
+
+`child` indents, `muted` greys without disabling, `enabled = false` also stops hits, `hidden` keeps the row and its value.
+The screen's touch loop feeds `touchDown/touchHeld/touchUp` and drains `takeChange()`; `setRow(i, row)` changes one row in
+place; Return in a field is `EV_COMMIT`. Settings and its pages, Keys, New World, World Properties, the server form,
+About, the mod settings page and script menus are each one `RowList`.
+
+### Window frames
+`menuFrame()` is a panel the size of the safe rect less `TOK_MARGIN` with a `TOK_BAR` title bar and a body (My Worlds, Get
+Worlds, Multiplayer, Mods); `railFrame()` is the same with an icon rail, at most 900 pt wide (Settings, New World, World
+Properties, the Console, script menus). `barButton()` places a bar button, `titleY()` the title. Back is at the bar's left;
+tabs take the title's place in the middle.
+
+### Text density
+The 2D ortho is `SCREEN_* x SCALE_*` units, not the drawable, so text is rasterised at the drawable's real density:
+`Texture2D(string, dims, align, font, density)` with `eden_ui_raster_density()` (`DisplayProfile.cpp`: drawable height /
+ortho height, clamped 0.5-4, 1 headless). The texture remembers its density; `drawText`/`drawAtPoint` divide by it and snap
+the origin to a device pixel, so layout is unchanged. A string drawn any other way rasters at 1 texel a unit and is blurry.
+
+- `Label` measures at the size it rasters (`eden_text_raster_measure`), so wrapping, fitting and drawing agree. Where no
+  font loaded, a character counts as 0.52 of the size.
+- A raster box is as wide as its text. One past the 4096-texel cap (`Texture2D.cpp`) loses density instead of being cut.
+- **The density can change with no relayout** (a window dragged from a 1x to a 2x monitor keeps its point space).
+  `eden_ui_raster_generation()` counts such changes, and a `Label` re-rasters itself on its next `width()` or draw when it
+  is behind. Gate: `--fit-selftest`'s density leg.
+- **Faces:** `FACE_DISPLAY` (Jersey 10), `FACE_BODY` (Rubik Regular), `FACE_STRONG` (Rubik SemiBold), chosen through a sticky
+  seam switch, `eden_text_raster_set_face()`, that `Label` sets for its own rasters and puts back to body. The fonts load
+  from the bundle (`media/fonts/`; static fonts only), a missing one falls back to body. Jersey is a pixel font:
+  `cell_px` (`TextRaster_native.cpp`) draws its cells at a whole number of device pixels.
+- Bitmap art (HUD icons, menu atlases) is @2x art drawn magnified; density does not touch it.
+
+### Text entry (`GLW::TextField`, `eden_text_input_*`)
+The field draws itself; the platform supplies composed UTF-8 through the calls declared at the bottom of `GLWidgets.h`
+(`port/src/seam/Input_native.cpp`, over `SDL_StartTextInput`, which raises the system keyboard on iOS). **While a field has
+focus every key belongs to it**: Escape cancels the edit instead of opening the pause menu, "w" does not walk.
+
+- **The caret is a glyph** (`"name|"`, rasterised with the text). Editing is append and backspace only, UTF-8-aware and
+  capped in **bytes**. A one-line field drops the head of an over-long text so the caret end shows; `setLines(n)` wraps and
+  keeps the caret's last n lines in view.
+- The platform ending input on its own (the iOS keyboard dismissed) is `EV_BLURRED`, distinct from Return (`EV_COMMIT`)
+  and Escape (`EV_CANCEL`).
+- **Keyboard avoidance.** SDL shifts the whole view up until the bottom of the text-input area meets the keyboard.
+  `setKeepVisible(rect)` widens that area on iOS (a dialog passes its panel, so its buttons stay reachable), clamped by
+  `eden_text_input_clamp_keep` to the field plus ~38 % of the screen height so the field is never pushed off the top.
+  Desktops ignore it, so the IME window stays on the field.
+- A screen that lays itself out around the keyboard instead uses `eden_text_input_keyboard_top()` (iOS only),
+  `setCodeMode` (no autocorrect or capitalisation) and `takeKey()` (Tab/Up/Down). The Console is the one user
+  ([console.md](console.md), *The on-screen keyboard*). A strip layout must reset the `titlebarHit()` boxes the full one left.
+
+### Dialogs (`Classes/GLDialog.{h,cpp}`)
+The alert: a centred window 276 pt wide (420 for a multi-line prompt) with a title, an optional wrapped body and up to
+`GLDIALOG_MAX_BUTTONS` large buttons, one at a time, answered through a C callback that fires after it closes and may open the next.
+
+- **Where a button is drawn does not change its index.** One fills the width; two sit side by side with the **last on the
+  left**; three or more stack with the last set apart at the bottom, or make two columns (an odd last one spanning both)
+  when a stack would not fit. The last button is the safe one: grey, and what Escape picks (`GLDialog::escape()`, first in
+  the Escape chain). Pass Cancel last. `setDanger(j)` right after `show()` marks a destructive choice.
+- `World::update` routes input to it and freezes the screen underneath; `World::render`'s tail draws it on top;
+  `eden_ui_wants_cursor()` is true while it is up.
+- **`prompt()`** adds a focused `TextField`: Return picks button 0, Escape the last. Check `textEntryAvailable()` first.
+  `dismiss()` closes without a callback; `buttonRect(j, &r)` is the harness's.
+- **Mod dialogs.** `setOwner(token, footer, link, onEnd)` right after `show()`/`prompt()` marks a dialog as a mod's: a grey
+  `Mod: <pack>` line and, when `link` is given, a footer link that is **not** one of the buttons (so Escape still picks the
+  script's own last one). A dialog that ends without one of its buttons calls `onEnd(token, why)`: `END_REPLACED` when
+  another opens over it or `dismiss()` closes it, `END_LINK` when the link was tapped. It must not run script code.
+- **The body is clamped:** `layout()` cuts it with "..." to the height left after everything else, so a mod's text cannot
+  push the buttons off screen (a single unbroken word longer than the panel still overflows sideways). Gate:
+  `--lua-selftest` leg 25.
+
+## The point space
+
+`SCREEN_WIDTH`/`SCREEN_HEIGHT` are derived from the window's aspect and the UI scale (`port/src/seam/DisplayProfile.cpp`),
+and can change mid-session. Stock's 568x320 is one value among many, and the HUD's numbers in this file are exact there.
+
+- **Layout lives in re-runnable methods.** `Hud::layoutForScreen()` and `Menu::layoutForScreen()` hold everything that
+  reads `SCREEN_*` and **must stay idempotent** (`Hud.cpp`'s file-static margins are reset at the top).
+- **Edge anchors use the safe rect.** `GLW::safeRect()` is the point space less the window's unsafe insets (Dynamic
+  Island, rounded corners, home bar), the whole screen where there are none. The HUD's edge controls, the joystick, every
+  window, the toast and the version tag frame themselves in it; the world and full-screen scrims stay full-bleed. Gate:
+  `--touch-selftest --device=iphone16`.
+- **The block/colour picker** keeps stock's exact margin at 568 points and splits any further width evenly.
+- **Vertical anchors:** `rpaintframe` (the picker's panel) hangs from the top like the grids it backs, and the four mode
+  buttons keep the 320-point pitch from the top edge instead of spreading down a taller screen.
+- `Menu_background`'s scrolling strips are loops over the screen's width.
+- `--display-selftest` pins the stock 568x320 rects byte-exact and the idempotence.
 
 ## HUD (`Classes/Hud.cpp`, ~2,400 lines)
 
@@ -309,16 +191,11 @@ Responsibilities:
 - Mode buttons (build/mine/burn/paint/camera), jump button, joystick or lefty D-pad
   (`leftymode`, `use_joystick`), in-game-menu buttons (save/home/exit/settings).
 - **In-game menu** (`renderMenuScreen` / `handlePickMenu`, opened by the corner
-  `ICO_OPEN_MENU` icon, gated on `inmenu`). **Stage 5.5 (2026-10-05) moved it onto `GLWidgets`:**
-  `layoutPauseMenu()` places the stock `rsave`/`rhome`/`rcam`/`rexit` Button rects as a column of
-  kit buttons ("Paused" titlebar, a WINDOW shrink-wrapped to the column, the engine's own action
-  icons on the left of each button) and sets each `rt*` text rect equal to its button, so the
-  stock touch-down claim (`inbox3`) and release (`handlePickMenu` → `inbox2`) paths are unchanged.
-  Two new rects: `rresume` (closes the menu) and `rsettings` (opens the GL `SettingsMenu` as an
-  in-game modal; on every live target). The button gap is kept above 8pt because
-  `inbox2`/`inbox3` add 4pt of slop and `handlePickMenu` runs every action whose rect matches.
-  The panel no longer fades with `at1` (the kit snaps). (The retired web build gated the
-  `renderMenuScreen()` call on a host hook; QA.21 deleted the hook and the legacy-UI switch, so the panel always draws. The corner open-menu icon always draws too, since it is what opens the thing.)
+  `ICO_OPEN_MENU` icon, gated on `inmenu`): `layoutPauseMenu()` lays out an alert-width window ("Paused"), Resume on top of
+  a two-column grid of large buttons (an odd last one spans both; no icons), and sets the `rresume`/`rsave`/`rhome`/`rcam`/
+  `rsettings`/`rexit`/... hit rects from it, so the stock touch-down claim (`inbox3`) and release (`handlePickMenu` →
+  `inbox2`) paths are unchanged. `inbox2`/`inbox3` add 4 pt of slop a side and `handlePickMenu` runs every action whose
+  rect matches, so the hit rects are pulled in from the art to stay over 8 pt apart.
 - **Mods page (K.2-5, D13).** After the two stock pages, one page per 35 loaded mod blocks whose pack says
   `"picker": true` (`ContentPack::modReport().blocks`, load order); `Hud::pickerPageCount/pickerCellCount/pickerCell`
   are dynamic, the page dots follow, and a multiplayer session (or no pack) shows only the two stock pages. A mod
@@ -354,14 +231,14 @@ Responsibilities:
   tool's caption instead of an atlas face. **A sentinel must never index a block table** — note
   that `Player::test` reads `blockinfo[hud->blocktype]`, so `CmdTool` swaps in `TYPE_STEEL` around
   it. Both tools do nothing while a `GLDialog` is up (a tap under a modal never re-opens it).
-  **The CMD tool** (`CmdTool`, in `Classes/SignTool.{h,mm}`): a tap on a command block (a non-air
+  **The CMD tool** (`CmdTool`, in `Classes/SignTool.{h,cpp}`): a tap on a command block (a non-air
   block with a `CMB1` record) opens a 6-line prompt prefilled with its script (511 bytes, printable
   ASCII; OK with an empty/blank answer keeps the block and clears the script, as cmd.html says); a
   tap on anything else places one in the cell in front of the face — the build rules (air or a
   liquid below level 4, not inside the player), unpainted `TYPE_STEEL` through `buildBlock`, plus a
   record with an empty script and `flags` 0 — refused with a toast at 512 per world. No prompt on
   placing: tap it again to write the script. The skin is docs/rendering.md's.
-  **Pushing a command block (D.4c, `Classes/CmdScript.{h,mm}`):** a build tap with a *block* armed
+  **Pushing a command block (D.4c, `Classes/CmdScript.{h,cpp}`):** a build tap with a *block* armed
   (not a tool, not holding a creature) whose `FC_DESTROY` hit is a command block runs its script —
   `CmdScript::tap`, checked in `Player::processInput` right after the tool branch — plays the door
   sound (the 2026 game's), and builds nothing. A tap on a block whose script is still running (a
@@ -371,7 +248,7 @@ Responsibilities:
   docs/eden-file-format.md "Command-block scripts".
   **Multi-line prompts (D.4b):** `GLDialog::prompt(..., lines)` / `GLW::TextField::setLines(n)`
   wrap the field to its width (`Label::set`'s `keepLastLines`, which also cuts a word longer than a
-  line) and keep the caret's last n lines in view; Return still commits. Signs use 3, scripts 6. **The SIGN tool** (`Classes/SignTool.{h,mm}`; K.6-3: the prompt's answer and `eden.setsign` (`SignTool::set`, no prompt, no sound, text refused rather than trimmed) share one commit, `commitSign`: trailer edit, the renderer's `forget` of the old text's texture, the server; only the prompt fires the `sign` script event): the face is the
+  line) and keep the caret's last n lines in view; Return still commits. Signs use 3, scripts 6. **The SIGN tool** (`Classes/SignTool.{h,cpp}`; K.6-3: the prompt's answer and `eden.setsign` (`SignTool::set`, no prompt, no sound, text refused rather than trimmed) share one commit, `commitSign`: trailer edit, the renderer's `forget` of the old text's texture, the server; only the prompt fires the `sign` script event): the face is the
   `FC_PLACE` − `FC_DESTROY` cell delta; the bottom is refused with the toast "Can't place a sign
   under the block"; otherwise `GLDialog::prompt` (95 bytes, printable ASCII kept) — a new sign,
   or, on a face that already has one, an edit prefilled with its text, where an empty answer
@@ -389,11 +266,11 @@ Responsibilities:
 - **Color picker** (`renderColorPickScreen` / `handlePickColor`): the 54-color grid +
   "no color"; sets `paintColor` (the paint-mode colour, index+1, 0 = none) and enters paint mode; `block_paintcolor`
   (what a placed block carries) is set by `Hud::applyHand` or a painted pick; the pick lands in the hotbar (smart replace, "Hotbar model").
-- **Both pickers draw on `GLWidgets` since Stage 5.7 (2026-10-06); the hit path is stock.**
+- **Both pickers draw on `GLWidgets`; the hit path is stock.**
   `blockBounds[]`/`colorBounds[]`, `rpaintframe`, `handlePick*` and `Hud::touchPickRelease`
   are untouched (the display-profile test pins the classic rects). Only drawing moved: a WINDOW
-  bevel shrink-wrapped to the grid replaces the `ICO_COLOR_SELECT_BACKGROUND` card (`rpaintframe`
-  is still computed and now drawn by nothing); each cell is a RAISED bevel — PRESSED while held
+  bevel shrink-wrapped to the grid is the panel (`rpaintframe`
+  is computed and drawn by nothing); each cell is a RAISED bevel — PRESSED while held
   **and for the current choice** (`blocktype`, `paintColor-1`; stock showed only the press) — with
   the atlas face or the item icon inside it; the TNT second-block pick rings the blocks it accepts
   in lime and veils the rest grey instead of the `*_BORDER_ACTIVE` glow and a 50% fade. Ramps keep
@@ -455,8 +332,7 @@ is in the pass's **raw units** (the HUD's ortho units, i.e. already ×`SCALE_*` 
   block-TNT variant), so there is nothing to special-case.
 
 ### Hotbar model (`Classes/Hotbar.{h,cpp}`, UX.8-3)
-Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer interaction UX.8-5). Plan:
-`WORKING/hotbar-plan-2026-11-12.md`.
+Nine slots per world; the strip and its interaction are the next two sections.
 - **A slot** (`HotbarSlot`) is empty, a BLOCK (stock id 1..127, `HUD_TOOL_SIGN/CMD`, or a mod block as `ns:path`, plus
   the `block_paintcolor` a placed block carries) or a COLOUR (1..54, paint mode). Two slots are the same item only if
   kind, type/name and colour all match: painted wood and wood are different items; door and golden cube carry their
@@ -537,75 +413,56 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
   with arrows and corner icons (create, delete, share, get worlds, options); tap a block to select,
   tap again to load. Create (with `VKeyboard` name entry; flat-vs-default via `a_genFlat`), delete
   (confirm via `Alert`), rename.
-  **Stage 5.6 (2026-10-06, modified from stock): the screen is `GLWidgets`.** Under the logo (art,
-  kept) a WINDOW holds a titlebar (Settings · "Worlds" · New — which since U.5 opens `NewWorldMenu`, below), the list as `GLW::ListRow`s in a
-  row-snapped `GLW::ScrollView` (drag, scrollbar, wheel) and an action bar (Delete · Rename (Properties
-  since H.15) · Play, Play in the positive tone); `sbar`'s message is drawn by the kit under the window (in-game
-  chrome's light-on-dark), and `fnbar`'s job — naming the selection — is the selected row's.
-  `layoutKit()` runs per frame from `SCREEN_*` and the list length: rows at `max(30u,
-  touchFloor())`, at least four, at most what fits, and the window shrink-wraps them. **The state
-  and the actions are stock:** `selected_world`, tap-the-selected-row-to-play, the create branch,
-  `loading`'s ladder in `render()`, `showAlertDeleteConfirm` → `a_deleteConfirm`, `showsettings`
-  — so the `Menu.cpp` seam accessors are unaffected. The stock carousel rects (`rect_options`,
-  `rect_create`, the arrows …), `fnbar`, and the `ShareMenu`/`SharedList`/`ShareUtil` members are deleted (CUT.4).
-  **Share** (`kit_share`, beside Rename; **S.5, 2026-10-10**, native only — `WorldShare::offered`)
-  opens `Classes/WorldShare.{h,mm}`'s GLDialog chain: **Export** / **Upload** / **Remove original**
+  **My Worlds** is laid out like Get Worlds on a
+  `menuFrame()`: a bar (**Back** · title · **+**, which opens `NewWorldMenu`), the list (`GLW::ListRow`s in a
+  `GLW::ScrollView`) and the selected world's pane: photo (`<world file>.png`, `wp_loadPhoto`), name, type and height,
+  file size, a kept original's size, then a large **Play** over **Properties · Share · Delete**. The pane reads
+  `FileManager::readWorldProperties` only when the selection changes (`Menu::forgetDetail`). `sbar`'s message is a
+  `GLW::Toast` over the window. **The state and the actions are stock:** `selected_world`, tap-the-selected-row-to-play,
+  the create branch, `loading`'s ladder in `render()`, `showAlertDeleteConfirm` → `a_deleteConfirm`, `showsettings`.
+  **Share** (`kit_share`; `WorldShare::offered`)
+  opens `Classes/WorldShare.{h,cpp}`'s GLDialog chain: **Export** / **Upload** / **Remove original**
   (only for an `.emod` with its `.eden` kept) → a format picker (Automatic = own format, first; Legacy64z,
   NewDawn256z, NewFormat256z) → the signs question, only when pruning would drop any → a confirm
   showing the pre-flight size and loss sentence → a time-sliced job on the status bar. Export
-  writes `Documents/Exports/<name>.eden.gz`; Upload is networking.md § Upload. The stock
-  ShareMenu flow is deleted. `WorldShare::startExport/startUpload/lastResult` skip
-  the dialogs for `--browser-selftest`. **Get Worlds is,
-  since Stage 5.9 (2026-10-07)**, wherever the host can fetch (`Menu::browserOffered()` =
-  `WorldBrowser::available()`, false only with the `NetNone` backend): a titlebar button beside New (the "Worlds" title
-  yields when the two would collide) opening `WorldBrowser` — below; since I.7 a tile on the home screen. `controlRect(name)` (incl.
-  `"getworlds"`)/`rowRect(i)` exist for the harness.
-  **About (LG.8, 2026-10-25).** A small **About** button sits bottom-left of the home screen (the panel is centred above it);
-  it sets `Menu::showabout`, handled before `showhome` in `update`/`render` (`layoutAbout`/`renderAbout`/`updateAbout`). It is a
-  plain placeholder: a gray window, one `GLW::Label` per paragraph (text in `kAboutText`, Menu.cpp: fan-project disclaimer,
-  GPLv3 notice, Kevin MacLeod CC BY 4.0 credit, third-party list), font shrunk until it fits, Back button. Keep it in step with `NOTICE`.
+  writes `Documents/Exports/<name>.eden.gz`; Upload is networking.md § Upload. `WorldShare::startExport/startUpload/lastResult` skip
+  the dialogs for `--browser-selftest`. **Get Worlds** is offered wherever the host can fetch (`Menu::browserOffered()` =
+  `WorldBrowser::available()`, false only with the `NetNone` backend): a button on the home screen opening
+  `WorldBrowser` (below). `controlRect(name)` (incl. `"getworlds"`)/`rowRect(i)` exist for the harness.
+  **About (LG.8).** The home screen's **About** button sets `Menu::showabout`, handled before `showhome` in
+  `update`/`render` (`layoutAbout`/`renderAbout`/`updateAbout`): a `railFrame` window without the rail, Back in the bar
+  and the notices as scrolling `PARAGRAPH` rows (text in `kAboutText`, Menu.cpp: fan-project disclaimer, GPLv3
+  notice, Kevin MacLeod CC BY 4.0 credit, third-party list). Keep it in step with `NOTICE`.
 
-  **The home screen (I.7, 2026-10-17, modified from stock).** Boot lands on a home screen
-  (`Menu::showhome`, `layoutHome`/`renderHome`/`updateHome`, kit state in `MenuKit`): the logo (it
-  left the list) and under it a gray `BEVEL_WINDOW` panel (`MenuKit::homePanel`, the surface the list
-  sits in) headed "Community Edition" in kit text: a two-column grid of RAISED text buttons —
-  **My Worlds** (green, `TONE_POSITIVE`) → the list above and **Get Worlds** (cyan, `TONE_INFO`;
-  disabled where `browserOffered()` is false) as the tall row, **Multiplayer** (since MP.6 opens the
-  server list, below) and **Settings** under them. The panel is centred in the space under the logo; on a short
-  window the tall row flattens and the padding tightens first. Tile labels never wrap: when the wider
-  word of a pair does not fit, both shrink to it (`layoutHome`, redone only when the tile width
-  changes). (The MENU_* art tiles of the first I.7 cut are gone; `menu_home_tile` is unused.) The list ("My Worlds"
-  titlebar: **Back** · title · New) has no logo and fills the safe rect's height; Settings and Get
-  Worlds left it. Back or Escape (`Menu::back()`'s fallback when no screen is open)
-  returns home; Escape on home does nothing. **Quit to Menu** (`Menu::activate`) and a finished Get
-  Worlds download (`addImported`) land on the list; the browser's Back returns to home. Harness keys
-  `"home.myworlds"`, `"home.multiplayer"`, `"home.getworlds"`, `"home.settings"`, `"back"`; the old
-  `"settings"`/`"getworlds"` answer the home's controls.
-  **Multiplayer screens (MP.6, 2026-10-17, new):** `ServerListMenu` (`TOUCH_SERVERLIST`, `Menu::servers`/`showservers`/
-  `openServers()`; updates/renders in the browser's slot, so the loading ladder still draws) is a `railFrame` list of
-  two-line rows (label + MOTD/address/status, players, ping bars + ms, `UIICON_LOCK`/`LOCK_OPEN`, "?" when unknown), a
-  detail pane when the area is ≥ 300 pt tall and ≥ du(560) wide (desktop/iPad, not phones), a bar ("Playing as …" ·
-  Edit · Refresh · Join) and an empty state. `ServerFormMenu` (`TOUCH_SERVERFORM`) is Add/Edit server (Name, Address, Password
-  secure, Remember; foot Delete · Move up/down · Join now) and Profile (name, Character stepper) with live red/amber
-  hints; **Back / Escape asks "Discard changes?" only when a field differs from what the form opened with** (`dirty()`, a snapshot taken in `open()`; Save-enabled alone would nag on an unedited Edit); with a keyboard up the foot hides and the focused row is the lowest shown. The Connecting window and the
-  password/error prompts are `GLDialog`s (`setPromptSecure`). `Menu::activate` reopens the list when a session ends,
-  and `Menu::update` opens it when a join is in progress (`--mp-join`). Remote text is drawn by the ASCII-only raster,
-  so separators are ", " and bullets '*'. Harness: `controlRect`/`rowRect`/`debugConnecting`/`debugError`/`debugPassword`.
-  **Native delete actually deletes since 5.6**: its `showAlertDeleteConfirm()` was a no-op ("not
-  confirming is the safe default"), so the stock button did nothing at all; it is now a
-  `GLDialog` (Delete · Cancel).
-  **Rename on the port (N.4.5, modified from stock):** a kit `Rename` button in the action bar
-  (`Menu::renameOffered()` — hidden in delete/share mode and while loading) opens
-  `GLDialog::prompt`; its commit is `Menu::renameSelected()`, which trims, rejects an empty name and
-  calls `FileManager::renameWorld()` — a new `WORLD_HEADER` record for an `.emod` (an in-place
-  50-byte `WorldFileHeader::name` rewrite for a leftover `.eden`; a never-played world has no file
-  and needs no write).
-  **Since H.15 (2026-10-15) the button is Properties** (same slot, `rect_rename`,
-  `controlRect("properties")` = `"rename"`, `Menu::propertiesOffered()` — no text-entry requirement)
-  and opens `WorldPropertiesMenu` (below); the name is that screen's first field. `beginRename()` /
-  `renameSelected()` remain (the harness, an `.eden`'s name path) but nothing in the list reaches the
-  prompt. `FileManager::renameWorld()` now **refuses** a dropped-in `.eden.gz` / `.zip`: its header is
-  inside the deflate stream, and the in-place write used to land 50 raw bytes in it.
+  **The home screen (I.7, redrawn UI.28, modified from stock).** Boot lands on it (`Menu::showhome`,
+  `layoutHome`/`renderHome`/`updateHome`, kit state in `MenuKit`): the logo over a `BEVEL_WINDOW` headed
+  "Community Edition" with a two-column grid of large buttons: **My Worlds** (`TONE_WORLDS`) · **Get Worlds**
+  (`TONE_INFO`, disabled where `browserOffered()` is false), **Multiplayer** · **Settings**, **About** · **Mods**,
+  and a full-width **Quit** on a desktop. Logo and window are centred together in the safe rect. The list has no
+  logo. Back or Escape (`Menu::back()`'s fallback when no screen is open) returns home; Escape on home does
+  nothing. **Quit to Menu** (`Menu::activate`) and a finished Get Worlds download (`addImported`) land on the
+  list; the browser's Back returns to home. Harness keys `"home.myworlds"`, `"home.multiplayer"`,
+  `"home.getworlds"`, `"home.settings"`, `"back"`; the old `"settings"`/`"getworlds"` answer the home's controls.
+  **Multiplayer screens (MP.6; redrawn UI.27):** `ServerListMenu` (`TOUCH_SERVERLIST`, `Menu::servers`/`showservers`/
+  `openServers()`; updates/renders in the browser's slot, so the loading ladder still draws) is a `menuFrame` window.
+  The bar holds Back · Username ("Set username" until one is saved) · Join · + · refresh and a `TabRail` **Suggested**
+  (up to 10 listed servers that have players, busiest first; none: the first 10 listed) · **Show all** · **Custom** (the
+  saved servers). It opens on Custom if any server is saved, else Suggested. With no matchmaker set there is only Custom
+  and the title takes the tabs' place. The list is full width, two-line rows (name; players, ping, message), a lock, and
+  a → button per row that opens the server's form (a listed server that is already saved opens as saved). A tap on the
+  selected row joins. `ServerFormMenu` (`TOUCH_SERVERFORM`) is one `RowList` with Join now and Save in the bar: Add, Edit
+  and "Server" (a listed one) have Name, Address, Password (secure) and Remember password, and Edit adds Move up, Move
+  down and a destructive Remove at the end; Profile (Username) is the name field and the characters as radio rows. Hints go red or
+  amber live. **Back / Escape asks "Discard changes?" only when a field differs from what the form opened with**
+  (`dirty()`, a snapshot taken in `open()`; Save-enabled alone would nag on an unedited Edit). With a keyboard up the
+  list is cut to the space above it and the focused row is scrolled into view. The password and error
+  prompts are `GLDialog`s (`setPromptSecure`); the Connecting window is drawn like one (stage, bar, the server's lines, Cancel). `Menu::activate` reopens the list when a session ends,
+  and `Menu::update` opens it when a join is in progress (`--mp-join`). Remote text is drawn by the ASCII-only raster.
+  Harness: `controlRect`/`rowRect`/`debugConnecting`/`debugError`/`debugPassword`.
+  **Properties** (`rect_rename`, `controlRect("properties")` = `"rename"`, `Menu::propertiesOffered()`) opens
+  `WorldPropertiesMenu` (below); the name is that screen's first field. `Menu::beginRename()` / `renameSelected()` remain for
+  the harness. `FileManager::renameWorld()` writes a new `WORLD_HEADER` record for an `.emod`, rewrites the 50-byte name of a
+  leftover `.eden` in place, and **refuses** a dropped-in `.eden.gz` / `.zip` (its header is inside the deflate stream).
   **The list is `FileManager::listWorlds` (K.0w-4):** one folder per world under `Documents/Worlds/`, last played
   first (mtime desc, ties by key), then unconverted dropped sources by name; the photo is the folder's `photo.png`.
   **An empty Documents folder means an empty list** — `selected_world` is `NULL` and every
@@ -614,52 +471,32 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
   empty; that was removed 2026-08-06 because a placeholder is indistinguishable from a saved
   world but has no file behind it, so tapping it lands in `loadWorld()`'s create-a-world branch
   and parks on the Flat/Normal question — which the player reads as "loading forever".
-- **`NewWorldMenu`** (`Classes/NewWorldMenu.{h,mm}`) — **Stage U.5 (2026-10-14), new; modified from
-  stock.** The main menu's **New** opens it (`Menu::openNewWorld()`, `shownewworld`, drawn and updated in
-  front of the menu like Settings and Get Worlds). Stock New added "World N" to the list at once and
-  asked Flat / Normal with a modal when it was first played; the port's native seam added a second modal
-  for the height (S.5e). The screen asks all three up front, on Settings' layout: the shared fixed
-  panel (`GLW::railFrame()`, lifted out of `SettingsMenu::layout` so the two cannot drift), Back · "New
-  *Type* World" · **▶ Play** (positive tone) in the titlebar, a `GLW::IconRail` of world types (Flat ·
-  Normal = `FileManager::genflat`; the first visit opens on Normal, later visits keep the last type and
-  height), and the options as `TwoLineRow`s in a variable-height `ScrollView`: **World name** (a
-  `GLW::TextField`, 48 bytes — `FileManager`'s header writer uses `getCString:maxLength:49`, which counts
-  the terminator; the placeholder is the "World N" a blank name becomes, peeked from
-  `SettingsMenu::world_counter` so Back burns no number) and **Height** (New Dawn 256 · Original 64 —
-  "Classic 64" until H.4 took the word for the generator — a pressed-is-selected pair, 256 first and default). The name field takes focus on open under a pointer,
-  never on touch (the system keyboard would cover the screen unasked); a tap on the field (on touch, on
-  its row) focuses it, any other release blurs it; Return in it is Play. **Play** trims the name (blank →
-  `getNewWorldName()`), parks type and height in the one-shot pending seam (`Menu.cpp`'s
-  `eden_menu_set_pending_world_type/height`), and calls `Menu::startNewWorld(name)` — stock New's
-  create body plus `loading=1` — so the `loading` ladder's `showAlertWorldType()` and
-  `FileManager::probeWorldHeight()` take the parked answers and **no dialog shows**. **Back creates
-  nothing**; **Escape** is a row of `Menu::back()` (QA.22, `Menu.cpp` `kScreens`) — while the field has focus the text seam gives Escape to the field, so the first one only leaves
-  it. The dialogs stay for a world made any other way (`eden_menu_create_world()`, a harness).
-  **Room for Stage H:** types and options are tables (`kTypes[]`, `kRows[]` with a per-type mask), so the
-  seeded generator's seed/caves/presets are rows and a third generator is a tile; a new row KIND (a
-  toggle, a stepper) is the only thing that owes code. Harness: `controlRect("back"|"play"|"name")`,
-  `typeRect(t)`, `choiceRect(key, option, &r)`, `choice(key)`, `text(key)`, `showType(t)`.
-  **H.4 (2026-10-15) filled that room:** a third tile, **Classic** (`UIICON_TREES`), and four row kinds
-  — `NW_SEED` (a `TextField` + a shrink-wrapped **Random** button; the rolled seed is the placeholder,
-  re-rolled per visit and by Random; `seedFromText()`: digits are the number, other text is FNV-1a,
-  both reduced into [1, 2^24) and never 333333), `NW_SLIDER` (**Scale**, a detented `GLW::Slider` over
-  1×/1.5×/2×/3×/4×, its hint naming the level; **hidden, not greyed, at Original 64** — a height tap
-  rebuilds the row list), `NW_TOGGLE` (Flowers, Clouds) and `NW_PREVIEW` (a 128×128 RGBA `Texture2D`
-  of `classic_height()` hillshaded, one sample every 4·s blocks around chunk 4096, a white cross at
-  spawn; rebuilt only when seed/scale/hilliness/height change, ~10 ms). Hilliness, Caves (Off · 2011 ·
-  Deep), Trees and Size are `NW_CHOICE` rows with a per-row default (`NWRow::def`); `NW_MAX_OPTS` is 5.
-  Play on Classic encodes the tab (`classicSettings()` → `classic_encode_record()`) and parks it with
-  `eden_menu_set_pending_generator()` beside the type ("normal") and height; any other type parks NULL.
-  Harness additions: `controlRect("dice"|"seed"|"preview")`, `rowVisible(key)`, `toggleRect`/`toggle`,
-  `sliderRect`, `seed()`, `classicSettings()`; shots `newworld-classic`, `newworld-classic-64`.
-- **`WorldPropertiesMenu`** (`Classes/WorldPropertiesMenu.{h,mm}`, `Classes/WorldProps.h`) — **Stage H /
-  H.15 (2026-10-15), new.** The world list's **Properties** (Rename's slot) opens it for the selected world
+- **`NewWorldMenu`** (`Classes/NewWorldMenu.{h,cpp}`) — the + of My Worlds (`Menu::openNewWorld()`, `shownewworld`). It asks
+  everything up front on a `railFrame()`: Back · "New *Type* World" · **Play** (positive tone), an `IconRail` of world types
+  (Flat · Normal = `FileManager::genflat` · Classic; the first visit opens on Normal, later ones keep the last type and
+  height) and the options as a `RowList`. Types and options are tables (`kTypes[]`, `kRows[]` with a per-type mask).
+  - **World name**: 48 bytes (`FileManager`'s header writer counts the terminator in 49); the placeholder is the "World N" a
+    blank name becomes, peeked from `SettingsMenu::world_counter` so Back burns no number. It takes focus on open under a
+    pointer, never on touch. Return in it is Play. **Height**: New Dawn 256 (default) · Original 64.
+  - **Classic** (the seeded generator) adds **Seed** (a field and **Random**; the rolled seed is the placeholder;
+    `seedFromText()`: digits are the number, other text is FNV-1a, both reduced into [1, 2^24) and never 333333), a
+    **Preview** (128×128, `classic_height()` hillshaded, a white cross at spawn; rebuilt only when its inputs change, ~10 ms),
+    **Scale** and **Hilliness** (five options each, so notched sliders that name the option), Caves, Trees, Size (segments),
+    Flowers and Clouds. Scale is **hidden, not greyed, at Original 64**.
+  - **Play** trims the name (blank → `getNewWorldName()`), parks type, height and, on Classic, the encoded GENERATOR record in
+    the one-shot pending seam (`eden_menu_set_pending_world_type/height/generator`) and calls `Menu::startNewWorld(name)`, so
+    `showAlertWorldType()` and `FileManager::probeWorldHeight()` take the parked answers and **no dialog shows**. The dialogs stay
+    for a world made any other way. **Back creates nothing**; Escape is Back, but a focused field takes the first one.
+  - Harness: `controlRect("back"|"play"|"name"|"seed"|"dice"|"preview")`, `typeRect`, `choiceRect`/`choice` (segments),
+    `sliderRect`, `toggleRect`/`toggle`, `rowVisible`, `seed()`, `classicSettings()`, `showType(t)`.
+- **`WorldPropertiesMenu`** (`Classes/WorldPropertiesMenu.{h,cpp}`, `Classes/WorldProps.h`) — the world
+  list's **Properties** opens it for the selected world
   (`Menu::openProperties()`, `showprops`, drawn and updated in front of the menu like New World; Escape is
   Back through `Menu::back()`). New World's frame (`GLW::railFrame`): titlebar **Back ·
   "‹name› Properties" · Save** (positive tone, disabled until something differs), rail tiles **World**
-  (`UIICON_INFO`) and **Terrain** (`UIICON_MOUNTAIN`), `TwoLineRow`s in a variable-height `ScrollView`.
+  (`UIICON_INFO`) and **Terrain** (`UIICON_MOUNTAIN`), one `RowList`.
   Its own `TOUCH_PROPS`. Rows are built per world at `open()` (`buildRows()`), not from a static table:
-  - *World*: first a photo row (`WPK_PHOTO`, no `TwoLineRow`) — the world's last in-game photo,
+  - *World*: first a photo row (`WPK_PHOTO`) — the world's last in-game photo,
     `Documents/<world file>.png` (camera mode, H.16), aspect-fit in a 3:2 sunken frame, loaded once with
     `Texture2D(path)` and sized from its IHDR as Get Worlds' preview is; none → a grey frame, *"No picture
     yet. Take one in camera mode."* Beside it the name, height, type (Flat / Normal / Classic / Classic
@@ -668,8 +505,8 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
     (Classic), Height, Saved land (columns), Signs, Golden cubes held, Created / Last saved (the `.emod`
     file header's `created_unix` / the file's mtime), Converted from (`PROVENANCE`), Original kept (S.5).
   - *Terrain*: a Classic world gets a lead row (what a change does) and New World's Classic rows over
-    the same option tables (`Classes/ClassicOptions.h`, shared since H.15): Hilliness, Caves (a detected
-    legacy value says so in its hint), Trees, Flowers, Clouds, Size, and Scale — a slider on a new 256z
+    the same option tables (`Classes/ClassicOptions.h`): Hilliness (a notched slider), Caves (a detected
+    legacy value says so in its hint), Trees, Flowers, Clouds, Size, and Scale — a notched slider on a new 256z
     world, a read-only value on a 1.x one, hidden at 64. Flat / Normal / a record from a newer Emod show
     one type row; an unconverted `.eden` says to play it once first. Seed and height are never editable.
   **Saving:** a name-only change saves at once; a terrain change raises a `GLDialog` (**Change terrain** /
@@ -679,59 +516,49 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
   (`back`/`save`/`name`/`photo`), `tabRect`, `choiceRect`, `toggleRect`, `sliderRect`, `value()`,
   `rowVisible()`/`rowEditable()`, `lastResult()`; gates `--props-selftest` and the Properties cases of
   `--ui-selftest`; `--shot` writes `props-world-nophoto`, `props-world` and `props-terrain`.
-  Plan: `WORKING/feature-archaeology-2026-10-13/world-properties-plan.md`.
 - **`Menu_background`** — the animated menu backdrop.
-- **`SettingsMenu`** — the GL settings screen. **QA.19 (2026-11-13):** the stock 2.1 toggles (Health/Autojump/
-  Creatures/Music/Sound) are ordinary rows of `kSettings[]`, persisted under their stock prefs names as 0/1 ints;
-  `properties[]`, `NUM_PROP`, `rect_on[]` and `save()` are gone, and `load()` runs once at construction (world
-  counter, `eden_settings_boot_stock()`, boot values of `invertcam`/`use_joystick`/`genCaves`/`bestGraphics`).
-  `LOW_MEM_DEVICE`'s old "Creatures default off" went with `properties[]`: the flag is never assigned (N.6-2b). **`render()`/`update()` were rewritten in
-  Phase N Stage 2.5** into a generic paginated list over the shared settings table
-  (`port/src/seam/Settings.cpp`'s `kSettings[]`, reached via `eden_settings_*` scalar
-  accessors; U.2 added `eden_settings_hint(i)` and `eden_settings_parent(i)` — the trailing `Setting::parent` key of
-  a toggle that mutes the row while off, -1 if none; the schema JSON carries `parent`). U.2 gave every row a hint;
-  **U.4 trimmed them** (the user, 2026-10-12: brief, and only where the label does not already say it) — a row
-  may have none (`NULL` → `""`, and `TwoLineRow` drops the second line).
-  Interface → Video is a screen-side mapping (U.3): the `group` strings and persistence keys are unchanged.
-  **Stage U.3 (2026-10-12) rebuilt the screen on the reference layout** (`WORKING/ui-rework-plan-2026-10-11.md`
-  §3) — what this paragraph describes after the history below is the current shape: a **fixed panel** (the
-  783×587u design frame less a 12u margin, centred, the same size on every tab; since U.5 computed by the
-  kit's `GLW::railFrame()`, shared with New World); a titlebar of a shrink-wrapped
-  Back and "*Tab* Settings" centred on the window; a `GLW::IconRail` of **7 tabs** (Gameplay · Audio · Controls ·
-  Keys · Video · Experiments · Saves; `kTabs[]` in the .mm, a tab with no native rows is a disabled tile); the
-  tab's rows as `GLW::TwoLineRow`s (title + hint) on one CONTENT surface in a variable-height, row-snapped
-  `GLW::ScrollView` (wheel, content drag, scrollbar); a row with a `parent` is indented 14u and **muted while that
-  toggle is off** — display-only, it still works (SX.2: toggle, slider readout, stepper and text/page button all grey their label or value via `setMuted`; `Button::setMuted`/`Stepper::setMuted` leave chrome and hit-testing alone). `layout()` re-runs after a toggle and a stepper change. Slider readouts print 2 decimals when the step is < 1 or the default is fractional. Control column: the 115×34u toggle, a 200u slider + readout, a
-  168u `<` value `>` stepper; on the touch profile a toggle's hit box is the whole row. Labels are built on a tab
-  switch or a `u()` change, never per frame. **Keys has no settings rows**: its content is the embedded
-  `KeybindsMenu` (U.4, above) and its titlebar gains Defaults. The pages, the pager, `fit()`'s pointer/touch pitch split and the group headings are
-  gone. **Escape** reaches it as `eden_settings_menu_back()` (`Settings.cpp`, called from `Input_native.cpp`'s
-  menu key) → `SettingsMenu::back()`: closes the screen (an armed key capture never sees it — the keybind
-  model consumes Escape as "cancel"). It used to arrive as a synthetic tap on
-  the HUD's menu button, which this screen claimed as one of its own touches and dropped ("Escape inside in-game
-  Settings is swallowed"). Harness: `tabCount()/showTab()/tabName()/tabRowCount()` and `showRow(key, &rect)`
-  (switches tab, scrolls the row into view).
-  **Sub-pages (SX.1, 2026-11-06; `WORKING/settings-ux-audit-2026-11-06.md` §4.1)** are data: `kPages[]` in
-  `SettingsMenu.cpp` (`{id, title, parent tab, shot, reset}`), no rail tile. A `KIND_PAGE` row (kind 5, an "Open"
-  button; its `options` is the page id) opens one; the rail keeps the parent selected, the title reads
+- **`SettingsMenu`** — the settings screen: a generic list over the shared settings table (`port/src/seam/Settings.cpp`'s
+  `kSettings[]`, reached through the `eden_settings_*` accessors), on a `railFrame()`: Back · "*Tab* Settings" (· Defaults), an
+  `IconRail` of 7 tabs (`kTabs[]`: Gameplay · Audio · Controls · Keys · Video · Experiments · World) and the tab's rows as one
+  `RowList`. The panel is the same size on every tab. Rows stay hidden and inert until `eden_settings_loaded()`; rows whose
+  effect was web-only are hidden by `eden_settings_native_hidden()`.
+  - **Rows:** a toggle; a slider with its readout (two decimals when the step is under 1 or the default is fractional); for
+    an enum, a segmented group (`sm_segmented()`: up to 4 options of at most 30 characters together), a **notched slider** when
+    the options are more than that and sizes or numbers (`sm_stepped()`: Render distance, UI scale), else a → row showing the
+    current option, which opens a **radio page** (titled "*Tab* > *Row*"; Back and Escape return to the row).
+  - A hint is there only where the label does not already say it. A row with a `parent` toggle is indented and **muted while
+    that toggle is off**: display-only, it still works.
+  - Every change goes through `eden_settings_set()`, which clamps, applies and persists; a slider writes on every snapped step,
+    a notched one on release. Values are re-read each frame, labels built only on a tab switch or a scale change. Back
+    closes through `eden_settings_menu_close()`. The stock toggles (Health, Auto-jump, Creatures, Music, Sound) are ordinary
+    rows under their stock prefs names; `load()` runs once, at construction.
+  - **Keys** shows the embedded `KeybindsMenu` (below) and adds Defaults to the bar.
+  - It also opens in game from the pause menu, as a modal over the frozen world; `resetView()` makes every opening start on
+    the first tab. **Escape** is `eden_settings_menu_back()` → `SettingsMenu::back()`: up a level, else close (an armed key
+    capture takes it first).
+  - Harness: `tabCount()/showTab()/tabName()/tabRowCount()`, `showRow(key, &rect)` (switches tab, scrolls the row into view),
+    `openChoice(key)`/`choiceOpen()`/`choiceRect(option, &rect)` for a radio page.
+  **Sub-pages** are data: `kPages[]` in
+  `SettingsMenu.cpp` (`{id, title, parent tab, shot, reset}`), no rail tile. A `KIND_PAGE` row (kind 5, a → row;
+  its `options` is the page id) opens one; the rail keeps the parent selected, the title reads
   "*Parent* > *Page*" (ASCII: the fonts lack U+203A), and **the titlebar Back and Escape go up to the parent tab**,
   scrolled to the opening row (`upLevel()`); only on a tab do they close the screen. A page's `reset` is its
   titlebar **Defaults** action (as on Keys). A row lands on a page by the trailing `Setting::page` field, which is
   **display placement only**: the console name stays `lower(group).key`, so moving a row never renames its cvar.
-  `page` may also name another tab's group. `KIND_HEADING` (kind 6) is a label-only, muted, control-less row for
-  sections. Neither kind holds a value, persists or becomes a cvar (`bridgeSettings` skips kind >= 4). **`KIND_ACTION`
-  (kind 8)** is a button row that runs a function by row key in `SettingsMenu::editText`: the same control slot as a
+  `page` may also name another tab's group. `KIND_HEADING` (kind 6) is a category header; its hint,
+  if any, is a line of its own under it. Neither kind holds a value, persists or becomes a cvar (`bridgeSettings` skips kind >= 4). **`KIND_ACTION`
+  (kind 8)** is a button row, the same control slot as a
   `KIND_TEXT` button, skipped by the console like the other kinds >= 4. No row uses it now (its one use was shelved), so
   the value is reserved and `editText` does nothing for it. Views are
   indexed tabs first, then pages: `tabCount()` = 7 + pages, `railTabCount()` = 7, `currentTab()`, and a page's
-  `tabName()` is `<tab>-<page>` (`--shot` writes `settings-experiments-online`, `-video-atmosphere`, `-world-weather`).
-  **SX.4 layout** (audit `WORKING/settings-ux-audit-2026-11-06.md` §3): rail = Gameplay, Audio, Controls, Keys, Video,
-  Experiments, **World** (was Saves; day/night, weather and the three save rows, `page "World"`, under *All worlds* / *Saves*
-  headings). Video has *Quality* / *View* / *Comfort* headings. Gameplay keeps Allow fly, the four fly sliders and the new *Noclip speed* (`NOCLIP_SPEED`, cvar `gameplay.noclip_speed`) inline (no page: they fit). Pages: Experiments > *Online sources*
+  `tabName()` is `<tab>-<page>` (`--shot` writes `settings-experiments-online`, `-video-atmosphere`, `-world-weather`, and the radio page
+  `settings-video-choice`).
+  **Layout:** World holds day/night, weather and the save rows (`page "World"`) under *All worlds* / *This world* / *Saves*
+  headings. Video has *Quality* / *View* / *Comfort* headings. Gameplay keeps Allow fly, the four fly sliders and *Noclip speed* (`NOCLIP_SPEED`, cvar `gameplay.noclip_speed`) inline (no page: they fit). Pages: Experiments > *Online sources*
   (`online`: Matchmakers, Get Mods catalogue). *Crouch mode* is on Gameplay and *Camera view* on Experiments by `page` (cvars
-  `experiments.crouch`, `video.camera_view` unchanged). The *Mods* row is gone (the home menu has the button). Gate: `--ui-selftest`
+  `experiments.crouch`, `video.camera_view` unchanged). Gate: `--ui-selftest`
   (the Online sources page leg: Back/Escape up a level).
-  **SX.6 (2026-11-07; audit §4.2–4.3): cvar rows, scope, This world.** A `KIND_CVAR` row (kind 7; `options` = a console
+  **Cvar rows, scope, This world.** A `KIND_CVAR` row (kind 7; `options` = a console
   variable's name) shows a value owned elsewhere: `SettingsMenu`'s `sm_*` wrappers draw it as the cvar's own kind (toggle,
   range, enum) with the cvar's range/options and read/write through its `get`/`set` (`Console::init()` on first use;
   an unregistered name draws as a heading and logs once). Its shown values are re-read every frame (the clock runs);
@@ -749,42 +576,32 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
   multiplayer session (U3) the section stays and its heading's hint becomes "Temporary: this device only..." (`sm_hint`;
   the rows write local state only). `rowHint(key)` is the harness accessor. Gate: `--ui-selftest` (title-screen scope;
   in a world: time, weather, both locks through the controls, quit, reopen, read back via the cvars; the badge with
-  `fm->sessionWorld` set). *History:* **Stage 5.4 (2026-10-04) reskinned it onto `GLWidgets`**: a WINDOW panel with a
-  titlebar (Back · "Settings" · Controls), CONTENT strips in a centred column, and per row a
-  `GLW::Toggle`, a draggable `GLW::Slider` with a readout (KIND_RANGE; percentages for 0–1 ranges)
-  or a `GLW::Stepper` with `<` `>` (KIND_ENUM). A group heading takes a slot of its own, every page
-  starts with one (a continued group repeats it) and a heading never ends a page. A slider writes
-  through `eden_settings_set()` on every snapped step of a drag, and only the touch that grabbed the
-  thumb drives it. Back saves and closes through `eden_settings_menu_close()` (save, re-apply the
-  port settings `load()` stomps, clear the touch table). **Density pass (2026-10-05, the user's
-  look at 5.4):** `fit()` sets the row pitch to `max(30u, touchFloor())` and derives rows per page
-  from the screen height (3 pages on a 908x512-point desktop window instead of 5); the window is a
-  column as tall as the longest page, centred — it sits behind the content instead of filling the
-  screen; compact controls (a ~3.4:1 toggle pill, a slider whose thumb scales with its box) whose
-  touch hit boxes are the whole row slot. **Stage 5.5 also opens it in-game** (the pause menu's
-  Settings button; `World::update/render` run it as a modal over the frozen world, like
-  `GLDialog`), and `resetView()` makes every opening start on page 1 of Settings proper.
-  Rows stay hidden and inert until
-  `eden_settings_loaded()`. (Until U.3, `pageCount()/showPage()` were the harness's entry points.) Rows
-  whose effect was web-only (`ui_scale`, `display_layout`, `input_mode`) are hidden via `eden_settings_native_hidden()` (the retired web build `--wrap`ped this
-  screen away and drew a DOM panel). `render_scale` was on that list
-  until N.4.11 (2026-10-04); native now renders the 3D pass at it (see rendering.md, "Scene-pass
-  bracket"), so the Video page shows it. It was hidden on iOS from 2026-10-09 (N.4.12, the composite
-  did not land) until FT.16 (2026-10-28) composited by a textured quad; iOS offers 50/75/100% and seeds 75%
-  on Air 2-class devices (`eden_ios_air2_class`, `hw.machine`).
-  **Stage 5.3 added the keybinds entry** (the titlebar's "Controls" button from 5.4, the Keys tile since U.3); since
-  U.4 it is the Keys tab's content rather than a screen of its own.
-- **`WorldBrowser`** (`Classes/WorldBrowser.{h,mm}`, **added Stage 5.9, 2026-10-07**) — "Get
-  Worlds" on the kit, replacing the stock `SharedList` (deleted: NSURLConnection code no target built). One `TabRail` tab per SOURCE: **Archive** (the community's
+  `fm->sessionWorld` set).
+- **`KeybindsMenu`** (`Classes/KeybindsMenu.{h,cpp}`) — the content of Settings' Keys tab: every rebindable action
+  against its current key, a category header per group, a `TEXT` row per action (the title, "also X" as the hint, a 96 pt
+  key button). `SettingsMenu` owns the panel, the bar, the touch claim and the scroll gestures, and forwards row taps (a
+  capture is armed on release, so a drag that starts on a button still scrolls). While a capture is armed the screen is
+  inert and any tap cancels it; the "Press a key" modal (`renderCapture`) is a second full-screen scrim.
+  - **The data is not here.** Bindings live in the shared model (*The keybind model* below), and so does the armed capture
+    (`eden_keybind_capture_begin`): the engine's `Input` carries touches only, so `Input_native.cpp` feeds the key to
+    `eden_keybind_capture_feed()` **ahead of every other dispatch**, which stops the key you are binding also walking the
+    player. Escape cancels, and therefore cannot be bound from this screen.
+  - Only the PRIMARY binding is rebindable; a fixed secondary (arrow keys, right-hand modifiers) is the "also X" hint.
+  - Harness: `SettingsMenu::showKeybinds()`, `keyRect(action, &r)`, `defaultsRect()`.
+- **`WorldBrowser`** (`Classes/WorldBrowser.{h,cpp}`) — "Get
+  Worlds": the source tabs in the bar with Featured/Recent at its right (servers only); the list with a search strip
+  on top; a pane about a third wide (186 to 300 pt) with the picture, name, date, author, size, file and tags, and a large
+  Download at its foot, which a progress bar and Cancel replace while one runs. `--fit-selftest` asserts at least five rows
+  show on every touch device. One `TabRail` tab per SOURCE: **Archive** (the community's
   `hagg3.github.io/edenarchive` manifest), **Current
   server** (`app2`/`files2.edengame.net`) and **Legacy server** (`app`/`files.edengame.net`). The
   servers keep stock's modes as a second rail — Featured (`popularlist.txt`) / Recent
-  (`list2.php?start=N&sort=2`, paged by **More**) — plus server-side Search on Return; the archive
+  (`list2.php?start=N&sort=2`, paged by the **Load more worlds** row) — plus server-side Search on Return; the archive
   filters its whole catalogue as you type (name, author, tags). A row tap selects (a tap on the
   selection downloads, as the menu plays); the detail pane shows the preview (`<id>.eden.png`,
-  fetched 0.25 s after the selection settles), the date (an official id IS the upload's unix time),
-  author / size / tags where the archive has them, and the download's progress. **Download** streams
-  through the net seam to `Worlds/.<id>.partial/download-N` (K.0w-3a; pre-K.0w: `<saves>/.emod-download(.part)`) (preview: `.emod-preview.png`), then **unpacks a few MB per frame** over
+  fetched 0.25 s after the selection settles), the date (an official id IS the upload's unix time;
+  the only detail a row shows), author / size / tags where the archive has them, and the download's progress. **Download** streams
+  through the net seam to `Worlds/.<id>.partial/download-N` (preview: `.emod-preview.png`), then **unpacks a few MB per frame** over
   zlib — gzip (multi-member), a single-entry zip (central directory trusted over a streamed local
   header) and the archive's zip-in-a-zip, up to four layers — and converts as it unpacks (S.5:
   `emod::ImportJob`, `DL_CONVERT`; no inflated `.eden` is written; an uncompressed payload must
@@ -799,8 +616,7 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
   libcurl / WinHTTP, `native/README.md`), or `NetNone` (no network: Get Worlds is not offered).
   Harness: `--browser-selftest` (offline fixtures), `--net-live-selftest`, `--shot`'s `-browser*`.
 - `statusbar` instances show progress ("Loading World… 47%", "Converting World…").
-  `statusbar::current()` (5.6) returns the live message for a screen that draws it in the kit
-  (a `const std::string*` since G.2b-2; null when nothing shows).
+  `statusbar::current()` returns the live message for a screen that draws it itself (null when nothing shows).
 
 ### The Console screen (Stage C / C.3)
 
@@ -809,9 +625,8 @@ Nine slots per world; nothing draws them yet (the strip is UX.8-4, touch/pointer
 touch while the play step goes on. Its layout is two: the `railFrame()` panel (Console / Variables / Help
 tiles, `UIICON_TERMINAL` is the Console tile) and a top-docked strip. The singleplayer HUD console button (`Hud::rcons`, beside the gear where chat sits in a session; shown only with
 Settings › Experiments › *Developer tools*, `DEV_TOOLS_ALLOWED`, default off) shows
-`ART_CONSOLE` (console_button.png); the pause menu has no Console entry. Settings shows `ICO_OPEN_MENU` (the HUD's top-left gears), drawn like Save /
-Home / Photo / Quit's stock icons (2026-10-27; Console had the `UIICON_TERMINAL` glyph before). The
-pause menu has eight buttons at most (Resume, Save, Warp home, Photo, Settings, Mods, Debug, Quit); I.4: when one column exceeds the safe rect (a phone) `Hud::layoutPauseMenu` lays out Resume full-width then pairs. See [console.md](console.md) for the
+`ART_CONSOLE` (console_button.png); the pause menu has no Console entry. That menu has eight buttons at most (Resume, Save,
+Warp home, Photo, Settings, Mods, Debug, Quit), which fit a 320-point phone. See [console.md](console.md) for the
 behaviour, the routing (`eden_console_menu_*`, `eden_ui_captures_keys`) and the cost notes.
 
 **MP.7 (a multiplayer session):** the rail gains **Chat** and **Players** tiles in front (`UIICON_MESSAGE_SQUARE`, `UIICON_USERS`; the UI atlas is
@@ -820,29 +635,28 @@ Console tab over `ChatFeed`'s lines (`srcLines()`; the label cache is flushed wh
 (`eden_chat_open`: T, `/`, the HUD's `rchat` button). The HUD feed and the button are `ChatFeed::renderHud` / `renderButton`, drawn from
 `Hud::render`; `Hud::rchat` is claimed on the down edge like `rmenu`. Details: [networking.md](networking.md) "Chat".
 
-**MP.8 / the home screen:** the home **Multiplayer** tile wears an amber **BETA** pill straddling its top-right corner (`Menu::renderHome`,
-`MenuKit::betaTag`, sized `textPt(12, FACE_DISPLAY)`: 15 OS pt floor, the pill grows with it). The server list's titlebar swaps its title for a `TabRail` (My servers · Matchmakers) when Experiments › Matchmakers
-has addresses ([networking.md](networking.md) "Matchmakers"). `SettingsMenu` draws a `KIND_TEXT` row as a button that opens a prompt.
+**MP.8 / the home screen:** the home **Multiplayer** tile wears an amber **BETA** badge straddling its top-right corner (`Menu::renderHome`,
+`MenuKit::betaTag`, `GLW::badge()`). The server list's Suggested and Show all tabs need addresses in Experiments › Matchmakers
+([networking.md](networking.md) "Matchmakers"). `SettingsMenu` draws a `KIND_TEXT` row as a button that opens a prompt.
 
 ### The Mods screen (K.3-5 / K.3-6)
 
 `Classes/ModsMenu` (`Menu::mods` / `showmods`, `Menu::openMods()`; updated and drawn in the slot of `showbrowser`, touch claim id 20) is
-WorldBrowser's shape: Back, title, an optional `TabRail`, list + scrollbar, detail pane, two action rows. Opened by the home screen's small
-**Mods** button (home window, row under Multiplayer|Settings, paired with About; control key `home.mods`) and by Settings > Experiments > *Mods* (a `KIND_TEXT` row `mods_open` that closes
-Settings and opens the screen; in a world it only explains that mods change from the main menu). Escape = a row of `Menu::back()`
+WorldBrowser's shape: a bar (Back; title or `TabRail`; *Install from file...* and *Settings*, or *Refresh*), then list + scrollbar beside a pane with the selection's actions at its foot: a large *Turn off/on*, then *Up* and *Down* (arrow icons) and *Remove*. Opened by the home screen's
+**Mods** button (control key `home.mods`). Escape = a row of `Menu::back()`
 (`Classes/Menu.cpp`, QA.22). No text input anywhere on it, so the touch keyboard cannot cover anything.
 
 - **Installed** (always): `ContentPack::scanPacks(documents, &lines)` on open and after every change, one row per pack folder (name, else id,
-  else folder; right-hand word On / Off / Refused / Skipped). Row 1 buttons act on the selection: *Turn off/on* (`setPackEnabled`), *Up*/*Down*
+  else folder; right-hand word On / Off / Refused / Skipped). The pane's buttons act on the selection: *Turn off/on* (`setPackEnabled`), *Up*/*Down*
   (`movePack`; `--packs=` rows are fixed and the detail pane says so), *Remove* (`removePackFolder` behind a `GLDialog` naming `Packs/<folder>`);
-  a Refused pack has Remove only. Row 2: *Install from file...* (desktop only: `eden_pick_zip_*`, SDL's open-file dialog in `Input_native.cpp`;
-  iOS/Android report it unavailable and the button is not drawn; the result goes to `PackInstall::installZip(path, docs, "")`; a zip older than the installed pack asks first, below) and the footer,
-  "Changes apply when a world opens" until an action replaces it with its outcome. The detail pane: id/version, folder, state + block count,
-  the loader's `why` (amber), requires/conflicts, then the validator lines (errors red, `warning:` grey). K.8-6: a pack with scripts also gets
+  a Refused pack has Remove only. The bar's *Install from file...* (desktop only: `eden_pick_zip_*`, SDL's open-file dialog in `Input_native.cpp`;
+  iOS/Android report it unavailable and the button is not drawn; the result goes to `PackInstall::installZip(path, docs, "")`; a zip older than the installed pack asks first, below). Over the pane's buttons:
+  "Changes apply when a world opens" until an action replaces it with its outcome. The pane above that: id/version, the loader's `why` (amber, ahead of what a short pane cuts), folder, state + block count,
+  requires/conflicts, then the validator lines (errors red, `warning:` grey). K.8-6: a pack with scripts also gets
   "Runs scripts (N files)" (the row says "..., Scripts"; a Get Mods entry says "Runs scripts" when the catalogue entry has `"scripts": true`) and, from
   `ModScript::lastReport()`, "Scripts stopped: <reason>" or "N script errors. Last: file:line: message". The report is kept when a world closes
   (`closeAll()` snapshots it), so the main-menu screen shows what the last world's scripts did; it is empty before any world has run scripts.
-- **Settings page** (K.7-2b): row 2's *Settings* button (next to *Install from file...*, enabled for an installed pack whose `pack.json` declares `"settings"`) swaps the list and detail pane for a page: Back, "<pack> settings", a `GLW::RowList`, and a footer line ("Saved as you change them..." or a save failure). Every change is saved at once (`ContentPack::saveSetting`, `Packs/.settings/<id>.json`; [content-packs.md](content-packs.md) "Setting values"); a text row opens `GLDialog::prompt` (Save/Cancel) with the current text. Back or Escape returns to the list (`ModsMenu::back` closes the page before the screen). `GLW::RowList` (`GLWidgets.h`) is the kit's data-driven row list: `Row`s of kind HEADING / TOGGLE / SLIDER (+ readout) / CHOICE (a `<` value `>` Stepper that wraps) / TEXT (a button), laid out as `TwoLineRow`s in a variable-height `ScrollView` with SettingsMenu's control sizes and touch-floor hit boxes; the owner feeds its touch loop through `touchDown/touchHeld/touchUp` and drains `takeChange()`. Since UI.7 the rail screens use it too: Settings and its sub-pages (rows map to the settings table through `sm_*`), Keys, New World and World Properties are each one `RowList` (kinds added for them: VALUE, FIELD with an optional button, SEGMENT, SECTION, CUSTOM with a fixed height the owner draws into, plus `hidden`/`muted`/`noRule` and EV_COMMIT on Return). The server form and profile keep their own four fixed rows (no scroll, the keyboard shifts the focused row up) but use the same tokens. On touch a RowList control is drawn at its token (`TOK_BTN` / `TOK_FIELD`, 30 pt) and its hit box is widened to the touch floor by `spreadHits`, so neighbours meet in the gap.
+- **Settings page** (K.7-2b): the bar's *Settings* button (enabled for an installed pack whose `pack.json` declares `"settings"`) swaps the list and pane for a form page (at most 900 pt wide): Back, "<pack> settings", a `GLW::RowList`, and a line under it ("Saved as you change them..." or a save failure). Every change is saved at once (`ContentPack::saveSetting`, `Packs/.settings/<id>.json`; [content-packs.md](content-packs.md) "Setting values"); a text row opens `GLDialog::prompt` (Save/Cancel) with the current text. Back or Escape goes up a level: from a choice page to the settings, then to the list (`ModsMenu::back` closes the page before the screen). A choice of more than four options opens its own page, titled "<page> > <label>".
 - **Get Mods** (K.3-6): the tab rail exists only while the setting `mods_catalogue_url` (Settings > Experiments > *Get Mods catalogue*, a
   `KIND_TEXT` row; http/https only) is non-empty (K.3-8: it defaults to `https://hagg3.github.io/emod-packs/index.json`). The catalogue is `eden_net_fetch(url, NULL)` on first show / *Refresh*, parsed by
   `PackInstall::parseCatalogue`; rows say "Installed" by id and the detail pane "installed vX". *Install* downloads to
@@ -883,14 +697,27 @@ play (`ModMenuScreen::back`: closes, then `ModScript::menuClosed`). Focus: `Focu
 enabled row is a Tab stop in row order (an ITEM row is its own `FI_BUTTON` stop with a ring; RowList's other kinds register
 their controls), Return taps the focused one; nothing on touch.
 
-`RowList` grew for it (K.7-3a): kinds `PARAGRAPH` (a hint-only `TwoLineRow`), `ITEM` (a tappable line: optional 22u icon,
-title and hint, a right-aligned `detail` label up to 200u; a hover tint and a focus ring) and `BUTTON` (a 160x29u `Button`,
-`danger` = the DANGER tone); every row takes `enabled` (muted, no hit); `setRow(i, row)` changes one row in place (the
-script's `m:set`); `EV_ACTIVATE` reports an ITEM or BUTTON tap. `GLW_MAX_TABS` is 8.
-
 - Gates: `--lua-selftest` leg 27 (open, the clock runs, a tap's edit lands that frame, `m:set`, values, busy, caps with paths, Tab
   order + Return on a pointer profile, no ring or tint on touch, Back / Escape / `m:close` with `on_close` once, the world's close);
   `--shot` / `--fit-selftest` pages `mod-menu` (every row type), `mod-menu-rail`, `mod-menu-tabs` (opened directly with a C++ spec).
+
+### Lists and scrolling
+- **`GLW::ScrollView`** scrolls by points: `offset()` runs from 0 to `maxOffset()` and stops dead at both ends. A
+  screen calls `update(etime)` once a frame, gives it the rows (`setRows` / `setRowHeights`) and the bar's rect, and
+  draws rows `shownFrom()` up to `shownTo()` at `rowOffset(i)` (snapped to device pixels) between
+  **`GLW::clipTo(view)`** and `clipOff()`. `first()`, `visible()` and `wholeRow()` count only rows that show whole.
+- **Touch:** the content follows the finger past an 8 pt slop; on release it glides at the speed of the last tenth of
+  a second, dying away with a time constant of 0.325 s, the same path at any frame rate. A touch that lands on a
+  glide stops it and presses nothing. There is no bar column (`GLW::barColumn()` is 0): a 3 pt marker lies over the
+  list's right edge while it moves and fades after. **Mouse:** the scrollbar (thumb drag, a track click pages) and the
+  wheel; a notch is one row.
+- **The clip:** `R::setClip` (`port/docs/renderer.md`) hides the pixels, and inside `clipTo` a control's hover, focus
+  rect and recorded hit box are cut to what shows. A screen's own touch code is not: test the touch against the list's
+  rect as well as the row's, or a row can be pressed through its hidden part.
+- A screen with a pool of row widgets keys it by `index % pool`, so a row keeps its label and its focus identity while
+  the list moves.
+- Gates: `--ui-selftest` (drag, wheel, bar, flick, a tap during a glide, a cut row), `--fit-selftest` (no screen clips
+  outside a 2D bracket).
 
 ## Keyboard focus and hover (UX.7)
 
@@ -908,16 +735,16 @@ top screen drew last frame.
   over play bindings such as Space = jump): Tab / Shift-Tab step through the stops, sorted top to bottom
   then left to right; a list's rows, a `TabRail` and an `IconRail` are **one stop each**, entered at the
   selected member. Arrows go to the nearest control that way; inside a list Up/Down also **select** the row
-  and scroll at the edge (then leave the list when there is no more to show); Left/Right on a `Slider` or
-  `Stepper` change the value. **Return** activates a focused button, otherwise the screen's default button
+  and scroll at the edge (then leave the list when there is no more to show); Left/Right on a `Slider`
+  changes the value. **Return** activates a focused button, otherwise the screen's default button
   (Play, Join, Save, Download, Resume, a prompt's or a one-button dialog's button 0); **Space** activates
   the focused control. A two-button confirm has **no** Return default (Delete / Cancel needs a focused
   button). Escape is not Focus's: the back chain keeps it.
 - **Activation is a synthetic tap** on the control's rect (`eden_input_pointer_event`, identity -24, down
   and up two frames apart), the trick the HUD keys already use, so a screen's claim protocol runs unchanged
-  and there is no second action path. Scrolling is a synthetic wheel notch (`eden_ui_push_wheel`), which
-  every list screen already feeds to `scrollBy()`. So a new kit screen gets keyboard navigation from
-  `Focus::screen()` alone, provided it scrolls on `eden_ui_take_wheel()` and acts on taps.
+  and there is no second action path. Scrolling calls the list's `ScrollView` directly. A control cut off
+  by its list's edge is scrolled whole into view first and tapped a frame later. So a new kit screen gets keyboard
+  navigation from `Focus::screen()` alone, provided it acts on taps.
 - **In a text field** every key is the field's (the text seam); a non-code field hands Tab, Shift-Tab
   (`EDEN_TEXT_KEY_BACKTAB`), Up and Down to `Focus::key()`, which blurs it and moves on. Tab onto a field
   taps it, so the screen's own focus rule (keep-visible rect, keyboard kind) applies.
@@ -939,22 +766,15 @@ top screen drew last frame.
   `selected_world` and scroll, dialog focus, Tab cycles, the New World field, Settings Space/Right, Return
   plays; `--touch-profile`: zero rings, zero tints, keys untouched). Headless has no pixels, so the touch
   leg asserts the kit's ring/tint draw counters (`Focus::debugCounts`) rather than a pixel.
-- Not done: the `IconRail` does not scroll to a focused tile that is off its end (no screen has one on a
-  pointer profile); the block/colour pickers and the HUD's own buttons are not kit screens and have no
+- Not done: the block/colour pickers and the HUD's own buttons are not kit screens and have no
   focus or hover.
-
-## Dead/auxiliary UI code
-- `Toolbar.cpp` and `Gamepad.cpp` (each body was one `/* … */` comment) are deleted. Port gamepad support is SDL's
-  (`SDL_Gamepad` in `port/src/seam/Input_native.cpp`).
-- `settings.xib`, `prototypeViewController.xib` — legacy nibs, not part of the GL UI.
 
 ## Common pitfalls
 - Layout constants are absolute points written for specific devices; the port derives the point
-  space at run time (the MODIFIED FROM STOCK note above), so test with `--shot`, `--display-selftest`
+  space at run time (*The point space* above), so test with `--shot`, `--display-selftest`
   and `--touch-selftest --touch-profile` rather than per device (`IS_IPAD` still means "2× UI
   scale", see [conventions-and-pitfalls.md](conventions-and-pitfalls.md)).
-- String textures leak easily; the code caches them in structs (`SharedListNode`) and
-  frees on list rebuild — follow that pattern.
+- A `Label` owns its textures; anything that builds a string `Texture2D` itself must free it when the string changes.
 - The HUD directly mutates gameplay globals (`blocktype`, `goldencubes`,
   `block_paintcolor`) that Terrain reads mid-edit.
 - Menu and game share the GL context and `Resources` texture slots; menu textures are
@@ -968,8 +788,7 @@ top screen drew last frame.
   painted block in every saved world!), texture load/unload pairing across
   menu↔game transitions.
 
-
-## The keybind model (Phase N Stage 5.2)
+## The keybind model
 
 **Where it lives:** `port/src/seam/Settings.cpp`, in its own `KEYBINDS` section; `KeybindsMenu`
 (the Keys tab) is its one front end since the web build (and its DOM Keys tab) retired. Read that section's header comment before
@@ -1012,7 +831,7 @@ dark plate, built once per state; no new art.
 
 ## Version tag
 `GLW::drawVersionTag()` (GLWidgets.cpp) draws "Emod <version>" (white, 1u black shadow; size `textPt(14, FACE_DISPLAY)`, so never under 15 OS pt) in the top-left
-corner: from `Menu::render` after `renderKit()`/`renderHome()` (home and the world list; not the server screens, whose Back sits there: UX.3) and at the end of
+corner: from `Menu::render` on the home screen only (every other menu screen has its bar there) and at the end of
 `Hud::render` (hidden with the UI and in camera mode), where `drawVersionTag(xOffset)` moves it right of the corner buttons (menu gear, then chat/console). The touch jump button is not drawn when `!eden_profile_touch_chrome()` (its hit rect stays: Space drives it). The string is `EMOD_VERSION_STRING`, defined by
 `native/CMakeLists.txt` from the repo-root `VERSION.txt` (fallback "dev"); the iOS Info.plist takes the
 same value. Change it with `./bump-version.sh`. (Not `VERSION`: on case-insensitive filesystems
@@ -1025,7 +844,7 @@ so `Hud::render`'s camera branch takes the shot, flashes, plays the shutter and 
 (one path with the on-screen camera button). 
 
 **Atmosphere settings (Stage AT.1a).** Gameplay › *Weather* (`weather`, default off; `eden_weather_enabled()`), Video › *Atmosphere* Off/Low/High/Custom
-(`atmosphere`; default High, seeded Off once on Air 2-class iOS; a fourth knob of the Graphics preset: Low Off, Default the device default, High High)
+(`atmosphere`; default High, seeded Off once on Air 2-class iOS; one of the Graphics preset's knobs: Low Off, Default the device default, High High)
 and Video › *Reduce flashing* (`reduce_flashing`). A tier change writes seven element rows (group `Atmo`, drawn on the Video › *Atmosphere details* page (SX.5, `kPages[]` id `atmosphere`), cvars `atmo.precip`, `splash`, `clouds`,
 `height_fog`, `ambient`, `water_tint`, `halos`) from `kAtmoTier[]` in `Settings.cpp`; the renderer reads `eden_atmo_element(AT_*)` (the `AT_*` enum is in `Classes/Weather.h`, QA.25; insert new elements before `AT_COUNT`),
 which is 0 whenever the tier is Off (callers do not re-test `eden_atmo_tier()>0`; the High-only `>=2` tests stay, because a Low tier can carry a hand-set High-only row). SX.5: editing an element row so the seven match no tier sets the tier to *Custom* (3; `eden_atmo_tier()` clamps it to 2 so Custom gates like High and the rows decide); restoring a tier's rows snaps it back (`eden_atmo_sync`). Custom drops the Graphics preset to Custom. `--atmo=off|low|high` and `--weather=off|clear|overcast|rain|snow|storm` override for one run (not stored);
@@ -1068,14 +887,11 @@ Gates: `--ui-selftest` (the button appears only with the toggle, opens the dialo
 the windowed `--shot` tour (`pausemenu-debug`, `debug`, `debug-shot` pages, then a real PNG; it prints
 `[eden-shot] debug screenshot <path> (<bytes> bytes)`).
 
-### Q.1a notes (2026-10-21)
-- **F5 (menu background):** the four undrawn cloud/mountain menu textures (`cloud_SM`, `mountains`, `cloud_MD`, `cloud_LG`) are no longer decoded; their `menutextures` slots hold `NULL` (positional). **F25 (Console screen):** `ConsoleMenu` keeps one rasterised-line cache per source tab (`m_cache` / `m_cacheOther`, swapped on a tab switch) instead of rebuilding.
-
 ## Strings, tones and hint colour (UX.4)
 - **Sentence case** for every label and title except proper names (`My Worlds`, `Get Worlds`, `Get Mods`, `About Emod`): `port/tools/ui-string-gate.py` fails a Title Case literal on a `setLabel`/`.set`/`setTitle` line or one marked `// ui-label` (the pause-menu and dialog button arrays); names go in its `NAMES`.
 - **Danger tone** on destructive choices: My Worlds *Delete* (`k->del`), the delete dialog and *Change terrain* (`GLDialog::setDanger(j)`, called right after `show()`; reset with the dialog).
 - **Colours:** `kTextHint` #6b6b6b (5.3:1) for list dates and "not running" sub-lines; `kTextMuted` #979797 only for rows meant to look inert (muted, disabled).
-- Server list: the profile button reads "Profile: <name>" with the `USERS` icon, or "Set a name first"; Join stays disabled until a name exists. My Worlds no longer sets the "Choose world to load" status.
+- A mod dialog's `Mod: <pack>` line and the Connecting window's server lines are `kTextSecondary` (#646464): muted grey is unreadable on the window face.
 
 ## Desktop window basics (UX.5)
 `port/src/seam/WindowState_native.cpp` (no-ops on iOS): minimum window 568x320 (no window aspect floor: `SDL_SetWindowAspectRatio` with min != max makes AppKit trap when leaving fullscreen on macOS with SDL 3.4.12, so a window narrower than 1.2:1 is allowed and `DisplayProfile` letterboxes it), the windowed rectangle saved at quit as prefs `window.x/y/w/h` (an interactive run only, and a size that fails `eden_window_size_ok` is ignored), and the Settings > Video *Fullscreen* toggle (`fullscreen`, hidden on iOS) that F11 (`fullscreen` keybind, native) flips; the OS's own fullscreen changes write back to the setting. The home screen's **Quit** row shows only for the desktop input profile (`eden_home_quit_offered`), so `--device=iphone16` has none.

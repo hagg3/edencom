@@ -197,7 +197,9 @@ local m = eden.menu{
 - **Rows.** `heading`, `text` (a paragraph, `label` ≤ 400 bytes), `row` (a tappable line: `detail` on the right, `icon`,
   `hint` under it), `button` (`action` is its text, ≤ 16 bytes; `danger` draws it red), `toggle` (`value` true/false),
   `slider` (`min` < `max`, `step` > 0, at most 1000 steps; `value` defaults to `min` and is snapped to a step) and
-  `choice` (2..8 `options` of ≤ 24 bytes; `value` is the 1-based index). There is no text-entry row: ask with
+  `choice` (2..8 `options` of ≤ 24 bytes; `value` is the 1-based index). A `choice` draws as segments when it has at most four
+  options and they fit, else as a row with an arrow that opens a page of them. A `heading` without a `hint` is a category
+  strip. There is no text-entry row: ask with
   `eden.input`. `row`, `button`, `toggle`, `slider` and `choice` need an `id` (`[a-z0-9_]{1,24}`, unique in the menu) and
   take `enabled = false` (drawn grey, not tappable) and `hint` (≤ 120 bytes). `label` is ≤ 40 bytes (a `text` row's 400).
 - **Tabs.** `tabs` is 1..8 tabs, each `{id, label, icon, rows}` (`id` and `label` needed when there are two or more);
@@ -205,7 +207,7 @@ local m = eden.menu{
   down the left; otherwise a strip of labelled tabs across the top. At most 48 rows a tab and 128 in the menu.
 - **Icons** are Lucide names from the game's atlas: `zap cable box package hammer pickaxe map compass flag star heart
   shield key gift clock sun moon cloud flame droplet leaf bug home door-open arrow-up arrow-down arrow-left arrow-right
-  check x plus minus search trash-2 pencil eye bell music book coins`, plus the game's own (`settings`, `info`, `play`,
+  check x plus minus search trash-2 pencil eye bell music book coins rotate-cw`, plus the game's own (`settings`, `info`, `play`,
   `users`, `terminal`, `lock`, `trees`, `mountain`, ...: `Classes/UIIcons.h` `kUIIconNames`). A name, once in a build, keeps
   its glyph in every later build. An unknown name draws the `settings` gear and prints one console warning per name (a
   pack written for a newer build still opens). A pack's own PNG icons (`pack.json` `"icons"`) are named

@@ -87,7 +87,7 @@ void markSaved();
 // Rebuilds rows 128..255 of every per-type table (and the shadow casters) from the palette.
 void resolve();
 
-// Test hook (--registry-selftest): how many times resolve() ran.
+// How many times resolve() ran: the horizon re-meshes when it moves; --registry-selftest.
 int resolveCount();
 
 }  // namespace BlockRegistry

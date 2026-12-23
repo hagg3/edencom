@@ -1,6 +1,7 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "ui".
 extern bool DEV_TOOLS_ALLOWED;   // Hud.cpp
 #include "harness.h"
+#include "../../../Classes/Horizon.h"       // RD.7f
 #include "../../../Classes/Weather.h"       // SX.6
 #include "../../../Classes/DebugMenu.h"
 #include "../../../Classes/GLDialog.h"
@@ -213,7 +214,7 @@ int focus_ui_checks(Menu* m) {
     std::snprintf(detail, sizeof(detail), "hovers %d", hovers);
     check(hovers == 0, "no pointer, no tint", detail);
 
-    // Tab order on My Worlds: Back, New, the list (one stop, at the selected row), the action bar, Play.
+    // Tab order on My Worlds: Back, New, the list (one stop, at the selected row), the pane's Play, Properties, Share, Delete.
     {
         const int n = GLW::Focus::stops();
         std::vector<CGRect> seq;
@@ -227,16 +228,16 @@ int focus_ui_checks(Menu* m) {
         const bool haveRow = m->rowRect(sel0, &row);
         GLW::Focus::debugCounts(&rings, NULL, true);
         const bool order = n >= 5 && same_rect(seq[0], m->controlRect("back")) && same_rect(seq[1], m->controlRect("new")) &&
-                           haveRow && same_rect(seq[2], row) && same_rect(seq[3], m->controlRect("delete")) &&
-                           same_rect(seq[n - 1], play);
+                           haveRow && same_rect(seq[2], row) && same_rect(seq[3], play) &&
+                           same_rect(seq[n - 1], m->controlRect("delete"));
         std::snprintf(detail, sizeof(detail), "%d stops, rings drawn %d, selected %d (was %d)", n, rings,
                       eden_menu_selected_index(), sel0);
         check(order && rings > 0 && GLW::Focus::ringShown() && eden_menu_selected_index() == sel0 && m->loading == 0,
-              "Tab order: Back, New, the selected row, Delete ... Play (Tab selects nothing)", detail);
+              "Tab order: Back, New, the selected row, Play ... Delete (Tab selects nothing)", detail);
         focus_key(SDL_SCANCODE_TAB);
         const bool wrap = focus_at(m->controlRect("back"));
         focus_key(SDL_SCANCODE_TAB, true);
-        check(wrap && focus_at(play), "Tab wraps to Back; Shift-Tab steps back to Play", "");
+        check(wrap && focus_at(m->controlRect("delete")), "Tab wraps to Back; Shift-Tab steps back to Delete", "");
     }
 
     // Arrows move selected_world: from nothing focused they start at the selected row.
@@ -268,9 +269,10 @@ int focus_ui_checks(Menu* m) {
                       m->firstVisibleRow(), on3 ? 1 : 0, m->loading);
         check(s3 == total - 1 && m->firstVisibleRow() > f0 && on3 && m->loading == 0,
               "Down at the list's edge scrolls it, to the last world", detail);
-        focus_key(SDL_SCANCODE_DOWN);   // nothing more to show: focus leaves the list for the action bar
+        focus_key(SDL_SCANCODE_RIGHT);
         check(eden_menu_selected_index() == total - 1 && GLW::Focus::focusedRect(&row) &&
-              row.origin.y < m->controlRect("list").origin.y, "Down past the last world moves to the action bar", "");
+              row.origin.x > m->controlRect("list").origin.x + m->controlRect("list").size.width,
+              "Right from the list moves to the selected world's pane", "");
     }
 
     // A two-button confirm has no Return default: Return alone must not delete.
@@ -284,15 +286,17 @@ int focus_ui_checks(Menu* m) {
         CGRect b0, b1;
         GLDialog::buttonRect(0, &b0);
         GLDialog::buttonRect(1, &b1);
-        focus_key(SDL_SCANCODE_TAB);
-        const bool onDelete = focus_at(b0);
+        const bool cancelLeft = b1.origin.x < b0.origin.x;   // drawn order only: button 1 is still Cancel
         focus_key(SDL_SCANCODE_TAB);
         const bool onCancel = focus_at(b1);
+        focus_key(SDL_SCANCODE_TAB);
+        const bool onDelete = focus_at(b0);
+        focus_key(SDL_SCANCODE_TAB);   // wraps to Cancel
         focus_key(SDL_SCANCODE_RETURN);
         std::snprintf(detail, sizeof(detail), "up %d, after Return %d, Tab on Delete %d, Tab on Cancel %d, closed %d, count %d (was %d)",
                       up ? 1 : 0, still ? 1 : 0, onDelete ? 1 : 0, onCancel ? 1 : 0, GLDialog::active() ? 0 : 1,
                       eden_menu_world_count(), total);
-        check(up && still && onDelete && onCancel && !GLDialog::active() && eden_menu_world_count() == total,
+        check(up && still && cancelLeft && onDelete && onCancel && !GLDialog::active() && eden_menu_world_count() == total,
               "a dialog takes the focus; Return needs a focused button (Cancel keeps the world)", detail);
         if (GLDialog::active()) { GLDialog::dismiss(); tick(2); }
     }
@@ -325,7 +329,7 @@ int focus_ui_checks(Menu* m) {
         check(!m->shownewworld && eden_menu_world_count() == n0, "New World closes with nothing created", "");
     }
 
-    // Settings: Space (a toggle) or Right (a slider, a stepper) changes the focused row's value.
+    // Settings: Space (a toggle, a segment) or Right (a slider) changes the focused row's value.
     {
         ui_menu_to(true);
         ui_tap_rect(m->controlRect("home.settings"));
@@ -415,6 +419,7 @@ int mp_ui_checks(Menu* m) {
     // Join with no name: the Profile form first; Save continues the join, which fails into the dialog.
     CGRect rr;
     sl->rowRect(0, &rr);
+    check(sl->tab() == ServerListMenu::TAB_CUSTOM && !sl->tabsShown(), "no matchmaker: only the saved servers, no tabs", "");
     ui_tap_rect(rr);   // the selected row: a tap joins
     tick(3);
     check(fm->isOpen() && fm->mode() == ServerFormMenu::MODE_PROFILE, "the first Join with no name opens Profile", "");
@@ -426,7 +431,7 @@ int mp_ui_checks(Menu* m) {
     fm->field("name")->setText("");
     push_text("Sam");
     tick(3);
-    ui_tap_rect(fm->controlRect("character.inc"));
+    ui_tap_rect(fm->controlRect("character.1"));
     tick(2);
     ui_tap_rect(fm->controlRect("save"));
     tick(3);
@@ -467,9 +472,9 @@ int mp_ui_checks(Menu* m) {
 
     // Edit -> Delete -> Remove.
     sl->select(0);
-    ui_tap_rect(sl->controlRect("edit"));
+    ui_tap_rect(sl->controlRect("info"));
     tick(3);
-    check(fm->isOpen() && fm->mode() == ServerFormMenu::MODE_EDIT, "Edit opens the form on the row", "");
+    check(fm->isOpen() && fm->mode() == ServerFormMenu::MODE_EDIT, "the row's -> button opens the form on the row", "");
     ui_tap_rect(fm->controlRect("delete"));
     tick(3);
     CGRect b0;
@@ -495,7 +500,7 @@ int mp_ui_checks(Menu* m) {
     eden_mp_servers_get(0, &c0);
     check(!std::strcmp(c0.motd, "Welcome! No griefing. /help for commands") && c0.players == 12 && c0.locked == 1,
           "an INFO reply fills the row", c0.motd);
-    // MP.8: the Matchmakers tab (the fixture has two addresses and four canned listings).
+    // MP.8 / UI.27: the matchmaker tabs (the fixture has two addresses and four canned listings).
     {
         char clean[200], err[200];
         check(eden_mp_matchmakers_validate("a.example, b.example:99 ,", clean, sizeof clean, err, sizeof err) &&
@@ -503,26 +508,32 @@ int mp_ui_checks(Menu* m) {
         check(!eden_mp_matchmakers_validate("good.example, bad host", clean, sizeof clean, err, sizeof err) &&
               std::strstr(err, "bad host"), "an invalid Matchmakers entry rejects the save and names it", err);
         check(!eden_mp_matchmakers_validate("1,2,3,4,5,6,7,8,9", clean, sizeof clean, err, sizeof err), "more than 8 matchmakers is refused", err);
-        check(sl->tabsShown() && sl->tab() == 0, "matchmakers set: the list shows the tabs, on My servers", "");
+        check(sl->tabsShown() && sl->tab() == ServerListMenu::TAB_CUSTOM, "saved servers: the list opens on Custom, with tabs", "");
+        ui_tap_rect(sl->controlRect("tab0"));
+        tick(3);
+        std::snprintf(detail, sizeof detail, "tab %d rows %d of %d", sl->tab(), sl->rowCount(), eden_mp_matchmaker_rows());
+        check(sl->tab() == ServerListMenu::TAB_SUGGESTED && sl->rowCount() == 3 && eden_mp_matchmaker_rows() == 4,
+              "Suggested lists the servers with players", detail);
         ui_tap_rect(sl->controlRect("tab1"));
         tick(3);
-        std::snprintf(detail, sizeof detail, "tab %d rows %d", sl->tab(), eden_mp_matchmaker_rows());
-        check(sl->tab() == 1 && eden_mp_matchmaker_rows() == 4, "the Matchmakers tab lists the canned LIST rows", detail);
+        check(sl->tab() == ServerListMenu::TAB_ALL && sl->rowCount() == 4, "Show all lists every server", "");
         EdenMpServerRow mr;
         eden_mp_matchmaker_get(0, &mr);
         check(!std::strcmp(mr.label, "Sky Kingdom") && mr.players == 9, "listings sort by players, then name", mr.label);
-        CGRect sv = sl->controlRect("save"), ed = sl->controlRect("edit");
-        check(sv.size.width > 0 && sv.origin.x == ed.origin.x, "Save takes Edit's place on the Matchmakers tab", "");
         sl->select(1);
         tick(2);
-        ui_tap_rect(sl->controlRect("save"));
+        ui_tap_rect(sl->controlRect("info"));
+        tick(3);
+        check(fm->isOpen() && fm->mode() == ServerFormMenu::MODE_PUBLIC && fm->field("label")->text() == "Moonlit Builders",
+              "a listed server's -> button opens it filled in", "");
+        ui_tap_rect(fm->controlRect("save"));
         tick(3);
         EdenMpServerRow last;
         const int n = eden_mp_servers_count();
         eden_mp_servers_get(n - 1, &last);
-        std::snprintf(detail, sizeof detail, "tab %d count %d last '%s'", sl->tab(), n, last.label);
-        check(sl->tab() == 0 && n == 8 && !std::strcmp(last.label, "Moonlit Builders") && sl->selected() == n - 1,
-              "Save copies a listing into My servers and selects it", detail);
+        std::snprintf(detail, sizeof detail, "tab %d count %d last '%s' locked %d", sl->tab(), n, last.label, last.locked);
+        check(sl->tab() == ServerListMenu::TAB_CUSTOM && n == 8 && !std::strcmp(last.label, "Moonlit Builders") &&
+              last.locked == 1 && sl->selected() == n - 1, "Save adds the listing to Custom and selects it", detail);
         eden_mp_servers_remove(n - 1);   // back to the fixture's seven for the checks below
         sl->select(0);
         tick(2);
@@ -552,9 +563,8 @@ int mp_ui_checks(Menu* m) {
     fm->field("password")->focus();
     tick(3);
     const CGRect pr = fm->controlRect("password");
-    std::snprintf(detail, sizeof detail, "field y %.0f..%.0f keyboard top %.0f foot %d", pr.origin.y, pr.origin.y + pr.size.height, kb,
-                  fm->footShown());
-    check(pr.origin.y >= kb && !fm->footShown() && fm->controlRect("save").origin.y > kb,
+    std::snprintf(detail, sizeof detail, "field y %.0f..%.0f keyboard top %.0f", pr.origin.y, pr.origin.y + pr.size.height, kb);
+    check(pr.size.height > 0 && pr.origin.y >= kb && fm->controlRect("save").origin.y > kb,
           "a keyboard over the form: the focused field and Save stay above it", detail);
     eden_native_debug_set_keyboard_top(-2.0f);
     fm->blurFields();
@@ -621,7 +631,8 @@ int mods_ui_checks(Menu* m) {
         "{\"id\": \"speed\", \"type\": \"slider\", \"label\": \"Grow speed\", \"hint\": \"Higher is faster.\", \"min\": 0.5, \"max\": 4, \"step\": 0.5, \"default\": 1},"
         "{\"id\": \"glow\", \"type\": \"toggle\", \"label\": \"Glow at night\", \"default\": true},"
         "{\"id\": \"mode\", \"type\": \"choice\", \"label\": \"Mode\", \"options\": [\"Simple\", \"Full\"], \"default\": \"Simple\"},"
-        "{\"id\": \"sign\", \"type\": \"text\", \"label\": \"Greeting\", \"max\": 32, \"default\": \"Hello\"}]}\n");
+        "{\"id\": \"sign\", \"type\": \"text\", \"label\": \"Greeting\", \"max\": 32, \"default\": \"Hello\"},"
+        "{\"id\": \"size\", \"type\": \"choice\", \"label\": \"Size\", \"options\": [\"Tiny\", \"Small\", \"Medium\", \"Large\", \"Huge\"], \"default\": \"Tiny\"}]}\n");
     eden_fs_make_dirs(packs + "/bad");
     put(packs + "/bad/pack.json", "{ not json");
     eden_fs_remove(packs + "/mods.json");
@@ -674,7 +685,7 @@ int mods_ui_checks(Menu* m) {
     tick(2);
     check(indexOf("ma") + 1 == indexOf("mb"), "Down moves it back", "");
 
-    // K.7-2b: the settings page (V15). Row 0 heading, 1 slider, 2 toggle, 3 choice, 4 text.
+    // K.7-2b: the settings page (V15). Row 0 heading, 1 slider, 2 toggle, 3 choice, 4 text, 5 a long choice.
     {
         const std::string sfile = packs + "/.settings/ms.json";
         auto fileText = [&]() { std::vector<unsigned char> b; return read_file(sfile, &b) ? std::string(b.begin(), b.end()) : std::string("(none)"); };
@@ -694,16 +705,31 @@ int mods_ui_checks(Menu* m) {
         ui_tap_rect(mm->controlRect("settings"));
         tick(3);
         std::snprintf(detail, sizeof detail, "open %d rows %d title '%s'", mm->pageOpen(), mm->pageRowCount(), mm->pageTitle());
-        check(mm->pageOpen() && mm->pageRowCount() == 5 && std::strstr(mm->pageTitle(), "Mod ms") != NULL, "Settings opens the pack's page: one row per declared setting", detail);
+        check(mm->pageOpen() && mm->pageRowCount() == 6 && std::strstr(mm->pageTitle(), "Mod ms") != NULL, "Settings opens the pack's page: one row per declared setting", detail);
         check(fileText() == "(none)", "nothing is written until a value changes", fileText().c_str());
         rowTap(2, 0.5f);
         check(fileText().find("\"glow\":false") != std::string::npos, "flipping the toggle writes Packs/.settings/<id>.json", fileText().c_str());
         rowTap(1, 1.0f);
         check(fileText().find("\"speed\":4") != std::string::npos, "dragging the slider to its end writes the snapped value", fileText().c_str());
-        rowTap(3, 0.97f);
+        auto optTap = [&](int i, int opt) {
+            mm->pageShowRow(i);
+            tick(1);
+            CGRect r;
+            if (mm->pageOptionRect(i, opt, &r)) { ui_tap_rect(r); tick(2); }
+        };
+        optTap(3, 1);
         const bool full = fileText().find("\"mode\":\"Full\"") != std::string::npos;
-        rowTap(3, 0.97f);
-        check(full && fileText().find("\"mode\":\"Simple\"") != std::string::npos, "the choice's > steps to Full, then wraps to Simple", fileText().c_str());
+        optTap(3, 0);
+        check(full && fileText().find("\"mode\":\"Simple\"") != std::string::npos, "a short choice is segments: a tap picks Full, then Simple", fileText().c_str());
+        rowTap(5, 0.5f);   // five options: an arrow row that opens a page of radio rows
+        const int radios = mm->pageRowCount();
+        std::snprintf(detail, sizeof detail, "rows %d title '%s'", radios, mm->pageTitle());
+        check(radios == 5 && std::strstr(mm->pageTitle(), "> Size") != NULL, "a long choice opens its own page", detail);
+        rowTap(3, 0.5f);
+        const bool large = fileText().find("\"size\":\"Large\"") != std::string::npos;
+        ui_tap_rect(mm->controlRect("back"));
+        tick(3);
+        check(large && mm->pageOpen() && mm->pageRowCount() == 6, "a radio row saves the option; Back returns to the settings rows", fileText().c_str());
         if (GLDialog::textEntryAvailable()) {
             rowTap(4, 0.5f);
             tick(2);
@@ -725,10 +751,10 @@ int mods_ui_checks(Menu* m) {
             for (const ContentPack::ModPack& q : sp) if (q.id == "ms") ms = &q;
             std::vector<ContentPack::SettingValue> v = ms ? ContentPack::settingValues(docs, *ms) : std::vector<ContentPack::SettingValue>();
             std::snprintf(detail, sizeof detail, "n %zu speed %g glow %d mode '%s'", v.size(), v.size() > 1 ? v[1].n : -1.0, v.size() > 2 ? (int)v[2].b : -1, v.size() > 3 ? v[3].s.c_str() : "-");
-            check(v.size() == 5 && v[1].n == 4.0 && !v[2].b && v[3].s == "Simple", "the four values read back", detail);
+            check(v.size() == 6 && v[1].n == 4.0 && !v[2].b && v[3].s == "Simple" && v[5].s == "Large", "the values read back", detail);
             put(sfile, "{\"format\": 1, \"values\": {\"speed\": 99, \"glow\": \"yes\", \"mode\": \"Gigantic\", \"sign\": 5, \"gone\": 1}}\n");
             v = ms ? ContentPack::settingValues(docs, *ms) : std::vector<ContentPack::SettingValue>();
-            check(v.size() == 5 && v[1].n == 1.0 && v[2].b && v[3].s == "Simple" && v[4].s == "Hello", "a hand-broken value reads as the default", "");
+            check(v.size() == 6 && v[1].n == 1.0 && v[2].b && v[3].s == "Simple" && v[4].s == "Hello", "a hand-broken value reads as the default", "");
             put(sfile, "{\"format\": 1, \"values\": {\"speed\": 3, \"glow\": false}}\n");
         }
         // Reinstalling the pack's zip keeps its values (they live outside the pack folder).
@@ -851,6 +877,9 @@ int mods_ui_checks(Menu* m) {
 int run_menu_selftest() {
     char detail[240];
     Menu* m = World::getWorld->menu;
+    // No matchmaker but in the multiplayer checks' own canned ones: the list would otherwise ask the real one.
+    const int iMm = settings_index("mp_matchmakers");
+    if (iMm >= 0) eden_settings_set_text(iMm, "");
     tick(5);
     const int n0 = eden_menu_world_count();
 
@@ -992,40 +1021,116 @@ int run_menu_selftest() {
     std::snprintf(detail, sizeof(detail), "tapped %d: selected %d loading %d", pick, eden_menu_selected_index(), m->loading);
     check(eden_menu_selected_index() == pick && m->loading == 0, "tapping a row selects it without playing", detail);
 
-    // Drag the list down two rows: earlier rows come into view, and the drag selects nothing.
+    // UI.23: the list scrolls by points. Drag it down: the content follows the finger and nothing is selected.
     {
-        sel = eden_menu_selected_index();
+        const GLW::ScrollView& sv = m->listScroll();
         m->rowRect(m->firstVisibleRow(), &rr);
         const float pitch = rr.size.height;
         eden_menu_select(total - 1);                    // scrolls to the end, so there is room above
         tick(2);
         sel = total - 1;
-        const int f0 = m->firstVisibleRow();
+        const float slop = GLW::osPt(8), o0 = sv.offset();
         const CGRect L = m->controlRect("list");
-        const float x = L.origin.x + L.size.width * 0.5f, y0 = L.origin.y + L.size.height * 0.5f;
+        // whole points: a pointer event carries no fraction
+        const float x = std::floor(L.origin.x + L.size.width * 0.5f), y0 = std::floor(L.origin.y + L.size.height * 0.5f);
+        const float d1 = std::round(0.7f * pitch), d2 = std::round(1.6f * pitch);
+        g_app->setFixedEtime(1.0f / 60.0f);
         ui_pointer(0, x, y0); tick(2);
-        ui_pointer(1, x, y0 - pitch); tick(2);
-        ui_pointer(1, x, y0 - 2.0f * pitch); tick(2);
-        ui_pointer(2, x, y0 - 2.0f * pitch); tick(2);
-        const int f1 = m->firstVisibleRow();
-        std::snprintf(detail, sizeof(detail), "first %d -> %d, selected %d (was %d), loading %d",
-                      f0, f1, eden_menu_selected_index(), sel, m->loading);
-        check(f1 == f0 - 2 && eden_menu_selected_index() == sel && m->loading == 0,
-              "dragging the list scrolls by whole rows and selects nothing", detail);
+        ui_pointer(1, x, y0 - d1); tick(2);
+        const float o1 = sv.offset();
+        ui_pointer(1, x, y0 - d2); tick(12);  // held still: no glide after it
+        ui_pointer(2, x, y0 - d2); tick(3);
+        const float o2 = sv.offset();
+        std::snprintf(detail, sizeof(detail), "offset %.1f -> %.1f -> %.1f (pitch %.0f, end %.1f), selected %d (was %d), loading %d",
+                      o0, o1, o2, pitch, sv.maxOffset(), eden_menu_selected_index(), sel, m->loading);
+        check(std::fabs(o0 - sv.maxOffset()) < 0.1f && std::fabs(o0 - o1 - (d1 - slop)) < 0.1f &&
+              std::fabs(o1 - o2 - (d2 - d1)) < 0.1f && !sv.gliding() && eden_menu_selected_index() == sel && m->loading == 0,
+              "dragging the list moves it with the finger, mid-row, and selects nothing", detail);
 
-        // The wheel: one notch toward the user is one row later.
+        // The wheel: one notch toward the user is one row later; a trackpad's fraction counts.
         push_wheel(-1.0f);
         tick(3);
-        std::snprintf(detail, sizeof(detail), "first %d -> %d", f1, m->firstVisibleRow());
-        check(m->firstVisibleRow() == f1 + 1, "a wheel notch scrolls one row", detail);
+        const float o3 = sv.offset();
+        push_wheel(0.5f);
+        tick(3);
+        std::snprintf(detail, sizeof(detail), "offset %.1f -> %.1f -> %.1f", o2, o3, sv.offset());
+        check(std::fabs(o3 - o2 - pitch) < 0.1f && std::fabs(o3 - sv.offset() - 0.5f * pitch) < 0.1f,
+              "a wheel notch scrolls one row, half a notch half of one", detail);
 
-        // The scrollbar: a tap on the track above the thumb pages up.
-        const int f2 = m->firstVisibleRow();
+        // The scrollbar (a mouse's): a tap on the track above the thumb pages up; the thumb drags to the end.
         const CGRect B = m->controlRect("scrollbar");
-        ui_tap(B.origin.x + B.size.width * 0.5f, B.origin.y + B.size.height - 2.0f);
-        const int want = std::max(0, f2 - vis);
-        std::snprintf(detail, sizeof(detail), "first %d -> %d (want %d)", f2, m->firstVisibleRow(), want);
-        check(m->firstVisibleRow() == want, "a tap on the scrollbar track pages", detail);
+        if (B.size.width > 0) {
+            const float o4 = sv.offset(), bx = B.origin.x + B.size.width * 0.5f;
+            ui_tap(bx, B.origin.y + B.size.height - 3.0f);
+            const float want = std::max(0.0f, o4 - (float)std::floor(L.size.height / pitch + 0.01f) * pitch), o5 = sv.offset();
+            ui_pointer(0, bx, B.origin.y + B.size.height - GLW::osPt(12)); tick(2);
+            ui_pointer(1, bx, B.origin.y); tick(2);
+            ui_pointer(2, bx, B.origin.y); tick(2);
+            std::snprintf(detail, sizeof(detail), "offset %.1f -> %.1f (want %.1f), thumb to %.1f of %.1f", o4, o5, want, sv.offset(), sv.maxOffset());
+            check(std::fabs(o5 - want) < 0.1f && sv.atEnd(), "a tap on the scrollbar track pages; its thumb drags to the end", detail);
+        }
+
+        // A flick: `step` points a frame for ten frames, then the finger lifts.
+        auto flick = [&](float step) {
+            push_wheel((float)total);
+            tick(2);
+            const float yb = L.origin.y + pitch * 0.5f;
+            ui_pointer(0, x, yb); tick(1);
+            for (int i = 1; i <= 10; ++i) { ui_pointer(1, x, yb + i * step); tick(1); }
+            ui_pointer(2, x, yb + 10 * step); tick(1);
+        };
+        sel = eden_menu_selected_index();
+        flick(2.5f);
+        const bool began = sv.gliding();
+        const float g0 = sv.offset();
+        float last = g0, step0 = 1e9f;
+        bool slows = true;
+        int frames = 0;
+        while (sv.gliding() && frames < 300) {
+            tick(1);
+            const float dv = sv.offset() - last;
+            if (sv.gliding() && (dv <= 0.0f || dv > step0 + 0.01f)) slows = false;
+            step0 = dv; last = sv.offset();
+            ++frames;
+        }
+        const float g1 = sv.offset();
+        tick(5);
+        std::snprintf(detail, sizeof(detail), "glided %d from %.1f to %.1f of %.1f in %d frames, slowing %d, selected %d (was %d)", began, g0, g1,
+                      sv.maxOffset(), frames, slows, eden_menu_selected_index(), sel);
+        check(began && slows && frames > 10 && frames < 300 && g1 > g0 + 10.0f && g1 < sv.maxOffset() && sv.offset() == g1 &&
+              eden_menu_selected_index() == sel && m->loading == 0, "a flick glides on, slows and stops", detail);
+        flick(12.0f);
+        for (frames = 0; sv.gliding() && frames < 300; ++frames) tick(1);
+        std::snprintf(detail, sizeof(detail), "offset %.1f of %.1f after %d frames", sv.offset(), sv.maxOffset(), frames);
+        check(sv.offset() == sv.maxOffset() && frames < 60, "a hard flick stops dead at the end", detail);
+
+        // A tap while it glides stops it and presses nothing, wherever it lands; the next tap is a tap again.
+        flick(2.5f);
+        tick(3);
+        const bool moving = sv.gliding();
+        ui_pointer(0, x, y0); tick(1);
+        const float s0 = sv.offset();
+        tick(2);
+        ui_pointer(2, x, y0); tick(3);
+        std::snprintf(detail, sizeof(detail), "gliding %d, stopped at %.1f, then %.1f; selected %d (was %d), loading %d", moving, s0, sv.offset(),
+                      eden_menu_selected_index(), sel, m->loading);
+        check(moving && !sv.gliding() && sv.offset() == s0 && eden_menu_selected_index() == sel && m->loading == 0,
+              "a tap during a glide stops it and presses nothing", detail);
+
+        // A row cut off by the list's top edge is there only where it shows.
+        push_wheel((float)total); tick(2);
+        push_wheel(-1.4f); tick(2);                     // row 1 shows its lower 60 %
+        eden_menu_select(3);
+        tick(2);
+        const float top = L.origin.y + L.size.height;
+        CGRect none;
+        const bool cut = !m->rowRect(1, &none) && m->firstVisibleRow() == 2;
+        ui_tap(x, top + 0.2f * pitch); tick(2);          // where its hidden part would be
+        const int hid = eden_menu_selected_index();
+        ui_tap(x, top - 0.3f * pitch); tick(2);
+        std::snprintf(detail, sizeof(detail), "cut %d, a tap above the edge: %d, below it: %d", cut, hid, eden_menu_selected_index());
+        check(cut && hid == 3 && eden_menu_selected_index() == 1 && m->loading == 0, "a cut-off row is tappable only where it shows", detail);
+        g_app->setFixedEtime(0.0f);
     }
 
     // Delete: Cancel keeps the world, Delete removes it (the dialog was a no-op before 5.6).
@@ -1487,6 +1592,42 @@ float sx6_cvar(const char* name) {
     const Console::Cvar* c = ci >= 0 ? Console::cvarAt(ci) : nullptr;
     return (c && c->get) ? c->get(c->tag) : -1.0f;
 }
+// RD.8: leaving Settings in a world with a higher Render distance than the live window says to reopen it; a lower
+// or equal one, a session, and the main menu say nothing. The env pin scripted modes set is lifted for the leg.
+void rd8_leg() {
+    char detail[160];
+    const int iR = settings_index("render_radius");
+    const float r0 = eden_settings_get(iR);
+    const char* e = getenv("EDEN_WINDOW_RADIUS");
+    const std::string pin = e ? e : "";
+    eden_setenv("EDEN_WINDOW_RADIUS", "");
+    FileManager* fm = World::getWorld->fm;
+    auto leave = [&](int index, bool session) {
+        eden_settings_menu_open_now();
+        tick(3);
+        eden_settings_set(iR, (float)index);
+        fm->sessionWorld = session;   // no tick while the local world wears the session flag
+        eden_settings_menu_back();
+        fm->sessionWorld = false;
+        const bool up = GLDialog::active();
+        tick(3);
+        return up;
+    };
+    const bool inWorld = game_mode() == 1;
+    const bool higher = leave(7, false);   // 12 chunks over the live 9
+    CGRect b;
+    const bool oneButton = GLDialog::buttonRect(0, &b) && !GLDialog::buttonRect(1, &b);
+    if (GLDialog::buttonRect(0, &b)) ui_tap_rect(b);
+    tick(3);
+    const bool closed = !GLDialog::active();
+    const bool lower = leave(0, false), same = leave(5, false), mp = leave(7, true);
+    std::snprintf(detail, sizeof(detail), "world %d radius %d higher %d one-button %d closed %d lower %d same %d session %d",
+                  inWorld, T_RADIUS, higher, oneButton, closed, lower, same, mp);
+    check(inWorld && higher && oneButton && closed && !lower && !same && !mp,
+          "RD.8: raising Render distance in a world asks for a reopen; lower, same and a session do not", detail);
+    eden_settings_set(iR, r0);
+    eden_setenv("EDEN_WINDOW_RADIUS", pin.c_str());
+}
 int sx6_this_world_leg(const char* name) {
     char detail[240];
     Console::init();
@@ -1506,10 +1647,10 @@ int sx6_this_world_leg(const char* name) {
     const bool tRow = sm->showRow("world_time", &r);
     if (tRow) { tick(2); ui_tap(r.origin.x + r.size.width * 0.75f, r.origin.y + r.size.height * 0.5f); tick(2); }
     const float tSet = sx6_cvar("world.time");
-    // Weather now: > three times from whatever it is lands on (kind + 3) % 5.
+    // Weather now (5 options: a radio page): pick (kind + 3) % 5.
     const int w0 = (int)lroundf(sx6_cvar("weather.now"));
-    const bool wRow = sm->showRow("weather_now", &r);
-    if (wRow) for (int i = 0; i < 3; ++i) { tick(2); ui_tap(r.origin.x + r.size.width - r.size.height * 0.5f, r.origin.y + r.size.height * 0.5f); }
+    const bool wRow = sm->openChoice("weather_now");
+    if (wRow && sm->choiceRect((w0 + 3) % 5, &r)) { tick(2); ui_tap_rect(r); tick(2); }
     tick(2);
     const int wSet = (int)lroundf(sx6_cvar("weather.now")), wWant = (w0 + 3) % 5;
     // Both locks: tap their toggles (both start off in a fresh world).
@@ -1595,54 +1736,106 @@ int run_ui_selftest() {
               "Slider pins to its ends, snaps to min+k*step, reports only real changes", detail);
     }
 
-    // --- U.1: the kit's new arithmetic (variable-height ScrollView, IconRail, sizeToFit) -------
+    // --- the kit's arithmetic (ScrollView, IconRail, sizeToFit) --------------------------------
     {
         GLW::ScrollView sv;
         const float hs[] = { 50, 50, 120, 30, 30, 30 };   // 310 tall in a 100 view
         sv.setRowHeights(hs, 6, 100.0f);
         const int v0 = sv.visible();                       // 50+50 fit, the 120 does not
-        sv.ensureVisible(2);                               // the tall row: alone, overflowing
+        sv.ensureVisible(2);                               // taller than the view: its top
+        const float o2 = sv.offset();
         const int f2 = sv.first(), v2 = sv.visible();
-        sv.setFirst(99);                                   // clamps to the last row that fills
-        const int fmax = sv.first(), vmax = sv.visible();
-        sv.setFirst(0);
-        sv.beginContentDrag(0.0f);
-        sv.contentDragTo(76.0f);                           // > 50 + 25: two rows on
-        const int fd = sv.first();
-        sv.endDrag();
+        sv.setFirst(99);                                   // stops with the last row at the bottom
+        const float oend = sv.offset();
+        const int fend = sv.first(), vend = sv.visible(), from = sv.shownFrom(), to = sv.shownTo();
         const float off = (sv.setFirst(1), sv.rowOffset(3));   // 50 + 120
-        sv.setRows(10, 4);                                 // back to uniform
-        const bool uni = sv.visible() == 4 && sv.total() == 10;
-        std::snprintf(detail, sizeof(detail), "v0 %d first/visible at 2: %d/%d max %d/%d drag %d off %.0f uniform %d",
-                      v0, f2, v2, fmax, vmax, fd, off, uni);
-        check(v0 == 2 && f2 == 2 && v2 == 1 && fmax == 3 && vmax == 3 && fd == 2 && off == 170.0f && uni,
-              "ScrollView variable row heights: visible/first/clamp/drag/rowOffset", detail);
+        const float taller[] = { 80, 100, 120, 30, 30, 30 };
+        sv.setOffset(75);                                  // half way down row 1
+        sv.setRowHeights(taller, 6, 100.0f);               // re-wrapped: still half way down it
+        const float kept = sv.offset();
+        sv.setRows(10, 20, 90);                            // uniform: 4 whole rows and a half
+        const bool uni = (sv.setOffset(0), sv.visible() == 4 && sv.shownTo() == 5 && sv.maxOffset() == 110.0f);
+        std::snprintf(detail, sizeof(detail), "v0 %d; tall row at %.0f: %d/%d; end %.0f: %d/%d of [%d,%d); off %.0f; kept %.0f; uniform %d",
+                      v0, o2, f2, v2, oend, fend, vend, from, to, off, kept, uni);
+        check(v0 == 2 && o2 == 100.0f && f2 == 2 && v2 == 1 && oend == 210.0f && fend == 3 && vend == 3 && from == 2 && to == 6 &&
+              off == 170.0f && kept == 130.0f && uni, "ScrollView arithmetic: whole and cut rows, the end, a re-wrap", detail);
+
+        // The glide covers the same ground at any frame rate.
+        auto glide = [](float hz) {
+            GLW::ScrollView g;
+            g.setRows(1000, 30, 100);
+            g.beginContentDrag(0);
+            for (int i = 1; i <= (int)(hz * 0.2f + 0.5f); ++i) { g.contentDragTo(600.0f * i / hz); g.update(1.0f / hz); }
+            g.endDrag();
+            const float from = g.offset();
+            for (int i = 0; g.gliding() && i < 2000; ++i) g.update(1.0f / hz);
+            return g.offset() - from;
+        };
+        const float g30 = glide(30), g120 = glide(120);
+        std::snprintf(detail, sizeof(detail), "%.1f points at 30 Hz, %.1f at 120", g30, g120);
+        check(g30 > 100.0f && std::fabs(g30 - g120) < 0.05f * g30, "a glide goes as far at 30 frames a second as at 120", detail);
 
         GLW::IconRail rail;
         const int icons[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
         rail.setTiles(icons, 10);
         const float tw = GLW::IconRail::designW();
-        rail.setRect(CGRectMake(0, 0, tw, GLW::du(4 * 2 + 64 * 3 + 6 * 2)));   // exactly 3 tiles
+        rail.setRect(CGRectMake(0, 0, tw, GLW::osPt(3 * 2 + 44 * 3 + 2 * 2 + 20)));   // 3 tiles and a bit of the 4th
         rail.setEnabled(1, false);
-        const CGRect t0 = rail.tileRect(0), t3 = rail.tileRect(3);
+        const CGRect t0 = rail.tileRect(0), t3 = rail.tileRect(3), t4 = rail.tileRect(4);
         const int h0 = rail.hit(t0.origin.x + 2, t0.origin.y + 2);
         const CGRect t1 = rail.tileRect(1);
         const int h1 = rail.hit(t1.origin.x + 2, t1.origin.y + 2);   // disabled: inert
+        const int h3 = rail.hit(t3.origin.x + 2, t3.origin.y + t3.size.height - 2), h3b = rail.hit(t3.origin.x + 2, t3.origin.y + 2);
         const bool moved = rail.scrollBy(100);
         const int rf = rail.first();
-        std::snprintf(detail, sizeof(detail), "visible %d tile0 %.0fx%.0f hidden3 %.0f hit0 %d hit1 %d scrolled %d first %d",
-                      rail.visibleTiles(), t0.size.width, t0.size.height, t3.size.width, h0, h1, moved, rf);
-        check(rail.visibleTiles() == 3 && t0.size.width > 0 && t3.size.width == 0 && h0 == 0 && h1 == -1 &&
-              moved && rf == 7, "IconRail: whole tiles, disabled tiles inert, scrolls to the last page", detail);
+        std::snprintf(detail, sizeof(detail), "visible %d tile0 %.0fx%.0f hidden4 %.0f hit0 %d hit1 %d cut tile %d/%d scrolled %d first %d",
+                      rail.visibleTiles(), t0.size.width, t0.size.height, t4.size.width, h0, h1, h3, h3b, moved, rf);
+        check(rail.visibleTiles() == 3 && t0.size.width > 0 && t4.size.width == 0 && h0 == 0 && h1 == -1 && h3 == 3 && h3b == -1 &&
+              moved && rf == 7, "IconRail: a cut-off tile hits where it shows, disabled tiles inert, scrolls to the last tile", detail);
 
         GLW::Button a, b;
-        a.setLabel("Ok", GLW::du(20));   a.sizeToFit();
-        b.setLabel("A much longer action label", GLW::du(20)); b.sizeToFit();
+        a.setLabel("Ok");   a.sizeToFit();
+        b.setLabel("A much longer action label"); b.sizeToFit();
         a.setRect(CGRectMake(10, 10, 500, 29));          // the width is ignored once fitted
         std::snprintf(detail, sizeof(detail), "short %.1f (min %.1f) long %.1f rect %.1f",
-                      a.fitWidth(), GLW::du(64), b.fitWidth(), a.rect().size.width);
-        check(std::fabs(a.fitWidth() - GLW::du(64)) < 0.01f && b.fitWidth() > GLW::du(64) &&
+                      a.fitWidth(), GLW::osPt(44), b.fitWidth(), a.rect().size.width);
+        check(std::fabs(a.fitWidth() - GLW::osPt(44)) < 0.01f && b.fitWidth() > GLW::osPt(44) &&
               a.rect().size.width == a.fitWidth(), "Button::sizeToFit shrink-wraps with a 64u floor", detail);
+    }
+
+    // --- RowList: radio rows are one choice per run, and the segments of a control are equally wide ---
+    {
+        GLW::RowList rl;
+        std::vector<GLW::RowList::Row> rows(7);
+        for (int i : { 0, 1, 2, 4, 5 }) { rows[(size_t)i].kind = GLW::RowList::RADIO; rows[(size_t)i].title = "Option"; }
+        rows[1].on = rows[5].on = true;                    // two groups, a header between them
+        rows[3].kind = GLW::RowList::SECTION;
+        rows[6].kind = GLW::RowList::SEGMENT;
+        rows[6].options = { "Off", "Classic", "Smooth" };
+        rl.setRows(rows);
+        rl.layout(CGRectMake(0, 0, GLW::osPt(400), GLW::osPt(300)), CGRectMake(GLW::osPt(400), 0, GLW::osPt(18), GLW::osPt(300)));
+        auto tap = [&](int i) {
+            CGRect r = CGRectMake(0, 0, 0, 0);
+            rl.rowRect(i, &r);                             // the row's far end from the button: the whole row is the target
+            const float x = r.origin.x + GLW::osPt(12), y = r.origin.y + r.size.height * 0.5f;
+            rl.touchDown(0, x, y);
+            rl.touchUp(0, x, y);
+        };
+        int row = -1;
+        GLW::RowList::Event ev = GLW::RowList::EV_NONE;
+        tap(2);
+        const bool one = rl.takeChange(&row, &ev) && row == 2 && ev == GLW::RowList::EV_CHOICE && !rl.takeChange(&row, &ev);
+        const bool moved = !rl.row(0).on && !rl.row(1).on && rl.row(2).on && !rl.row(4).on && rl.row(5).on;
+        tap(2);
+        const bool quiet = !rl.takeChange(&row, &ev) && rl.row(2).on;
+        CGRect a, b, c;
+        const bool segs = rl.optionRect(6, 0, &a) && rl.optionRect(6, 1, &b) && rl.optionRect(6, 2, &c);
+        const float gapPt = segs ? (b.origin.x - a.origin.x - a.size.width) / GLW::osPt(1) : -1;
+        std::snprintf(detail, sizeof(detail), "event %d moved %d repeat quiet %d; segments %.1f %.1f %.1f gap %.2f", one, moved, quiet,
+                      segs ? a.size.width : 0, segs ? b.size.width : 0, segs ? c.size.width : 0, gapPt);
+        check(one && moved && quiet, "a radio row's tap moves the choice inside its own group, once", detail);
+        check(segs && std::fabs(a.size.width - b.size.width) < 0.01f && std::fabs(b.size.width - c.size.width) < 0.01f &&
+              std::fabs(gapPt - 2.0f) < 0.01f, "a segmented row's options are equally wide, 2 pt apart", detail);
     }
 
     // --- N.5.11: the toast's lifetime, and the HUD-style statusbar routed through it ----------
@@ -1777,10 +1970,10 @@ int run_ui_selftest() {
 
     const int iHealth = settings_index("health");
     const int iVol    = settings_index("music_volume");
-    // The first ENUM row this build shows (input_mode, the obvious one, is web-only).
+    // The first ENUM row this build shows with few enough options for segments.
     const char* modeKey = nullptr;
     for (int i = 0; i < eden_settings_count() && !modeKey; ++i)
-        if (eden_settings_kind(i) == 2 && sm->showRow(eden_settings_key(i), nullptr)) modeKey = eden_settings_key(i);
+        if (eden_settings_kind(i) == 2 && eden_settings_enum_count(i) <= 3 && sm->showRow(eden_settings_key(i), nullptr)) modeKey = eden_settings_key(i);
     const int iMode   = modeKey ? settings_index(modeKey) : -1;
     const float health0 = eden_settings_get(iHealth), vol0 = eden_settings_get(iVol);
     const float mode0 = iMode >= 0 ? eden_settings_get(iMode) : 0.0f;
@@ -1789,29 +1982,37 @@ int run_ui_selftest() {
     {   // B.8: presets drive render_radius, render_scale and atmosphere (iOS too since FT.16); a hand edit drops to
         // Custom. SIM.T3: view_distance is gone (merged into render_radius); Low is radius 5 (index 1).
         const int iP = settings_index("graphics_preset"), iD = settings_index("render_radius"),
-                  iS = settings_index("render_scale");                                          // B.5b-2, X.17
+                  iS = settings_index("render_scale"),                                          // B.5b-2, X.17
+                  iH = settings_index("horizon");                                               // RD.7f
+        const float h0 = iH >= 0 ? eden_settings_get(iH) : 0.0f;
         const float p0 = iP >= 0 ? eden_settings_get(iP) : 0.0f,
                     d0 = iD >= 0 ? eden_settings_get(iD) : 0.0f, s0 = iS >= 0 ? eden_settings_get(iS) : 0.0f;
 #if defined(EDEN_PLATFORM_IOS)
         const float highD = 6.0f;                              // radius 10 (P.4 decision 6)
         const float lowS = 0.0f;                               // Low is 50% on iOS (FT.16)
         const float defD = 5.0f;                               // Default: radius 9
+        const float highH = 1.0f, defH = 0.0f;                 // RD.7f: Near / Off
 #else
         const float highD = 8.0f;                              // radius 16 (kRenderRadius[8])
         const float lowS = 1.0f;                               // 75%
         const float defD = 7.0f;                               // Default: radius 12 (RD.4)
+        const float highH = 2.0f, defH = 1.0f;                 // RD.7f: Far / Near
 #endif
-        bool ok = iP >= 0 && iD >= 0 && iS >= 0 && settings_index("view_distance") < 0;
+        bool ok = iP >= 0 && iD >= 0 && iS >= 0 && iH >= 0 && settings_index("view_distance") < 0;
+        auto horizonIs = [&](float v) { return eden_settings_get(iH) == v && (float)horizon::g_mode == v; };
         if (ok) {
             eden_settings_set(iP, 1.0f);                       // Low
-            ok = eden_settings_get(iD) == 1.0f && eden_settings_get(iS) == lowS && eden_settings_get(iP) == 1.0f;
+            ok = eden_settings_get(iD) == 1.0f && eden_settings_get(iS) == lowS && eden_settings_get(iP) == 1.0f && horizonIs(0.0f);
             eden_settings_set(iP, 3.0f);                       // High: the larger window
-            ok = ok && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f;
+            ok = ok && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f && horizonIs(highH);
             eden_settings_set(iP, 2.0f);                       // Default restores the default radius
-            ok = ok && eden_settings_get(iD) == defD && eden_settings_get(iP) == 2.0f;
+            ok = ok && eden_settings_get(iD) == defD && eden_settings_get(iP) == 2.0f && horizonIs(defH);
+            eden_settings_set(iH, defH == 0.0f ? 2.0f : 0.0f); // RD.7f: the horizon by hand -> Custom
+            ok = ok && eden_settings_get(iP) == 0.0f;
+            eden_settings_set(iP, 2.0f);
             eden_settings_set(iD, 2.0f);                       // the radius by hand -> Custom
             ok = ok && eden_settings_get(iP) == 0.0f;
-            eden_settings_set(iD, d0); eden_settings_set(iS, s0); eden_settings_set(iP, p0);
+            eden_settings_set(iD, d0); eden_settings_set(iS, s0); eden_settings_set(iH, h0); eden_settings_set(iP, p0);
         }
         check(ok, "graphics presets set their knobs; a hand edit becomes Custom", "");
     }
@@ -1842,19 +2043,74 @@ int run_ui_selftest() {
 
     if (modeKey && sm->showRow(modeKey, &r)) {
         tick(2);
-        const float h = r.size.height;    // the stepper's buttons are square at its height
-        ui_tap(r.origin.x + r.size.width - h * 0.5f, r.origin.y + h * 0.5f);
         const int n = eden_settings_enum_count(iMode);
         const int want = ((int)mode0 + 1) % (n > 0 ? n : 1);
+        ui_tap(r.origin.x + r.size.width * (want + 0.5f) / n, r.origin.y + r.size.height * 0.5f);
         std::snprintf(detail, sizeof(detail), "%s: %.0f -> %.0f of %d", modeKey, mode0, eden_settings_get(iMode), n);
-        check((int)eden_settings_get(iMode) == want, "a Stepper's > steps an enum row", detail);
+        check((int)eden_settings_get(iMode) == want && !sm->choiceOpen(), "a segment picks a short enum's option", detail);
     } else check(false, "an enum row is shown", "");
+
+    {   // UI.24: a long enum's -> row opens its radio page; a radio sets it; Escape goes back up, not out
+        const int iC = settings_index("camera_view");
+        const float c0 = eden_settings_get(iC);
+        const int want = c0 == 1.0f ? 2 : 1;
+        bool ok = sm->showRow("camera_view", &r);
+        const int tab = sm->currentTab();
+        if (ok) { tick(2); ui_tap_rect(r); tick(2); }
+        const bool opened = sm->choiceOpen();
+        CGRect o;
+        if (sm->choiceRect(want, &o)) { tick(2); ui_tap_rect(o); tick(2); }
+        const float got = eden_settings_get(iC);
+        const bool stayed = sm->choiceOpen();
+        eden_settings_menu_back();
+        tick(2);
+        std::snprintf(detail, sizeof(detail), "open=%d %.0f -> %.0f (want %d) stayed=%d back open=%d tab %d->%d",
+                      (int)opened, c0, got, want, (int)stayed, (int)sm->choiceOpen(), tab, sm->currentTab());
+        check(ok && opened && (int)got == want && stayed && !sm->choiceOpen() && sm->currentTab() == tab &&
+              eden_settings_menu_open() != 0, "a long enum opens a radio page, a radio sets it, Escape goes back up", detail);
+        eden_settings_set(iC, c0);
+    }
+
+    {   // A list of sizes is a notched slider: dragging moves the thumb, letting go sets the choice.
+        const int iR = settings_index("render_radius");
+        const float r0 = eden_settings_get(iR);
+        const int last = eden_settings_enum_count(iR) - 1;
+        const bool ok = sm->showRow("render_radius", &r);
+        float held = -1.0f, up = -1.0f;
+        if (ok) {
+            tick(2);
+            const float cy = r.origin.y + r.size.height * 0.5f;
+            ui_pointer(0, r.origin.x + 1.0f, cy); tick(3);
+            ui_pointer(1, r.origin.x + r.size.width - 1.0f, cy); tick(3);
+            held = eden_settings_get(iR);
+            ui_pointer(2, r.origin.x + r.size.width - 1.0f, cy); tick(3);
+            up = eden_settings_get(iR);
+        }
+        std::snprintf(detail, sizeof(detail), "was %.0f held %.0f released %.0f (last %d)", r0, held, up, last);
+        check(ok && held == r0 && up == (float)last && !sm->choiceOpen(), "a notched slider sets its choice on release", detail);
+        eden_settings_set(iR, r0);
+    }
 
     eden_settings_set(iHealth, health0);
     eden_settings_set(iVol, vol0);
     if (iMode >= 0) eden_settings_set(iMode, mode0);
     eden_settings_menu_close();
     tick(10);
+    {   // RD.8: no world open, no "reopen" popup
+        const int iR = settings_index("render_radius");
+        const float r0 = eden_settings_get(iR);
+        const char* e = getenv("EDEN_WINDOW_RADIUS");
+        const std::string pin = e ? e : "";
+        eden_setenv("EDEN_WINDOW_RADIUS", "");
+        eden_settings_menu_open_now();
+        tick(3);
+        eden_settings_set(iR, (float)(eden_settings_enum_count(iR) - 1));
+        eden_settings_menu_close();
+        check(!GLDialog::active(), "RD.8: raising Render distance on the main menu says nothing", "");
+        eden_settings_set(iR, r0);
+        eden_setenv("EDEN_WINDOW_RADIUS", pin.c_str());
+        tick(3);
+    }
 
     if (run_menu_selftest() != 0) return 1;
 
@@ -1906,6 +2162,7 @@ int run_ui_selftest() {
     if (!open_world(name, g_opt.height)) return 1;
     tick(60);
     if (sx6_this_world_leg(name) != 0) return 1;
+    rd8_leg();
     if (!quit_to_menu()) return 1;
     tick(30);
     check(!World::getWorld->menu->showhome, "Quit to Menu lands on My Worlds, not the home screen", "");   // I.7

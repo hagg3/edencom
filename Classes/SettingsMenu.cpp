@@ -5,29 +5,12 @@
 //  Created by Ari Ronen on 11/4/10.
 //  Copyright 2010 __MyCompanyName__. All rights reserved.
 //
-//  Phase N Stage 2.5 (WORKING/native-migration-plan-2026-09-04.md): render()/update() were a
-//  fixed five-row panel of hand-placed ON/OFF images with a hard-coded `if` chain. They are now a
-//  generic paginated list over the shared settings table — the same data
-//  port/src/seam/Settings.cpp feeds public/eden-settings.js, reached here through the
-//  eden_settings_* accessors (added in that file's portable half, so both targets link them).
+//  A generic list over the shared settings table (port/src/seam/Settings.cpp, through the eden_settings_*
+//  accessors): a fixed panel with a titlebar, an IconRail of tabs, and the tab's rows in one GLW::RowList. The
+//  Keys tab is KeybindsMenu's list in the same content rect.
 //
-//  Stage 5.4 (WORKING/ROADMAP.md) reskinned it onto the GL widget kit: a WINDOW panel with a
-//  titlebar, CONTENT strips per row, and the kit's Toggle / Slider / Stepper as the three row
-//  controls — a real draggable slider for KIND_RANGE replacing the Stage 2.5 [-] [+] stepper.
-//  Every pixel is a GLW:: call; the shape is KeybindsMenu.cpp's, which is the one to copy.
-//
-//  Stage U.3 (WORKING/ui-rework-plan-2026-10-11.md) replaced the paged list with the reference
-//  layout: a fixed panel, a 7-tab IconRail, two-line rows (title + hint) in a row-snapped
-//  variable-height ScrollView, dependents indented and muted while their parent is off. U.4 made
-//  the Keys tab the keybinds list (KeybindsMenu, embedded in the content rect) with a Defaults
-//  action in the titlebar.
-//
-//  On WEB this code does not run: Settings.cpp --wrap's SettingsMenu::update/render to no-ops
-//  (the DOM panel owns settings there). It is the native build's real settings UI, and the
-//  fallback for any future host without a DOM.
-//
-//  QA.19: the five stock toggles are ordinary rows of that table (stock prefs names kept); `properties[]`
-//  and save() are gone and load() runs once, at construction. All value writes here go through eden_settings_set(),
+//  QA.19: the five stock toggles are ordinary rows of that table (stock prefs names kept); load() runs once, at
+//  construction. All value writes here go through eden_settings_set(),
 //  which clamps, applies (the row's kBindings[] entry) and persists.
 //
 
@@ -49,6 +32,7 @@
 #include "eden_prefs.h"   // G.2b-1: one flat prefs file on every target (de-ObjC plan D7)
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -58,7 +42,7 @@
 
 
 // ---------------------------------------------------------------------------------------------
-// SX.6 (WORKING/settings-ux-audit-2026-11-06.md §4.2): a KIND_CVAR row shows a console variable owned
+// SX.6: a KIND_CVAR row shows a console variable owned
 // elsewhere (world.time, weather.now...). It draws as the cvar's own kind (toggle / range / enum) with the
 // cvar's range and options, and reads and writes through the cvar's get/set. Every row access below goes
 // through these sm_* wrappers, which pass an ordinary row straight to eden_settings_*. A missing cvar
@@ -128,6 +112,8 @@ static bool sm_row_in_scope(int si,bool worldOpen){
 }
 // U3: in a multiplayer session the This world rows stay, and their heading says why they are temporary.
 static const char* sm_hint(int si){
+    if(!std::strcmp(eden_settings_key(si),"ui_scale")&&!eden_effective_input_is_touch())
+        return "Auto sizes the menus for the window.";
     if(eden_settings_kind(si)==KIND_HEADING&&eden_settings_scope(si)==SCOPE_WORLD&&MpWorld::active())
         return "Temporary: this device only. Not shared with the server or saved.";
     return eden_settings_hint(si);
@@ -136,6 +122,7 @@ static const char* sm_hint(int si){
 extern float SCREEN_WIDTH;
 extern float SCREEN_HEIGHT;
 extern float P_ASPECT_RATIO;
+extern "C" int eden_display_menu_pct(void);   // port/src/seam/DisplayProfile.cpp
 
 // ---------------------------------------------------------------------------------------------
 SettingsMenu::SettingsMenu(){
@@ -151,12 +138,12 @@ SettingsMenu::SettingsMenu(){
     m_seeded=false;
     m_tab=0;
     m_builtTab=-1;
-    m_nRows=0;
+    m_choice=-1;
+    m_choiceFirst=0;
     m_titleY=0;
     m_builtU=0;
     m_railTouch=-1;
     m_panel=m_content=CGRectMake(0,0,0,0);
-    for(int k=0;k<SM_MAX_ROWS;k++) m_si[k]=-1;
     m_keys=new KeybindsMenu();
 
 	this->load();
@@ -185,7 +172,7 @@ static const SMTab kTabs[]={
 };
 enum { SM_TABS=(int)(sizeof(kTabs)/sizeof(kTabs[0])), SM_TAB_GAMEPLAY=0, SM_TAB_KEYS=3, SM_TAB_VIDEO=4, SM_TAB_EXPERIMENTS=5, SM_TAB_WORLD=6 };
 
-// SX.1 (WORKING/settings-ux-audit-2026-11-06.md §4.1): sub-pages as data. A page has no rail tile: a
+// SX.1: sub-pages as data. A page has no rail tile: a
 // KIND_PAGE row on its parent tab opens it (the row's `options` is the page `id`), the rail keeps the parent
 // selected, the title reads "Parent > Page", and the titlebar Back and Escape go up to the parent (any rail
 // tile also leaves). Rows land on a page by their `page` field, which is display placement only: the console
@@ -248,11 +235,6 @@ void SettingsMenu::build(){
                          eden_settings_group(i),eden_settings_key(i));
             t=0;
         }
-        if((int)m_tabRows[t].size()>=SM_MAX_ROWS){
-            std::fprintf(stderr,"[eden-settings] tab '%s' is over SM_MAX_ROWS; row '%s' dropped\n",
-                         sm_page(t)?sm_page(t)->title:kTabs[t].title,eden_settings_key(i));
-            continue;
-        }
         m_tabRows[t].push_back(i);
     }
     int icons[SM_TABS];
@@ -260,15 +242,17 @@ void SettingsMenu::build(){
     m_rail.setTiles(icons,SM_TABS);
     for(int t=0;t<SM_TABS;t++) m_rail.setEnabled(t,t==SM_TAB_KEYS||!m_tabRows[t].empty());
     if(m_tab<0||m_tab>=SM_VIEWS||(m_tab!=SM_TAB_KEYS&&m_tabRows[m_tab].empty())) m_tab=0;
+    m_choice=-1;
     m_builtTab=-1;
 }
 
 void SettingsMenu::selectTab(int t){
     build();
     if(t<0||t>=SM_VIEWS||(t!=SM_TAB_KEYS&&m_tabRows[t].empty())) return;
-    if(t!=m_tab){
+    if(t!=m_tab||m_choice>=0){
         if(m_keys) m_keys->cancelCapture();
         m_tab=t;
+        m_choice=-1;
         m_rl.setFirst(0);
         if(m_keys) m_keys->list().setFirst(0);
         m_builtTab=-1;
@@ -276,8 +260,31 @@ void SettingsMenu::selectTab(int t){
     m_rail.ensureVisible(sm_parent_tab(t));
 }
 
-// SX.1: titlebar Back / Escape on a page: back to the parent tab, scrolled to the row that opened it.
+int SettingsMenu::listRow(int si) const{
+    for(int k=0;k<(int)m_si.size();k++) if(m_si[k]==si) return k;
+    return -1;
+}
+
+void SettingsMenu::showChoice(int si){
+    m_choice=si;
+    m_builtTab=-1;
+    layout();
+    const int k=m_choiceFirst+(int)lroundf(sm_get(si));
+    m_rl.showRow(k);
+    layout();
+}
+
+// SX.1: titlebar Back / Escape on a radio page or sub-page: up one level, scrolled to the row that opened it.
 bool SettingsMenu::upLevel(){
+    if(m_choice>=0){
+        const int si=m_choice;
+        m_choice=-1;
+        m_builtTab=-1;
+        layout();
+        m_rl.showRow(listRow(si));
+        layout();
+        return true;
+    }
     const SMPage* pg=sm_page(m_tab);
     if(!pg) return false;
     if(m_keys) m_keys->cancelCapture();
@@ -287,7 +294,7 @@ bool SettingsMenu::upLevel(){
     const std::vector<int>& rows=m_tabRows[parent];
     for(int k=0;k<(int)rows.size();k++)
         if(sm_kind(rows[k])==KIND_PAGE&&!std::strcmp(eden_settings_page_target(rows[k]),pg->id)){
-            m_rl.showRow(k);
+            m_rl.showRow(listRow(rows[k]));
             layout();
             break;
         }
@@ -314,6 +321,27 @@ static void sm_readout(int si,float v,char* buf,size_t cap){
     }
 }
 
+// An ordered scale with more stops than a segmented group holds (Render distance, UI scale: the labels are
+// sizes) is a notched slider over the option index.
+static bool sm_stepped(int si){
+    const int n=sm_enum_count(si);
+    return n>4&&std::isdigit((unsigned char)sm_enum_label(si,n-1)[0]);
+}
+// UI.24: up to 4 options that fit beside a title are a segmented group, else a page of radio rows. Judged
+// by the labels' length, so a row is the same control on every screen.
+static bool sm_segmented(int si){
+    const int n=sm_enum_count(si);
+    size_t chars=0;
+    for(int j=0;j<n;j++) chars+=std::strlen(sm_enum_label(si,j));
+    return n<=4&&chars<=30;
+}
+static int sm_choice(int si){
+    const int n=sm_enum_count(si);
+    int idx=(int)lroundf(sm_get(si));
+    if(idx>=n) idx=n-1;
+    return idx<0?0:idx;
+}
+
 // A TEXT row's button label ("None, Add" / "2 addresses, Edit": the native raster is ASCII, no middle dot).
 static std::string sm_text_label(int si){
     char buf[64];
@@ -332,16 +360,33 @@ static std::string sm_text_label(int si){
 // distance), and a refused write must not leave the widget showing it. The list only re-rasters a text that
 // changed, and a slider being dragged keeps its thumb.
 void SettingsMenu::syncRows(){
+    if(m_choice>=0){
+        const int on=sm_choice(m_choice);
+        for(int j=0;j<sm_enum_count(m_choice);j++) m_rl.setOn(m_choiceFirst+j,j==on);
+        return;
+    }
     char buf[64];
-    for(int k=0;k<m_nRows;k++){
+    for(int k=0;k<(int)m_si.size();k++){
         const int si=m_si[k];
+        if(si<0) continue;
         switch(sm_kind(si)){
         case KIND_TOGGLE: m_rl.setOn(k,sm_get(si)!=0.0f); break;
         case KIND_ENUM:{
-            int idx=(int)lroundf(sm_get(si));
-            const int n=sm_enum_count(si);
-            if(idx<0) idx=0; if(n>0&&idx>=n) idx=n-1;
-            m_rl.setChoice(k,idx);
+            const int idx=sm_choice(si);
+            if(sm_stepped(si)){
+                m_rl.setValue(k,(float)idx);
+                const int shown=m_rl.dragging(k)?(int)lroundf(m_rl.row(k).value):idx;
+                const int pct=shown==0&&!std::strcmp(eden_settings_key(si),"ui_scale")?eden_display_menu_pct():0;
+                if(pct>0) std::snprintf(buf,sizeof(buf),"Auto (%d%%)",pct);   // the size Auto picked for this window
+                else std::snprintf(buf,sizeof(buf),"%s",sm_enum_label(si,shown));
+                m_rl.setSliderReadout(k,buf);
+            }
+            else if(sm_segmented(si)) m_rl.setChoice(k,idx);
+            else if(m_rl.row(k).detail!=sm_enum_label(si,idx)){
+                GLW::RowList::Row r=m_rl.row(k);
+                r.detail=sm_enum_label(si,idx);
+                m_rl.setRow(k,r);
+            }
             break;
         }
         case KIND_PAGE: case KIND_ACTION: case KIND_HEADING: break;
@@ -358,55 +403,84 @@ void SettingsMenu::syncRows(){
     }
 }
 
-// Every label of the tab, built ONCE on a tab switch (or a u() change), never per frame: a label is
+// Every label of the tab, built ONCE on a tab switch (or a menu scale change), never per frame: a label is
 // a texture upload per line, and the worst tab (Video) is ~15 rows of title + hint + value. The
 // RowList keeps the widgets; syncRows() feeds them.
 void SettingsMenu::buildRows(){
     using namespace GLW;
     m_builtTab=m_tab;
-    m_builtU=u();
-    char buf[64];
-    if(const SMPage* pg=sm_page(m_tab))   // SX.1: "Parent > Page" (ASCII: the UI fonts have no U+203A)
+    m_builtU=osPt(1);
+    char buf[96];
+    if(m_choice>=0)        // UI.24
+        std::snprintf(buf,sizeof(buf),"%s > %s",kTabs[sm_parent_tab(m_tab)].title,eden_settings_label(m_choice));
+    else if(const SMPage* pg=sm_page(m_tab))   // SX.1: "Parent > Page" (ASCII: the UI fonts have no U+203A)
         std::snprintf(buf,sizeof(buf),"%s > %s",kTabs[pg->parent].title,pg->title);
     else
         std::snprintf(buf,sizeof(buf),"%s Settings",kTabs[m_tab].title);
-    m_title.set(buf, du(32), UITextAlignmentCenter);
-    m_back.setLabel("Back", du(20));
+    m_title.set(buf, TXT_TITLE, UITextAlignmentCenter);
+    m_back.setLabel("Back");
     m_back.sizeToFit();
-    m_defaults.setLabel("Defaults", du(20));
+    m_defaults.setLabel("Defaults");
     m_defaults.sizeToFit();
     if(m_tab==SM_TAB_KEYS&&m_keys) m_keys->build();
-    const std::vector<int>& rows=m_tabRows[m_tab];
-    m_nRows=(int)rows.size();       // 0 on Keys: its rows are KeybindsMenu's
     std::vector<RowList::Row> list;
-    for(int k=0;k<m_nRows;k++){
-        const int si=rows[k];
-        m_si[k]=si;
+    m_si.clear();
+    auto add=[&](const RowList::Row& r,int si){ list.push_back(r); m_si.push_back(si); };
+    auto line=[&](const char* text){   // a sentence on its own row
+        RowList::Row r;
+        r.kind=RowList::PARAGRAPH;
+        r.title=text;
+        add(r,-1);
+    };
+    if(m_choice>=0){
+        if(*sm_hint(m_choice)) line(sm_hint(m_choice));
+        m_choiceFirst=(int)list.size();
+        for(int j=0;j<sm_enum_count(m_choice);j++){
+            RowList::Row r;
+            r.kind=RowList::RADIO;
+            r.title=sm_enum_label(m_choice,j);
+            add(r,-1);
+        }
+    }else for(int si:m_tabRows[m_tab]){   // none on Keys: its rows are KeybindsMenu's
         RowList::Row r;
         r.title=eden_settings_label(si);
         r.hint=sm_hint(si);
         r.child=eden_settings_parent(si)>=0;
         switch(sm_kind(si)){
+        case KIND_HEADING:
+            r.kind=RowList::SECTION;
+            r.hint.clear();
+            if(!list.empty()) list.back().noRule=true;   // no hairline over a header
+            add(r,si);
+            if(*sm_hint(si)) line(sm_hint(si));
+            continue;
         case KIND_TOGGLE: r.kind=RowList::TOGGLE; break;
-        case KIND_ENUM:{
-            r.kind=RowList::CHOICE;
-            const int n=sm_enum_count(si);
-            for(int j=0;j<n;j++) r.options.push_back(sm_enum_label(si,j));
+        case KIND_ENUM:
+            if(sm_stepped(si)){
+                r.kind=RowList::SLIDER;
+                r.max=(float)(sm_enum_count(si)-1);
+                r.notched=true;
+                if(!std::strcmp(eden_settings_key(si),"ui_scale")) r.readoutW=80;   // "Auto (150%)"
+            }else if(sm_segmented(si)){
+                r.kind=RowList::SEGMENT;
+                for(int j=0;j<sm_enum_count(si);j++) r.options.push_back(sm_enum_label(si,j));
+            }else{
+                r.kind=RowList::ITEM;
+                r.arrow=true;
+            }
             break;
-        }
-        case KIND_TEXT: case KIND_PAGE: case KIND_ACTION:   // PAGE: opens a sub-page; ACTION: a button row
+        case KIND_PAGE: r.kind=RowList::ITEM; r.arrow=true; break;   // SX.1
+        case KIND_TEXT: case KIND_ACTION:   // ACTION: a button row
             r.kind=RowList::TEXT;
-            r.text=sm_kind(si)==KIND_PAGE?"Open":sm_kind(si)==KIND_ACTION?"Restore":sm_text_label(si);   // UX.10-2, SX.1
+            r.text=sm_kind(si)==KIND_ACTION?"Restore":sm_text_label(si);   // UX.10-2
             break;
-        case KIND_HEADING: r.kind=RowList::HEADING; break;
         default:
             r.kind=RowList::SLIDER;
             r.min=sm_min(si); r.max=sm_max(si); r.step=sm_step(si);
             break;
         }
-        list.push_back(r);
+        add(r,si);
     }
-    for(int k=m_nRows;k<SM_MAX_ROWS;k++) m_si[k]=-1;
     m_rl.setRows(list);
     syncRows();
 }
@@ -420,7 +494,7 @@ void SettingsMenu::layout(){
         m_built=false;
         build();
     }
-    if(m_builtTab!=m_tab||m_builtU!=u()) buildRows();
+    if(m_builtTab!=m_tab||m_builtU!=osPt(1)) buildRows();
 
     // THE PANEL IS FIXED (plan D3, §3.1): the 783x587u design frame less a 12u margin, centred, the
     // same on every tab so switching never resizes it. Since U.5 the arithmetic is the kit's
@@ -452,13 +526,25 @@ void SettingsMenu::layout(){
 
 // What the player did to row k, written to the model (set() clamps + commits + side effects).
 void SettingsMenu::applyChange(int k,GLW::RowList::Event ev){
-    if(k<0||k>=m_nRows) return;
+    if(k<0||k>=(int)m_si.size()) return;
+    if(m_choice>=0){
+        if(ev==GLW::RowList::EV_CHOICE) sm_set(m_choice,(float)(k-m_choiceFirst));
+        return;
+    }
     const int si=m_si[k];
+    if(si<0) return;
     switch(ev){
     case GLW::RowList::EV_TOGGLE: sm_toggle(si); break;
     case GLW::RowList::EV_SLIDER: sm_set(si,m_rl.row(k).value); break;
     case GLW::RowList::EV_CHOICE: sm_set(si,(float)m_rl.row(k).choice); break;
     case GLW::RowList::EV_TEXT:   editText(k); break;
+    case GLW::RowList::EV_ACTIVATE:   // a -> row
+        if(sm_kind(si)==KIND_ENUM) showChoice(si);
+        else if(sm_kind(si)==KIND_PAGE){   // SX.1
+            const int v=sm_page_view(eden_settings_page_target(si));
+            if(v>=0) selectTab(v);
+        }
+        break;
     default: break;
     }
 }
@@ -472,11 +558,6 @@ static void sm_noop(int){}
 
 void SettingsMenu::editText(int k){
     const char* key=eden_settings_key(m_si[k]);
-    if(sm_kind(m_si[k])==KIND_PAGE){   // SX.1
-        const int v=sm_page_view(eden_settings_page_target(m_si[k]));
-        if(v>=0) selectTab(v);
-        return;
-    }
     if(sm_kind(m_si[k])==KIND_ACTION) return;   // no action rows now (KIND_ACTION stays reserved)
     if(!GLDialog::textEntryAvailable()) return;
     s_textOwner=this;
@@ -493,7 +574,7 @@ void SettingsMenu::editText(int k){
 
 void SettingsMenu::textPromptCb(int chosen,const char* text){
     SettingsMenu* s=s_textOwner;
-    if(!s||chosen!=0||s_textRow<0||s_textRow>=s->m_nRows) return;
+    if(!s||chosen!=0||s_textRow<0||s_textRow>=(int)s->m_si.size()) return;
     if(!std::strcmp(eden_settings_key(s->m_si[s_textRow]),"mods_catalogue_url")){
         std::string u=text?text:"";
         while(!u.empty()&&u.back()==' ') u.pop_back();
@@ -525,16 +606,17 @@ void SettingsMenu::update(float etime){
     const bool keysTab=m_tab==SM_TAB_KEYS&&m_keys;
     GLW::RowList& rl=keysTab?m_keys->list():m_rl;
     if(keysTab) m_keys->poll();
+    rl.update(etime);
+    m_rail.update(etime);
     // While a key capture is armed the screen is inert: a touch cancels it and does nothing else.
     // Letting the tap that gets you out of "press a key" also act on what is under it would rebind
     // (or Back out of) whatever you happened to hit.
     const bool capturing=keysTab&&m_keys->capturing();
     const SMPage* page=sm_page(m_tab);
-    const bool hasDefaults=keysTab||(page&&page->reset);   // the titlebar's Defaults action
+    const bool hasDefaults=keysTab||(m_choice<0&&page&&page->reset);   // the titlebar's Defaults action
 
-    // The wheel scrolls the rows (wheel away = earlier rows). The settings rail fits its seven
-    // tiles at any u (plan §3.1), so it has no wheel of its own here.
-    if(int wheel=eden_ui_take_wheel()) if(!capturing) rl.scrollBy(-wheel);
+    // The wheel scrolls the rows (wheel away = earlier rows).
+    if(float wheel=eden_ui_take_scroll()) if(!capturing) rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
@@ -603,7 +685,7 @@ void SettingsMenu::update(float etime){
                 eden_settings_menu_close();
                 return;
             }
-            if(page&&page->reset&&m_defaults.hit(mx,my)){ page->reset(); m_builtTab=-1; continue; }   // SX.1
+            if(hasDefaults&&page&&page->reset&&m_defaults.hit(mx,my)){ page->reset(); m_builtTab=-1; continue; }   // SX.1
             if(keysTab&&m_defaults.hit(mx,my)){ eden_keybind_reset_all(); m_keys->refresh(); continue; }
         }
     }
@@ -630,11 +712,11 @@ void SettingsMenu::resetView(){
     build();
     selectTab(0);
     m_rl.setFirst(0);
+    m_rail.stop();
     m_rail.ensureVisible(0);
     m_railTouch=-1;
     m_rl.cancelTouches();
     if(m_keys) m_keys->list().cancelTouches();
-    m_rail.endDrag();
     m_rail.setHeld(-1);
 }
 
@@ -684,11 +766,13 @@ bool SettingsMenu::showRow(const char* key,CGRect* control){
     build();
     if(!key) return false;
     for(int t=0;t<SM_VIEWS;t++){
-        for(int k=0;k<(int)m_tabRows[t].size();k++){
-            const int si=m_tabRows[t][k];
+        for(int si:m_tabRows[t]){
             if(std::strcmp(eden_settings_key(si),key)!=0) continue;
             selectTab(t);
+            m_choice=-1;
+            m_builtTab=-1;
             layout();
+            const int k=listRow(si);
             m_rl.showRow(k);
             layout();
             if(control&&!m_rl.controlRect(k,control)) *control=CGRectMake(0,0,0,0);
@@ -696,6 +780,24 @@ bool SettingsMenu::showRow(const char* key,CGRect* control){
         }
     }
     return false;
+}
+
+bool SettingsMenu::openChoice(const char* key){
+    if(!showRow(key,NULL)) return false;
+    for(int si:m_tabRows[m_tab])
+        if(!std::strcmp(eden_settings_key(si),key)){
+            if(sm_kind(si)!=KIND_ENUM||sm_segmented(si)) return false;
+            showChoice(si);
+            return true;
+        }
+    return false;
+}
+
+bool SettingsMenu::choiceRect(int opt,CGRect* r){
+    if(m_choice<0||opt<0||opt>=sm_enum_count(m_choice)) return false;
+    m_rl.showRow(m_choiceFirst+opt);
+    layout();
+    return m_rl.rowRect(m_choiceFirst+opt,r);
 }
 
 const char* SettingsMenu::rowHint(const char* key){
@@ -737,7 +839,7 @@ void SettingsMenu::render(){
         m_keys->renderCapture(m_panel);
     }else{
         m_rl.render();
-        if(const SMPage* pg=sm_page(m_tab)) if(pg->reset) m_defaults.render();   // SX.1
+        if(const SMPage* pg=sm_page(m_tab)) if(pg->reset&&m_choice<0) m_defaults.render();   // SX.1
     }
 
     GLW::end2D();

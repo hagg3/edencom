@@ -171,18 +171,22 @@ void forgetDeletedBuffers(GLsizei n, const GLuint* buffers) {
 namespace {
 struct Actual {
     GLuint  tex2d;
-    int     blend, depthTest, depthMask, cull, polyOffset;
+    int     blend, depthTest, depthMask, cull, polyOffset, scissor;
+    GLint   box[4];     // the scissor box; w = -1: unknown
     GLenum  bsrc, bdst;
     GLfloat offFactor, offUnits;
     bool    offKnown, funcKnown;
+    GLfloat rangeNear, rangeFar;   // the depth range; near < 0: unknown
 };
 Actual g_actual;
 void actual_unknown() {
     g_actual.tex2d = 0xFFFFFFFFu;
-    g_actual.blend = g_actual.depthTest = g_actual.depthMask = g_actual.cull = g_actual.polyOffset = -1;
+    g_actual.blend = g_actual.depthTest = g_actual.depthMask = g_actual.cull = g_actual.polyOffset = g_actual.scissor = -1;
+    g_actual.box[2] = -1;
     g_actual.bsrc = g_actual.bdst = 0xFFFFFFFFu;
     g_actual.offFactor = g_actual.offUnits = 0.0f;
     g_actual.offKnown = g_actual.funcKnown = false;
+    g_actual.rangeNear = -1.0f;
 }
 struct ActualInit { ActualInit() { actual_unknown(); } } g_actualInit;
 
@@ -229,6 +233,31 @@ void bindTextureForUpload(GLuint t) {
     stat_issued();
 }
 void depthWriteNow(bool on) { depthMask(on); }
+void depthRangeNow(GLfloat n, GLfloat f) {
+    if (g_actual.rangeNear == n && g_actual.rangeFar == f) { stat_elided(); return; }
+#if defined(EDEN_GL_ES_DIALECT)
+    glDepthRangef(n, f);
+#else
+    glDepthRange(n, f);   // GL 1.0's; desktop GL has glDepthRangef only from 4.1
+#endif
+    g_actual.rangeNear = n; g_actual.rangeFar = f;
+    stat_issued();
+}
+
+void scissorNow(bool on, GLint x, GLint y, GLsizei w, GLsizei h) {
+    cap(GL_SCISSOR_TEST, on, g_actual.scissor);
+    if (!on) return;
+    GLint* b = g_actual.box;
+    if (b[0] == x && b[1] == y && b[2] == w && b[3] == h) { stat_elided(); return; }
+    glScissor(x, y, w, h);
+    b[0] = x; b[1] = y; b[2] = w; b[3] = h;
+    stat_issued();
+}
+bool scissorSuspend(bool suspend) {
+    if (suspend && g_actual.scissor != 1) return false;
+    cap(GL_SCISSOR_TEST, !suspend, g_actual.scissor);
+    return true;
+}
 
 void applyRenderer(const R::State& s, GLuint tex) {
     bindTex(tex);

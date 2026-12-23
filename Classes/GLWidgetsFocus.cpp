@@ -29,7 +29,6 @@ extern "C" void eden_input_pointer_event(int phase, int identity, float x, float
 namespace GLW {
 
 const void* s_focusGroup = NULL;
-int s_focusSuppress = 0;
 TextField* s_focused = NULL;
 // --- Focus + hover (UX.7) -------------------------------------------------------------------
 // See GLWidgets.h. Two lists: s_col is being collected by this frame's render() calls, s_cur is what
@@ -37,13 +36,14 @@ TextField* s_focused = NULL;
 namespace {
 struct FItem {
     const void* obj; int sub, kind; CGRect r; bool sel;
-    float ax, bx;                 // slider / stepper: the x of a "less" and a "more" tap
+    float ax, bx;                 // slider: the x of a "less" and a "more" tap
     const void* group;            // members of one group share a Tab stop
-    const void* sv;               // the ScrollView it scrolls with, if any
+    ScrollView* sv;               // the list it scrolls with, if any
+    float cutTop, cutBottom;      // how much of it the list's edges hide (r is what shows)
     float cx() const { return r.origin.x + r.size.width * 0.5f; }
     float cy() const { return r.origin.y + r.size.height * 0.5f; }
 };
-struct FScroll { const void* sv; bool up, down; };
+struct FScroll { ScrollView* sv; bool up, down; };
 struct FList {
     const void* owner; const Button* def; bool keys;
     std::vector<FItem> items; std::vector<FScroll> svs; size_t svMark;
@@ -57,8 +57,11 @@ bool  s_ring = false;
 std::vector<int> s_keys;          // queued by key(), acted on in frame()
 int   s_tapFrames = 0;            // > 0: a synthetic tap is down; its release is that many frames away
 float s_tapX = 0, s_tapY = 0;
-const void* s_pendSv = NULL;      // a scroll was asked for: next frame focus that list's new edge row
+ScrollView* s_pendSv = NULL;      // a scroll was asked for: next frame focus what it brought into view
 int   s_pendDir = 0;
+const void* s_pendObj = NULL;     // scrolled into view to be focused: next frame, where it is then
+int   s_pendSub = 0;
+bool  s_pendSelect = false;
 bool  s_ptrOk = false;
 float s_px = 0, s_py = 0;
 int   s_dbgRings = 0, s_dbgHovers = 0;
@@ -73,7 +76,7 @@ const FItem* findItem(const void* obj, int sub) {
         if (s_cur.items[i].obj == obj && s_cur.items[i].sub == sub) return &s_cur.items[i];
     return NULL;
 }
-bool canScroll(const void* sv, bool down) {
+bool canScroll(const ScrollView* sv, bool down) {
     for (size_t i = 0; i < s_cur.svs.size(); i++)
         if (s_cur.svs[i].sv == sv) return down ? s_cur.svs[i].down : s_cur.svs[i].up;
     return false;
@@ -86,9 +89,18 @@ void tapAt(float x, float y) {
 void tapItem(const FItem& it) { tapAt(it.cx(), it.cy()); }
 
 // `selectRows`: an arrow landing on a list row also selects it (a tap); Tab only moves the ring.
-void setFocus(const FItem& it, bool selectRows) {
+// A control cut off by its list's edge is scrolled whole into view first, and tapped a frame later: a tap must not
+// go down on a list that then moves.
+void setFocus(const FItem& it, bool selectRows, bool reveal = true) {
     if (s_focused && (const void*)s_focused != it.obj) s_focused->blur();
     s_fObj = it.obj; s_fSub = it.sub; s_ring = true;
+    if (reveal && it.sv && (it.cutTop > 0.5f) != (it.cutBottom > 0.5f)) {
+        const float margin = it.kind == FI_ROW ? 0.0f : osPt(6);   // of the row the control sits in
+        if (it.sv->scrollPoints(it.cutTop > 0.5f ? -it.cutTop - margin : it.cutBottom + margin)) {
+            s_pendObj = it.obj; s_pendSub = it.sub; s_pendSelect = selectRows;
+            return;
+        }
+    }
     if (it.kind == FI_FIELD) { if ((const void*)s_focused != it.obj) tapItem(it); }   // the screen focuses it
     else if (it.kind == FI_ROW && selectRows) tapItem(it);
 }
@@ -121,8 +133,8 @@ void buildStops(std::vector<int>* stops) {
     }
 }
 
-void scrollList(const void* sv, bool down) {
-    eden_ui_push_wheel(down ? -1 : 1);   // wheel away (+) = earlier rows
+void scrollList(ScrollView* sv, bool down) {
+    sv->scrollBy(down ? 1.0f : -1.0f);
     s_pendSv = sv; s_pendDir = down ? 1 : -1;
 }
 
@@ -147,7 +159,7 @@ void tabMove(const FItem* cur, int dir) {
 }
 
 // The nearest control in direction k; `sv` non-NULL keeps the search inside that list.
-const FItem* pick(const FItem* cur, int k, const void* sv) {
+const FItem* pick(const FItem* cur, int k, const ScrollView* sv) {
     const bool vert = (k == Focus::K_UP || k == Focus::K_DOWN);
     const FItem* best = NULL;
     float bestScore = 0.0f;
@@ -189,7 +201,7 @@ void arrowMove(const FItem* cur, int k) {
         if (sel) cur = sel;
         else if (top) { setFocus(*top, true); return; }
         else { tabMove(NULL, 1); return; }
-    } else if (!vert && (cur->kind == FI_SLIDER || cur->kind == FI_STEPPER)) {
+    } else if (!vert && cur->kind == FI_SLIDER) {
         tapAt(k == Focus::K_LEFT ? cur->ax : cur->bx, cur->cy());
         return;
     }
@@ -215,13 +227,11 @@ void handleKey(int k) {
         if (own && (cur->kind == FI_BUTTON || cur->kind == FI_TAB)) tapItem(*cur);
         else if (def) tapItem(*def);
         else if (own && (cur->kind == FI_TOGGLE || cur->kind == FI_ROW)) tapItem(*cur);
-        else if (own && cur->kind == FI_STEPPER) tapAt(cur->bx, cur->cy());
         break;
     }
     case Focus::K_SPACE:
         if (!own || cur->kind == FI_SLIDER) break;
-        if (cur->kind == FI_STEPPER) tapAt(cur->bx, cur->cy());
-        else tapItem(*cur);
+        tapItem(*cur);
         break;
     default: break;
     }
@@ -229,14 +239,21 @@ void handleKey(int k) {
 }  // namespace
 
 void focusAdd(const void* obj, int sub, int kind, CGRect r, bool sel, float ax, float bx) {
-    if (!s_col.owner || s_focusSuppress > 0 || r.size.width <= 0.0f || r.size.height <= 0.0f) return;
-    FItem it = { obj, sub, kind, r, sel, ax, bx, s_focusGroup, NULL };
+    if (!s_col.owner || r.size.width <= 0.0f || r.size.height <= 0.0f) return;
+    const float y0 = r.origin.y, y1 = r.origin.y + r.size.height;
+    if (!clipCut(&r)) return;
+    FItem it = { obj, sub, kind, r, sel, ax, bx, s_focusGroup, NULL, y1 - (r.origin.y + r.size.height), r.origin.y - y0 };
     s_col.items.push_back(it);
 }
 
 // A ScrollView's render(): everything drawn since the last one, beside its bar and left of it, scrolls
 // with it; its rows are one Tab stop.
-void focusScroll(const void* sv, CGRect bar, bool up, bool down) {
+void focusForget(ScrollView* sv) {
+    if (s_pendSv == sv) s_pendSv = NULL;
+    for (FList* l : { &s_col, &s_cur })
+        for (FItem& f : l->items) if (f.sv == sv) f.sv = NULL;
+}
+void focusScroll(ScrollView* sv, CGRect bar, bool up, bool down) {
     if (!s_col.owner) return;
     const float y0 = bar.origin.y, y1 = bar.origin.y + bar.size.height;
     for (size_t i = s_col.svMark; i < s_col.items.size(); i++) {
@@ -252,14 +269,15 @@ void focusScroll(const void* sv, CGRect bar, bool up, bool down) {
 
 void focusRing(const void* obj, int sub, CGRect r, bool inset) {
     if (!s_ring || obj != s_fObj || sub != s_fSub || !s_cur.keys || !interactiveNow()) return;
-    const float U = u();
+    const float U = keyline(1);
     if (!inset) r = CGRectMake(r.origin.x - 4*U, r.origin.y - 4*U, r.size.width + 8*U, r.size.height + 8*U);
     border(r, 2*U, kFocusRing);
     s_dbgRings++;
 }
 
 bool hoverAt(CGRect drawn, CGRect hitBox) {
-    if (!s_ptrOk || !interactiveNow() || !inBox(drawn, hitBox, s_px, s_py)) return false;
+    CGRect tip = CGRectMake(s_px - 2.0f, s_py - 2.0f, 4.0f, 4.0f);
+    if (!s_ptrOk || !interactiveNow() || !inBox(drawn, hitBox, s_px, s_py) || !clipCut(&tip)) return false;
     s_dbgHovers++;
     return true;
 }
@@ -294,27 +312,38 @@ void Focus::frame() {
     static const void* lastOwner = NULL;
     if (s_cur.owner != lastOwner) {                        // another screen: focus starts over
         lastOwner = s_cur.owner;
-        s_fObj = NULL; s_ring = false; s_pendSv = NULL;
+        s_fObj = NULL; s_ring = false; s_pendSv = NULL; s_pendObj = NULL;
         s_keys.clear();
     }
     if (s_tapFrames > 0) {                                 // finish the tap first; keys wait their turn
         if (--s_tapFrames == 0) eden_input_pointer_event(2, kFocusTouch, s_tapX, SCREEN_HEIGHT - s_tapY);
         return;
     }
-    if (!live()) { s_keys.clear(); s_pendSv = NULL; return; }
+    if (!live()) { s_keys.clear(); s_pendSv = NULL; s_pendObj = NULL; return; }
     if (s_fObj && !findItem(s_fObj, s_fSub)) s_fObj = NULL;   // the control went away
 
-    if (s_pendSv) {                                        // the list scrolled last frame: take its new edge
-        const FItem* best = NULL;
+    if (s_pendObj) {
+        const FItem* it = findItem(s_pendObj, s_pendSub);
+        s_pendObj = NULL;
+        if (it) setFocus(*it, s_pendSelect, false);
+    }
+    if (s_pendSv) {                                        // the list scrolled last frame: take the next control
+        const FItem* cur = s_fObj ? findItem(s_fObj, s_fSub) : NULL;
+        const FItem* best = NULL;                          // nearest past the focused one; that gone, the list's edge
         for (size_t i = 0; i < s_cur.items.size(); i++) {
             const FItem& f = s_cur.items[i];
             if (f.sv != s_pendSv) continue;
-            if (!best || (s_pendDir > 0 ? f.cy() < best->cy() : f.cy() > best->cy())) best = &f;
+            const float d = (cur ? cur->cy() - f.cy() : -f.cy()) * s_pendDir;
+            if (cur && d <= 1.0f) continue;
+            const float bd = best ? (cur ? cur->cy() - best->cy() : -best->cy()) * s_pendDir : 0.0f;
+            if (!best || (cur ? d < bd : d > bd)) best = &f;
         }
+        ScrollView* sv = s_pendSv;
         s_pendSv = NULL;
         if (best) setFocus(*best, true);
+        else if (canScroll(sv, s_pendDir > 0)) scrollList(sv, s_pendDir > 0);   // only text came into view
     }
-    while (!s_keys.empty() && s_tapFrames == 0 && !s_pendSv) {
+    while (!s_keys.empty() && s_tapFrames == 0 && !s_pendSv && !s_pendObj) {
         const int k = s_keys.front();
         s_keys.erase(s_keys.begin());
         handleKey(k);

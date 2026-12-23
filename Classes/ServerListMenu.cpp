@@ -2,8 +2,8 @@
 //  ServerListMenu.cpp
 //  Eden
 //
-//  MP.6: see ServerListMenu.h. The list is a row-snapped GLW::ScrollView of uniform two-line rows
-//  drawn here (the kit's ListRow is one line); the claim protocol and the railFrame panel are the
+//  MP.6: see ServerListMenu.h. The list is a GLW::ScrollView of uniform two-line rows
+//  drawn here (the kit's ListRow is one line); the claim protocol and the MenuFrame panel are the
 //  other kit screens'. Every label is rebuilt only when the text it shows changes.
 //
 #include "ServerListMenu.h"
@@ -25,11 +25,12 @@ extern float SCREEN_WIDTH;
 extern float SCREEN_HEIGHT;
 
 static const int usage_id=TOUCH_SERVERLIST;
+// A row's -> button is hit from this far left of its art to the row's end.
+static float osPtInfoPad(){ return GLW::touchFloor()>0.0f?GLW::osPt(10):0.0f; }
 static ServerListMenu* s_self=NULL;   // the dialog callbacks' way back (one list exists)
 
-// The selection tint of GLW::ListRow (a light lime wash + a 4u lime bar).
-static const GLW::Color kSelTint={ 0.45f*0xc6/255.0f+0.55f, 0.45f*0xf1/255.0f+0.55f, 0.45f*0x75/255.0f+0.55f, 1.0f };
-static const GLW::Color kSelBar ={ 0x89/255.0f, 0xc3/255.0f, 0x1f/255.0f, 1.0f };
+// The selection tint of GLW::ListRow.
+static const GLW::Color kSelTint={ 0xe4/255.0f, 0xf7/255.0f, 0xbd/255.0f, 1.0f };
 
 ServerListMenu::ServerListMenu(){
     s_self=this;
@@ -37,21 +38,22 @@ ServerListMenu::ServerListMenu(){
     m_form=new ServerFormMenu(this);
     m_sel=-1;
     m_pending=0;
-    m_tab=0; m_mmPending=0; m_tabHeld=-1; m_mmOn=false;
-    m_pane=false;
+    m_tab=TAB_CUSTOM; m_mmPending=0; m_tabHeld=-1; m_mmOn=false;
     m_built=false;
     m_builtU=0;
     m_titleY=0;
     m_rowH=30;
     m_phase=0;
-    m_paneN=0;
+    m_hasName=-1;
     m_listTouch=m_barTouch=m_downRow=-1;
+    m_downInfo=false;
+    m_infoFocus=0;
     m_connecting=m_debugConn=false;
     m_lockLearnt=false;
     m_cN=0;
     std::memset(&m_js,0,sizeof(m_js));
-    m_panel=m_list=m_paneRect=m_barRect=m_cPanel=CGRectMake(0,0,0,0);
-    for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].rect=CGRectMake(0,0,0,0);
+    m_panel=m_list=m_cPanel=CGRectMake(0,0,0,0);
+    for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].rect=m_rowUi[k].info=CGRectMake(0,0,0,0);
     m_join_.row=-1;
     m_join_.port=0;
     m_join_.remember=false;
@@ -63,10 +65,12 @@ void ServerListMenu::open(){
     m_open=true;
     eden_mp_servers_load();
     eden_mp_matchmakers_reload();
-    m_tab=0;
-    m_tabHeld=-1;
     m_mmOn=eden_mp_matchmaker_count()>0;
-    m_sel=eden_mp_servers_count()>0?0:-1;
+    // Saved servers first; else the busiest listed ones.
+    m_tab=!m_mmOn||eden_mp_servers_count()>0?TAB_CUSTOM:TAB_SUGGESTED;
+    if(m_tab!=TAB_CUSTOM) eden_mp_matchmakers_fetch();
+    m_tabHeld=-1;
+    m_sel=count()>0?0:-1;
     m_scroll.setFirst(0);
     m_listTouch=m_barTouch=m_downRow=-1;
     for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].key.clear();
@@ -91,25 +95,35 @@ bool ServerListMenu::back(){
     return true;
 }
 
-int ServerListMenu::count() const{
-    return m_tab==1?eden_mp_matchmaker_rows():eden_mp_servers_count();
+// The listed rows come sorted, most players first.
+int ServerListMenu::suggestedCount() const{
+    const int n=eden_mp_matchmaker_rows();
+    int busy=0;
+    EdenMpServerRow r;
+    while(busy<n&&busy<10&&eden_mp_matchmaker_get(busy,&r)&&r.players>0) busy++;
+    return busy>0?busy:std::min(n,10);
 }
 
-// MP.8: switch tabs. Matchmakers asks every address again on each visit (no polling after).
+int ServerListMenu::count() const{
+    if(m_tab==TAB_CUSTOM) return eden_mp_servers_count();
+    return m_tab==TAB_SUGGESTED?suggestedCount():eden_mp_matchmaker_rows();
+}
+
+// Leaving Custom asks every matchmaker again (no polling after); Suggested and Show all share the answer.
 void ServerListMenu::showTab(int t){
-    if(t<0||t>1||(t==1&&!m_mmOn)||t==m_tab) return;
+    if(t<TAB_SUGGESTED||t>TAB_CUSTOM||(t!=TAB_CUSTOM&&!m_mmOn)||t==m_tab) return;
+    const bool fetch=m_tab==TAB_CUSTOM;
     m_tab=t;
     m_scroll.setFirst(0);
     m_listTouch=m_barTouch=m_downRow=-1;
     for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].key.clear();
-    m_paneKey.clear();
-    m_sel=-1;
-    if(t==1) eden_mp_matchmakers_fetch();
+    if(fetch) eden_mp_matchmakers_fetch();
     m_sel=count()>0?0:-1;
 }
 
 void ServerListMenu::select(int i){
-    if(i<0||i>=count()) return;   // the rows may have grown since the last layout   // the rows may have grown since the last layout
+    if(i<0||i>=count()) return;
+    layout();                     // the rows may have grown since the last one
     m_sel=i;
     m_scroll.ensureVisible(i);
 }
@@ -126,13 +140,13 @@ std::string ServerListMenu::displayName(const EdenMpServerRow& r) const{
 // layout
 // ---------------------------------------------------------------------------------------------
 // Builds `l` from `text`, shortened with "..." until it fits `maxW` (labels do not clip).
-static void sl_fit(GLW::Label& l,const std::string& text,float pt,float maxW,GLW::Face face){
-    l.set(text.c_str(),pt,UITextAlignmentLeft,0,face);
+static void sl_fit(GLW::Label& l,const std::string& text,GLW::Txt style,float maxW){
+    l.set(text.c_str(),style,UITextAlignmentLeft);
     if(l.width()<=maxW||text.empty()) return;
     size_t n=(size_t)(text.size()*maxW/std::max(1.0f,l.width()));
     for(int tries=0;tries<6&&n>0;tries++){
         while(n>0&&((unsigned char)text[n]&0xC0)==0x80) n--;
-        l.set((text.substr(0,n)+"...").c_str(),pt,UITextAlignmentLeft,0,face);
+        l.set((text.substr(0,n)+"...").c_str(),style,UITextAlignmentLeft);
         if(l.width()<=maxW) return;
         n=n>4?n-4:0;
     }
@@ -149,206 +163,154 @@ static const char* sl_statusWord(int st){
     }
 }
 
-// Column widths of a row's right side, points.
-static float sl_lockW(){ return GLW::du(30); }
-static float sl_pingW(){ return GLW::du(86); }
-static float sl_playersW(){ return GLW::du(60); }
-
-void ServerListMenu::buildRow(int slot,int index){
-    using namespace GLW;
-    RowUi& ui=m_rowUi[slot];
-    const EdenMpServerRow& r=m_rows[index];
-    char hp[300];
-    std::snprintf(hp,sizeof(hp),"%s:%d",r.host,r.port);
-    std::string sub;
-    if(m_tab==1) sub=std::string(hp)+"  -  "+r.motd;   // MP.8: where it is, and who listed it
-    else if(r.status==EDEN_MP_ST_ONLINE||r.status==EDEN_MP_ST_CACHED||r.status==EDEN_MP_ST_PROBING)
-        sub=r.usesMods?std::string("Uses mods")+(r.motd[0]?std::string("  -  ")+r.motd:std::string()):(r.motd[0]?r.motd:hp);
-    else sub=sl_statusWord(r.status);
-    char players[32]="-", ping[16]="-";
-    if(r.players>=0&&r.max>=0) std::snprintf(players,sizeof(players),"%d/%d",r.players,r.max);
-    else if(r.players>=0) std::snprintf(players,sizeof(players),"%d",r.players);
-    else if(r.status==EDEN_MP_ST_FULL&&r.max>0) std::snprintf(players,sizeof(players),"%d/%d",r.max,r.max);
-    if(r.pingMs>=0&&r.status!=EDEN_MP_ST_PROBING) std::snprintf(ping,sizeof(ping),"%d ms",r.pingMs);
-    const std::string title=displayName(r);
-    char key[1024];
-    std::snprintf(key,sizeof(key),"%s|%s|%s|%s|%.3f|%.1f",title.c_str(),sub.c_str(),players,ping,u(),m_list.size.width);
-    if(ui.key==key) return;
-    ui.key=key;
-    const float textW=m_list.size.width-du(18)-du(6)-du(20)-sl_lockW()-sl_pingW()-sl_playersW();
-    sl_fit(ui.title,title,txt(TXT_ROW),textW,FACE_DISPLAY);
-    sl_fit(ui.sub,sub,txt(TXT_ROW_DETAIL),m_list.size.width-du(18)-du(6)-du(24),FACE_BODY);
-    ui.players.set(players,du(20),UITextAlignmentLeft);
-    ui.ping.set(ping,textPt(16,FACE_DISPLAY),UITextAlignmentLeft);
-    if(ui.q.empty()) ui.q.set("?",du(16),UITextAlignmentLeft);
+static std::string sl_players(const EdenMpServerRow& r){
+    char b[32]="";
+    if(r.players>=0&&r.max>=0) std::snprintf(b,sizeof(b),"%d/%d players",r.players,r.max);
+    else if(r.players>=0) std::snprintf(b,sizeof(b),"%d player%s",r.players,r.players==1?"":"s");
+    else if(r.status==EDEN_MP_ST_FULL&&r.max>0) std::snprintf(b,sizeof(b),"%d/%d players",r.max,r.max);
+    return b;
 }
 
-void ServerListMenu::buildPane(){
+// The second line: players - ping - message, each when known.
+static std::string sl_detail(const EdenMpServerRow& r,bool listed){
+    std::string out;
+    auto add=[&](const std::string& part){ if(part.empty()) return; if(!out.empty()) out+="  -  "; out+=part; };
+    add(sl_players(r));
+    if(!listed){
+        char ms[16];
+        if(r.status==EDEN_MP_ST_PROBING) add("Checking...");
+        else if(r.pingMs>=0){ std::snprintf(ms,sizeof(ms),"%d ms",r.pingMs); add(ms); }
+        if(r.status==EDEN_MP_ST_ONLINE||r.status==EDEN_MP_ST_CACHED||r.status==EDEN_MP_ST_PROBING){
+            if(r.usesMods) add("Uses mods");
+            add(r.motd);
+        }else add(sl_statusWord(r.status));
+    }
+    if(out.empty()){
+        char hp[300];
+        std::snprintf(hp,sizeof(hp),"%s:%d",r.host,r.port);
+        out=hp;
+    }
+    return out;
+}
+
+void ServerListMenu::buildRow(int index){
     using namespace GLW;
-    if(m_sel<0||m_sel>=(int)m_rows.size()){ m_paneN=0; m_paneKey.clear(); return; }
-    const EdenMpServerRow& r=m_rows[m_sel];
-    std::vector<std::string> L;
-    std::vector<int> face;   // 1 = display title
-    L.push_back(displayName(r)); face.push_back(1);
-    char b[400];
-    std::snprintf(b,sizeof(b),"%s:%d",r.host,r.port); L.push_back(b); face.push_back(0);
-    if(m_tab==1){   // MP.8: a matchmaker row knows only the players, the lock and who listed it
-        if(r.players>=0){ std::snprintf(b,sizeof(b),"%d playing",r.players); L.push_back(b); face.push_back(0); }
-        L.push_back(std::string("Listed ")+r.motd); face.push_back(0);
-        L.push_back("Save it to My servers to see its details."); face.push_back(0);
-    }else if(r.status==EDEN_MP_ST_ONLINE){
-        if(r.players>=0&&r.max>=0) std::snprintf(b,sizeof(b),"Online, %d of %d playing",r.players,r.max);
-        else std::snprintf(b,sizeof(b),"Online");
-        L.push_back(b);
-    }else if(r.status==EDEN_MP_ST_PROBING||r.status==EDEN_MP_ST_CACHED) L.push_back("Checking...");
-    else L.push_back(sl_statusWord(r.status));
-    if(m_tab==0) face.push_back(0);
-    // UI.5 (H3): the row shows the ping and the lock; the pane keeps only what it does not (a saved password).
-    if(m_tab==0&&r.locked==1&&r.hasPassword){ L.push_back("Password saved"); face.push_back(0); }
-    std::string fl;
-    for(const char* c=r.flags;*c;c++){
-        const char* w=*c=='t'?"TNT off":*c=='f'?"Fire off":*c=='z'?"Protected areas":*c=='p'?"PvP on":NULL;
-        if(!w) continue;
-        if(!fl.empty()) fl+=", ";
-        fl+=w;
-    }
-    if(m_tab==0&&!fl.empty()){ L.push_back(fl); face.push_back(0); }
-    if(m_tab==0&&r.motd[0]){ L.push_back(std::string("\"")+r.motd+"\""); face.push_back(0); }
-    if(m_tab==0&&r.fromCache&&r.seen>0){
-        const long long ago=(long long)time(NULL)-r.seen;
-        if(ago<120) std::snprintf(b,sizeof(b),"Last seen just now");
-        else if(ago<7200) std::snprintf(b,sizeof(b),"Last seen %lld min ago",ago/60);
-        else if(ago<172800) std::snprintf(b,sizeof(b),"Last seen %lld h ago",ago/3600);
-        else std::snprintf(b,sizeof(b),"Last seen %lld days ago",ago/86400);
-        L.push_back(b); face.push_back(0);
-    }
-    std::string key;
-    for(const std::string& s:L){ key+=s; key+='\n'; }
-    char uk[48];
-    std::snprintf(uk,sizeof(uk),"%.3f|%.1f",u(),m_paneRect.size.width);
-    key+=uk;
-    if(key==m_paneKey) return;
-    m_paneKey=key;
-    m_paneN=std::min((int)L.size(),8);
-    const float w=m_paneRect.size.width-du(16);
-    for(int i=0;i<m_paneN;i++){
-        if(face[i]) m_paneLines[i].set(L[i].c_str(),textPt(24,FACE_DISPLAY),UITextAlignmentLeft,w,FACE_DISPLAY);
-        else m_paneLines[i].set(L[i].c_str(),textPt(14,FACE_BODY),UITextAlignmentLeft,w,FACE_BODY);
-    }
+    RowUi& ui=m_rowUi[index%SL_MAX_VISIBLE];
+    const EdenMpServerRow& r=m_rows[index];
+    const std::string title=displayName(r), sub=sl_detail(r,m_tab!=TAB_CUSTOM);
+    char key[1024];
+    std::snprintf(key,sizeof(key),"%s|%s|%.3f|%.1f",title.c_str(),sub.c_str(),osPt(1),ui.rect.size.width);
+    if(ui.key==key) return;
+    ui.key=key;
+    // Up to the lock's slot, which every row keeps.
+    const float textW=ui.info.origin.x-ui.rect.origin.x-osPt(8)-osPt(18)-osPt(8)-osPt(8);
+    sl_fit(ui.title,title,TXT_ROW,textW);
+    sl_fit(ui.sub,sub,TXT_BODY,textW);
 }
 
 void ServerListMenu::layout(){
     using namespace GLW;
-    if(!m_built||m_builtU!=u()*1000.0f+tok(TOK_BAR)){
+    if(!m_built||m_builtU!=osPt(1)*1000.0f+tok(TOK_BAR)){
         m_built=true;
-        m_builtU=u()*1000.0f+tok(TOK_BAR);
-        m_title.set("Multiplayer",du(32),UITextAlignmentCenter);
-        m_back.setLabel("Back",txt(TXT_BTN)); m_back.sizeToFit();
-        m_add.setLabel("+ Add",txt(TXT_BTN)); m_add.sizeToFit();
-        m_edit.setLabel("Edit",txt(TXT_BTN)); m_edit.sizeToFit();
-        m_refresh.setLabel("Refresh",txt(TXT_BTN)); m_refresh.sizeToFit();
-        m_join.setLabel("Join",txt(TXT_BTN)); m_join.setIcon(UIICON_PLAY); m_join.setTone(GLW::Button::TONE_POSITIVE); m_join.sizeToFit();
-        m_emptyAdd.setLabel("+ Add server",txt(TXT_BTN)); m_emptyAdd.sizeToFit();
-        m_empty.set("No servers yet. Add one by its address.",du(16),UITextAlignmentCenter,0,FACE_BODY);
-        m_cancel.setLabel("Cancel",du(20));
-        m_save.setLabel("Save",txt(TXT_BTN)); m_save.sizeToFit();
-        static const char* const kTabs[]={"My servers","Matchmakers"};
-        m_tabs.setTabs(kTabs,2,txt(TXT_TAB));
-        m_profileName.clear();
+        m_builtU=osPt(1)*1000.0f+tok(TOK_BAR);
+        m_title.set("Multiplayer",TXT_TITLE, UITextAlignmentCenter);
+        m_back.setLabel("Back"); m_back.sizeToFit();
+        m_add.setIcon(UIICON_PLUS);
+        m_refresh.setIcon(UIICON_ROTATE_CW);
+        m_join.setLabel("Join"); m_join.setTone(GLW::Button::TONE_POSITIVE); m_join.sizeToFit();
+        m_emptyAdd.setLabel("+ Add server"); m_emptyAdd.sizeToFit();
+        m_empty.set("No servers yet. Add one by its address.",TXT_BODY, UITextAlignmentCenter);
+        m_cancel.setLabel("Cancel",TXT_BTN_L); m_cancel.setTone(GLW::Button::TONE_CANCEL);
+        static const char* const kTabs[]={"Suggested","Show all","Custom"};
+        m_tabs.setTabs(kTabs,3);
+        m_hasName=-1;
         for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].key.clear();
-        m_paneKey.clear();
     }
+    char nm[32];
+    const int hasName=eden_mp_profile_name(nm,sizeof(nm))?1:0;
+    if(hasName!=m_hasName){ m_hasName=hasName; m_profile.setLabel(hasName?"Username":"Set username"); m_profile.sizeToFit(); }
+
     // The rows' data (cheap: plain structs).
     m_mmOn=eden_mp_matchmaker_count()>0;
-    if(!m_mmOn&&m_tab==1) m_tab=0;
+    if(!m_mmOn) m_tab=TAB_CUSTOM;
     const int n=count();
     m_rows.resize(n);
     for(int i=0;i<n;i++){
-        if(m_tab==1) eden_mp_matchmaker_get(i,&m_rows[i]);
-        else eden_mp_servers_get(i,&m_rows[i]);
+        if(m_tab==TAB_CUSTOM) eden_mp_servers_get(i,&m_rows[i]);
+        else eden_mp_matchmaker_get(i,&m_rows[i]);
     }
     if(m_sel>=n) m_sel=n-1;
     if(m_sel<0&&n>0) m_sel=0;
 
-    char nm[32];
-    std::string prof=eden_mp_profile_name(nm,sizeof(nm))?std::string("Profile: ")+nm:std::string("Set a name first");   // UX.4 (U10)
-    m_hasName=eden_mp_profile_name(nm,sizeof(nm))!=0;
-    if(prof!=m_profileName){ m_profileName=prof; m_profile.setLabel(prof.c_str(),txt(TXT_BTN)); m_profile.setIcon(UIICON_USERS); m_profile.sizeToFit(); }
-
-    // UI.5 (H1): the shared frame (Mods and Get Worlds use it too); the tabs take the title's place.
     const MenuFrame f=menuFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
-    const float gap=tok(TOK_GUTTER);
+    // + and refresh are square with a mouse, a floor wide on touch: neighbours' 44 pt hit boxes must not meet.
+    const float gap=osPt(6), bh=f.barBtnH, iw=std::max(bh,touchFloor());
     m_back.setRect(f.barButton(T.origin.x));
-    titlebarHit(m_back);
-    m_add.setRect(f.barButton(T.origin.x+T.size.width-m_add.fitWidth()));
-    titlebarHit(m_add);
-    m_add.setEnabled(eden_mp_servers_count()<eden_mp_servers_cap());
-    {
-        const float x0=m_back.rect().origin.x+m_back.rect().size.width+gap;
-        const float x1=m_add.rect().origin.x-gap;
-        const float w=std::max(0.0f,std::min((float)du(330),x1-x0));
-        m_tabs.setRect(CGRectMake(x0+(x1-x0-w)*0.5f,T.origin.y+(T.size.height-f.barBtnH)*0.5f,w,f.barBtnH));
+    m_profile.setRect(f.barButton(m_back.rect().origin.x+m_back.rect().size.width+gap));
+    // From the right: the tabs, refresh, +, Join.
+    float x=T.origin.x+T.size.width;
+    if(m_mmOn){
+        const float left=m_profile.rect().origin.x+m_profile.rect().size.width;
+        const float taken=m_join.fitWidth()+2.0f*iw+4.0f*gap;
+        const float w=std::max(0.0f,std::min((float)osPt(240),(float)(x-left-taken)));
+        x-=w;
+        m_tabs.setRect(CGRectMake(x,T.origin.y+(T.size.height-bh)*0.5f,w,bh));
+        titlebarHit(m_tabs);
         m_tabs.setSelected(m_tab);
         m_tabs.setHeld(m_tabHeld);
+        x-=gap;
     }
+    x-=iw;
+    m_refresh.setRect(f.barButton(x,iw));
+    x-=gap+iw;
+    m_add.setRect(f.barButton(x,iw));
+    x-=gap+m_join.fitWidth();
+    m_join.setRect(f.barButton(x));
+    { std::vector<GLW::Button*> hb; hb.push_back(&m_back); hb.push_back(&m_profile); hb.push_back(&m_join); hb.push_back(&m_add); hb.push_back(&m_refresh); spreadHits(hb); }
     m_titleY=f.titleY(m_title);
 
-    const float left=f.body.origin.x, right=f.body.origin.x+f.body.size.width;
-    const float barH=tok(TOK_BTN);
-    m_barRect=CGRectMake(left,f.body.origin.y,right-left,barH);
-    const float areaBot=f.body.origin.y+barH+tokGapBelow(barH);
-    const CGRect area=CGRectMake(left,areaBot,right-left,f.body.origin.y+f.body.size.height-areaBot);
-    // The pane needs height for its lines and width beside a full row (UI plan §2.1): the desktop
-    // and the iPad keep it, a phone's 320-point landscape does not.
-    m_pane=area.size.height>=300.0f&&area.size.width>=du(560);
-    const float paneW=m_pane?std::max(du(220),(float)(area.size.width*0.36f)):0.0f;
-    m_paneRect=CGRectMake(area.origin.x+area.size.width-paneW,area.origin.y,paneW,area.size.height);
-    m_list=CGRectMake(area.origin.x,area.origin.y,area.size.width-(m_pane?paneW+gap:0.0f),area.size.height);
-
-    m_rowH=tok(TOK_ROW2);
-    int vis=(int)std::floor((m_list.size.height+0.5f)/m_rowH);
-    if(vis<1) vis=1;
-    if(vis>SL_MAX_VISIBLE) vis=SL_MAX_VISIBLE;
-    m_scroll.setRows(n,vis);
-    m_scroll.setPitch(m_rowH);
-    const float barW=du(18);
-    m_scroll.setBarRect(CGRectMake(m_list.origin.x+m_list.size.width-barW,m_list.origin.y+m_list.size.height-vis*m_rowH,barW,vis*m_rowH));
-    for(int s=0;s<vis;s++){
-        m_rowUi[s].rect=CGRectMake(m_list.origin.x,m_list.origin.y+m_list.size.height-(s+1)*m_rowH,
-                                   m_list.size.width-barW-du(4),m_rowH);
-        const int idx=m_scroll.first()+s;
-        if(idx<n) buildRow(s,idx);
+    m_list=f.body;
+    m_rowH=tok(TOK_ROW);
+    const float listTop=m_list.origin.y+m_list.size.height;
+    m_list.size.height=std::min((float)m_list.size.height,(SL_MAX_VISIBLE-2)*m_rowH);
+    m_list.origin.y=listTop-m_list.size.height;
+    const float barW=barColumn(18);
+    m_scroll.setRows(n,m_rowH,m_list.size.height);
+    m_scroll.setBarRect(CGRectMake(m_list.origin.x+m_list.size.width-barW,m_list.origin.y,barW,m_list.size.height));
+    for(int i=m_scroll.shownFrom();i<m_scroll.shownTo();i++){
+        RowUi& ui=m_rowUi[i%SL_MAX_VISIBLE];
+        ui.rect=CGRectMake(m_list.origin.x,listTop-m_scroll.rowOffset(i)-m_rowH,
+                           m_list.size.width-barW-barColumn(4),m_rowH);
+        const float a=tok(TOK_BTN);
+        ui.info=CGRectMake(ui.rect.origin.x+ui.rect.size.width-osPt(4)-a,ui.rect.origin.y+(m_rowH-a)*0.5f,a,a);
+        buildRow(i);
     }
-    if(m_pane) buildPane();
 
-    // Action bar: who you are at the left, Edit · Refresh · Join at the right.
-    const float by=m_barRect.origin.y;
-    m_profile.setMaxWidth(std::max((float)du(80),right-left-m_join.fitWidth()-m_refresh.fitWidth()-m_edit.fitWidth()-du(24)));
-    m_profile.setRect(CGRectMake(left,by,0,barH));
-    float x=right-m_join.fitWidth();
-    m_join.setRect(CGRectMake(x,by,0,barH));
-    x-=du(6)+m_refresh.fitWidth();
-    m_refresh.setRect(CGRectMake(x,by,0,barH));
-    x-=du(6)+m_edit.fitWidth();
-    m_edit.setRect(CGRectMake(x,by,0,barH));
     const bool hasSel=m_sel>=0&&m_sel<n;
-    m_edit.setEnabled(hasSel&&m_tab==0);
-    m_save.setRect(m_edit.rect());
-    { std::vector<GLW::Button*> hb; hb.push_back(&m_profile); hb.push_back(m_tab==1?&m_save:&m_edit); hb.push_back(&m_refresh); hb.push_back(&m_join); spreadHits(hb); }
-    m_save.setEnabled(hasSel&&m_tab==1);
-    m_refresh.setEnabled(m_tab==1?m_mmPending==0:(n>0&&m_pending==0));
-    m_join.setEnabled(m_hasName&&hasSel&&m_rows[m_sel].status!=EDEN_MP_ST_UNKNOWN_HOST);   // UX.4 (U10): the Profile button beside it says why
+    m_add.setEnabled(eden_mp_servers_count()<eden_mp_servers_cap());
+    m_refresh.setEnabled(m_tab==TAB_CUSTOM?(n>0&&m_pending==0):m_mmPending==0);
+    m_join.setEnabled(hasSel&&m_rows[m_sel].status!=EDEN_MP_ST_UNKNOWN_HOST);   // no name yet: Join asks for it
     m_emptyAdd.setRect(CGRectMake(m_list.origin.x+(m_list.size.width-m_emptyAdd.fitWidth())*0.5f,
-                                  m_list.origin.y+m_list.size.height*0.5f-barH-du(6),0,barH));
+                                  m_list.origin.y+m_list.size.height*0.5f-tok(TOK_BTN)-osPt(6),0,tok(TOK_BTN)));
     { std::vector<GLW::Button*> hb; hb.push_back(&m_emptyAdd); spreadHits(hb); }
 
-    // The Connecting window: the dialog's width, centred in the safe rect, sized in render.
+    // The Connecting window: an alert, centred in the safe rect, its height set in render.
     const CGRect safe=safeRect();
-    const float cw=std::min(du(440),(float)safe.size.width-du(24)*2.0f);
+    const float cw=std::min(osPt(276),(float)safe.size.width-osPt(6)*2.0f);
     m_cPanel.size.width=cw;
     m_cPanel.origin.x=safe.origin.x+(safe.size.width-cw)*0.5f;
+}
+
+void ServerListMenu::openDetails(int i){
+    if(i<0||i>=(int)m_rows.size()) return;
+    m_sel=i;
+    if(m_tab==TAB_CUSTOM){ m_form->openEdit(i); return; }
+    // A listed server that is already saved opens as saved.
+    const int saved=eden_mp_servers_find(m_rows[i].host,m_rows[i].port,-1);
+    if(saved>=0) m_form->openEdit(saved);
+    else m_form->openPublic(i);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -368,7 +330,7 @@ void ServerListMenu::join(int row){
     p.port=r.port;
     p.label=displayName(r);
     p.locked=r.locked;
-    if(m_tab==1){   // MP.8: a listed server is a direct connect (Save adds it to the list)
+    if(m_tab!=TAB_CUSTOM){   // MP.8: a listed server is a direct connect (Save adds it to the list)
         p.row=-1;
         p.remember=false;
     }else{
@@ -421,7 +383,8 @@ void ServerListMenu::passwordCb(int chosen,const char* text){
     if(!text||!*text||std::strchr(text,':')){ s->promptPassword(true); return; }
     s->m_join_.password=text;
     if(saved&&chosen==1){   // Join and remember: overwrites a saved one that failed (§5)
-        const EdenMpServerRow& r=s->m_rows[s->m_join_.row];
+        EdenMpServerRow r;
+        if(!eden_mp_servers_get(s->m_join_.row,&r)) return;
         eden_mp_servers_update(s->m_join_.row,r.label,r.host,r.port,text);
         eden_mp_servers_save();
         s->m_join_.remember=true;
@@ -464,6 +427,7 @@ void ServerListMenu::errorCb(int chosen){
     if(i>=0){
         eden_mp_servers_save();
         eden_mp_servers_refresh(i);
+        s->showTab(TAB_CUSTOM);
         s->layout();
         s->select(i);
     }
@@ -481,7 +445,8 @@ void ServerListMenu::pollJoin(){
                 m_join_.row=eden_mp_servers_find(m_js.host,m_js.port,-1);
                 m_join_.host=m_js.host;
                 m_join_.port=m_js.port;
-                m_join_.label=m_join_.row>=0?displayName(m_rows[m_join_.row]):std::string(m_js.host);
+                EdenMpServerRow r;
+                m_join_.label=eden_mp_servers_get(m_join_.row,&r)?displayName(r):std::string(m_js.host);
                 m_join_.password.clear();
                 m_join_.remember=false;
             }
@@ -511,6 +476,7 @@ void ServerListMenu::pollJoin(){
 void ServerListMenu::formClosed(int outcome,int row,bool thenJoin){
     switch(outcome){
         case ServerFormMenu::OUT_SAVED:
+            showTab(TAB_CUSTOM);   // where the saved server is
             layout();
             select(row);
             break;
@@ -518,7 +484,6 @@ void ServerListMenu::formClosed(int outcome,int row,bool thenJoin){
             eden_mp_servers_remove(row);
             eden_mp_servers_save();
             layout();
-            m_sel=std::min(row,eden_mp_servers_count()-1);
             break;
         case ServerFormMenu::OUT_JOIN_NOW: {   // direct connect: saves nothing (list plan §6)
             Pending p;
@@ -528,10 +493,9 @@ void ServerListMenu::formClosed(int outcome,int row,bool thenJoin){
             p.label=m_form->joinLabel;
             p.password=m_form->joinPassword;
             p.remember=m_form->joinRemember;
+            p.locked=m_form->joinLocked;
             m_join_=p;
-            char nm[32];
-            if(!eden_mp_profile_name(nm,sizeof(nm))){ m_form->openProfile(true); break; }
-            startJoin(p);
+            continueJoin();
             break;
         }
         case ServerFormMenu::OUT_PROFILE_SAVED:
@@ -572,24 +536,31 @@ void ServerListMenu::update(float etime){
         }
         return;
     }
-    if(int wheel=eden_ui_take_wheel()) m_scroll.scrollBy(-wheel);
+    m_scroll.update(etime);
+    if(float wheel=eden_ui_take_scroll()) m_scroll.scrollBy(-wheel);
     const int n=(int)m_rows.size();
-    GLW::Button* const btns[]={&m_back,&m_add,&m_edit,&m_save,&m_refresh,&m_join,&m_profile,&m_emptyAdd};
+    GLW::Button* const btns[]={&m_back,&m_add,&m_refresh,&m_join,&m_profile,&m_emptyAdd};
     for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
             touches[i].inuse=usage_id;
             const float mx=touches[i].mx, my=touches[i].my;
-            for(GLW::Button* b:btns) b->setPressed(b->enabled()&&b->hit(mx,my)&&(b!=&m_emptyAdd||(n==0&&m_tab==0)));
+            for(GLW::Button* b:btns) b->setPressed(b->enabled()&&b->hit(mx,my)&&(b!=&m_emptyAdd||(n==0&&m_tab==TAB_CUSTOM)));
             m_tabHeld=m_mmOn?m_tabs.hit(mx,my):-1;
             if(m_barTouch<0&&m_scroll.hitBar(mx,my)){
                 m_barTouch=i;
                 m_scroll.barBegin(my);
-            }else if(m_listTouch<0&&n>0&&inbox(mx,my,m_list)&&!(m_pane&&inbox(mx,my,m_paneRect))){
+            }else if(m_listTouch<0&&n>0&&inbox(mx,my,m_list)){
                 m_listTouch=i;
+                const bool stopping=m_scroll.gliding();   // the touch stops the list: it is not on a row
                 m_scroll.beginContentDrag(my);
                 m_downRow=-1;
-                for(int s=0;s<m_scroll.visible();s++)
-                    if(m_scroll.first()+s<n&&inbox(mx,my,m_rowUi[s].rect)) m_downRow=m_scroll.first()+s;
+                m_downInfo=false;
+                for(int r=m_scroll.shownFrom();!stopping&&r<m_scroll.shownTo();r++){
+                    const RowUi& ui=m_rowUi[r%SL_MAX_VISIBLE];
+                    if(!inbox(mx,my,ui.rect)) continue;
+                    m_downRow=r;
+                    m_downInfo=mx>=ui.info.origin.x-osPtInfoPad();
+                }
             }
         }
         if(touches[i].inuse==usage_id&&touches[i].down==M_DOWN){
@@ -615,25 +586,18 @@ void ServerListMenu::update(float etime){
                 m_listTouch=-1;
                 const int row=m_downRow;
                 m_downRow=-1;
-                if(!scrolled&&row>=0){
-                    const int s=row-m_scroll.first();
-                    if(s>=0&&s<m_scroll.visible()&&inbox(mx,my,m_rowUi[s].rect)){
-                        if(row==m_sel) join(row);   // a tap on the selected row joins (the lists' rule)
-                        else m_sel=row;
-                    }
+                if(!scrolled&&row>=0&&row<n&&inbox(mx,my,m_list)&&inbox(mx,my,m_rowUi[row%SL_MAX_VISIBLE].rect)){
+                    const bool info=mx>=m_rowUi[row%SL_MAX_VISIBLE].info.origin.x-osPtInfoPad();
+                    if(m_downInfo){ if(info){ openDetails(row); return; } }
+                    else if(row==m_sel) join(row);   // a tap on the selected row joins (the lists' rule)
+                    else m_sel=row;
                 }
                 continue;
             }
             if(!chosen) continue;
             if(chosen==&m_back){ back(); return; }
             if(chosen==&m_add||chosen==&m_emptyAdd){ m_form->openAdd(); return; }
-            if(chosen==&m_edit&&m_sel>=0){ m_form->openEdit(m_sel); return; }
-            if(chosen==&m_save&&m_sel>=0){
-                const int idx=eden_mp_matchmaker_save(m_sel);
-                if(idx>=0){ showTab(0); layout(); select(idx); }
-                continue;
-            }
-            if(chosen==&m_refresh){ if(m_tab==1) eden_mp_matchmakers_fetch(); else eden_mp_servers_refresh(-1); continue; }
+            if(chosen==&m_refresh){ if(m_tab!=TAB_CUSTOM) eden_mp_matchmakers_fetch(); else eden_mp_servers_refresh(-1); continue; }
             if(chosen==&m_join&&m_sel>=0){ join(m_sel); return; }
             if(chosen==&m_profile){ m_form->openProfile(false); return; }
         }
@@ -643,60 +607,50 @@ void ServerListMenu::update(float etime){
 // ---------------------------------------------------------------------------------------------
 // render
 // ---------------------------------------------------------------------------------------------
-static void sl_pingBars(float x,float y,float h,int ms,const GLW::Color& on,const GLW::Color& off){
-    using namespace GLW;
-    const int bars=ms<0?0:ms<80?3:ms<200?2:ms<500?1:0;   // Minecraft's reading (UI plan §2.2)
-    const float bw=du(4), g=du(2);
-    for(int b=0;b<3;b++){
-        const float bh=h*(0.4f+0.3f*b);
-        fill(x+b*(bw+g),y,bw,bh,b<bars?on:off);
-    }
-}
-
 void ServerListMenu::renderConnecting(){
     using namespace GLW;
     const CGRect safe=safeRect();
-    const float pad=du(16);
+    const float pad=osPt(9);
     const float w=m_cPanel.size.width, inner=w-pad*2.0f;
     // Text (rebuilt only on change).
     std::string title=m_join_.label.empty()?std::string(m_js.host):m_join_.label;
-    if(title!=m_cTitleKey){ m_cTitleKey=title; m_cTitle.set(title.c_str(),du(26),UITextAlignmentCenter,inner); }
+    static GLW::Label s_lines[9];
+    static std::string s_keys[9];
+    if(inner!=m_cInner){ m_cInner=inner; m_cTitleKey.clear(); for(std::string& k:s_keys) k.clear(); }
+    if(title!=m_cTitleKey){ m_cTitleKey=title; m_cTitle.set(title.c_str(),TXT_BTN_L, UITextAlignmentLeft,inner); }
     const char* stage=m_js.stage==EDEN_MP_JOIN_CONNECTING?"Connecting...":m_js.stage==EDEN_MP_JOIN_JOINING?"Joining..."
                      :m_js.stage==EDEN_MP_JOIN_RECEIVING?"Receiving world...":m_js.stage==EDEN_MP_JOIN_LOADING?"Loading world...":"";
     char sl[64];
     if(m_js.progress>=0.0f&&m_js.stage>=EDEN_MP_JOIN_RECEIVING) std::snprintf(sl,sizeof(sl),"%s  %d%%",stage,(int)(m_js.progress*100.0f+0.5f));
     else std::snprintf(sl,sizeof(sl),"%s",stage);
-    if(m_cStageKey!=sl){ m_cStageKey=sl; m_cStage.set(sl,textPt(18,FACE_DISPLAY),UITextAlignmentLeft); }
+    if(m_cStageKey!=sl){ m_cStageKey=sl; m_cStage.set(sl,TXT_DIALOG,UITextAlignmentLeft); }
     // The welcome / MOTD lines (§6), plus the row's flags, oldest dropped to fit the safe rect.
     std::vector<std::string> lines;
     char b[256];
     for(int i=0;i<m_js.lines&&i<8;i++) if(m_debugConn?false:eden_mp_join_line(i,b,sizeof(b))) lines.push_back(b);
     if(m_debugConn) for(int i=0;i<m_cN;i++) lines.push_back(m_cLineKey[i]);
-    if(m_join_.row>=0&&m_join_.row<(int)m_rows.size()){
+    EdenMpServerRow saved;
+    if(m_join_.row>=0&&eden_mp_servers_get(m_join_.row,&saved)){
         std::string fl;
-        for(const char* c=m_rows[m_join_.row].flags;*c;c++){
+        for(const char* c=saved.flags;*c;c++){
             const char* t=*c=='t'?"TNT off":*c=='f'?"Fire off":*c=='z'?"Protected areas":*c=='p'?"PvP on":NULL;
             if(t){ if(!fl.empty()) fl+=", "; fl+=t; }
         }
         if(!fl.empty()) lines.push_back(fl);
     }
-    const float btnH=tok(TOK_BTN), barH=du(14);
-    const float fixed=pad+m_cTitle.height()+du(10)+m_cStage.height()+du(6)+barH+du(10)+btnH+pad;
-    float room=safe.size.height-du(24)-fixed;
+    const float btnH=tok(TOK_BTN_L), barH=osPt(14);
+    const float fixed=pad+m_cTitle.height()+m_cStage.height()+osPt(6)+barH+osPt(8)+osPt(8)+btnH+pad;
+    const float room=safe.size.height-osPt(12)-fixed;
     // Line labels: rebuilt per slot when their text changes.
-    static GLW::Label s_lines[9];
-    static std::string s_keys[9];
-    int shown=0;
     float lh=0;
     const int first=std::max(0,(int)lines.size()-9);
     std::vector<int> idx;
     for(int i=(int)lines.size()-1;i>=first;i--){
         const int slot=i-first;
-        if(s_keys[slot]!=lines[i]){ s_keys[slot]=lines[i]; s_lines[slot].set(lines[i].c_str(),textPt(14,FACE_BODY),UITextAlignmentLeft,inner,FACE_BODY); }
-        if(lh+s_lines[slot].height()+du(2)>room) break;
-        lh+=s_lines[slot].height()+du(2);
+        if(s_keys[slot]!=lines[i]){ s_keys[slot]=lines[i]; s_lines[slot].set(lines[i].c_str(),TXT_BODY, UITextAlignmentLeft,inner); }
+        if(lh+s_lines[slot].height()+osPt(2)>room) break;
+        lh+=s_lines[slot].height()+osPt(2);
         idx.insert(idx.begin(),slot);
-        shown++;
     }
     const float h=fixed+lh;
     m_cPanel.size.height=h;
@@ -705,15 +659,14 @@ void ServerListMenu::renderConnecting(){
     float y=m_cPanel.origin.y+h-pad;
 
     bevel(m_cPanel,BEVEL_WINDOW);
-    m_cTitle.drawCentered(m_cPanel.origin.x+w*0.5f,y,kText);
-    y-=m_cTitle.height()+du(10);
-    m_cStage.draw(x,y,kText);
-    y-=m_cStage.height()+du(6);
+    m_cTitle.drawShadowed(x,y,kText,kWhite);
+    y-=m_cTitle.height();
+    m_cStage.drawShadowed(x,y,kText,kWhite);
+    y-=m_cStage.height()+osPt(6);
     progressBar(CGRectMake(x,y-barH,inner,barH),m_js.stage>=EDEN_MP_JOIN_RECEIVING?m_js.progress:-1.0f,m_phase*0.8f);
-    y-=barH+du(10);
-    for(int s:idx){ s_lines[s].draw(x,y,kTextSecondary); y-=s_lines[s].height()+du(2); }
-    m_cancel.setPointSize(du(20));
-    m_cancel.setRect(CGRectMake(m_cPanel.origin.x+(w-du(140))*0.5f,m_cPanel.origin.y+pad,du(140),btnH));
+    y-=barH+osPt(8);
+    for(int s:idx){ s_lines[s].draw(x,y,kTextSecondary); y-=s_lines[s].height()+osPt(2); }
+    m_cancel.setRect(CGRectMake(x,m_cPanel.origin.y+pad,inner,btnH));
     m_cancel.setHitRect(hitFor(m_cancel.rect()));
     m_cancel.render();
 }
@@ -734,77 +687,56 @@ void ServerListMenu::render(){
         Focus::screen(this,&m_join);   // UX.7: Return = Join
         fill(CGRectMake(0,0,SCREEN_WIDTH,SCREEN_HEIGHT),kScrim);
         bevel(m_panel,BEVEL_WINDOW);
+        titlebarFace(m_panel);
         m_back.render();
+        m_profile.render();
+        m_join.render();
         m_add.render();
-        const float cx=m_panel.origin.x+m_panel.size.width*0.5f;
-        const float room=std::min(m_add.rect().origin.x-cx,cx-(m_back.rect().origin.x+m_back.rect().size.width))-du(6);
+        m_refresh.render();
         if(m_mmOn) m_tabs.render();
-        else if(m_title.width()*0.5f<=room) m_title.drawCentered(cx,m_titleY,kText);
+        else{   // centred on the window, when it clears the buttons on both sides
+            const float cx=m_panel.origin.x+m_panel.size.width*0.5f;
+            const float room=std::min(m_join.rect().origin.x-cx,cx-(m_profile.rect().origin.x+m_profile.rect().size.width))-osPt(6);
+            if(m_title.width()*0.5f<=room) m_title.drawCentered(cx,m_titleY,kText);
+        }
 
         bevel(m_list,BEVEL_CONTENT);
         const int n=(int)m_rows.size();
-        if(n==0&&m_tab==0){
-            m_empty.drawCentered(m_list.origin.x+m_list.size.width*0.5f,m_list.origin.y+m_list.size.height*0.5f+du(24),kTextSecondary);
+        if(n==0&&m_tab==TAB_CUSTOM){
+            m_empty.drawCentered(m_list.origin.x+m_list.size.width*0.5f,m_list.origin.y+m_list.size.height*0.5f+osPt(24),kTextSecondary);
             m_emptyAdd.render();
         }else if(n==0){   // MP.8: asking, or nothing listed, or every matchmaker failed
             char err[160];
             std::string t=m_mmPending>0?"Asking matchmakers...":"No servers are listed right now.";
             if(m_mmPending==0&&eden_mp_matchmaker_error(err,sizeof(err))) t=std::string(err)+".";
-            if(t!=m_mmEmptyKey){ m_mmEmptyKey=t; m_emptyMm.set(t.c_str(),du(16),UITextAlignmentCenter,m_list.size.width-du(24),FACE_BODY); }
+            if(t!=m_mmEmptyKey){ m_mmEmptyKey=t; m_emptyMm.set(t.c_str(),TXT_BODY, UITextAlignmentCenter,m_list.size.width-osPt(24)); }
             m_emptyMm.drawCentered(m_list.origin.x+m_list.size.width*0.5f,m_list.origin.y+m_list.size.height*0.5f+m_emptyMm.height()*0.5f,kTextSecondary);
         }
-        const int vis=m_scroll.visible();
-        for(int s=0;s<vis&&m_scroll.first()+s<n;s++){
-            const int idx=m_scroll.first()+s;
+        clipTo(m_list);
+        for(int idx=m_scroll.shownFrom();idx<m_scroll.shownTo();idx++){
             const EdenMpServerRow& r=m_rows[idx];
-            const RowUi& ui=m_rowUi[s];
+            const RowUi& ui=m_rowUi[idx%SL_MAX_VISIBLE];
             const CGRect R=ui.rect;
-            if(idx==m_sel){ fill(R,kSelTint); fill(R.origin.x,R.origin.y,4*u(),R.size.height,kSelBar); }
-            Focus::row(this,s,R,idx==m_sel);   // UX.7: these rows are drawn here, not by GLW::ListRow
-            if(s<vis-1&&idx<n-1) fill(R.origin.x,R.origin.y,R.size.width,u(),rgb(0x000000,0.28f));
+            if(idx==m_sel) fill(R,kSelTint);
+            Focus::row(this,idx,R,idx==m_sel);   // UX.7: these rows are drawn here, not by GLW::ListRow
+            if(idx<n-1) fill(R.origin.x,R.origin.y,R.size.width,keyline(1),kPanelLine);
             const bool dim=r.status==EDEN_MP_ST_CACHED||r.status==EDEN_MP_ST_PROBING;
-            const float tx=R.origin.x+du(10);
-            const float topY=R.origin.y+R.size.height-du(5);
+            const float tx=R.origin.x+osPt(8);
+            const float textH=ui.title.lineHeight()*0.7f+ui.sub.height();   // the title's capitals and descenders, then the detail
+            const float top=R.origin.y+(R.size.height+textH)*0.5f, topY=top+ui.title.lineHeight()*0.15f;
             ui.title.draw(tx,topY,kText);
             const Color subC=dim?kTextMuted:r.status==EDEN_MP_ST_FULL?kTextWarn:r.status==EDEN_MP_ST_UNKNOWN_HOST?kTextError
                             :(r.status==EDEN_MP_ST_NOT_RUNNING||r.status==EDEN_MP_ST_NO_ANSWER)?kTextHint:kTextSecondary;
-            ui.sub.draw(tx+du(14),R.origin.y+du(5)+ui.sub.height(),subC);
-            // The right column on the title's line: players, ping bars + ms, the lock.
-            const Color rc=dim?kTextMuted:kText;
-            const float lineMid=topY-ui.title.height()*0.5f;
-            float x=R.origin.x+R.size.width-du(6)-sl_lockW();
-            if(r.status!=EDEN_MP_ST_UNKNOWN_HOST){
-                const float isz=du(18);
-                const int id=r.locked==1?UIICON_LOCK:UIICON_LOCK_OPEN;
-                icon(id,CGRectMake(x,lineMid-isz*0.5f,isz,isz),rc);
-                // UX.2 (P9): an unknown lock has no "?" suffix; the open-lock glyph is drawn alone
+            ui.sub.draw(tx,top-ui.title.lineHeight()*0.7f,subC);
+            if(r.locked==1){
+                const float isz=osPt(18);
+                icon(UIICON_LOCK,CGRectMake(ui.info.origin.x-osPt(8)-isz,R.origin.y+(R.size.height-isz)*0.5f,isz,isz),dim?kTextMuted:kText);
             }
-            x-=sl_pingW();
-            if(m_tab==1){}   // a matchmaker gives no ping (UI plan §2.3)
-            else if(r.status==EDEN_MP_ST_PROBING) progressBar(CGRectMake(x,lineMid-du(5),sl_pingW()-du(12),du(10)),-1.0f,m_phase*0.8f+idx*0.13f);
-            else{
-                sl_pingBars(x,lineMid-du(8),du(16),r.pingMs,rc,rgb(0x000000,0.15f));
-                ui.ping.draw(x+du(20),lineMid+ui.ping.height()*0.5f,rc);
-            }
-            x-=sl_playersW();
-            ui.players.draw(x,lineMid+ui.players.height()*0.5f,rc);
+            arrowTile(ui.info,m_downInfo&&idx==m_downRow,false,idx==m_sel?&m_infoFocus:NULL);
         }
+        clipOff();
+        border(m_list,keyline(1),kPanelLine);   // over the cut rows' ends
         m_scroll.render();
-
-        if(m_pane){
-            bevel(m_paneRect,BEVEL_CONTENT);
-            float y=m_paneRect.origin.y+m_paneRect.size.height-du(8);
-            for(int i=0;i<m_paneN;i++){
-                if(y-m_paneLines[i].height()<m_paneRect.origin.y) break;
-                m_paneLines[i].draw(m_paneRect.origin.x+du(8),y,i==0?kText:kTextSecondary);
-                y-=m_paneLines[i].height()+du(4);
-            }
-        }
-        m_profile.render();
-        if(m_tab==1) m_save.render();
-        else m_edit.render();
-        m_refresh.render();
-        m_join.render();
     }
 
     GLW::end2D();
@@ -818,17 +750,14 @@ CGRect ServerListMenu::controlRect(const char* which){
     if(!which) return CGRectMake(0,0,0,0);
     if(!std::strcmp(which,"back")) return m_back.rect();
     if(!std::strcmp(which,"add")) return m_add.rect();
-    if(!std::strcmp(which,"edit")) return m_edit.rect();
-    if(!std::strcmp(which,"save")) return m_save.rect();
     if(!std::strcmp(which,"tabs")) return m_tabs.rect();
-    if(!std::strcmp(which,"tab0")) return m_tabs.tabRect(0);
-    if(!std::strcmp(which,"tab1")) return m_tabs.tabRect(1);
+    if(!std::strncmp(which,"tab",3)&&which[3]) return m_tabs.tabRect(which[3]-'0');
     if(!std::strcmp(which,"refresh")) return m_refresh.rect();
     if(!std::strcmp(which,"join")) return m_join.rect();
     if(!std::strcmp(which,"profile")) return m_profile.rect();
     if(!std::strcmp(which,"emptyadd")) return m_emptyAdd.rect();
     if(!std::strcmp(which,"list")) return m_list;
-    if(!std::strcmp(which,"pane")) return m_paneRect;
+    if(!std::strcmp(which,"info")&&m_sel>=0&&m_scroll.wholeRow(m_sel)) return m_rowUi[m_sel%SL_MAX_VISIBLE].info;
     if(!std::strcmp(which,"cancel")) return m_cancel.rect();
     if(!std::strcmp(which,"connecting")) return m_cPanel;
     return CGRectMake(0,0,0,0);
@@ -836,9 +765,8 @@ CGRect ServerListMenu::controlRect(const char* which){
 
 bool ServerListMenu::rowRect(int index,CGRect* r){
     layout();
-    const int s=index-m_scroll.first();
-    if(index<0||index>=(int)m_rows.size()||s<0||s>=m_scroll.visible()) return false;
-    if(r) *r=m_rowUi[s].rect;
+    if(!m_scroll.wholeRow(index)) return false;
+    if(r) *r=m_rowUi[index%SL_MAX_VISIBLE].rect;
     return true;
 }
 

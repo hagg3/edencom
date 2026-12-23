@@ -404,7 +404,7 @@ int run_look_selftest() {
     // turns 60 - 12 window points' worth at every window size and UI scale (the engine point space
     // differs), at the phone rate on a phone-sized window and the tablet rate otherwise.
     {
-        struct K { int w, h, ui; } ks[] = {{1024, 768, 4}, {1024, 768, 3}, {852, 393, 4}, {852, 393, 3}, {2048, 1536, 4}};
+        struct K { int w, h, ui; } ks[] = {{1024, 768, 5}, {1024, 768, 3}, {852, 393, 5}, {852, 393, 3}, {2048, 1536, 5}};
         float scMin = 1e9f, scMax = 0.0f;
         for (const K& k : ks) {
             set_setting_by_key("ui_scale", (float)k.ui);

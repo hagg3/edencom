@@ -441,6 +441,9 @@ nothing is saved. On (with or without the day/night cycle):
     (`world-hfog`, `world-opaque-hfog`, built on first use): `f = min(f, 1 − s·depth·distance)`. Off, Low or no
     mist: the plain programs (no extra varying or ALU on the Air 2). Doors/golden cubes on `drawLit`, creatures
     and sprites keep the plain fog.
+  - With the horizon on (Video > *Horizon*) there is one fog from the voxels to its reach: start = half the voxels'
+    meshed edge (the whole edge in photo mode), end = 512 or 1024 blocks, both scaled as above
+    ([rendering.md](rendering.md) "The horizon"). Off: the stock-derived range.
   - *Culling past the fog (plan S3):* while `fogScale() < 1`, `renderTree` skips chunks whose box is wholly more
     than `Graphics::mistCullDistance()` + 1 (the pulled-in fog end) from the eye; `P_ZFAR` and the sky are
     untouched. Counter `eden_mist_culled()` (a storm at the 64z site: ~340 chunks a frame). AT.9 measures the saving.

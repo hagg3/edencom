@@ -13,10 +13,12 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 #include <unordered_map>
 
 extern "C" void eden_gl_debug_tex_label(const char* label);   // gl_textures.cpp
+extern "C" void eden_native_gl_get_letterbox(int* x, int* y, int* w, int* h);   // gl_context_native.cpp
 namespace rgl { extern float g_point_px_scale; }               // gl_context_native.cpp (N.4.11)
 
 namespace rgl {
@@ -186,6 +188,7 @@ Program* begin(ProgId id, R::Tex t) {
     if (!p) return nullptr;
     ensureRings();
     applyRenderer(rcore::ds().state, t ? (GLuint)t : white());
+    depthRangeNow(rcore::ds().depthNear, rcore::ds().depthFar);
     useProgram(p->id);
     set1i(*p, U_TEX, 0);
     activeTexture0();
@@ -364,8 +367,21 @@ void clear(bool color, bool depth, const R::Rgba& c) {
     GLbitfield mask = 0;
     if (color) { glClearColor(c.r, c.g, c.b, c.a); mask |= GL_COLOR_BUFFER_BIT; }
     if (depth) { depthWriteNow(true); mask |= GL_DEPTH_BUFFER_BIT; }
-    if (mask) glClear(mask);
+    if (!mask) return;
+    const bool clipped = scissorSuspend(true);   // glClear honours the scissor; R::clear means the whole target
+    glClear(mask);
+    if (clipped) scissorSuspend(false);
 }
+
+// R::setClip, in fractions of the letterbox box (the 2D brackets span exactly that box), to whole pixels.
+void setClip(float x0, float y0, float x1, float y1) {
+    int vx = 0, vy = 0, vw = 0, vh = 0;
+    eden_native_gl_get_letterbox(&vx, &vy, &vw, &vh);
+    const int l = (int)std::lround(x0 * (float)vw), b = (int)std::lround(y0 * (float)vh);
+    const int r = (int)std::lround(x1 * (float)vw), t = (int)std::lround(y1 * (float)vh);
+    scissorNow(true, vx + l, vy + b, std::max(0, r - l), std::max(0, t - b));
+}
+void clearClip() { scissorNow(false, 0, 0, 0, 0); }
 
 unsigned takeError() { return (unsigned)glGetError(); }
 

@@ -117,9 +117,21 @@ bracket is `R::beginScene/endScene` since FT.16 (forwarding to `eden_scene_pass_
 one `rgl::draw2D` quad (identity matrices, state off) instead of N.4.11's blit; a backend entry point it added,
 `glFramebufferTexture2D`, is in both lists of `gl_loader_native.h`. Counted always
 (`rcore::inv()`), asserted by `--render-selftest`: draws outside a frame, nested / unmatched frames,
-matrix stacks not back at their depth over a frame, 2D or scene left open, the pass tracker unbalanced
+matrix stacks not back at their depth over a frame, 2D or scene left open, a clip set outside a 2D bracket or left on at its end, the pass tracker unbalanced
 (when tracking), and the **signs pass contract** (texture on, lighting off, blend off, cull on, no array
 buffer) at `P_R_SIGNS` begin and end. Since G.5b-7 the signs contract only counts (it read the shim's logical state; the signs pass states its own since G.5b-4).
+
+**The clip.** `R::setClip(x, y, w, h)` / `R::clearClip()` limit drawing to a rect in the units of the open `begin2D`
+bracket (y up), one level, inside that bracket only. The GL backend turns it into a scissor on the letterbox box, through
+the `gl_state` cache, and `R::clear` ignores it; the null backend draws nothing, but the invariants count there too.
+Screens use `GLW::clipTo` (`docs/ui.md` "Lists and scrolling"). Mutant: `--render-mutate=clipleak` (never cleared).
+
+**The depth range (RD.7c).** `R::depthRange(near, far)` picks the part of the depth buffer the draws that follow land in
+(`glDepthRangef` on ES, `glDepthRange` on desktop GL, stated at every draw through the `gl_state` cache). It is (0, 1)
+unless the horizon splits the scene pass (`docs/rendering.md` "The horizon"). A split left on at `endScene` or `endFrame`
+counts as an invariant failure and is undone; `R::clear` ignores the range. A state-trace line gains `range=` only while it
+is split. Mutant: `--render-mutate=depthleak` (never put back). `--render-selftest-gl` checks that the front part wins over
+a nearer quad in the back part.
 
 ## Instruments
 - **`--scene-shot[=PREFIX]`** (window): a scratch world `scene-shot` with every object kind (water,

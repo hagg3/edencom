@@ -433,9 +433,8 @@ static int g_toolMode = MODE_BUILD;
 
 // Called once per frame (from eden_ui_tick) with the engine's current hud->mode, BEFORE any click
 // this frame has a chance to overwrite it. MODE_BUILD/MODE_BURN/MODE_PAINT are real tool
-// selections, captured as-is. MODE_NONE arises either from the fire tool's own toggle-off
-// (Classes/Hud.cpp's rburn handler: MODE_BURN -> MODE_NONE) or from eden_click_begin's "empty hand"
-// click-on-nothing below — either way it means "no tool selected right now", so the remembered
+// selections, captured as-is. MODE_NONE comes from the HUD's own toggle-offs (Classes/Hud.cpp: a second
+// tap on the active fire or mine button) and means "no tool selected right now", so the remembered
 // right-click tool reverts to the default build tool rather than staying stuck on the last one.
 // MODE_MINE/MODE_CAMERA/the pickers are deliberately ignored — they are not right-click tools.
 static void eden_track_tool_mode(int hudMode) {
@@ -468,36 +467,25 @@ static Point3D eden_crosshair_raycast(void) {
 // separate engine ticks (JS mousedown/mouseup naturally straddle at least one frame; the headless
 // driver must tick between them too).
 //
-// "Empty hand" mode (2026-08-01): touch's HUD already lets a player tap the active mine icon a
-// second time to drop into MODE_NONE, which Player::processInput's mine/build/burn/paint branch
-// (Classes/Player.cpp ~365) simply doesn't match, so a live MODE_NONE touch is inert by
-// construction. Desktop has no icon to re-tap, so a click that lands on nothing (sky, or beyond
-// raycast range) does the same thing a re-tap would: drop into MODE_NONE instead of performing
-// the click. Once in MODE_NONE, every click is swallowed here (never forwarded, never re-picks a
-// tool) until the player explicitly re-selects one via E/C/F — hudTapButtonRect's buttons switch
-// mode unconditionally away from whatever it was, so MODE_NONE exits itself just like touch does.
+// A click on nothing (sky, or beyond raycast range) does nothing and keeps the tool in hand. In
+// MODE_NONE (touch's "empty hand") every click is swallowed until a tool is selected again.
 //
 // MODE_PAINT is exempt from the miss check: Player::processInput's own point.x==-1 branch
-// (Classes/Player.cpp ~423) is what paints the SKY — `mode==MODE_PAINT` there is specifically the
-// "the raycast hit nothing" case, used to recolor the sky / toggle day-night. Treating that miss
-// as "empty hand" would make sky-painting unreachable from the mouse, so a paint click always
-// forwards regardless of what (if anything) is under the crosshair.
+// (Classes/Player.cpp) is what paints the SKY, so a paint click always forwards regardless of what
+// (if anything) is under the crosshair.
 void eden_click_begin(int isBuild) {
     if (!World::getWorld || !World::getWorld->hud) return;
     Hud* hud = World::getWorld->hud;
     if (hud->mode == MODE_NONE) return;
     // Photo mode: the click IS the shutter (Player::processInput takes the photo on the release while
-    // mode == MODE_CAMERA). Do not resolve a tool mode: that left camera mode (or, aimed at the sky,
-    // went to MODE_NONE) before the release, so a mouse click never took a photo (F2 did).
+    // mode == MODE_CAMERA). Do not resolve a tool mode: that left camera mode before the release, so a
+    // mouse click never took a photo (F2 did).
     if (hud->mode == MODE_CAMERA) {
         eden_input_pointer_event(0, kClickIdentity, SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f);
         return;
     }
     const int resolvedMode = isBuild ? g_toolMode : MODE_MINE;
-    if (resolvedMode != MODE_PAINT && eden_crosshair_raycast().x == -1) {
-        hud->mode = MODE_NONE;
-        return;
-    }
+    if (resolvedMode != MODE_PAINT && eden_crosshair_raycast().x == -1) return;
     hud->mode = resolvedMode;
     eden_input_pointer_event(0, kClickIdentity, SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f);
 }
@@ -571,6 +559,12 @@ void eden_tap_hud_button_end(int which) {
 int eden_picker_page_step(int delta) {
     if (!World::getWorld || !World::getWorld->hud) return 0;
     return World::getWorld->hud->pickerPageStep(delta) ? 1 : 0;
+}
+
+// PAD.1: a pad's B / Start over an open picker. 1 = one was open.
+int eden_picker_close(void) {
+    if (!World::getWorld || !World::getWorld->hud) return 0;
+    return World::getWorld->hud->closePicker() ? 1 : 0;
 }
 
 // Is the engine's own pause-menu state (Hud::inmenu, toggled by a tap on rmenu) currently on?

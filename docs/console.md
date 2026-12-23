@@ -181,10 +181,10 @@ the player. A creature can still hurt a player who is typing (no auto-pause; rev
 **Full layout** (the shared `railFrame()` panel): titlebar *Back · Console · Collapse*; rail tiles
 **Console** (`UIICON_TERMINAL`), **Variables** (`UIICON_SETTINGS`), **Help** (`UIICON_INFO`).
 - *Console tab*: the scrollback (body face 15u, wrapped to the view, error lines red, echoed input lime,
-  job lines grey; 200 lines; a row-snapped variable-height `ScrollView`), a tool row (the completion
+  job lines grey; 200 lines; a variable-height `ScrollView`), a tool row (the completion
   candidates as one line of text, the anchor, then **Tab / Up / Down** buttons: the touch spelling of
   Tab and the arrows) and the input: a 2-line `TextField` (511 bytes) + **Run** (= Return).
-  The view follows the bottom unless the player scrolls up; lines that arrive meanwhile show a
+  The view follows the bottom unless the player scrolls up from it; lines that arrive meanwhile show a
   **New lines** pill. A tap on an echoed line puts it back in the field.
 - *Variables tab*: one `TwoLineRow` per cvar (`name = value` over its hint, plus *(read-only)* /
   *(applies when a world opens)*); a tap puts `name ` in the input and returns to the Console tab. Values
@@ -198,7 +198,7 @@ docked to the **top** edge so the world shows below; the panel is 55% translucen
 
 **Cost.** A scrollback line is one `Label` built the first frame it is shown and kept, keyed by
 `Console::scrollbackSerial()` (lines ever printed: `scrollback()[i]` is serial `serial - size + i`), until
-it falls out of the 200 kept; the cache is dropped when the text width or `u()` changes. The Variables
+it falls out of the 200 kept; the cache is dropped when the text width or the menu scale changes. The Variables
 and Help rows (about 120 in all) are built the first time each tab is shown. **Deviations from the
 plan**: no tappable completion chips (the candidates print as text; Tab/Up/Down are buttons), the
 scrollback builds all its labels rather than only the visible ones (heights need them, `ScrollView` is

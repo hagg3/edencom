@@ -39,62 +39,24 @@ extern "C" const char* eden_platform_bundle_root(void);   // port/src/shim/found
 
 namespace {
 
-// The BODY face: Rubik Regular (SIL OFL, media/fonts/), bundled beside Jersey. Loaded once, kept for
-// the process lifetime. A missing file means blank string textures (the loud line below, once).
-struct BodyFont {
+// One face, loaded from the flat bundle on first use and kept for the process lifetime. A missing file
+// says so once, loudly.
+struct FontFile {
     std::vector<unsigned char> bytes;
     stbtt_fontinfo info;
     bool ok = false;
 
-    BodyFont() {
-        const std::string path = std::string(eden_platform_bundle_root()) + "/Rubik-Regular.ttf";
-        FILE* f = fopen(path.c_str(), "rb");
-        if (!f) {
-            std::fprintf(stderr, "[eden-text] body face missing (%s) — string textures will be "
-                                 "blank.\n", path.c_str());
-            return;
-        }
-        fseek(f, 0, SEEK_END);
-        long len = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (len > 0) {
-            bytes.resize((size_t)len);
-            if (fread(bytes.data(), 1, (size_t)len, f) == (size_t)len) {
-                int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
-                ok = offset >= 0 && stbtt_InitFont(&info, bytes.data(), offset);
-            }
-        }
-        fclose(f);
-    }
-};
-
-// The design system's DISPLAY face (web-port-final:web/docs/design-system.md, "Type"): the Jersey family,
-// SIL OFL (media/fonts/, linked into the flat bundle by native/CMakeLists.txt). Jersey 10/15/20/25 share one
-// cap height (750 units) and differ in the pixel grid it is drawn on: 10, 15, 20 and 25 cells tall, so a
-// cell is 75, 50, 38 and 30 font units. Only GL-kit chrome asks for the family (eden_text_raster_set_face
-// below). Jersey 10 is required; the others are optional, and a missing 10 falls back to the body face
-// rather than to blank labels.
-struct DisplayFont {
-    const char* file;
-    int cellUnits;   // font units per grid cell
-    std::vector<unsigned char> bytes;
-    stbtt_fontinfo info;
-    bool ok = false;
-
-    void load() {
+    explicit FontFile(const char* file) {
         const std::string path = std::string(eden_platform_bundle_root()) + "/" + file;
         FILE* f = fopen(path.c_str(), "rb");
-        if (!f) {
-            std::fprintf(stderr, "[eden-text] display face missing (%s)\n", path.c_str());
-            return;
-        }
+        if (!f) { std::fprintf(stderr, "[eden-text] font missing (%s)\n", path.c_str()); return; }
         fseek(f, 0, SEEK_END);
-        long len = ftell(f);
+        const long len = ftell(f);
         fseek(f, 0, SEEK_SET);
         if (len > 0) {
             bytes.resize((size_t)len);
             if (fread(bytes.data(), 1, (size_t)len, f) == (size_t)len) {
-                int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
+                const int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
                 ok = offset >= 0 && stbtt_InitFont(&info, bytes.data(), offset);
             }
         }
@@ -102,69 +64,39 @@ struct DisplayFont {
     }
 };
 
-struct DisplayFamily {
-    DisplayFont v[4] = { { "Jersey10-Regular.ttf", 75 }, { "Jersey15-Regular.ttf", 50 },
-                         { "Jersey20-Regular.ttf", 38 }, { "Jersey25-Regular.ttf", 30 } };
-    DisplayFamily() { for (DisplayFont& f : v) f.load(); }
-};
+// eden_text_raster_set_face()'s values (GLW::Face): Rubik Regular, Jersey 10, Rubik SemiBold.
+enum { F_BODY = 0, F_DISPLAY = 1, F_STRONG = 2 };
+int g_face = F_BODY;
 
-int g_face = 0;   // 0 = body (system sans), 1 = display (Jersey)
-
-const stbtt_fontinfo* body_font() {
-    static BodyFont b;
-    return b.ok ? &b.info : nullptr;
+// The face to draw with; a missing one falls back to the body face, null = no body face either.
+const stbtt_fontinfo* face_font(int face) {
+    static const FontFile body("Rubik-Regular.ttf"), display("Jersey10-Regular.ttf"), strong("Rubik-SemiBold.ttf");
+    const FontFile& f = face == F_DISPLAY ? display : face == F_STRONG ? strong : body;
+    return f.ok ? &f.info : body.ok ? &body.info : nullptr;
 }
 
-// X.22(a): Jersey is a pixel font. At a raster size where one grid cell is not a whole number of device
-// pixels every cell edge is antialiased, so the "pixels" go soft. For the display face the size is
-// snapped so a cell is a whole number of pixels, but (UI.1) only where that moves the size by at most
-// kSnapTol: at the 1-2 px cells a 2 px/pt desktop gives (28.8 px = 1.44 px a cell), rounding to the
-// nearest whole cell drew a du 18 label at 0.69x and a du 20 one beside it at 1.25x. Between whole cells
-// the glyphs are rasterised at the whole cell below (`raster`) and stretched NEAREST to the asked size
-// (`layout`), so every edge stays hard and the size is right; cells are then 1 or 2 px wide in a pattern.
-// Below one px a cell is drawn at 1 px (larger than asked: a sub-pixel cell cannot hold the grid).
-// The four Jersey grids give four lattices of whole-cell sizes (cap height 10, 15, 20, 25 px and their
-// multiples), so the variant whose cell is nearest a whole pixel at the asked size is used; Jersey 10 wins
-// whenever it is within kKeep10, so neighbouring sizes keep one look. All four share the cap height, so a
-// size asked in px means the same ink height in each. Measuring and rasterising both go through here.
+// Font units -> px at a size of `fontPx`, which is the height from ascender to descender (1.185 em in
+// Rubik; 20 grid cells of 75 units in Jersey 10). Jersey is a pixel font: a grid cell that is not a whole
+// number of device pixels has soft or uneven edges, so its size is rounded until one is (never under
+// 1 px). Measuring and rasterising both go through here, so layout sees the size drawn.
+const float kCellsPerSize = 20.0f, kCellUnits = 75.0f;
+// Halfway sizes (a 1.5 pt title cell at 1x or 3x) go to the even count, 2 and 4: 1 px would be no bigger than a row's.
+float cell_px(float fontPx) {
+    const float c = fontPx / kCellsPerSize, half = std::floor(c) + 0.5f;
+    if (std::fabs(c - half) < 1e-2f) return std::fmax(1.0f, 2.0f * std::round(c * 0.5f));
+    return std::fmax(1.0f, std::round(c));
+}
 struct FaceScale {
-    const stbtt_fontinfo* fi;   // the face (and Jersey variant) to measure and draw with; null = none loaded
-    float layout;   // font units -> output px: the advance and the size the caller sees
-    float raster;   // font units -> px the glyphs are rasterised at (== layout unless stretched)
-    float nominal;  // the unsnapped font units -> px at the asked size (what the ink height is judged against)
+    const stbtt_fontinfo* fi;   // null = none loaded
+    float draw;      // font units -> px the glyphs are measured and drawn at
+    float nominal;   // the same at the size asked for, unrounded
 };
-const float kSnapTol = 0.15f;
-const float kKeep10 = 0.04f;
 FaceScale face_scale(float fontPx) {
-    if (g_face == 1) {
-        static DisplayFamily d;
-        if (d.v[0].ok) {
-            const float scale = fontPx / 1500.0f;   // Jersey 10's own: 1500 font units from descender to ascender
-            const float cell10 = 75.0f * scale;     // device px per Jersey 10 grid cell
-            if (cell10 < 0.5f) return { &d.v[0].info, scale, scale, scale };   // too small to hold a grid; leave it alone
-            if (cell10 < 1.0f) return { &d.v[0].info, 1.0f / 75.0f, 1.0f / 75.0f, scale };
-            int best = -1;
-            float bestErr = 1e9f, bestSnap = 0.0f;
-            for (int i = 0; i < 4; ++i) {
-                if (!d.v[i].ok) continue;
-                const float cell = d.v[i].cellUnits * scale;
-                if (cell < 1.0f) continue;
-                const float snapped = std::floor(cell + 0.5f);
-                const float err = std::fabs(snapped / cell - 1.0f);
-                if (i == 0 && err <= kKeep10) { best = 0; bestErr = err; bestSnap = snapped; break; }
-                if (err < bestErr) { best = i; bestErr = err; bestSnap = snapped; }
-            }
-            if (best >= 0 && bestErr <= kSnapTol) {
-                const float k = bestSnap / d.v[best].cellUnits;
-                return { &d.v[best].info, k, k, scale };
-            }
-            return { &d.v[0].info, scale, std::floor(cell10) / 75.0f, scale };
-        }
-    }
-    const stbtt_fontinfo* b = body_font();
-    if (!b) return { nullptr, 0.0f, 0.0f, 0.0f };
-    const float scale = stbtt_ScaleForPixelHeight(b, fontPx);
-    return { b, scale, scale, scale };
+    const stbtt_fontinfo* fi = face_font(g_face);
+    if (!fi) return { nullptr, 0.0f, 0.0f };
+    const float scale = stbtt_ScaleForPixelHeight(fi, fontPx);
+    const bool grid = g_face == F_DISPLAY && fi != face_font(F_BODY);
+    return { fi, grid ? cell_px(fontPx) / kCellUnits : scale, scale };
 }
 
 // UI.1: --fit-selftest's record of every display-face raster since the last take: the text, the
@@ -177,7 +109,7 @@ std::vector<EdenRasterRecord> g_records;
 // Selects the face the NEXT rasters use. Sticky, so a caller sets it, builds, and puts it back —
 // GLW::Label does exactly that. Every other caller (statusbar.cpp, SharedList.mm) never calls this
 // and keeps the body face.
-extern "C" void eden_text_raster_set_face(int face) { g_face = (face == 1) ? 1 : 0; }
+extern "C" void eden_text_raster_set_face(int face) { g_face = face == F_DISPLAY || face == F_STRONG ? face : F_BODY; }
 
 // N.5.11: the advance width eden_rasterize_text_rgba below would lay `textC` out at, in pixels at
 // `fontPx`, in the current face — the same loop as its measuring pass, so the two cannot disagree.
@@ -187,7 +119,7 @@ extern "C" float eden_text_raster_measure(const char* textC, float fontPx) {
     const FaceScale fs = face_scale(fontPx);
     const stbtt_fontinfo* fi = fs.fi;
     if (!fi) return 0.0f;
-    const float scale = fs.layout;
+    const float scale = fs.draw;
     float advance = 0.0f;
     for (const char* p = textC; *p; ++p) {
         int aw = 0, lsb = 0;
@@ -291,28 +223,8 @@ extern "C" void eden_rasterize_text_rgba(const char* textC, int width, int heigh
     const stbtt_fontinfo* fi = fs.fi;
     if (!fi) return;   // pre-zeroed buffer stands — see the contract note above
 
-    if (fs.raster == fs.layout) {
-        raster_at(fi, textC, width, height, fs.raster, align, outPtr);
-    } else {
-        // UI.1: rasterise at the whole cell below into a buffer 1/f the size, then stretch it NEAREST
-        // by f about the same anchor the alignment uses (left / centre / right; vertically centred).
-        const float f = fs.layout / fs.raster;
-        const int tw = (int)std::ceil(width / f) + 1, th = (int)std::ceil(height / f) + 1;
-        std::vector<unsigned char> tmp((size_t)tw * th * 4, 0);
-        raster_at(fi, textC, tw, th, fs.raster, align, tmp.data());
-        const float ox = align == 1 ? (width - tw * f) * 0.5f : align == 2 ? width - tw * f : 0.0f;
-        const float oy = (height - th * f) * 0.5f;
-        for (int y = 0; y < height; ++y) {
-            const int ty = (int)std::floor((y + 0.5f - oy) / f);
-            if (ty < 0 || ty >= th) continue;
-            for (int x = 0; x < width; ++x) {
-                const int tx = (int)std::floor((x + 0.5f - ox) / f);
-                if (tx < 0 || tx >= tw) continue;
-                std::memcpy(outPtr + ((size_t)y * width + x) * 4, tmp.data() + ((size_t)ty * tw + tx) * 4, 4);
-            }
-        }
-    }
-    if (g_recordOn && g_face == 1) {
+    raster_at(fi, textC, width, height, fs.draw, align, outPtr);
+    if (g_recordOn && g_face == F_DISPLAY) {
         const float ideal = ideal_rows(fi, textC, fs.nominal);
         if (ideal > 0.0f && g_records.size() < 4096)
             g_records.push_back({ std::string(textC).substr(0, 47), fontPx,
@@ -320,11 +232,15 @@ extern "C" void eden_rasterize_text_rgba(const char* textC, int width, int heigh
     }
 }
 
+extern "C" float eden_text_raster_ink_tolerance(float fontPx, float idealRows) {
+    return idealRows * 0.5f / std::fmax(0.5f, fontPx / kCellsPerSize) + 1.5f;
+}
+
 extern "C" int eden_text_raster_ink_sweep(float fromPx, float toPx, float step, char* worst, int worstLen) {
     // UI.1: the display face's raster at every size in [fromPx, toPx], measured like the record above.
     if (worst && worstLen > 0) worst[0] = 0;
     const int face = g_face;
-    g_face = 1;
+    g_face = F_DISPLAY;
     const bool fi = face_scale(toPx).fi != nullptr;
     int bad = 0;
     float worstErr = 0.0f;
@@ -336,7 +252,7 @@ extern "C" int eden_text_raster_ink_sweep(float fromPx, float toPx, float step, 
         const FaceScale fs = face_scale(px);
         const float ideal = ideal_rows(fs.fi, text, fs.nominal);
         const float ink = (float)ink_rows(buf.data(), w, h);
-        const float err = std::fabs(ink - ideal) - (0.15f * ideal + 1.5f);
+        const float err = std::fabs(ink - ideal) - eden_text_raster_ink_tolerance(px, ideal);
         if (err > 0.0f) {
             bad++;
             if (err > worstErr && worst && worstLen > 0) {

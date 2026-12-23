@@ -204,7 +204,7 @@ set(EDEN_SHARED_OTHER
 # ---------------------------------------------------------------------------------------------
 # G.4: the --*-selftest harness, one file per mode group (port/src/harness/harness.h)
 set(EDEN_HARNESS_SOURCES main core mode_boot mode_shots mode_world mode_props mode_cmds mode_light mode_mp
-  mode_look power mode_display mode_input mode_ui mode_browser mode_session mode_render mode_folders mode_registry mode_content mode_packs mode_mods mode_hotbar mode_lua mode_weather mode_smallblocks mode_perf mode_audio EdenWorldStoreSelftest CreatureModelSelftest)
+  mode_look power mode_display mode_input mode_ui mode_browser mode_session mode_render mode_folders mode_registry mode_content mode_packs mode_mods mode_hotbar mode_lua mode_weather mode_smallblocks mode_horizon mode_perf mode_audio EdenWorldStoreSelftest CreatureModelSelftest)
 list(TRANSFORM EDEN_HARNESS_SOURCES PREPEND "${EDEN_PORT_DIR}/src/harness/")
 list(TRANSFORM EDEN_HARNESS_SOURCES APPEND ".cpp")
 set(EDEN_NATIVE_SOURCES
@@ -649,13 +649,13 @@ endif()
 #
 # Symlinks, not copies: the assets are ~7 MB of art the repo already has, and a copy would go
 # stale the moment anyone edits one. The set mirrors web-port-final:web/CMakeLists.txt's --preload-file rules
-# exactly — the same six media/ subdirectories, the same loose PNGs, report_flag.png from the repo
+# exactly — the same six media/ subdirectories (plus horizon/, RD.7a), the same loose PNGs, report_flag.png from the repo
 # ROOT (it is not under media/ and was missing from the web build for months for that reason), the
 # seven creature models (.edm since LG.7; the .pod art they are converted from does not ship), and Eden.emod. The .psd/.DS_Store/AtlasTool exclusions web applies are
 # unnecessary here: a symlink to an unread file costs nothing, where on web it was download weight.
 set(EDEN_BUNDLE_DIR "$<TARGET_FILE_DIR:eden_native>")
 set(EDEN_ASSET_GLOBS "")
-foreach(sub textures menu menu_text ui ipad_menu)
+foreach(sub textures menu menu_text ui ipad_menu horizon)
   file(GLOB _f "${EDEN_PARENT_DIR}/media/${sub}/*.png")
   list(APPEND EDEN_ASSET_GLOBS ${_f})
 endforeach()
@@ -674,14 +674,11 @@ file(GLOB _f "${EDEN_PARENT_DIR}/media/sound/*.caf" "${EDEN_PARENT_DIR}/media/so
              "${EDEN_PARENT_DIR}/media/new_sound/*.mp3"
              "${EDEN_PARENT_DIR}/media/music/*.mp3")
 list(APPEND EDEN_ASSET_GLOBS ${_f} "${EDEN_PARENT_DIR}/report_flag.png")
-# The design system's display face (Jersey 10/15/20/25, SIL OFL — OFL.txt beside them; the web UI
-# self-hosted Jersey 10 until the web build was retired). TextRaster_native.cpp loads them by bare name
-# from the bundle root for GL-kit chrome and picks the grid that lands on whole pixels.
-foreach(_n 10 15 20 25)
-    list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/Jersey${_n}-Regular.ttf")
+# The UI's three faces (SIL OFL; OFL.txt and OFL-Rubik.txt beside them): Jersey 10 for titles, Rubik
+# Regular for body text, Rubik SemiBold for controls. All static: stb_truetype cannot read a variable font.
+foreach(_f Jersey10-Regular Rubik-Regular Rubik-SemiBold)
+    list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/${_f}.ttf")
 endforeach()
-# Rubik Regular (SIL OFL, OFL-Rubik.txt beside it): the body face for all non-Jersey text.
-list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/media/fonts/Rubik-Regular.ttf")
 
 # S.6: the bundled default map ships as Eden.emod (11.8 MB, zstd-19, baked by `emod.py bake-default`
 # from the repo-root Eden.eden, which stays as the source and is NOT bundled). It is read in place, so

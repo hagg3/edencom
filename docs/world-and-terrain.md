@@ -59,7 +59,8 @@ toroidal offsets `g_offcx/z = T_SIZE*100`). `World::loadWorld` calls it right af
 default 9; iOS stops at 12, which carries a 2 GB warning. X.17 added 4–8 under a new key because the value is stored as an index;
 the old `render_distance` index migrates once), held to 9 when `eden_low_memory()` is set (no native host sets it today);
 `EDEN_WINDOW_RADIUS=N` overrides it (the native harness pins 9 for every scripted mode unless
-`--radius=N`). It applies at the next world entry, never to an open world. The height's three rules
+`--radius=N`). It applies at the next world entry, never to an open world; leaving Settings in a single-player world
+with a larger value than the live window shows a "Reopen this world" dialog (`eden_settings_menu_close`). The height's three rules
 hold unchanged: fixed-size declarations use `CHUNKS_PER_SIDE_MAX` (32) / `T_SIZE_MAX` (512) —
 `renderList`/`renderList2`, `rebuildList`, the dirty `list`, `stale[]`/`ring[]`, the stack `isloaded`
 (a stack VLA compiles on clang but not on every toolchain, so it is `[MAX][MAX]` too); set before
@@ -88,6 +89,34 @@ hot path was measured first. Nothing on disk depends on it (§1.2 of the plan; `
   `--ring-light-selftest` and `--shadow-selftest` at `--radius=16`); at the time, native matched the
   web checksums at R16 64z and R12 256z; ASan clean at R4, R10, R12 and R16 (it found `rebuildList[13000]`, which a
   16,384-chunk window overran). `WORKING/render-distance-runtime-plan-2026-10-11.md` §4.1.
+
+### The horizon grid
+
+`Classes/Horizon` holds low-detail land past the resident window: a grid of 4×4-block cells (`top`, `type`, `paint`,
+3 bytes) round the player, 512 blocks out (Near) or 1024 (Far, 0.9 MB), and draws it
+([rendering.md](rendering.md) "The horizon"). `horizon::g_mode` follows Settings > Video > *Horizon* (Off, Near, Far; read
+live). `--horizon=off|near|far` overrides it for one run, and the reference-pinned harness modes force Off. Off allocates
+nothing. Default: Near on desktop and `mobile_high`, Off on the other mobile classes; the Graphics preset sets it too
+(Low Off, Default the device default, High Far, or Near on `mobile`).
+- **Cell rule** (`horizon::summarise`, the twin of `emod.py`'s `horizon_cells`): a block column's surface is its highest
+  block that is not air, a cloud (19, 101) or a small-block host (80); liquids count. A cell's `top` is the second
+  highest of its 16 surfaces + 1 (held to 255), so a lone post does not raise it; its colour is the most common
+  (type, paint) at that height or one lower. Types are the stored bytes, palette ids included.
+- **Sources, per chunk column:** the world's committed column if the `.emod` has one, else its generator
+  (`Generator::column`: the baked `eden-4.png`, the flat slab, `classic_height`, or void). The grid is toroidal by chunk
+  column; a column is `UNKNOWN`, `OWED` (saved, not read yet) or `FILLED`, never a guess.
+- **When:** `horizon::update` runs last in `World::update`'s play branch, on the main thread, for 2 ms a frame (1 ms on
+  mobile): first the patch meshes whose columns are all in (nearest first, at most 2 a frame), then the grid: generator
+  columns, then saved ones, each nearest first. At least one unit of work a frame. `saveEmodWorld` summarises each column
+  from the bytes it stages and hands them over only after `commitBatch` succeeds, so an unsaved edit never shows and a
+  failed save changes nothing; the patches that show a changed column are rebuilt. The file is only read.
+  `World::exitToMenu` frees it; a multiplayer session forces it off.
+- **Following the player:** once the eye is 16 blocks from the middle column's centre (along x or z) the grid re-centres
+  on it: columns still in range keep their cells, the rest are `UNKNOWN`, and both passes start again from the eye out.
+  Patches out of reach are freed; new ones draw nothing until their columns land. A teleport is the same, with nothing
+  kept. A new block definition (`BlockRegistry::resolveCount`) or new atlas tiles (`Resources::atlasUploads`) rebuilds
+  every patch.
+- Gate: `--horizon-selftest`.
 
 ### Memory: what a tall world actually costs
 
@@ -550,6 +579,12 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
      4× the mesh work. The file handle is reopened per slice, because an autosave in between
      renames a `.savetmp` over it.
      The same budget limits every mesh pass (item 4), so a reload's meshing spreads over frames too.
+     **The reload's frame also has one clock (OPT.F12)**, started at the top of the pass, before the save:
+     reads stop after `Terrain::streamFrameMs` (`STREAM_FRAME_BUDGET_MS`, 4 ms) and meshing at the latest
+     `PASS_MESH_AFTER_STREAM_MS` (4 ms) after that, so save + reads + meshing no longer add up (an Air 2
+     spent 28-31 ms in a teleport's first frame when each had its own allowance). The 3x3 columns around
+     the player, and at least one column a frame, land whatever the clock says. Harness:
+     `--stream-frame-ms=` (0 = the chunk budget only).
      **Since Stage R / R.2b (2026-10-03) a landed column is charged its *occupied* chunks**
      (non-`typesEmpty` bands, at least 1), not `CHUNKS_PER_COLUMN`, and a frame reads at most the 64z
      column count (`BULK_RELOAD_CHUNK_BUDGET/4` = 24). Emptiness is only known after the read, so the

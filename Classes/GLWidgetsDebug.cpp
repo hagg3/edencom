@@ -33,19 +33,25 @@ namespace GLW {
 bool g_dbgRec = false;
 static std::vector<std::pair<std::string, CGRect> > g_dbgRects;
 void debugRecord(const char* what, CGRect r) {
-    if (g_dbgRec && r.size.width > 0.0f && r.size.height > 0.0f) g_dbgRects.push_back(std::make_pair(std::string(what), r));
+    if (g_dbgRec && r.size.width > 0.0f && r.size.height > 0.0f && clipCut(&r)) g_dbgRects.push_back(std::make_pair(std::string(what), r));
 }
 // UI.4b: tappables (art + hit) and drawn text lines (face, asked size), for the density gates.
-struct DbgHit  { std::string what; CGRect art, hit; };
+struct DbgHit  { std::string what; CGRect art, hit; float maxH; bool cut; };   // cut: a list's edge hides part of it
 struct DbgText { std::string text; int face; float pt; };
 static std::vector<DbgHit>  g_dbgHits;
 static std::vector<DbgText> g_dbgText;
-void debugRecordHit(const char* what, CGRect art, CGRect hit) {
+void debugRecordHit(const char* what, CGRect art, CGRect hit, float maxH) {
     if (!g_dbgRec || art.size.width <= 0.0f || art.size.height <= 0.0f) return;
     const bool own = hit.size.width > 0.0f && hit.size.height > 0.0f;
-    DbgHit h = { what, art, own ? hit : art };
+    if (!own) hit = art;
+    const float full = hit.size.height;
+    if (!clipCut(&art) || !clipCut(&hit)) return;
+    DbgHit h = { what, art, hit, maxH, hit.size.height < full - 0.01f };
     g_dbgHits.push_back(h);
 }
+// A list row's rect: a control that spans its row may be as short as the row (36 pt), not the 44 pt floor.
+static std::vector<CGRect> g_dbgRows;
+void debugRecordRow(CGRect r) { if (g_dbgRec) g_dbgRows.push_back(r); }
 void debugRecordText(const char* text, int face, float pt) {
     if (!g_dbgRec) return;
     for (size_t i = 0; i < g_dbgText.size(); i++)
@@ -53,8 +59,8 @@ void debugRecordText(const char* text, int face, float pt) {
     DbgText t = { text, face, pt };
     g_dbgText.push_back(t);
 }
-void debugDropRecorded() { g_dbgRects.clear(); g_dbgHits.clear(); g_dbgText.clear(); }
-void debugRecordControls(bool on) { g_dbgRec = on; g_dbgRects.clear(); g_dbgHits.clear(); g_dbgText.clear(); }
+void debugDropRecorded() { g_dbgRects.clear(); g_dbgHits.clear(); g_dbgText.clear(); g_dbgRows.clear(); }
+void debugRecordControls(bool on) { g_dbgRec = on; debugDropRecorded(); }
 int debugTextUnderFloor(char* buf, int cap, int* total) {
     if (buf && cap > 0) buf[0] = 0;
     int bad = 0, n = 0;
@@ -89,9 +95,15 @@ int debugHitsBad(CGRect safe, char* buf, int cap, int* total, const std::vector<
         n += snprintf(buf + n, cap - n, fmt, bad > 1 ? " " : "", a.what.c_str(), a.hit.origin.x, a.hit.origin.y, a.hit.size.width,
                       a.hit.size.height, b ? b->what.c_str() : "");
     };
+    auto spansRow = [&](const CGRect& h) {
+        if (h.size.height < tok(TOK_ROW) - e) return false;
+        for (const CGRect& r : g_dbgRows)
+            if (std::fabs(r.origin.y - h.origin.y) < e && std::fabs(r.size.height - h.size.height) < e) return true;
+        return false;
+    };
     for (size_t i = 0; i < hs.size(); i++) {
         const CGRect& h = hs[i]->hit;
-        if (h.size.width < tf - e || h.size.height < tf - e) { note("%s%s hit small[%.0f,%.0f %.0fx%.0f]%s", *hs[i], NULL); continue; }
+        if (h.size.width < tf - e || (h.size.height < tf - e && !hs[i]->cut && !spansRow(h))) { note("%s%s hit small[%.0f,%.0f %.0fx%.0f]%s", *hs[i], NULL); continue; }
         if (h.origin.x < safe.origin.x - e || h.origin.y < safe.origin.y - e ||
             h.origin.x + h.size.width > safe.origin.x + safe.size.width + e ||
             h.origin.y + h.size.height > safe.origin.y + safe.size.height + e) { note("%s%s hit outside[%.0f,%.0f %.0fx%.0f]%s", *hs[i], NULL); continue; }
@@ -101,7 +113,7 @@ int debugHitsBad(CGRect safe, char* buf, int cap, int* total, const std::vector<
             const float oy = std::min(a.origin.y + a.size.height, b.origin.y + b.size.height) - std::max(a.origin.y, b.origin.y);
             if (ox <= 1.0f || oy <= 1.0f) continue;
             if (ox >= std::min((float)a.size.width, (float)b.size.width) - 0.5f &&
-                oy >= std::min((float)a.size.height, (float)b.size.height) - 0.5f) continue;   // containment (a Stepper's arrows)
+                oy >= std::min((float)a.size.height, (float)b.size.height) - 0.5f) continue;   // containment
             note("%s%s hit overlaps[%.0f,%.0f %.0fx%.0f] %s", *hs[i], hs[j]);
         }
     }
@@ -114,9 +126,9 @@ int debugChromeOverToken(char* buf, int cap, int* total) {
     int bad = 0, n = 0, seen = 0;
     for (size_t i = 0; i < g_dbgHits.size(); i++) {
         const DbgHit& h = g_dbgHits[i];
-        if (h.what == "toggle" || h.what == "slider" || h.what == "stepper" || h.what == "row" || h.what == "field-ml" || h.what == "tile") continue;
+        if (h.what == "toggle" || h.what == "slider" || h.what == "row" || h.what == "field-ml" || h.what == "hud") continue;
         seen++;
-        const float cap1 = (h.what == "field" ? tok(TOK_FIELD) : tok(TOK_BTN)) + 1.0f;
+        const float cap1 = (h.maxH > 0.0f ? h.maxH : h.what == "field" ? tok(TOK_FIELD) : tok(TOK_BTN)) + 1.0f;
         if (h.art.size.height <= cap1) continue;
         if (bad++ < 4 && buf && n < cap)
             n += snprintf(buf + n, cap - n, "%s%.20s %.0f>%.0f", bad > 1 ? "; " : "", h.what.c_str(), (double)h.art.size.height, cap1 - 1.0f);
@@ -146,7 +158,7 @@ int debugControlsOutside(CGRect sr, char* buf, int cap, int* total, const std::v
     return bad;
 }
 
-// UX.2: two leaf controls (button, toggle, slider, stepper, field) drawn over each other by more than
+// UX.2: two leaf controls (button, toggle, slider, field) drawn over each other by more than
 // 1 point on both axes. `excused` rects (the pause column under a screen opened from it) are skipped.
 int debugControlsOverlap(char* buf, int cap, const std::vector<CGRect>& excused) {
     if (buf && cap > 0) buf[0] = 0;
@@ -168,7 +180,7 @@ int debugControlsOverlap(char* buf, int cap, const std::vector<CGRect>& excused)
             const float oy = std::min(a.origin.y + a.size.height, b.origin.y + b.size.height) - std::max(a.origin.y, b.origin.y);
             if (ox <= 1.0f || oy <= 1.0f) continue;
             if (ox >= std::min((float)a.size.width, (float)b.size.width) - 0.5f &&
-                oy >= std::min((float)a.size.height, (float)b.size.height) - 0.5f) continue;   // one inside the other (a Stepper's arrows)
+                oy >= std::min((float)a.size.height, (float)b.size.height) - 0.5f) continue;   // one inside the other
             if (bad++ < 4 && buf && n < cap)
                 n += snprintf(buf + n, cap - n, "%s%s[%.0f,%.0f %.0fx%.0f]x%s[%.0f,%.0f %.0fx%.0f]", bad > 1 ? " " : "",
                               g_dbgRects[i].first.c_str(), a.origin.x, a.origin.y, a.size.width, a.size.height,

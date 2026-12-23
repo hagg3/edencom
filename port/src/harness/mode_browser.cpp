@@ -487,10 +487,11 @@ int run_browser_selftest_body(bool live) {
         if (at >= 0) { b->showRow(at); }
         if (at >= 0 && b->rowRect(at, &r)) {
             ui_tap_rect(r); tick(2);
-            ui_tap_rect(b->controlRect("download")); tick(1);
+            if (m->showbrowser) { ui_tap_rect(b->controlRect("download")); tick(1); }   // the row tap may have finished it already
             started = b->busy();
-            ui_tap_rect(b->controlRect("download")); tick(2);   // Cancel
+            if (started) { ui_tap_rect(b->controlRect("download")); tick(2); }   // Cancel; a finished download closed the browser
         }
+        if (!m->showbrowser) { ui_menu_to(true); ui_tap_rect(m->controlRect("getworlds")); tick(3); }   // that download finished at once
         const bool again = browser_download(b, m, "1600000103");
         tick_until([m, b] { return !m->showbrowser || !b->busy(); }, 6000, "the conversion");
         std::snprintf(detail, sizeof(detail), "started %d again %d status \"%s\"", started ? 1 : 0, again ? 1 : 0, b->statusText());
@@ -543,7 +544,7 @@ int run_browser_selftest_body(bool live) {
         eden_menu_select(src);
         tick(2);
         WorldNode* node = m->selected_world;
-        check(node && m->shareShown(), "the menu offers Share on a selected world", "");
+        check(node && m->controlRect("share").size.width > 0, "the menu offers Share on a selected world", "");
         const bool started = node && WorldShare::startExport(node, emod::X_OWN, emod::SIGNS_KEEP);
         tick_until([] { return !WorldShare::busy(); }, 6000, "the export");
         std::string out = WorldShare::lastResult();

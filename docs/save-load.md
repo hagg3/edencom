@@ -364,7 +364,8 @@ The port's second world container: an append-only log of per-column zstd records
 - **Save** (`saveEmodWorld`, from `saveWorld` after `endDynamics`, or from `saveWorldKeepDynamics`
   without it — B.5b-1b's evict-save and autosave; a commit zeroes `g_seconds_since_save`): every resident column with a
   `modified` chunk, plus `CREATURES` and `WORLD_HEADER`, in **one** committed batch (the store adds
-  `SUMMARY` + `COMMIT`, one write, `fsync`). Flags are cleared only after the commit is durable; a
+  `SUMMARY` + `COMMIT`, one write, `fsync`). Flags are cleared, and the horizon's cells for those columns
+  replaced ([world-and-terrain.md](world-and-terrain.md) "The horizon grid"), only after the commit is durable; a
   failed commit truncates back and keeps every flag (the `.eden` "save skipped, flags survive"
   contract). No scratch copy, no journal, no threshold, no backup slot. `PROVENANCE` is never
   rewritten; `SIGN_TRAILER` only when the trailer model is dirty (D.3a: the batch carries a new

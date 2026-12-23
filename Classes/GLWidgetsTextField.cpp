@@ -29,7 +29,7 @@ extern "C" void eden_input_pointer_event(int phase, int identity, float x, float
 namespace GLW {
 // --- TextField -----------------------------------------------------------------------------
 
-TextField::TextField() : m_pt(16.0f), m_maxBytes(49), m_lines(1), m_showingPlaceholder(false), m_code(false),
+TextField::TextField() : m_pt(0.0f), m_maxBytes(49), m_lines(1), m_showingPlaceholder(false), m_code(false),
                          m_secure(false), m_kind(EDEN_TEXT_KIND_PLAIN) {
     m_rect = CGRectMake(0, 0, 0, 0);
     m_keep = CGRectMake(0, 0, 0, 0);
@@ -59,37 +59,35 @@ void TextField::rebuild() {
     else if (shown.empty() && !m_placeholder.empty()) { shown = m_placeholder; m_showingPlaceholder = true; }
     m_shown = shown;
     if (shown.empty()) { m_label.clear(); return; }
-    // FT.10: Rubik (the body face), sized to read like the old Jersey pt, with a tight line pitch.
-    const float pt = m_pt / 1.28f;
-    m_label.setLead(1.15f);
-    if (m_lines > 1 && m_rect.size.width > du(12)) {
-        m_label.set(shown.c_str(), pt, UITextAlignmentLeft, m_rect.size.width - du(12), FACE_BODY, m_lines);
+    m_pt = txt(TXT_BODY);
+    if (m_lines > 1 && m_rect.size.width > osPt(12)) {
+        m_label.set(shown.c_str(), TXT_BODY, UITextAlignmentLeft, m_rect.size.width - osPt(12), m_lines);
         return;
     }
-    m_label.set(shown.c_str(), pt, UITextAlignmentLeft, 0.0f, FACE_BODY);
+    m_label.set(shown.c_str(), TXT_BODY, UITextAlignmentLeft);
     // One line never shrinks or overflows: past the field's width the head is dropped so the caret
     // end stays visible. (An over-long raster used to exceed the texture cap and get squashed
     // smaller with every character typed.)
-    const float avail = m_rect.size.width - du(12);
+    const float avail = m_rect.size.width - osPt(12);
     for (int i = 0; i < 4 && avail > 0 && m_label.width() > avail && shown.size() > 1; i++) {
         size_t cut = (size_t)((float)shown.size() * (1.0f - avail / m_label.width())) + 1;
         if (cut >= shown.size()) cut = shown.size() - 1;
         while (cut < shown.size() - 1 && ((unsigned char)shown[cut] & 0xC0) == 0x80) cut++;
         shown.erase(0, cut);
-        m_label.set(shown.c_str(), pt, UITextAlignmentLeft, 0.0f, FACE_BODY);
+        m_label.set(shown.c_str(), TXT_BODY, UITextAlignmentLeft);
     }
 }
 
 void TextField::setLines(int n) { m_lines = n < 1 ? 1 : n; rebuild(); }
 
-float TextField::heightForLines(int n) const { return n * (m_pt / 1.28f) * 1.15f + du(10); }   // Label::lineHeight (FT.10)
+float TextField::heightForLines(int n) const { return n * txt(TXT_BODY) + osPt(10); }
 
 // Re-announces the IME area only when the rect moved: screens lay out every frame, and
 // SDL_StartTextInput per frame is a keyboard re-show request per frame on iOS.
 void TextField::setRect(CGRect r) {
     const bool moved = r.origin.x != m_rect.origin.x || r.origin.y != m_rect.origin.y ||
                        r.size.width != m_rect.size.width || r.size.height != m_rect.size.height;
-    const bool rewrap = r.size.width != m_rect.size.width;
+    const bool rewrap = r.size.width != m_rect.size.width || m_pt != txt(TXT_BODY);   // or the menu scale moved
     m_rect = r;
     if (moved && focused()) announce();
     if (rewrap) rebuild();
@@ -101,8 +99,6 @@ void TextField::setKeepVisible(CGRect r) {
     m_keep = r;
     if (moved && focused()) announce();
 }
-
-void TextField::setPointSize(float pt) { if (pt == m_pt) return; m_pt = pt; rebuild(); }
 
 void TextField::setText(const char* utf8) {
     m_text = utf8 ? utf8 : "";
@@ -216,9 +212,9 @@ void TextField::render() const {
     focusAdd(this, 0, FI_FIELD, m_rect);
     focusRing(this, 0, m_rect);
     if (m_label.empty()) return;
-    const float yTop = m_lines > 1 ? m_rect.origin.y + m_rect.size.height - du(5)   // top-aligned
+    const float yTop = m_lines > 1 ? m_rect.origin.y + m_rect.size.height - osPt(5)   // top-aligned
                                    : m_rect.origin.y + (m_rect.size.height + m_label.height()) * 0.5f;
-    m_label.draw(m_rect.origin.x + du(6), yTop, m_showingPlaceholder ? kPlaceholder : kText);
+    m_label.draw(m_rect.origin.x + osPt(6), yTop, m_showingPlaceholder ? kPlaceholder : kText);
 }
 
 

@@ -75,7 +75,10 @@ void bindTextureNow(GLuint t);       // a backend upload binds its own texture (
 // name; when the driver hands that name to the next texCreate, an elided bind sent the new texture's
 // image, filters and mip chain into whatever was really bound (the UI icon atlas, on a tester's Windows).
 void bindTextureForUpload(GLuint t);
+void depthRangeNow(GLfloat n, GLfloat f);   // RD.7c: R::depthRange, stated at every draw
 void depthWriteNow(bool on);         // before glClear: a depth clear honours the depth mask
+void scissorNow(bool on, GLint x, GLint y, GLsizei w, GLsizei h);   // R::setClip / clearClip; pixels
+bool scissorSuspend(bool suspend);   // around a clear: true if a scissor was on and is now off
 void applyRenderer(const R::State& s, GLuint tex);   // a draw: its own state, as deltas
 void forgetTexture(GLuint name);     // glDeleteTextures: GL reverts a deleted binding to 0
 

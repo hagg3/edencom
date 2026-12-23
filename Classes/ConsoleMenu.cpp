@@ -3,13 +3,13 @@
 //  Eden
 //
 //  Stage C / C.3: see ConsoleMenu.h. The shape is SettingsMenu's (a railFrame panel, the kit's rail,
-//  a row-snapped ScrollView, one touch claim) with three differences: the world keeps running behind
+//  a ScrollView, one touch claim) with three differences: the world keeps running behind
 //  it, it owns a TextField that stays focused, and the scrollback is lines of text, not settings rows.
 //
 //  COST. A scrollback line is one Label (a texture per wrapped line), built the first frame the Console
 //  or strip shows it and kept, keyed by Console::scrollbackSerial(), until it falls out of the 200 kept
 //  -- never rebuilt per frame (docs/ui.md). The Variables and Help tabs build their rows (about 130
-//  TwoLineRows) the first time they are shown and keep them until the screen's width or u() changes.
+//  TwoLineRows) the first time they are shown and keep them until the screen's width or the menu scale changes.
 //
 
 #include "ConsoleMenu.h"
@@ -98,8 +98,8 @@ void ConsoleMenu::open(){
     m_newBelow=false;
     m_touchScroll=m_touchRail=-1;
     m_downButton=CB_NONE;
-    m_scroll.endDrag();
-    m_infoScroll.endDrag();
+    m_scroll.stop();
+    m_infoScroll.stop();
     m_rail.setHeld(-1);
     m_builtU=0;                     // re-flow: the screen may have changed shape since the last visit
     for(int t=0;t<TABS;t++){ for(size_t i=0;i<m_info[t].size();i++) delete m_info[t][i]; m_info[t].clear(); }   // rebuilt on show: cvars registered since
@@ -150,7 +150,7 @@ void ConsoleMenu::showTab(int t){
     if(t>=TAB_CHAT&&!MpWorld::active()) return;      // MP.7: the session tiles exist in a session only
     m_tab=t;
     m_infoScroll.setFirst(0);
-    m_infoScroll.endDrag();
+    m_infoScroll.stop();
     if(t==TAB_CHAT){ ChatFeed::markSeen(); m_follow=true; m_newBelow=false; }
     configureField();
     layout();
@@ -356,21 +356,21 @@ void ConsoleMenu::syncScrollback(){
     const std::vector<Console::Line>& sb=srcLines();
     const unsigned serial=srcSerial();
     const unsigned base=serial-(unsigned)sb.size();
-    const float textW=m_scrollArea.size.width-du(16);
+    const float textW=m_scrollArea.size.width-osPt(16);
     const int srcTab=m_tab==TAB_CHAT?1:0;
     if(srcTab!=m_srcTab){   // MP.7: another source's serials: the cache is not this one's
         m_srcTab=srcTab;
-        // Q.1 F25: keep each tab's rasterised lines; swap the other tab's in (rebuilt below only if u()/width changed)
+        // Q.1 F25: keep each tab's rasterised lines; swap the other tab's in (rebuilt below only if the menu scale or width changed)
         m_cache.swap(m_cacheOther);
         std::swap(m_builtU,m_builtUOther);
         std::swap(m_builtW,m_builtWOther);
         m_lastSerial=serial;
         m_follow=true; m_newBelow=false;
     }
-    if(m_builtU!=u()||m_builtW!=textW){
+    if(m_builtU!=osPt(1)||m_builtW!=textW){
         for(std::map<unsigned,Cached*>::iterator it=m_cache.begin();it!=m_cache.end();++it) delete it->second;
         m_cache.clear();
-        m_builtU=u(); m_builtW=textW;
+        m_builtU=osPt(1); m_builtW=textW;
     }
     // Free what fell out of the kept range (the oldest lines, or all of them after `clear`).
     while(!m_cache.empty()&&m_cache.begin()->first<base){ delete m_cache.begin()->second; m_cache.erase(m_cache.begin()); }
@@ -379,8 +379,8 @@ void ConsoleMenu::syncScrollback(){
         if(m_cache.count(key)) continue;
         Cached* c=new Cached();
         c->kind=sb[i].kind;
-        c->label.set(sb[i].text.empty()?" ":sb[i].text.c_str(),du(15),UITextAlignmentLeft,textW>du(40)?textW:du(40),FACE_BODY);
-        c->height=c->label.height()+du(3);
+        c->label.set(sb[i].text.empty()?" ":sb[i].text.c_str(),TXT_BODY, UITextAlignmentLeft,textW>osPt(40)?textW:osPt(40));
+        c->height=c->label.height()+osPt(3);
         m_cache[key]=c;
     }
     if(serial!=m_lastSerial){
@@ -451,17 +451,17 @@ void ConsoleMenu::pickRow(int tab,int index){
 // layout
 // ---------------------------------------------------------------------------------------------
 void ConsoleMenu::buildLabels(){
-    m_title.set(m_tab==TAB_CHAT?"Chat":m_tab==TAB_PLAYERS?"Players":"Console",du(32),UITextAlignmentCenter);
+    m_title.set(m_tab==TAB_CHAT?"Chat":m_tab==TAB_PLAYERS?"Players":"Console",TXT_TITLE, UITextAlignmentCenter);
     m_titleTab=m_tab;
-    m_back.setLabel("Back",du(20));       m_back.sizeToFit();
+    m_back.setLabel("Back");       m_back.sizeToFit();
     // C.11: "Menu" while collapsed says the rail (Chat/Console/Sessions...) is behind it.
-    m_collapse.setLabel(m_collapsed?"Menu":"Collapse",du(20)); m_collapse.sizeToFit();
-    m_tabsChip.setLabel("Tabs",txt(TXT_BTN));   m_tabsChip.sizeToFit(7.0f);
-    m_run.setLabel(m_tab==TAB_CHAT?"Send":"Run",du(20)); m_run.setTone(GLW::Button::TONE_POSITIVE); m_run.sizeToFit();
-    m_tabBtn.setLabel("Tab",txt(TXT_BTN));      m_tabBtn.sizeToFit(7.0f);
-    m_up.setLabel("Up",txt(TXT_BTN));           m_up.sizeToFit(7.0f);
-    m_down.setLabel("Down",txt(TXT_BTN));       m_down.sizeToFit(7.0f);
-    m_newPill.setLabel("New lines",txt(TXT_BTN)); m_newPill.sizeToFit(7.0f);
+    m_collapse.setLabel(m_collapsed?"Menu":"Collapse"); m_collapse.sizeToFit();
+    m_tabsChip.setLabel("Tabs");   m_tabsChip.sizeToFit(7.0f);
+    m_run.setLabel(m_tab==TAB_CHAT?"Send":"Run"); m_run.setTone(GLW::Button::TONE_POSITIVE); m_run.sizeToFit();
+    m_tabBtn.setLabel("Tab");      m_tabBtn.sizeToFit(7.0f);
+    m_up.setLabel("Up");           m_up.sizeToFit(7.0f);
+    m_down.setLabel("Down");       m_down.sizeToFit(7.0f);
+    m_newPill.setLabel("New lines"); m_newPill.sizeToFit(7.0f);
 }
 
 // C.4: railFrame(), unless an on-screen keyboard reaches into it. Then the panel runs from just above
@@ -480,30 +480,29 @@ static void placeBtn(GLW::Button& b,CGRect slot,float artH){
 RailFrame ConsoleMenu::frame(float kbTop){
     RailFrame f=railFrame();
     m_noRail=false;
-    if(kbTop<=0||kbTop+du(6)<=f.panel.origin.y) return f;
+    if(kbTop<=0||kbTop+osPt(6)<=f.panel.origin.y) return f;
     m_noRail=true;
     const CGRect safe=safeRect();   // I.2
-    const float bottom=kbTop+du(6), top=safe.origin.y+safe.size.height-du(6);
+    const float bottom=kbTop+osPt(6), top=safe.origin.y+safe.size.height-osPt(6);
     f.panel=CGRectMake(f.panel.origin.x,bottom,f.panel.size.width,std::max(0.0f,top-bottom));
-    const float pad=du(9), gap=du(6), barH=du(29), barW=du(18);
+    // railFrame()'s title bar and insets, in the shorter panel.
+    const float pad=tok(TOK_INSET), barW=barColumn(18), line=osPt(3), barPad=line+osPt(6), barH=tok(TOK_BAR);
     const float left=f.panel.origin.x+pad, right=f.panel.origin.x+f.panel.size.width-pad;
-    const float barTop=top-du(7);
-    f.titlebar=CGRectMake(left,barTop-barH,right-left-du(6),barH);   // UX.2 (B7): same right margin as railFrame()
-    const float bodyTop=barTop-barH-pad, bodyBot=bottom+pad;
+    f.titlebar=CGRectMake(f.panel.origin.x+barPad,top-line-barH,f.panel.size.width-2*barPad,barH);
+    const float bodyTop=f.titlebar.origin.y-line, bodyBot=bottom+pad;
     const float bodyH=std::max(0.0f,bodyTop-bodyBot);
     f.rail=CGRectMake(left,bodyBot,0,bodyH);
     f.bar=CGRectMake(right-barW,bodyBot,barW,bodyH);
-    f.content=CGRectMake(left,bodyBot,right-barW-gap-left,bodyH);
+    f.content=CGRectMake(left,bodyBot,right-barW-barColumn(4)-left,bodyH);
     return f;
 }
 
 void ConsoleMenu::layout(){
     syncRail();
     const float tf=touchFloor();
-    const float pad=du(8);
+    const float pad=osPt(8);
     const float toolH=std::max(tok(TOK_BTN),tf);
-    m_field.setPointSize(txt(TXT_FIELD));
-    const float lh=du(15)*1.28f+du(3);              // one unwrapped scrollback line
+    const float lh=txt(TXT_BODY)+osPt(3);              // one unwrapped scrollback line
 
     // C.4: where the on-screen keyboard is (0: none). Only the views with the input care; the
     // Variables/Help tabs blur the field, so the keyboard is on its way down there.
@@ -523,21 +522,22 @@ void ConsoleMenu::layout(){
         m_builtU=0;
     }
     if(m_field.lines()!=(strip()?1:2)) m_field.setLines(strip()?1:2);
-    const bool relabel=m_labelsU!=u()||m_labelsCollapsed!=m_collapsed||m_title.empty()||m_titleTab!=m_tab;
-    if(relabel){ buildLabels(); m_labelsU=u(); m_labelsCollapsed=m_collapsed; }
+    const bool relabel=m_labelsU!=osPt(1)||m_labelsCollapsed!=m_collapsed||m_title.empty()||m_titleTab!=m_tab;
+    if(relabel){ buildLabels(); m_labelsU=osPt(1); m_labelsCollapsed=m_collapsed; }
 
     if(strip()){
         // STRIP: top-docked, as wide as the screen less a margin, so the world shows underneath.
         // Above a keyboard it drops lines (down to one) rather than reach under it.
         // I.3 (its --fit-selftest found it): inside the safe rect, clear of the island.
         const CGRect safe=safeRect();
-        const float margin=du(12), top=safe.origin.y+safe.size.height;
+        const float margin=osPt(12), top=safe.origin.y+safe.size.height;
         const float fieldH=m_field.heightForLines(1);
-        const float rowH=std::max(fieldH,std::max(tf,du(30)));
+        const float rowH=std::max(fieldH,std::max(tf,osPt(30)));
         float panelW=safe.size.width-2*margin;
         int lines=m_stripLines;
-        if(kb>0) while(lines>1&&pad+lh*lines+pad+rowH+pad>top-margin-kb-du(6)) lines--;
-        const float textH=lh*lines;
+        if(kb>0) while(lines>1&&pad+lh*lines+pad+rowH+pad>top-margin-kb-osPt(6)) lines--;
+        const float bh=std::max(osPt(29),tf);
+        const float textH=std::max(lh*lines,bh-pad);   // Back and Run clear each other
         const float panelH=pad+textH+pad+rowH+pad;
         m_noRail=false;
         m_panel=CGRectMake(safe.origin.x+margin,top-margin-panelH,panelW,panelH);
@@ -545,24 +545,23 @@ void ConsoleMenu::layout(){
         if(World::getWorld&&World::getWorld->hud){
             const CGRect g=CGRectMake(World::getWorld->hud->rmenu.origin.x,World::getWorld->hud->rmenu.origin.y,World::getWorld->hud->rmenu.size.width,World::getWorld->hud->rmenu.size.height);
             if(g.size.width>0&&g.origin.y+g.size.height>m_panel.origin.y&&g.origin.x+g.size.width>m_panel.origin.x&&g.origin.x<m_panel.origin.x+m_panel.size.width*0.5f){
-                const float nx=g.origin.x+g.size.width+du(6);
+                const float nx=g.origin.x+g.size.width+osPt(6);
                 m_panel.size.width-=nx-m_panel.origin.x; m_panel.origin.x=nx; panelW=m_panel.size.width;
             }
         }
         // Expand and Back, top right (the lines' width stops short of them, see below). The auto
         // strip has no Expand: the keyboard's going expands it.
-        const float bw=m_back.fitWidth(), cw=m_autoStrip?0.0f:m_collapse.fitWidth()+du(6);
-        const float by=m_panel.origin.y+panelH-pad-std::max(du(29),tf);
-        const float bh=std::max(du(29),tf);
+        const float bw=m_back.fitWidth(), cw=m_autoStrip?0.0f:m_collapse.fitWidth()+osPt(6);
+        const float by=m_panel.origin.y+panelH-pad-bh;
         placeBtn(m_back,CGRectMake(m_panel.origin.x+panelW-pad-bw,by,0,bh),tok(TOK_BAR_BTN));
         placeBtn(m_collapse,CGRectMake(m_panel.origin.x+panelW-pad-bw-cw,by,0,bh),tok(TOK_BAR_BTN));
         placeBtn(m_run,CGRectMake(m_panel.origin.x+panelW-pad-m_run.fitWidth(),m_panel.origin.y+pad,0,rowH),tok(TOK_BTN));
         m_inputRect=CGRectMake(m_panel.origin.x+pad,m_panel.origin.y+pad,
-                               panelW-pad*2-m_run.fitWidth()-du(6),rowH);
+                               panelW-pad*2-m_run.fitWidth()-osPt(6),rowH);
         m_field.setRect(centredIn(m_inputRect,fieldH));
         m_field.setHitRect(hitFor(m_field.rect()));
         m_scrollArea=CGRectMake(m_panel.origin.x+pad,m_panel.origin.y+pad+rowH+pad,
-                                panelW-pad*2-bw-cw-du(12),textH);
+                                panelW-pad*2-bw-cw-osPt(12),textH);
         m_stripRect=m_scrollArea;
         m_content=m_panel;
         syncScrollback();
@@ -575,7 +574,7 @@ void ConsoleMenu::layout(){
     placeBtn(m_back,CGRectMake(T.origin.x,T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
     placeBtn(m_collapse,CGRectMake(T.origin.x+T.size.width-m_collapse.fitWidth(),T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
     // C.11: with the keyboard up there is no rail; a chip beside Back hints at it and a tap lowers the keyboard.
-    placeBtn(m_tabsChip,CGRectMake(T.origin.x+m_back.fitWidth()+du(6),T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
+    placeBtn(m_tabsChip,CGRectMake(T.origin.x+m_back.fitWidth()+osPt(6),T.origin.y,0,T.size.height),tok(TOK_BAR_BTN));
     m_titleY=f.titleY(m_title);
     m_rail.setRect(f.rail);
     m_rail.setSelected(tileOfTab(m_tab));
@@ -598,14 +597,14 @@ void ConsoleMenu::layout(){
                 else if(c->apply==Console::APPLY_NEXT_WORLD||c->apply==Console::APPLY_NEXT_CONVERT) h+=" (applies when a world opens)";
                 r->hint=h;
             }
-            r->row.build(r->title.c_str(),r->hint.c_str(),f.content.size.width,0,0,0,du(22));
+            r->row.build(r->title.c_str(),r->hint.c_str(),f.content.size.width,0,0);
             r->row.setLast(i+1==rows.size());
             r->height=r->row.height();
             heights[i]=r->height;
         }
         m_infoScroll.setBarRect(m_bar);
         m_infoScroll.setRowHeights(heights.empty()?NULL:&heights[0],(int)heights.size(),f.content.size.height);
-        for(int i=m_infoScroll.first();i<(int)rows.size()&&i<m_infoScroll.first()+m_infoScroll.visible();i++)
+        for(int i=m_infoScroll.shownFrom();i<m_infoScroll.shownTo();i++)
             rows[(size_t)i]->row.setOrigin(f.content.origin.x,f.content.origin.y+f.content.size.height-m_infoScroll.rowOffset(i));
         return;
     }
@@ -622,9 +621,9 @@ void ConsoleMenu::layout(){
     m_toolsRect=CGRectMake(C.origin.x+pad,C.origin.y+pad+inputRowH+pad*0.5f,C.size.width-pad*2,toolH);
     const float ty=m_toolsRect.origin.y;
     float right=m_toolsRect.origin.x+m_toolsRect.size.width;
-    placeBtn(m_down,CGRectMake(right-m_down.fitWidth(),ty,0,toolH),tok(TOK_BTN)); right-=m_down.fitWidth()+du(6);
-    placeBtn(m_up,CGRectMake(right-m_up.fitWidth(),ty,0,toolH),tok(TOK_BTN));     right-=m_up.fitWidth()+du(6);
-    placeBtn(m_tabBtn,CGRectMake(right-m_tabBtn.fitWidth(),ty,0,toolH),tok(TOK_BTN)); right-=m_tabBtn.fitWidth()+du(10);
+    placeBtn(m_down,CGRectMake(right-m_down.fitWidth(),ty,0,toolH),tok(TOK_BTN)); right-=m_down.fitWidth()+osPt(6);
+    placeBtn(m_up,CGRectMake(right-m_up.fitWidth(),ty,0,toolH),tok(TOK_BTN));     right-=m_up.fitWidth()+osPt(6);
+    placeBtn(m_tabBtn,CGRectMake(right-m_tabBtn.fitWidth(),ty,0,toolH),tok(TOK_BTN)); right-=m_tabBtn.fitWidth()+osPt(10);
     // The anchor, then the completion candidates in what is left of the row.
     {
         char buf[64];
@@ -633,12 +632,12 @@ void ConsoleMenu::layout(){
         else std::snprintf(buf,sizeof(buf),"anchor: under you");
         if(m_anchorText!=buf||(m_anchor.empty()&&buf[0])||relabel){
             m_anchorText=buf;
-            if(buf[0]) m_anchor.set(buf,du(15),UITextAlignmentLeft,0.0f,FACE_BODY);
+            if(buf[0]) m_anchor.set(buf,TXT_BODY, UITextAlignmentLeft);
             else m_anchor.clear();
         }
     }
     const float anchorX=right-m_anchor.width();
-    m_toolsRect.size.width=std::max<float>(0.0f,anchorX-m_toolsRect.origin.x-du(8));   // the candidates' room
+    m_toolsRect.size.width=std::max<float>(0.0f,anchorX-m_toolsRect.origin.x-osPt(8));   // the candidates' room
     const float areaBottom=m_toolsRect.origin.y+toolH+pad*0.5f;
     m_scrollArea=CGRectMake(C.origin.x+pad,areaBottom,C.size.width-pad*2,C.origin.y+C.size.height-areaBottom-pad*0.5f);
     m_scroll.setBarRect(CGRectMake(m_bar.origin.x,m_scrollArea.origin.y,m_bar.size.width,m_scrollArea.size.height));
@@ -649,18 +648,18 @@ void ConsoleMenu::layout(){
     std::vector<float> heights(sb.size());
     for(size_t i=0;i<sb.size();i++){
         std::map<unsigned,Cached*>::iterator it=m_cache.find(base+(unsigned)i);
-        heights[i]=it!=m_cache.end()?it->second->height:du(20);
+        heights[i]=it!=m_cache.end()?it->second->height:osPt(20);
     }
     m_scroll.setRowHeights(heights.empty()?NULL:&heights[0],(int)heights.size(),m_scrollArea.size.height);
-    if(m_follow&&!heights.empty()) m_scroll.ensureVisible((int)heights.size()-1);
+    if(m_follow&&!m_scroll.atEnd()) m_scroll.setOffset(m_scroll.maxOffset());
     // The completion candidates: one wrapped line in the body face, rebuilt only when they change.
     if(m_builtMatches!=m_matches||m_builtMatchW!=m_toolsRect.size.width||relabel){
         m_builtMatches=m_matches; m_builtMatchW=m_toolsRect.size.width;
-        if(m_matches.empty()||m_toolsRect.size.width<du(40)) m_matchLabel.clear();
-        else m_matchLabel.set(m_matches.c_str(),du(15),UITextAlignmentLeft,m_toolsRect.size.width,FACE_BODY);
+        if(m_matches.empty()||m_toolsRect.size.width<osPt(40)) m_matchLabel.clear();
+        else m_matchLabel.set(m_matches.c_str(),TXT_BODY, UITextAlignmentLeft,m_toolsRect.size.width);
     }
     const CGRect sa=m_scrollArea;
-    placeBtn(m_newPill,CGRectMake(sa.origin.x+sa.size.width-m_newPill.fitWidth()-du(6),sa.origin.y+du(6),0,std::max(du(26),tf)),tok(TOK_BAR_BTN));
+    placeBtn(m_newPill,CGRectMake(sa.origin.x+sa.size.width-m_newPill.fitWidth()-osPt(6),sa.origin.y+osPt(6),0,std::max(osPt(26),tf)),tok(TOK_BAR_BTN));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -687,9 +686,9 @@ int ConsoleMenu::hitButton(float mx,float my) const{
     return CB_NONE;
 }
 
-// The scrollback moved by the player's hand: "following" is whether the last row is in view.
+// The scrollback moved by the player's hand: "following" is whether it is at its end.
 void ConsoleMenu::scrolled(){
-    m_follow=m_scroll.first()+m_scroll.visible()>=m_scroll.total();
+    m_follow=m_scroll.atEnd();
     if(m_follow) m_newBelow=false;
 }
 
@@ -706,15 +705,19 @@ bool ConsoleMenu::lineBackToField(int index){
 }
 
 void ConsoleMenu::update(float etime){
-    (void)etime;
     if(!m_open) return;
     configureField();
+    m_rail.update(etime);
+    m_infoScroll.update(etime);
+    const bool glide=m_scroll.gliding();
+    m_scroll.update(etime);
+    if(glide) scrolled();
     layout();
     const bool consoleTab=inputTab();
     GLW::ScrollView& scroll=consoleTab?m_scroll:m_infoScroll;
     if(m_tab==TAB_CHAT&&m_follow) ChatFeed::markSeen();
 
-    if(int wheel=eden_ui_take_wheel()){
+    if(float wheel=eden_ui_take_scroll()){
         if(!strip()){
             scroll.scrollBy(-wheel);
             if(consoleTab) scrolled();
@@ -809,22 +812,23 @@ void ConsoleMenu::update(float etime){
             // A tap, not a scroll.
             if((consoleTab||m_collapsed)&&m_field.hit(mx,my)){ m_field.focus(); continue; }
             if(strip()) continue;
+            if(!inRectPt(consoleTab?m_scrollArea:m_content,mx,my)) continue;
             if(consoleTab){
                 const float top=m_scrollArea.origin.y+m_scrollArea.size.height;
                 const int n=(int)srcLines().size();
                 const unsigned base=srcSerial()-(unsigned)n;
-                for(int k=m_scroll.first();k<n&&k<m_scroll.first()+m_scroll.visible();k++){
+                for(int k=m_scroll.shownFrom();k<n&&k<m_scroll.shownTo();k++){
                     std::map<unsigned,Cached*>::iterator it=m_cache.find(base+(unsigned)k);
                     if(it==m_cache.end()) continue;
                     const float y=top-m_scroll.rowOffset(k);
-                    if(my<=y&&my>y-it->second->height&&mx>=m_scrollArea.origin.x&&mx<=m_scrollArea.origin.x+m_scrollArea.size.width){
+                    if(my<=y&&my>y-it->second->height){
                         lineBackToField(k);
                         break;
                     }
                 }
             }else{
                 std::vector<InfoRow*>& rows=m_info[m_tab];
-                for(int k=m_infoScroll.first();k<(int)rows.size()&&k<m_infoScroll.first()+m_infoScroll.visible();k++)
+                for(int k=m_infoScroll.shownFrom();k<(int)rows.size()&&k<m_infoScroll.shownTo();k++)
                     if(rows[(size_t)k]->row.hit(mx,my)){ pickRow(m_tab,k); break; }
             }
         }
@@ -840,15 +844,15 @@ void ConsoleMenu::drawScrollback(CGRect area){
     m_visSerials.clear();
     const std::vector<Console::Line>& sb=srcLines();
     const unsigned base=srcSerial()-(unsigned)sb.size();
-    const int first=m_scroll.first();
-    const int last=std::min((int)sb.size(),first+m_scroll.visible());
     const float top=area.origin.y+area.size.height;
-    for(int k=first;k<last;k++){
+    clipTo(area);
+    for(int k=m_scroll.shownFrom();k<m_scroll.shownTo();k++){
         std::map<unsigned,Cached*>::iterator it=m_cache.find(base+(unsigned)k);
         if(it==m_cache.end()) continue;
-        it->second->label.draw(area.origin.x+du(8),top-m_scroll.rowOffset(k),lineColor(it->second->kind));
+        it->second->label.draw(area.origin.x+osPt(8),top-m_scroll.rowOffset(k),lineColor(it->second->kind));
         m_visSerials.push_back(base+(unsigned)k);
     }
+    clipOff();
 }
 
 // The strip: the newest lines that fit its fixed text box, newest nearest the input.
@@ -877,7 +881,7 @@ void ConsoleMenu::render(){
     if(strip()){
         // MP.14: translucent, so the game behind the bar stays visible; text stays dark on a light face.
         {
-            const float t=2*u();
+            const float t=keyline(2);
             const Color face={kContentFace.r,kContentFace.g,kContentFace.b,0.55f};
             const CGRect& P=m_panel;
             fill(P,face);
@@ -907,15 +911,17 @@ void ConsoleMenu::render(){
             // tool row: candidates left, anchor, then Tab / Up / Down
             if(!m_matchLabel.empty()) m_matchLabel.draw(m_toolsRect.origin.x,m_toolsRect.origin.y+(m_toolsRect.size.height+m_matchLabel.height())*0.5f,kTextSecondary);
             if(!m_anchor.empty())
-                m_anchor.draw(m_tabBtn.rect().origin.x-du(10)-m_anchor.width(),
+                m_anchor.draw(m_tabBtn.rect().origin.x-osPt(10)-m_anchor.width(),
                               m_toolsRect.origin.y+(m_toolsRect.size.height+m_anchor.lineHeight())*0.5f,kTextSecondary);
             m_tabBtn.render(); m_up.render(); m_down.render();
             m_field.render();
             m_run.render();
         }else{
             std::vector<InfoRow*>& rows=m_info[m_tab];
-            for(int k=m_infoScroll.first();k<(int)rows.size()&&k<m_infoScroll.first()+m_infoScroll.visible();k++)
-                rows[(size_t)k]->row.render();
+            clipTo(m_content);
+            for(int k=m_infoScroll.shownFrom();k<m_infoScroll.shownTo();k++) rows[(size_t)k]->row.render();
+            clipOff();
+            border(m_content,keyline(1),kPanelLine);   // over the cut rows' ends
             m_infoScroll.render();
         }
     }

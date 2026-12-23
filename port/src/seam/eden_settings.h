@@ -55,6 +55,8 @@ int         eden_atmo_tier(void);
 int         eden_atmo_element(int e);
 void        eden_atmo_set_override(int tier);
 int         eden_atmo_override(void);
+void        eden_horizon_set_override(int mode);   // RD.7f: --horizon= (0 Off, 1 Near, 2 Far; -1 none)
+int         eden_horizon_override(void);
 void        eden_weather_set_override(int kind);
 int         eden_weather_override(void);
 int         eden_weather_enabled(void);

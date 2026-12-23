@@ -1,24 +1,49 @@
+# Beta 0.9
+
+## New
+- **See much farther:** *Settings > Video > Horizon* draws simple, far-off land past your render distance, out to 512 (Near) or 1024 (Far) blocks. It's Near to start with on computers and newer iPhones and iPads, off on older ones, and works at once, but not in multiplayer.
+- **New look for every menu:** Home, My Worlds, New World, Settings, Get Worlds, Multiplayer, Mods, pop-ups and the pause menu share one design, with sharper text and more on screen.
+- **Same size everywhere:** menus are the same physical size on every phone, tablet and window. On a computer, *UI scale* now picks a size to suit the window (and shows which), with a new 175% step to choose.
+- **Lists scroll like a phone's:** drag and flick on touch, wheel or bar with a mouse.
+- **My Worlds shows the selected world:** its photo, type, height and file size, with a big Play button.
+- **Get Worlds:** search sits on top of the list, and "Load more worlds" is its last row, with a wide Download button under the chosen world.
+- **Multiplayer:** a Suggested tab with the busiest servers, and an arrow on each server for its details.
+- **Simpler settings:** options show side by side, open as a list, or slide between steps, instead of one at a time with arrows.
+- **Pause menu:** Resume on top, everything else in two columns. The crosshair no longer shows over it.
+- **Pop-ups:** Cancel is always on the left, and long messages wrap to fit.
+- **Easier page arrows** in the block picker on small screens.
+- **Clearer photos at high render distances:** taking a photo now thins the fog at every setting. At 12 and 16 it used to do little or make it thicker.
+- **Mod menus** get the new look too: short lists of choices show side by side, longer ones open as a list, and there's a new `rotate-cw` icon.
+- **Raising render distance now says what to do:** if you raise it inside a world, a pop-up on leaving Settings asks you to reopen the world.
+
+## Controller
+- **The left stick now walks on iPhone and iPad.**
+- **B goes back** in menus, the pause menu and the block and colour pickers. Start and Back work there too.
+- **Other buttons no longer press hidden things** while a menu is open.
+- **No more stuck buttons:** jump ends when you let go of A, and unplugging a controller lets go of everything it held. A second connected controller takes over.
+- **Mining or building at nothing keeps your tool,** with a controller or a mouse.
+
+## Performance
+- **Smoother teleports on slower devices:** the first moments after a teleport no longer save, load and build terrain all in one long frame.
+
 # Beta 0.8
 
 ## New
-- **Small blocks toggle (Settings > Experiments, off by default):** half and quarter blocks only work while it is on; turning it off hides the size control and keeps whole-block building. Existing small blocks in a world stay.
-- **Half-block mining fixed:** in Half blocks mode, a quarter block sitting in any corner of a half-size cell could not be mined or painted; now it breaks like every other block.
-- **Newer Eden worlds are refused clearly:** a `.eden` saved by a newer Eden (its variable-size column format) now stops at import with "saved by a newer version of Eden … share it from Eden" instead of loading as garbage.
-- **Version 6 stamp never written:** a world stamped `version 6` over ordinary columns now converts and exports as version 5, so no Emod file carries a stamp that a newer Eden reads as its variable-size format.
-- **Newer command-block scripts explain themselves:** a script word from a newer Eden (`repeat`, `while`, `else`, `end`, `let`, `clone`, `title`, `msg`, `weather`, `lightning`, `press`, `stop`, or a `$` value) now says "Needs a newer Eden script feature: repeat" instead of "Unknown command". The rest of the script still runs, as before.
-- **No more floating door or golden cube:** choosing a door, golden cube, portal or flower to build no longer leaves a small copy of its icon floating in the middle of the screen.
-- **Removed signs in multiplayer:** a sign a newer Eden player removes now disappears for you too (it used to stay as a blank sign).
-- **Named world folders:** a new, imported or converted world's folder is named after the world (e.g. `1764000000-cast` for "Castle") instead of random letters. Existing worlds keep their folders.
+- **Small blocks toggle** to enable the feature under Experiments Settings (off by default).
+- **Breaking half-blocks now works better** 
+- **Fixed floating icons of special blocks when armed* 
+- **Fixed ghost signs in multiplayer**
+- **Better named world folders** (e.g. `1764000000-cast` for "Castle") instead of random letters.
 
 ## Performance
-- **Farther view by default on desktop:** the Default graphics preset (and new installs) now loads 12 chunks around you instead of 9, close to the original game's view. Players who chose a render distance keep theirs; iPhone and iPad keep 9. Applies the next time a world is opened.
-- **No freeze when a world opens, and smoother flying and teleporting:** the world now builds its terrain a few chunks a frame, nearest to you first, instead of all at once. Opening a world no longer stalls for a moment (up to a few tenths of a second on older iPads at the default render distance); the far terrain fills in over the first fraction of a second.
-- **Tall worlds use about half the memory:** in a 256-high world, empty sky no longer takes up memory, so the loaded terrain needs roughly half the RAM it did (about 35 MB less at the default render distance, over 100 MB less at the farthest). Worlds and saves are unchanged.
-- **Terrain uses about a third less graphics memory:** each block face is now stored as 4 corners instead of 6, so the loaded terrain's GPU buffers shrink by about 35 % (about 5 MB at the default render distance, 17 MB at the farthest) and building terrain is about 15 % faster. Worlds and saves are unchanged.
-- **iPhone and iPad sound gets along with other apps:** music or a podcast from another app keeps playing at full volume while you play (Emod's own music stays quiet while it does; ambience and effects still play), the silent switch mutes the game, and leaving Emod stops all its sound, so the volume buttons control the ringer again on the Home Screen. Coming back brings the ambience back at once.
-- **Sounds fade with distance:** creature voices, explosions, fireworks, fires, water and lava now get quieter the farther away they are (they used to play at full volume or switch on and off). Ambience fades take the same time at any frame rate, and the water, lava, portal and treasure-cube sounds fade out when you go underwater or fly high instead of sticking.
+- **Farther view by default on desktop:** the default graphics preset is 12 instead of 9.
+- **Smoother flying and teleporting:** the world now builds its terrain a few chunks a frame, nearest to you first, instead of all at once. 
+- **Tall worlds use about half the memory:** in a 256-high world, empty sky no longer takes up memory.
+- **Terrain uses about a third less graphics memory:** each block face is now stored as 4 corners instead of 6.
+- **Fixed long standing external audio issues on iOS** 
+- **Sounds fade with distance:** creature voices, explosions, fireworks, fires, water and lava now get quieter the farther away they are.
 - **Menu clicks on Linux and Windows:** the menu button, joystick and electric-light sounds were silent there; they play now.
-- **Sound effects use bounded memory:** decoded sound effects are now capped at 16 MB (they used to pile up to about 57 MB over a long session); a dropped sound is simply decoded again when it next plays.
+- **Sound effects use bounded memory:** decoded sound effects are now capped at 16 MB.
 
 # Beta 0.7
 

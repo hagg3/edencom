@@ -2,8 +2,7 @@
 //  WorldPropertiesMenu.h
 //  Eden
 //
-//  Stage H / H.15 (WORKING/feature-archaeology-2026-10-13/world-properties-plan.md): the world
-//  list's Properties screen, which replaced the list's Rename button (N.4.5) in the same slot.
+//  The world list's Properties screen.
 //  The New World screen's frame (GLW::railFrame): titlebar Back · "<name> Properties" · Save, and
 //  two rail tiles --
 //    World   (UIICON_INFO): the world's last in-game photo (camera mode's `<world file>.png`, H.16)
@@ -32,6 +31,12 @@
 
 class Texture2D;
 struct NWOption;
+
+// The facts My Worlds' detail pane shares with this screen.
+std::string wp_bytes(unsigned long long n);                    // "3.5 MB"
+const char* wp_heightName(int height);
+std::string wp_typeName(const WorldProps& p);
+Texture2D*  wp_loadPhoto(const std::string& key, float* aspect);   // NULL = none; the caller deletes
 
 class WorldPropertiesMenu {
 public:

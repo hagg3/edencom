@@ -157,6 +157,8 @@ session both are no-ops ([networking.md](networking.md) "The live world").
    starts only if it committed (QA.5, docs/save-load.md "When a save fails").
    Each chunk it re-meshes is uploaded (`prepareVBO`, GL, main thread only) right after its own
    `rebuild2()`, so a chunk never waits between mesh and upload (pass timer `u_upload`, nested in `u_mesh`).
+7. `horizon::update()` — follows the player, builds the horizon's patch meshes and fills its grid within its budget (world-and-terrain.md "The horizon grid"); returns at
+   once while it is off.
 
 ### render() in PLAY mode (`World::renderFrame`)
 1. `Graphics::prepareScene` (clear, perspective).

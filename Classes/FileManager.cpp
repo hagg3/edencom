@@ -35,6 +35,7 @@
 #include "Hotbar.h"                                   // UX.8-3: the hotbar.json sidecar
 #include "BlockRegistry.h"                            // K.1-3: the BLOCK_PALETTE record
 #include "ModScript.h"                                // K.6-5: the MOD_DATA record (eden.store)
+#include "Horizon.h"                                  // RD.7b: a committed column's cells
 
 // See FileManager.h. Both NULL on web — its Foundation shim already answers both questions the
 // way this port wants — and both installed by the native entry point.
@@ -1257,6 +1258,12 @@ void FileManager::closeWorld(){
 }
 
 bool FileManager::emodOpen(){return emodStore!=NULL;}
+bool FileManager::hasSavedColumn(int cx,int cz){return emodStore&&emodStore->hasColumn(cx,cz);}
+const uint8_t* FileManager::readSavedColumn(int cx,int cz){
+    if(emodStore)emodStore->readColumn(cx,cz,emodColBuf);
+    else memset(emodColBuf,0,sizeof(emodColBuf));
+    return emodColBuf;
+}
 
 // ---- H.4: which generator fills this world's unsaved columns -----------------------------------
 // generator-plan.md §4. Seed 0 is the flat world and 333333 the bundled map; any other seed is
@@ -1723,6 +1730,7 @@ bool FileManager::saveEmodWorld(Vector warp){
     // Every resident column with a modified chunk. The flags are cleared only after the commit is
     // durable, so a failed save keeps them and the next trigger retries ("flags survive").
     std::vector<std::pair<int,int> > saved;
+    std::vector<horizon::ColumnCells> far;   // RD.7b: one per `saved` while the horizon is on
     std::vector<uint8_t> col((size_t)CHUNKS_PER_COLUMN*emod::BAND);
     std::vector<emod::SmallBlockEntry> hosts;
     for(int x=0;x<CHUNKS_PER_SIDE;x++){
@@ -1757,6 +1765,7 @@ bool FileManager::saveEmodWorld(Vector warp){
                 return saveFailed(why);
             }
             saved.push_back(std::make_pair(cx,cz));
+            if(horizon::active())far.push_back(horizon::summarise(&col[0],CHUNKS_PER_COLUMN));
         }
     }
     SaveModels();
@@ -1843,6 +1852,7 @@ bool FileManager::saveEmodWorld(Vector warp){
         for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++)
             ter->chunkTable[threeToOne(saved[i].first,cy,saved[i].second)]->modified=false;
     }
+    for(size_t i=0;i<far.size();i++)horizon::columnSaved(saved[i].first,saved[i].second,far[i]);
     if(!emodHeader)emodHeader=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
     memcpy(emodHeader,&h,sizeof(h));
     sfh=emodHeader;

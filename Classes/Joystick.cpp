@@ -41,6 +41,8 @@ void Joystick::layoutForScreen(){
 }
 static const int usage_id=TOUCH_JOYSTICK;
 
+extern "C" int eden_pad_stick_moving(void);   // Input_native.cpp (PAD.1)
+
 bool Joystick::update(float etime){
 	Input* input=Input::getInput();
 	//Hud* hud=World::getWorld->hud;
@@ -98,7 +100,7 @@ bool Joystick::update(float etime){
 			joystick_pos.origin.y=default_pos.origin.y;
 			pos.x=0;
 			pos.y=0;
-			World::getWorld->player->setSpeed(pos,0);
+			if(!eden_pad_stick_moving()) World::getWorld->player->setSpeed(pos,0);
 		}
 		
 		if(touches[i].inuse==usage_id&&touches[i].down==M_RELEASE){

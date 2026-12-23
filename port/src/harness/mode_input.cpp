@@ -2,6 +2,7 @@
 #include "harness.h"
 #include "../../../Classes/Terrain.h"      // getLandc2
 #include "../../../Classes/Util.h"         // findWorldCoords (FIX.3 legs)
+#include "../../../Classes/Hud.h"          // --gamepad-selftest reads mode, inmenu, m_jump
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -10,6 +11,11 @@
 #include <vector>
 
 using namespace harness;
+
+// What a held pad button drives (Player.cpp's globals), for --gamepad-selftest.
+extern bool FLY_UP;
+extern bool FLY_DOWN;
+extern bool CROUCH_HELD;
 
 namespace harness {
 namespace g_input {
@@ -462,6 +468,28 @@ int run_gamepad_selftest() {
     }
     check(SDL_IsGamepad(vid), "SDL maps the virtual pad as a gamepad", SDL_GetGamepadNameForID(vid));
 
+    auto hold = [&](SDL_Joystick* j, SDL_GamepadButton b, bool down) {
+        SDL_SetJoystickVirtualButton(j, b, down);
+        tick(20);
+    };
+    auto press = [&](SDL_GamepadButton b) {
+        hold(vj, b, true);
+        hold(vj, b, false);
+        tick(20);
+    };
+
+    // --- the main menu: no button taps the hidden HUD, B goes back ---
+    {
+        Menu* m = World::getWorld->menu;
+        m->showHome(false);        // My Worlds
+        tick(30);
+        press(SDL_GAMEPAD_BUTTON_DPAD_UP);
+        check(!m->shownewworld && !m->showhome, "D-pad Up on My Worlds opens nothing", "");
+        if (m->shownewworld) eden_menu_back();
+        press(SDL_GAMEPAD_BUTTON_EAST);
+        check(m->showhome && !m->shownewworld, "B on My Worlds goes home", "");
+    }
+
     const char* name = g_opt.world.empty() ? "gamepad-selftest" : g_opt.world.c_str();
     if (!open_world(name, g_opt.height)) return 1;
     teleport_for_movement();   // the map CENTRE, not --at's corner-clamped default
@@ -549,20 +577,124 @@ int run_gamepad_selftest() {
         check(after.blocktype != before.blocktype, "shoulder scrolls the hotbar", detail);
     }
 
+    Hud* hud = World::getWorld->hud;
+
     // --- Start opens the in-game menu (the HUD-tap path, same rects the keyboard uses) ---
+    press(SDL_GAMEPAD_BUTTON_START);
+    check(eden_hud_in_menu() != 0, "Start opens the in-game menu", "");
+
+    // --- in the pause menu: nothing but back ---
     {
-        const int before = eden_hud_in_menu();
-        SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_START, true);
-        tick(10);
-        SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_START, false);
-        tick(30);
-        const int after = eden_hud_in_menu();
-        std::snprintf(detail, sizeof(detail), "in_menu %d -> %d", before, after);
-        check(after != before, "Start opens the in-game menu", detail);
+        const int mode = hud->mode;
+        press(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+        press(SDL_GAMEPAD_BUTTON_WEST);
+        std::snprintf(detail, sizeof(detail), "in_menu %d, mode %d -> %d", eden_hud_in_menu(), mode, (int)hud->mode);
+        check(eden_hud_in_menu() != 0 && hud->mode == mode, "D-pad Down and X do nothing in the pause menu", detail);
+    }
+    press(SDL_GAMEPAD_BUTTON_START);
+    check(eden_hud_in_menu() == 0, "Start closes the pause menu", "");
+    press(SDL_GAMEPAD_BUTTON_BACK);
+    check(eden_hud_in_menu() != 0, "Back opens the pause menu", "");
+    {
+        CROUCH_HELD = false;
+        hold(vj, SDL_GAMEPAD_BUTTON_EAST, true);
+        tick(40);
+        check(eden_hud_in_menu() == 0, "B closes the pause menu", "");
+        check(!CROUCH_HELD, "the B that closed the menu does not crouch", "");
+        hold(vj, SDL_GAMEPAD_BUTTON_EAST, false);
     }
 
-    SDL_CloseJoystick(vj);
-    SDL_DetachVirtualJoystick(vid);
+    // --- the pickers: B closes, the D-pad leaves them alone ---
+    press(SDL_GAMEPAD_BUTTON_WEST);
+    check(hud->mode == MODE_PICK_BLOCK, "X opens the block picker", "");
+    press(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    check(hud->mode == MODE_PICK_BLOCK, "D-pad Right leaves the block picker open", "");
+    press(SDL_GAMEPAD_BUTTON_EAST);
+    std::snprintf(detail, sizeof(detail), "mode %d, in_menu %d", (int)hud->mode, eden_hud_in_menu());
+    check(hud->mode == MODE_BUILD && eden_hud_in_menu() == 0, "B closes the block picker", detail);
+    press(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    check(hud->mode == MODE_PICK_COLOR, "D-pad Down opens the colour picker", "");
+    press(SDL_GAMEPAD_BUTTON_EAST);
+    std::snprintf(detail, sizeof(detail), "mode %d, in_menu %d", (int)hud->mode, eden_hud_in_menu());
+    check(hud->mode == MODE_PAINT && eden_hud_in_menu() == 0, "B closes the colour picker", detail);
+
+    // --- a trigger at nothing keeps the tool; paint still reaches the sky ---
+    {
+        Terrain* t = World::getWorld->terrain;
+        auto pull = [&](SDL_GamepadAxis a) {
+            SDL_SetJoystickVirtualAxis(vj, a, SDL_JOYSTICK_AXIS_MAX);
+            tick(20);
+            SDL_SetJoystickVirtualAxis(vj, a, SDL_JOYSTICK_AXIS_MIN);
+            tick(40);
+        };
+        rise_until_clear(600);
+        SDL_SetJoystickVirtualAxis(vj, SDL_GAMEPAD_AXIS_RIGHTY, -32767);   // look straight up
+        tick(120);
+        SDL_SetJoystickVirtualAxis(vj, SDL_GAMEPAD_AXIS_RIGHTY, 0);
+        tick(10);
+
+        press(SDL_GAMEPAD_BUTTON_WEST);
+        press(SDL_GAMEPAD_BUTTON_EAST);          // the build tool in hand
+        check(hud->mode == MODE_BUILD, "the build tool is selected", "");
+        for (SDL_GamepadAxis a : {SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_GAMEPAD_AXIS_LEFT_TRIGGER}) {
+            pull(a);
+            std::snprintf(detail, sizeof(detail), "mode %d", (int)hud->mode);
+            check(hud->mode == MODE_BUILD, a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER ?
+                  "mining at the sky keeps the tool" : "building at the sky keeps the tool", detail);
+        }
+
+        press(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+        press(SDL_GAMEPAD_BUTTON_EAST);          // the paint tool in hand
+        hud->paintColor = hud->paintColor == 3 ? 4 : 3;
+        const Vector sky = t->final_skycolor;
+        pull(SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+        const Vector now = t->final_skycolor;
+        std::snprintf(detail, sizeof(detail), "mode %d, sky %.2f,%.2f,%.2f -> %.2f,%.2f,%.2f",
+                      (int)hud->mode, sky.x, sky.y, sky.z, now.x, now.y, now.z);
+        check(hud->mode == MODE_PAINT && (sky.x != now.x || sky.y != now.y || sky.z != now.z),
+              "paint at the sky still paints it", detail);
+    }
+
+    // --- letting go of A ends the jump ---
+    set_setting_by_key("fly", 0);
+    eden_set_fly_mode(0);
+    tick(60);
+    hold(vj, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    check(hud->m_jump, "A holds jump", "");
+    hold(vj, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    tick(40);
+    check(!hud->m_jump, "releasing A ends the jump", "");
+
+    // --- unplugging lets go of everything, and the other pad takes over ---
+    {
+        const SDL_JoystickID vid2 = SDL_AttachVirtualJoystick(&desc);
+        SDL_Joystick* vj2 = vid2 ? SDL_OpenJoystick(vid2) : nullptr;
+        if (!vj2) { std::fprintf(stderr, "[eden-gamepad] second virtual pad failed: %s\n", SDL_GetError()); return 1; }
+        tick(20);
+        eden_set_fly_mode(1);
+        hold(vj, SDL_GAMEPAD_BUTTON_SOUTH, true);
+        hold(vj, SDL_GAMEPAD_BUTTON_EAST, true);
+        hold(vj, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true);
+        check(FLY_UP && FLY_DOWN && CROUCH_HELD, "A, B and R3 are held before the unplug", "");
+        SDL_CloseJoystick(vj);
+        SDL_DetachVirtualJoystick(vid);
+        tick(40);
+        std::snprintf(detail, sizeof(detail), "fly up %d, fly down %d, crouch %d", FLY_UP, FLY_DOWN, CROUCH_HELD);
+        check(!FLY_UP && !FLY_DOWN && !CROUCH_HELD, "unplugging lets go of held buttons", detail);
+
+        const PlayerState before = player_state();
+        SDL_SetJoystickVirtualAxis(vj2, SDL_GAMEPAD_AXIS_RIGHTX, 32767);
+        tick(60);
+        SDL_SetJoystickVirtualAxis(vj2, SDL_GAMEPAD_AXIS_RIGHTX, 0);
+        tick(10);
+        const PlayerState after = player_state();
+        std::snprintf(detail, sizeof(detail), "yaw %.2f -> %.2f", before.yaw, after.yaw);
+        check(after.yaw != before.yaw, "the second pad takes over", detail);
+        SDL_CloseJoystick(vj2);
+        SDL_DetachVirtualJoystick(vid2);
+    }
+
+
     std::printf("[eden-gamepad] %s (%d failure(s))\n",
                 g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);
     return g_selftestFailures ? 1 : 0;

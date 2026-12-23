@@ -34,7 +34,7 @@ the cycle button only when allowed). `--fly-mutate=move` calls `move()` in nocli
 
 ### Previewing phone layouts on the Mac
 `--device=NAME` = window size in points + touch profile + safe insets: `iphone16` (852×393, insets 59/0/59/21),
-`iphone16promax` (932×430, same), `iphonese` (667×375), `ipadair2` (1024×768), `ipadpro11` (1194×834, bottom 20).
+`iphone16promax` (932×430, same), `iphonese` (667×375), `iphonese1` (568×320, the smallest screen), `ipadair2` (1024×768), `ipadpro11` (1194×834, bottom 20).
 `--safe-area=L,T,R,B` (window points) overrides the insets SDL reports (`SDL_GetWindowSafeArea`) and feeds the same
 seam call (`eden_display_set_safe_insets`, I.2), so the HUD and menus move in exactly as on the device; `--shot` also tints
 the unsafe bands red. Works with `--shot`, `--smoke`, the interactive mode and the selftests;
@@ -42,15 +42,15 @@ the unsafe bands red. Works with `--shot`, `--smoke`, the interactive mode and t
 `--device=iphone16` logs `[eden-display] profile=touch … -> 694x320 points`, which must match the phone's line.
 `--fit-selftest --device=NAME` (I.3) runs `--shot`'s tour without writing images and asserts every kit control drawn
 on each screen lies inside the safe rect (the pause menu's own screen asserts it fits; its buttons are excused under
-the screens opened from it only while it overflows). Green at `iphone16`, `iphonese`, `ipadair2`.
+the screens opened from it only while it overflows). Green at `iphone16`, `iphonese`, `iphonese1`, `ipadair2`.
 (UI.1) It also asserts every display-face (Jersey) label rasterised on each screen draws its glyphs at the size
-asked (`display text drawn at its size`), plus a 20–80 px raster sweep that needs no real window; `--window=1700x940`
+asked, as near as whole pixels per font cell allow (`display text drawn at its size`), plus a 20–80 px raster sweep that needs no real window; `--window=1700x940`
 on a Mac is the 2 px/pt case by hand.
 (UI.2) Its last leg fakes a monitor move (the drawable ×2, or ×0.5 from density 2, point space kept) over the Mods
 screen and asserts every label drawn afterwards re-rastered at the new density (no stale blit) and that the stock
 `statusbar` line did too; `--fit-mutate=noreraster` must FAIL it. By hand: drag the window between a 1x and a 2x
 monitor (or `EDEN_WINDOW_DISPLAY=N`) and look for `[eden-display] raster density a -> b`.
-(UI.4b) Per screen it also runs the density checks (text at or above the floor, touch hit boxes 44 pt and apart,
+(UI.4b) Per screen it also runs the density checks (text at or above the floor, touch hit boxes 44 pt, or their list row, and apart,
 chrome at token size; `docs/ui.md`), on every screen. A modal `GLDialog` forgets the controls and text drawn under its scrim.
 `port/tools/ui-device-shots.sh [preset…]` writes every `--shot` page to `TESTERS/iphone-ui/<preset>/` (+ `log.txt`);
 the preset `desktop` runs without `--device`. MP.6's pages are `mp-list`, `mp-list-empty`, (MP.8) `mp-list-matchmakers`, `mp-form-add`, `mp-form-edit`,
@@ -234,7 +234,7 @@ node ../port/tools/convert64-crosscheck.js ./build/eden_native ABS_DIR
                                                                   # --classic-fixture default. --props-world times reading one more world
                                                                   # in --docs (gate 4). LM.2: Lamp light row (record 14: pick, reopen, compaction, unknown mode kept, applied at load, next world back at
                                                                   # Legacy). Mutations nogen (no GENERATOR) and nolamp (no LIGHTING) must FAIL.
-./build/eden_native --photo-selftest                              # H.16: the in-game photo's PNG encoder (round-trip through zlib; headless)
+./build/eden_native --photo-selftest                              # H.16: the in-game photo's PNG encoder (round-trip through zlib; headless); photo mode's fog stands farther back than play's at every Render distance
 ./build/eden_native --trailer-selftest [--trailer-file=W.eden|W.emod ...] [--world=NAME --docs=DIR] [--trailer-keep] [--trailer-no-dirty-mark]
 ./build/eden_native --headless --folders-selftest --docs=DIR   # K.0w-2: loose .emod -> Worlds/<id>/ adoption on a fixture (layout, bytes unchanged, every .migrating state, delete/rename/photo, rule-4 guard); --folders-phase=fixture|adopt|verify are the steps of port/tools/folders-crash-gate.sh <eden_native> <abs scratch> (EDEN_TEST_ADOPT_KILL_AFTER=<n>)
 port/tools/folders-crash-gate.sh <eden_native> <abs scratch>   # K.0w-2: 29 adoption kill points (EDEN_TEST_ADOPT_KILL_AFTER); in CI
@@ -306,6 +306,9 @@ port/tools/folders-stage-gate.sh <eden_native> <abs scratch> <64z .eden named co
                                                                   # reload keeps the block in its own band only
                                                                   # (--empty-bit-mutate=noalloc must FAIL it)
 ./build/eden_native --base-selftest --docs=<absolute dir>   # G.2b-0: the de-ObjC replacement layer (Classes/StrUtil, eden_fs/EdenFile, eden_bundle_path, the flat prefs store) vs the Apple vectors
+./build/eden_native --horizon-selftest --docs=$PWD/hz   # RD.7b: the horizon grid: the cell rule (made-up columns, and every column of Eden.emod against eden-4.png), the generators, the toroidal grid, the save hook, the reopen's backfill, `.emod` bytes equal with it on and off, off in a session; RD.7c: the patch meshes leave no slit at any pair of LOD steps, the draw's hole is the meshed columns, photo mode's fog starts farther back; RD.7d: the step hysteresis, a 2 km walk and a teleport on a clock that ticks once a unit of work, a rebuild on a palette or atlas change
+# --horizon=off|near|far overrides Video > Horizon for one run (not stored); --stage1, --scene-shot, --sky-shot and --weather-selftest force off without it
+./build/eden_native --horizon-shot[=PREFIX] --docs=DIR --at=65536,110,65536 --look=0,-25 [--radius=N]   # RD.7c: window. The horizon off / near / far, from --at and from the ground there, in play and photo mode: 12 BMPs, PREFIX-<mode>-<high|low>-<play|photo>.bmp, and a line of patches, draws, quads, holes for each
 ./build/eden_native --smallblocks-selftest --emod-fixtures=../port/tools/fixtures/emod --docs=$PWD/sb   # MB.2: small-block hosts: SmallHost.h functions; every .eden output (all targets, both upload bodies) of f256-small.emod byte-identical to the same world with its hosts cleared, no type byte 80, the report's count, Convert to 64z refused; then on a 256z world the host API (create, upgrade, collapse, refusals, 256-per-chunk cap, setLand choke), save + reload, a count-0 record, an orphan 80 as air (not modified); MB.3: the mesher (exact counts for 1/2 and 1/4 hosts, opaque and see-through, culling against a full block, a host of the other size, six cubes round it and a host across a chunk border, every cell vertex on a full block's tile corner has that corner's uv, count == fill); MB.4: the pick (`SmallPick.h`, then `findWorldCoords` from a real camera at slab walls), `Player::smallEdit` place / upgrade / mine / paint, a size-1 paint and mine of a host, where the Build size applies and its cycle; MB.5: a walker steps onto a 1/2 slab and a 1/4 step, a 3/4 wall stops it, a flier ignores cells, `boxBlocked` per cell; --emod-mutate=dropsmall, --export-mutate=keep80 or --mesh-mutate=hostcount must FAIL it
 ./build/eden_native --smallblocks-selftest=budget --docs=$PWD/sbb   # MB.3: writes ../TESTERS/mb/budget/A.emod (a street: 2,000 1/2 slabs and stairs + 500 1/4 trims over 12 chunks, plus B: one chunk of 256 1/4 checkerboard hosts) and A-prime.emod (every host its own type as a full block); prints both streets' vertex counts, B's count and its rebuild2 ms (checks B = 294,912 and <= 8 ms); not a CI gate
 ./build/eden_native --emod-selftest --emod-fixtures=../port/tools/fixtures/emod   # S.3: .emod store + streaming converter gates (byte-identical to emod.py; crash/corrupt/open-time; QA.4 decode ceilings; QA.13 resync budget: a 4 MiB tail of tags opens in < 1 s; K.6-5 MOD_DATA framing; MB.1 SMALL_BLOCKS + flags bit 1); --emod-quick strides the crash points; --emod-work=DIR is its scratch directory; --emod-mutate=dropunknown (compaction drops reserved record types again) or =createover (a new world created over an existing one) or =norenameretry (a failed first-save rename closes the store) or =smallnewest (compaction keeps only the newest SMALL_BLOCKS) or =smallnoflag (hosts written without the small-blocks flag compaction) must FAIL it
@@ -355,7 +358,7 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # --save-fail-mutate=exit|stream FAIL it
 ./build/eden_native --ui-selftest --docs=<scratch dir>            # QA.22: Escape-per-screen legs (--ui-mutate=menuback must FAIL); K.7-2b: the pack settings page (--ui-mutate=settingsinpack must FAIL); 
                                                                     # 5.4 + N.4.5: settings Toggle/
-                                                                  # Slider drag/Stepper via pointer
+                                                                  # Slider drag/radio page via pointer
                                                                   # events; U.3: 7 tabs hold every
                                                                   # row, Escape steps back Keys ->
                                                                   # Settings -> pause menu; a GLDialog prompt typed
@@ -423,9 +426,10 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                     [--upload-post | --upload-url=URL] [--net-fixtures=DIR]    # build (+ POST) the body
 #   EDEN_TEST_FREE_BYTES=<n> | <pre-flight>,<later> and EDEN_TEST_TEMP_CAP=<n> force the low-disk paths.
 ./build/eden_native --shot=PREFIX                                 # window: home (I.7), menu (the
-                                                                  # world list), kit (U.1: every GL
-                                                                  # kit control in every state, in the
-                                                                  # Stage U panel), newworld (U.5;
+                                                                  # world list), kit (a settings-shaped
+                                                                  # window, one row of each kind) +
+                                                                  # kit-parts (every loose part in
+                                                                  # every state), newworld (U.5;
                                                                   # Normal) + newworld-flat,
                                                                   # settings (Gameplay)
                                                                   # + settings-<tab> (U.3: audio,
@@ -446,7 +450,8 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # console-variables, console-help,
                                                                   # console-strip (C.3), console-keyboard,
                                                                   # console-keyboard-tall (C.4), mod-menu, mod-menu-rail,
-                                                                  # mod-menu-tabs (K.7-3a), dialog, menu-world,
+                                                                  # mod-menu-tabs (K.7-3a), mod-menu-choice, mod-ask,
+                                                                  # mod-input (a mod's dialogs), dialog, menu-world,
                                                                   # rename (the N.4.5 prompt),
                                                                   # browser + browser-current (5.9,
                                                                   # live unless --net-fixtures).
@@ -499,7 +504,10 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # invariants over menu, world, its menus;
                                                                   # negative checks; the signs pass contract;
                                                                   # FIX.2 huge-chunk leg (--render-mutate=u16cap
-                                                                  # must FAIL it)
+                                                                  # must FAIL it); --render-mutate=clipleak: a 2D
+                                                                  # clip never cleared must FAIL the invariants;
+                                                                  # RD.7c: --render-mutate=depthleak: a split depth
+                                                                  # range never put back must FAIL them (horizon on)
 ./build/eden_native --render-selftest-gl                          # the same in a window + the GL unit
                                                                   # checks (programs vs ES 1.1 on the CPU; lit
                                                                   # and skinned vs CPU; R3 cache, R8).
@@ -561,11 +569,21 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # `[eden-perf] worst {...}` (the worst 1 % of frames, 10-60;
                                                                   # EDEN_PERF_WORST=N sets the count) naming each frame's biggest
                                                                   # share (mesh, dynamics, update-other, render, present,
-                                                                  # outside-passes) and `worst-causes`. EDEN_PERF_ALLOC=1 (macOS:
+                                                                  # outside-passes) and its costliest pass inside render
+                                                                  # (`render_top`), and `worst-causes`. "Settled" and
+                                                                  # `mesh_busy_until_frame` mean the last frame that rebuilt a
+                                                                  # chunk. EDEN_PERF_ALLOC=1 (macOS:
                                                                   # libmalloc's hook) adds main_allocs_per_frame, main_alloc_kb_
                                                                   # per_frame and alloc_totals (main vs other threads); it slows
                                                                   # every allocation, so run it apart from the timing run.
                                                                   # Tables: port/tools/perf-tour-table.py LOG [--worst=N].
+                                                                  # NAME `horizon` (needs --horizon=near|far, and --perf-paced
+                                                                  # for real times): the world opens with the horizon off, then
+                                                                  # it is turned on and timed until settled (`horizon-open`,
+                                                                  # the backfill included), then again after a 1,100-block jump
+                                                                  # (`horizon-teleport`); `[eden-perf] horizon-fill` has the
+                                                                  # frames and ms. Without --at it measures where the world was
+                                                                  # saved. Every phase carries `horizon_ms` and `horizon_mb`.
 ./build/eden_native --leak-probe[=N]                              # Stage 3: N load->quit cycles,
                                                                   # live heap must stay FLAT
 ./build/eden_native [--headless] --rejoin-selftest[=N] --docs=DIR  # X.32: N (8) enter/leave cycles (K.7-3c: the pack-icon atlas is checked too; --rejoin-mutate=packatlas); no stale

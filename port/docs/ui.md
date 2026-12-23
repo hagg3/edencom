@@ -155,15 +155,12 @@ P_ASPECT_RATIO = SCREEN_WIDTH / SCREEN_HEIGHT        # ALWAYS derived — see be
   height across a threshold steps the UI size. Touch is never snapped (finger-tuned sizes; the iPad
   was not blurry), nor is anything that only calls `eden_display_set_viewport` (headless, selftests).
   Gate: `--display-selftest` §7. Jersey 10 (the display face) is a pixel font on a 75-unit grid;
-  `face_scale` in `TextRaster_native.cpp` snaps its raster scale so a grid cell is a whole number of device
-  px (X.22a; measure and raster share it), but **only where that moves the size ≤ 15 %** (UI.1). A line is
-  20 cells, so the menus' 13–28 pt labels at p = 2 are 1.0–2.2 px a cell, and rounding to the nearest
-  cell drew a du 18 label (1.44 px) at 0.69× beside a du 20 one (1.6 px) at 1.25×. Between whole cells
-  the glyphs are rasterised at the whole cell below and stretched NEAREST to the asked size: edges stay
-  hard, cells are 1 or 2 px in a pattern. Under 1 px a cell (< 20 px a line, small text at p = 1) a cell
-  is still drawn at 1 px, larger than asked. Gate: `--fit-selftest` checks every Jersey raster's ink
-  height on every screen against the font's boxes (± 15 % + 1.5 px), and sweeps 20–80 px directly so
-  CI's dummy video driver (no snap) still covers p = 2. A window moved to a monitor of another p keeps
+  `cell_px` in `TextRaster_native.cpp` rounds a grid cell to a whole number of device px, never under 1 (X.22a; measure
+  and raster share it), so its strokes are always even and hard-edged and a size between two whole cells is drawn at the
+  nearer one. A menu row's cell is 1 pt (exact at 1x, 2x and 3x); a title's is 1.5 pt: exact at 2x, and a halfway size
+  goes to the even count, so 2 px at 1x and 4 at 3x. Gate: `--fit-selftest` checks every Jersey raster's ink height on
+  every screen against the font's boxes (within `eden_text_raster_ink_tolerance`: half a cell each), and sweeps
+  20–80 px directly so CI's dummy video driver (no snap) still covers p = 2. A window moved to a monitor of another p keeps
   its point space but not its density: text re-rasters on its next use through
   `eden_ui_raster_generation()` (UI.2, `docs/ui.md` "A raster follows the density"). Residual (X.23): at p = 1 the art is a
   NEAREST 2:1 reduction (the 3D world shares the non-mip texture path, so its MIN filter was left).
@@ -253,7 +250,8 @@ host's part is four calls in `port/src/seam/Input_native.cpp`:
 - `eden_ui_pointer(&x, &y)`: the hover pointer, point space y up; 1 only after a real mouse motion with the
   cursor free and no button down (a finger event or `SDL_EVENT_WINDOW_MOUSE_LEAVE` clears it).
   `eden_native_debug_set_pointer(x, yUp, valid)` forces it for `--ui-selftest` / `--shot` (-1 = real).
-- `eden_ui_push_wheel(n)`: adds notches to what `eden_ui_take_wheel()` returns.
+- `eden_ui_take_scroll()`: the wheel since the last call, in notches with their fraction (a trackpad): the lists'.
+  `eden_ui_take_wheel()` returns whole notches and keeps the rest: the block picker's.
 
 ## Console seam (C.3/C.4)
 

@@ -120,6 +120,8 @@ void  eden_safe_rect(float* x, float* y, float* w, float* h);
 // I.3: window points (the OS's points: iOS pt, macOS pt) per engine point, through the letterbox.
 // 1 when no window box is known (headless). GLW::touchFloor() divides Apple's 44 pt by it.
 float eden_display_window_pt_per_point(void);
+int eden_display_menu_pct(void);       // the menus' UI scale percentage (Auto follows the window); 0 on touch
+float eden_display_menu_scale(void);   // that percentage's factor on menu sizes; 1 on touch
 // --touch-selftest's teeth: 1 = report the whole point space (the pre-I.2 layout) and re-lay-out.
 void  eden_display_debug_ignore_safe_area(int on);
 

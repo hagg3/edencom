@@ -2,27 +2,18 @@
 //  NewWorldMenu.h
 //  Eden
 //
-//  Stage U.5 (WORKING/ui-rework-plan-2026-10-11.md): the New World screen, opened by the main
-//  menu's New. Stock 2.1.1 had no such screen: New added "World N" to the list at once and the
-//  world type was a UIAlertView raised when it was first played (Alert.mm's showAlertWorldType),
-//  and the port grew a second dialog for the height (S.5e). This screen asks all of it up front,
-//  on the settings screen's layout (the kit's RailFrame): an IconRail with one tile per world type
-//  (Flat · Normal = FileManager::genflat), and the options as TwoLineRows in a row-snapped
-//  variable-height ScrollView — a "World name" TextField and a "Height" choice (New Dawn 256 /
-//  Classic 64). Play creates the list entry with that name, parks the type and height in the
-//  one-shot pending seam (port/src/seam/Menu.cpp) that showAlertWorldType() and
-//  FileManager::probeWorldHeight() consume, and starts the load; Back creates nothing.
+//  The New World screen, opened by the main menu's New, on the settings screen's layout (the kit's RailFrame): an
+//  IconRail with one tile per world type (Flat, Normal, Classic) and the options as a GLW::RowList. Play creates the
+//  list entry with the name typed, parks the type, height and (Classic) GENERATOR record in the one-shot pending
+//  seam (port/src/seam/Menu.cpp) that showAlertWorldType() and FileManager::probeWorldHeight() consume, and starts
+//  the load; Back creates nothing.
 //
-//  STAGE H / H.4 filled it: a third tile, Classic (the seeded 1.x generator, Classes/
-//  TerrainGenerator.h), with its own rows -- a Seed field with a Random button, Scale (a detented
-//  slider, 256 only), Hilliness / Caves / Trees / Size choices, Flowers / Clouds toggles and a live
-//  top-down Preview -- whose values Play parks as a GENERATOR record in the pending seam.
+//  Classic is the seeded 1.x generator (Classes/TerrainGenerator.h): a Seed field with a Random button, Scale (256
+//  only) and Hilliness as notched sliders, Caves / Trees / Size choices, Flowers / Clouds toggles and a live
+//  top-down Preview.
 //
-//  ROOM FOR STAGE H (as U.5 left it). The options are a table (kRows in the .mm) whose rows say which world types
-//  they apply to, and the types are a table too (kTypes). H.3/H.4's seeded generator adds rows
-//  (a seed, caves, presets) and, if it becomes a third type, a tile — the rail scrolls and the
-//  content scrolls, so neither needs a layout change. A new row KIND (a toggle, a stepper) is the
-//  one thing that owes code here: a case in controlSize()/layout()/update()/render().
+//  The options are a table (kRows in the .cpp) whose rows say which world types they apply to, and the types are a
+//  table too (kTypes): a new option or type is a row there. Up to 4 options are a segmented control, more a slider.
 //
 #ifndef Eden_NewWorldMenu_h
 #define Eden_NewWorldMenu_h
@@ -79,7 +70,7 @@ private:
     NewWorldMenu& operator=(const NewWorldMenu&);
 
     void selectType(int t);
-    void buildLabels();                  // title + buttons; on a type switch or a u() change
+    void buildLabels();                  // title + buttons; on a type switch or a menu scale change
     void layout();
     bool rowActive(int r) const;         // kRows[r] is in this type's list (Scale: and the height is 256)
     int  rowOf(const char* key) const;   // kRows index, or -1

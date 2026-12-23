@@ -34,6 +34,7 @@
 #include "Precip.h"
 #include "Ambient.h"     // AT.7
 #include "Clouds.h"     // AT.6
+#include "Horizon.h"    // RD.7
 #include "ContentPack.h"   // K.2-4: mod packs at world entry
 #include "ModScript.h"     // K.4: mod scripts
 #include "ModMenuScreen.h" // K.7-3a: a script's eden.menu screen
@@ -429,6 +430,7 @@ void World::exitToMenu(){
    // printg("hihihi\n");
 	terrain->unloadTerrain(true);
     Hotbar::get().saveIfDirty();   // UX.8-3: a bar changed since the last save
+    horizon::close();
     fm->closeWorld();   // Stage S: release the `.emod` store (after unloadTerrain saved into it)
     if(CREATURES_ON||MpWorld::active()){
         UnloadModels();
@@ -670,6 +672,9 @@ bool World::update(float etime){
         pass_begin(P_U_MESH);
         terrain->prepareAndLoadGeometry();
         pass_end(P_U_MESH);
+        pass_begin(P_U_HORIZON);
+        horizon::update();   // RD.7b: after the frame's save, stream and mesh steps (rule 7); returns at once while off
+        pass_end(P_U_HORIZON);
        
 		
 	}
@@ -709,6 +714,8 @@ void World::renderFrame(bool draw){
 		
         
         cam->render();
+        const bool far=horizon::drawn();   // RD.7c: the voxel passes keep the front of the depth buffer
+        if(far)R::depthRange(0,horizon::kVoxelDepth);
         pass_end(P_R_SETUP);
 		
        
@@ -746,6 +753,7 @@ void World::renderFrame(bool draw){
         if(!pexp(EDEN_PEXP_NOEFFECTS)) { Ambient::render(); Ambient::renderHalos(); }   // AT.7: one point batch, render-local coordinates; AT.8: lamp halos
         pass_end(P_R_EFFECTS);
         pass_begin(P_R_UPSCALE);
+        if(far)R::depthRange(0,1);
         R::endScene(); //composite the 3D pass into the window; the hud draws at full resolution
         pass_end(P_R_UPSCALE);
         pass_begin(P_R_HUD);

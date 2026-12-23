@@ -118,6 +118,7 @@ TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
     objects=NULL;
     needsVBO=false;
     modified=false;
+    meshed=false;
     bakedNight=pendingNight=false;   // DN.5
     typesEmpty=false;   // R.2: "not known" until Terrain::addChunk sees what lands in it
 	ter=terrain;
@@ -167,6 +168,7 @@ TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
 
 void TerrainChunk::setBounds( int* boundz){
     modified=false;
+    meshed=false;   // every landing path comes through here
     // MB.2: every path that lands a column calls this first, so the slot's old hosts never reach the new column
     // (readColumn then loads the new one's).
     std::vector<SmallHost>().swap(hosts);
@@ -1476,6 +1478,7 @@ void TerrainChunk::dropGeometry(){
     clearOldVerticesOnly=false;
     has_light=false;
     num_lamps=0;
+    meshed=false;
 }
 bool TerrainChunk::holdsGeometry() const{
     return n_vertices||n_vertices2||n_vertices||n_vertices2||needsVBO||

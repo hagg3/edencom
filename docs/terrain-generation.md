@@ -26,6 +26,12 @@ The 2880×2880-block map is the repo-root `Eden.eden` (RLE), baked to the shippe
 (`TerrainGen2.cpp`: `tg2_init`, the biome recipes, `writeGenToDisk`) was deleted; the map is data now.
 `GSIZE` (the literal 2880) and `DEFAULT_LEVEL_SEED` live in `TerrainGen2.h`.
 
+`emod.py bake-horizon` bakes the same map into `media/horizon/eden-4.png`, one cell per 4×4 blocks
+(R top, G type, B paint; the cell rule is in `horizon_cells`). `verify-horizon` checks it against a fresh
+bake. It is the horizon's land for a default-map world ([world-and-terrain.md](world-and-terrain.md) "The horizon
+grid"); `horizon::Generator::column` holds the same for the flat, Classic and void worlds, so a change to
+`generateColumn`'s surface changes it too.
+
 Region sky colors: the 4×4 `defaultRegionSkyColors` grid (`FileManager.cpp`) maps
 quadrants of the default world to sky palette entries; `updateSkyColor1/2`
 (`SkyLook.cpp`) pick the region under the player and drive the sky crossfade.

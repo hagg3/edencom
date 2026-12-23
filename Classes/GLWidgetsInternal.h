@@ -11,7 +11,8 @@ namespace GLW {
 // Layout recorder (GLWidgetsDebug.cpp): what every control's render() reports.
 extern bool g_dbgRec;
 void debugRecord(const char* what, CGRect r);
-void debugRecordHit(const char* what, CGRect art, CGRect hit);
+void debugRecordHit(const char* what, CGRect art, CGRect hit, float maxH = 0.0f);   // maxH: its token height, 0 = by `what`
+void debugRecordRow(CGRect r);
 void debugRecordText(const char* text, int face, float pt);
 
 static const Color kPlaceholder = { 0.0f, 0.0f, 0.0f, 0.5f };   // --eden-text-placeholder
@@ -20,8 +21,8 @@ static const Color kPlaceholder = { 0.0f, 0.0f, 0.0f, 0.5f };   // --eden-text-p
 float osK();
 float textFloorOs(int face);
 Color C(unsigned int hex, float a = 1.0f);
-void border(CGRect r, float t, Color c);
 bool inRect(CGRect r, float x, float y);
+bool clipCut(CGRect* r);   // *r less what clipTo() hides; false when nothing (under a point) is left
 // A hit box: the explicit one if a screen set it, else the drawn rect.
 inline bool inBox(CGRect drawn, CGRect hitBox, float x, float y) {
     const CGRect r = (hitBox.size.width > 0.0f && hitBox.size.height > 0.0f) ? hitBox : drawn;
@@ -30,13 +31,13 @@ inline bool inBox(CGRect drawn, CGRect hitBox, float x, float y) {
 }
 
 // Focus + hover (GLWidgetsFocus.cpp): what the controls' render() calls.
-enum { FI_BUTTON, FI_TAB, FI_TOGGLE, FI_SLIDER, FI_STEPPER, FI_ROW, FI_FIELD };
+enum { FI_BUTTON, FI_TAB, FI_TOGGLE, FI_SLIDER, FI_ROW, FI_FIELD };
 void focusAdd(const void* obj, int sub, int kind, CGRect r, bool sel = false, float ax = 0.0f, float bx = 0.0f);
 void focusRing(const void* obj, int sub, CGRect r, bool inset = false);
-void focusScroll(const void* sv, CGRect bar, bool up, bool down);
+void focusScroll(ScrollView* sv, CGRect bar, bool up, bool down);
+void focusForget(ScrollView* sv);   // it is being destroyed
 bool hoverAt(CGRect drawn, CGRect hitBox);
 extern const void* s_focusGroup;   // set by a TabRail / IconRail around its tiles: one Tab stop
-extern int s_focusSuppress;        // > 0 inside a Stepper: its two buttons are not stops of their own
 extern TextField* s_focused;       // the TextField with the caret
 
 }  // namespace GLW

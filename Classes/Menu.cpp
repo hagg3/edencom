@@ -54,48 +54,46 @@ static float fade_out=0;
 // a_deleteConfirm, showsettings, sbar for status. So web's Menu.cpp accessors, which drive the
 // same state, are unaffected, and "tap the selected world again to play" still works.
 //
-// The shape is the DOM's Load World screen (web-port-final:web/public/eden-menu.js) under the painted title art
-// (design-system.md, "Iconography": the logo and the parallax layers stay art): a WINDOW with a
-// titlebar, a CONTENT list of ListRows with a scrollbar, and an action bar. Get Worlds is, since
-// Stage 5.9, wherever the host can fetch: it opens WorldBrowser (Classes/WorldBrowser.h); the stock
-// SharedList/ShareMenu/ShareUtil classes are gone.
-//
-// Density follows 5.4b: rows and buttons 30u under a mouse, the 44pt floor under a finger, and
-// the window shrink-wraps the list instead of filling the screen.
-#define MK_MAX_ROWS 24
+// The list screen is built like Get Worlds (UI.28): a MenuFrame whose bar holds Back, the title and
+// New; the world list; and the selected world's pane (photo, facts, Play over Properties / Share /
+// Delete). About is a form screen of paragraphs.
+#define MK_MAX_ROWS 80   // a 4K window at 1x shows about 70; world v is drawn by rows[v % MK_MAX_ROWS]
+#define MK_META 4
 
 struct MenuKit {
-    GLW::Label      title, status, empty, emptyHint;
+    GLW::Label      title, empty, emptyHint, noPhoto;
     GLW::Button     settings, create, play, del, getWorlds;
     // I.7: the home screen. `settings` and `getWorlds` above moved there (the Settings button and
-    // the Get Worlds tile); the list's titlebar has `back` in Settings' old place.
+    // the Get Worlds button); the list's titlebar has `back` in Settings' old place.
     GLW::Button     back, myWorlds, multiplayer;
-    // About screen: placeholder licence/credits text, one Label per paragraph
     static const int ABOUT_PARAS=6;
     GLW::Button     about, aboutBack, modsBtn, quitBtn;   // quitBtn: UX.5, desktop only   // modsBtn: K.3-5, beside About
-    GLW::Label      aboutTitle, aboutPara[ABOUT_PARAS];
-    CGRect          aboutPanel, aboutContent;
-    GLW::IconRail   aboutRail;   // one tile for now: Info
-    float           aboutPt, aboutW, aboutH;   // the font size / wrap width the paragraphs were last laid out at
-    GLW::Label      subtitle, capWorlds, capMulti, capGet, betaTag;   // betaTag: the Multiplayer tile's BETA badge
-    float           homeTopY;   // the bottom of the logo (the space under it is the home screen's)
-    CGRect          homePanel;  // the gray WINDOW the home screen's tiles sit in
+    GLW::Label      aboutTitle;
+    GLW::RowList    aboutText;
+    CGRect          aboutPanel;
+    GLW::Label      subtitle, betaTag;   // betaTag: the Multiplayer button's BETA badge
+    CGRect          logo;
+    CGRect          homePanel;  // the gray WINDOW the home screen's buttons sit in
     float           homeSubY;   // the heading's top edge, inside homePanel
-    float           homeTileW;  // the tile width the labels were last fitted to
     GLW::ListRow    rows[MK_MAX_ROWS];
     std::string     rowText[MK_MAX_ROWS];   // what each row's label was built from, so a label
     int             rowBadges[MK_MAX_ROWS]; // MB.9: the chips each row was built with (-1 = none yet)
     bool            rowBuilt[MK_MAX_ROWS];  // is re-rasterised only when its text changes
     GLW::ScrollView scroll;
-    CGRect          panel, list;
-    float           pitch, btnH, titleY;
+    CGRect          panel, listBox, list, detail, photoBox;
+    float           pitch, titleY, builtU;
     bool            built;
-    std::string     shownStatus;
+    // The pane's facts, re-read only when `detailKey` moves (the selection, or forgetDetail()).
+    std::string     detailKey;
+    GLW::Label      name, meta[MK_META];
+    Texture2D*      photo;
+    float           photoAspect;
+    GLW::Toast      toast;       // sbar's line, over the window
     WorldNode*      lastSelected;
     int             listTouch, barTouch, downRow;
-    MenuKit() : aboutPt(0), aboutW(0), aboutH(0), homeTopY(0), homeSubY(0), homeTileW(0), pitch(30), btnH(30), titleY(0), built(false), lastSelected(NULL),
-                listTouch(-1), barTouch(-1), downRow(-1) {
-        panel=list=homePanel=CGRectMake(0,0,0,0);
+    MenuKit() : homeSubY(0), pitch(30), titleY(0), builtU(0), built(false), photo(NULL), photoAspect(1.5f),
+                lastSelected(NULL), listTouch(-1), barTouch(-1), downRow(-1) {
+        logo=aboutPanel=panel=listBox=list=detail=photoBox=homePanel=CGRectMake(0,0,0,0);
         for(int k=0;k<MK_MAX_ROWS;k++) rowBuilt[k]=false, rowBadges[k]=-1;
     }
 };
@@ -117,99 +115,112 @@ static int menu_index_of(Menu* m,WorldNode* node){
     return -1;
 }
 
-// Pure rect arithmetic from SCREEN_* and the list's length; cheap, run every frame like
+// The pane's photo and text for the selected world. readWorldProperties() is a header read, but it is
+// still a file read: only when the selection (or what it shows) changes.
+static void menu_detail(MenuKit* k,WorldNode* n,float tw){
+    using namespace GLW;
+    char key[64];
+    std::snprintf(key,sizeof(key),"|%.0f|%d|%lld",tw,n?(int)n->needs_convert:0,n?(long long)n->original_bytes:0LL);
+    const std::string want=n?n->file_name+"|"+n->display_name+key:std::string();
+    if(want==k->detailKey) return;
+    k->detailKey=want;
+    k->name.clear();
+    for(int i=0;i<MK_META;i++) k->meta[i].clear();
+    delete k->photo;
+    k->photo=NULL;
+    if(!n) return;
+    k->name.set(n->display_name.c_str(),TXT_ROW,UITextAlignmentLeft,tw);
+    k->photo=wp_loadPhoto(n->file_name,&k->photoAspect);
+    std::string lines[MK_META];
+    int c=0;
+    if(n->needs_convert) lines[c++]="Needs conversion";
+    WorldProps p;
+    if(World::getWorld->fm->readWorldProperties(n->file_name,&p)){
+        lines[c++]=wp_typeName(p)+", "+wp_heightName(p.height);
+        lines[c++]=wp_bytes(p.fileBytes);
+    }
+    // S.5: the hidden original the player kept when it was converted (Share... > Remove original).
+    if(n->original_bytes>0) lines[c++]=wp_bytes(n->original_bytes)+" original kept";
+    for(int i=0;i<c;i++) k->meta[i].set(lines[i].c_str(),TXT_BODY,UITextAlignmentLeft,tw);
+}
+
+void Menu::forgetDetail(){ kit->detailKey="?"; }
+
+// Pure rect arithmetic from SCREEN_* plus the labels' one-time rasters; run every frame like
 // SettingsMenu::layout(), so a display-profile switch or a new world re-flows on the next frame.
 void Menu::layoutKit(){
     using namespace GLW;
     MenuKit* k=kit;
     if(!k->built){
         k->built=true;
-        k->title.set("My Worlds",du(32),UITextAlignmentCenter);   // I.7: was "Worlds"
-        k->back.setLabel("Back",du(22));
-        k->settings.setLabel("Settings",du(22));
-        k->about.setLabel("About",du(22));
-        k->modsBtn.setLabel("Mods",du(22));
-        k->quitBtn.setLabel("Quit",du(22));
-        k->aboutBack.setLabel("Back",du(20));
+        k->title.set("My Worlds",TXT_TITLE, UITextAlignmentCenter);   // I.7: was "Worlds"
+        k->back.setLabel("Back");
+        k->back.sizeToFit();
+        k->settings.setLabel("Settings",TXT_BTN_L);
+        k->about.setLabel("About",TXT_BTN_L);
+        k->modsBtn.setLabel("Mods",TXT_BTN_L);
+        k->quitBtn.setLabel("Quit",TXT_BTN_L);
+        k->aboutBack.setLabel("Back");
         k->aboutBack.sizeToFit();
-        k->aboutTitle.set("About Emod",du(32),UITextAlignmentCenter);
-        static const int aboutIcons[1]={ UIICON_INFO };
-        k->aboutRail.setTiles(aboutIcons,1);
-        k->aboutRail.setSelected(0);
-        k->myWorlds.setLabel("My Worlds",du(26));
-        k->multiplayer.setLabel("Multiplayer",du(22));
-        k->getWorlds.setLabel("Get Worlds",du(26));
+        k->aboutTitle.set("About Emod",TXT_TITLE, UITextAlignmentCenter);
+        k->myWorlds.setLabel("My Worlds",TXT_BTN_L);
+        k->multiplayer.setLabel("Multiplayer",TXT_BTN_L);
+        k->getWorlds.setLabel("Get Worlds",TXT_BTN_L);
         k->getWorlds.setTone(GLW::Button::TONE_INFO);
-        k->myWorlds.setTone(GLW::Button::TONE_POSITIVE);
-        k->subtitle.set("Community Edition",du(22),UITextAlignmentCenter);
-        k->capWorlds.set("My Worlds",du(22),UITextAlignmentCenter);
-        k->capMulti.set("Multiplayer",du(22),UITextAlignmentCenter);
-        k->capGet.set("Get Worlds",du(22),UITextAlignmentCenter);
-        k->betaTag.set("BETA",GLW::textPt(12,FACE_DISPLAY),UITextAlignmentCenter);   // UI.6: floored at 15 OS pt
-        k->create.setLabel("New",du(22));
-        k->play.setLabel("Play",du(22));
+        k->myWorlds.setTone(GLW::Button::TONE_WORLDS);
+        k->subtitle.set("Community Edition",TXT_BTN_L,UITextAlignmentCenter);
+        k->betaTag.set("BETA",TXT_BADGE,UITextAlignmentLeft);
+        k->create.setIcon(UIICON_PLUS);
+        k->play.setLabel("Play",TXT_BTN_L);
         k->play.setTone(GLW::Button::TONE_POSITIVE);
-        k->del.setLabel("Delete",du(22));
+        k->del.setLabel("Delete");
         k->del.setTone(GLW::Button::TONE_DANGER);   // UX.4 (P2)
-        rect_rename.setLabel("Properties",du(22));   // H.15: was "Rename" (N.4.5); the name is on the screen now
-        kit_share.setLabel("Share",du(22));
-        k->empty.set("No worlds yet",du(24),UITextAlignmentCenter);
-        k->emptyHint.set("Choose New to make one.",du(15),UITextAlignmentCenter,0,FACE_BODY);
+        rect_rename.setLabel("Properties");   // H.15: was "Rename" (N.4.5); the name is on the screen now
+        kit_share.setLabel("Share");
+        k->empty.set("No worlds yet",TXT_TITLE,UITextAlignmentCenter);
+        k->emptyHint.set("Choose + to make one.",TXT_BODY, UITextAlignmentCenter);
+        k->noPhoto.set("No picture yet",TXT_BODY, UITextAlignmentCenter);
     }
+    if(k->builtU!=osPt(1)){ k->builtU=osPt(1); forgetDetail(); }
     k->pitch=tok(TOK_ROW);
-    k->btnH=tok(TOK_BTN);
-    const float pad=du(12), gap=tokGapBelow(k->btnH), margin=du(12), statusH=du(26), barW=du(20);
+    const MenuFrame f=menuFrame();
+    k->panel=f.panel;
 
-    // The window lives between the top of the safe rect (I.7: the logo is the home screen's now)
-    // and the status line, and is as tall as its list needs — at least four rows, so a short list
-    // does not make a stub of a window, and at most what fits.
-    const CGRect safe=safeRect();   // I.2: above the home bar, clear of the island
-    const float top=safe.origin.y+safe.size.height-margin;
-    const float bottom=safe.origin.y+margin+statusH;
-    float cw=du(520);
-    const float maxCw=safe.size.width-margin*2.0f-pad*2.0f;
-    if(cw>maxCw) cw=maxCw;
-    const float fixed=pad+k->btnH+gap+gap+k->btnH+pad;
-    int cap=(int)std::floor((top-bottom-fixed)/k->pitch);
-    if(cap<2) cap=2;
-    if(cap>MK_MAX_ROWS) cap=MK_MAX_ROWS;
-    const int count=menu_world_count(this);
-    int vis=std::max(count,4);
-    if(vis>cap) vis=cap;
-    k->scroll.setRows(count,vis);
-    k->scroll.setPitch(k->pitch);
+    // The bar: Back, the title, New.
+    const float barL=f.titlebar.origin.x, barR=barL+f.titlebar.size.width;
+    k->back.setRect(f.barButton(barL));
+    titlebarHit(k->back);
+    k->create.setRect(f.barButton(barR-osPt(36),osPt(36)));
+    titlebarHit(k->create);
+    k->titleY=f.titleY(k->title);
 
-    const float listH=vis*k->pitch;
-    const float ph=fixed+listH, pw=cw+pad*2.0f;
-    float py=bottom+((top-bottom)-ph)*0.5f;
-    if(py<bottom) py=bottom;
-    k->panel=CGRectMake(safe.origin.x+(safe.size.width-pw)*0.5f,py,pw,ph);
-    const float left=k->panel.origin.x+pad, right=left+cw;
+    // The body: list | pane, as Get Worlds.
+    const float left=f.body.origin.x, cw=f.body.size.width, bottom=f.body.origin.y;
+    const float top=bottom+f.body.size.height, colGap=osPt(4), pad=osPt(3);
+    const float paneW=std::max((float)osPt(186),std::min(std::floor(cw*0.34f),(float)osPt(300)));
+    const float listW=cw-paneW-colGap;
+    k->listBox=CGRectMake(left,bottom,listW,top-bottom);
+    k->detail=CGRectMake(left+listW+colGap,bottom,paneW,top-bottom);
+    const float listH=std::min((float)(top-bottom),(MK_MAX_ROWS-2)*k->pitch);
+    const float listY=top-listH, barW=barColumn(16);
+    k->list=CGRectMake(left,listY,listW-barW,listH);
+    k->scroll.setBarRect(CGRectMake(left+listW-barW,listY,barW,listH));
+    k->scroll.setRows(menu_world_count(this),k->pitch,listH);
 
-    // Titlebar: Back at the left (I.7; Settings until then), the title centred on the window, New
-    // at the right. The title gives way when it would run into a button (renderKit).
-    const float barY=py+ph-pad-k->btnH;
-    k->back.setRect(CGRectMake(left,barY,du(112),k->btnH));
-    k->create.setRect(CGRectMake(right-du(80),barY,du(80),k->btnH));
-    k->titleY=barY+(k->btnH+k->title.height())*0.5f;
-
-    // The list and its scrollbar, side by side, the bar flush right.
-    const float listY=barY-gap-listH;
-    k->list=CGRectMake(left,listY,cw-barW-du(6),listH);
-    k->scroll.setBarRect(CGRectMake(right-barW,listY,barW,listH));
-    for(int r=0;r<MK_MAX_ROWS;r++){
-        k->rows[r].setRect(CGRectMake(k->list.origin.x,listY+listH-(r+1)*k->pitch,k->list.size.width,k->pitch));
-        k->rows[r].setLast(r==vis-1);
-    }
-
-    // Action bar: the destructive and the rare action at the left, Play at the right.
-    const float actY=py+pad;
-    k->del.setRect(CGRectMake(left,actY,du(96),k->btnH));
-    rect_rename.setRect(CGRectMake(left+du(96)+gap,actY,du(110),k->btnH));
-    kit_share.setRect(CGRectMake(left+du(96)+gap+du(110)+gap,actY,du(100),k->btnH));
-    k->play.setRect(CGRectMake(right-du(120),actY,du(120),k->btnH));
-    { std::vector<GLW::Button*> hb; hb.push_back(&k->back); hb.push_back(&k->create); spreadHits(hb); }
-    { std::vector<GLW::Button*> hb; hb.push_back(&k->del); hb.push_back(&rect_rename); hb.push_back(&kit_share); hb.push_back(&k->play); spreadHits(hb); }
+    // The pane's foot: Play over Properties | Share | Delete.
+    const float inW=paneW-2.0f*pad, x=k->detail.origin.x+pad;
+    const float bh=tok(TOK_BTN), bhL=tok(TOK_BTN_L), g=osPt(6);
+    const float rowY=bottom+pad;
+    const float rowGap=std::max(g,touchFloor()-(bh+bhL)*0.5f);   // the two hit boxes stay apart
+    k->play.setRect(CGRectMake(x,rowY+bh+rowGap,inW,bhL));
+    k->play.setHitRect(hitFor(k->play.rect()));
+    const float unit=(inW-2.0f*g)/25.0f;
+    rect_rename.setRect(CGRectMake(x,rowY,unit*11,bh));
+    kit_share.setRect(CGRectMake(x+unit*11+g,rowY,unit*7,bh));
+    k->del.setRect(CGRectMake(x+unit*18+2.0f*g,rowY,unit*7,bh));
+    { std::vector<GLW::Button*> hb; hb.push_back(&rect_rename); hb.push_back(&kit_share); hb.push_back(&k->del); spreadHits(hb); }
+    const float phgt=std::min(inW/1.5f,std::max((float)osPt(40),(float)k->detail.size.height-bh-bhL-rowGap-(float)osPt(70)));
+    k->photoBox=CGRectMake(x,top-pad-phgt,inW,phgt);
 
     const bool idle=(loading==0);
     k->play.setEnabled(idle&&selected_world!=NULL);
@@ -226,31 +237,27 @@ void Menu::layoutKit(){
     }
     // Row labels: compared by TEXT, not by node or NSString pointer — a freed node or name can come
     // back at the same address — and re-rasterised only when it changed (scroll, rename, delete).
-    const int first=k->scroll.first();
-    for(int r=0;r<vis;r++){
-        WorldNode* n=menu_node_at(this,first+r);
-        std::string t=n?n->display_name:std::string();
-        if(n&&n->needs_convert)t+="  (needs conversion)";
-        if(n&&n->original_bytes>0){
-            // S.5: the hidden original the player kept when it was converted (Share... > Remove original).
-            char b[48];
-            const double v=(double)n->original_bytes;
-            if(v>=1073741824.0) snprintf(b,sizeof(b),"  (+%.1f GB original kept)",v/1073741824.0);
-            else snprintf(b,sizeof(b),"  (+%.0f MB original kept)",std::max(1.0,v/1048576.0));
-            t+=b;
-        }
+    int v=k->scroll.shownFrom();
+    const int to=k->scroll.shownTo();
+    for(WorldNode* n=menu_node_at(this,v);n&&v<to;n=n->next,v++){
+        const int r=v%MK_MAX_ROWS;
+        k->rows[r].setRect(CGRectMake(k->list.origin.x,listY+listH-k->scroll.rowOffset(v)-k->pitch,k->list.size.width,k->pitch));
+        k->rows[r].setLast(k->rows[r].rect().origin.y<listY+0.5f);
+        std::string t=n->display_name;
+        if(n->needs_convert)t+="  (needs conversion)";
         if(!k->rowBuilt[r]||t!=k->rowText[r]){
             k->rowBuilt[r]=true;
             k->rowText[r]=t;
-            k->rows[r].setTitle(t.c_str(),du(22));
+            k->rows[r].setTitle(t.c_str());
         }
-        const int bd=n?n->badges:0;   // MB.9
+        const int bd=n->badges;   // MB.9
         if(bd!=k->rowBadges[r]){
-            k->rows[r].setBadges((bd&FileManager::WB_EXP)!=0,(bd&FileManager::WB_MOD)!=0,du(13));
+            k->rows[r].setBadges((bd&FileManager::WB_EXP)!=0,(bd&FileManager::WB_MOD)!=0);
             k->rowBadges[r]=bd;
         }
-        k->rows[r].setSelected(n!=NULL&&n==selected_world);
+        k->rows[r].setSelected(n==selected_world);
     }
+    menu_detail(k,selected_world,paneW-2.0f*osPt(4));
 }
 
 // A tap on the world at `index`: select it, or — if it already is — play it (stock behaviour).
@@ -293,89 +300,55 @@ CGRect Menu::controlRect(const char* which){
 
 bool Menu::rowRect(int index,CGRect* r){
     layoutKit();
-    const int k=index-kit->scroll.first();
-    if(index<0||k<0||k>=kit->scroll.visible()||index>=kit->scroll.total()) return false;
-    if(r) *r=kit->rows[k].rect();
+    if(!kit->scroll.wholeRow(index)) return false;
+    if(r) *r=kit->rows[index%MK_MAX_ROWS].rect();
     return true;
 }
 
 int Menu::firstVisibleRow(){ return kit->scroll.first(); }
 int Menu::visibleRows(){ return kit->scroll.visible(); }
+const GLW::ScrollView& Menu::listScroll(){ return kit->scroll; }
 
 // ---------------------------------------------------------------------------------------------
 // Stage I / I.7: the home screen
 // ---------------------------------------------------------------------------------------------
-// The logo (rect_name), "Community Edition" under it, a row of three tiles and Settings beneath,
-// over the same parallax background. A tile is a RAISED kit button with no label of its own: the
-// menu art (stock's 70 px corner icons, MENU_* in Resources.h) sits in its upper part and a
-// caption under it. My Worlds wears the plain world block the carousel drew (MENU_BLOCK_SELECTED),
-// Get Worlds the art of stock's "load shared world" corner (MENU_LOAD_WORLD), and Multiplayer the
-// art of stock's "share" corner (MENU_SHARE_WORLD).
+// The logo, then a window headed "Community Edition" holding a two-column grid of large buttons
+// (My Worlds | Get Worlds, Multiplayer | Settings, About | Mods, and Quit on a desktop), the pair
+// centred over the parallax background. My Worlds is green like Play and Get Worlds is tinted: world
+// sharing is Eden's signature.
 void Menu::layoutHome(){
     using namespace GLW;
     if(!kit->built) layoutKit();
     MenuKit* k=kit;
     const CGRect safe=safeRect();
-    const float margin=du(12), btnH=tok(TOK_BTN);
-
-    // A gray WINDOW under the logo (the same surface the world list sits in), headed by "Community
-    // Edition" and holding a two-column grid: My Worlds | Get Worlds as tall tiles (world sharing is
-    // Eden's signature; My Worlds is green like Play, Get Worlds is tinted), then Multiplayer |
-    // Settings. On a short window the tall row flattens and the padding tightens before the window
-    // would run into the logo.
-    k->homeTopY=rect_name.origin.y-du(2);
-    const float bottom=safe.origin.y+margin;
-    const float avail=k->homeTopY-bottom;
-    const float bh=btnH, bg=tokGapBetween(btnH), sh=k->subtitle.height();
-    float pad=du(12), gap=du(10), gh=bh*1.6f;
-    const float qh=homeQuitOffered()?bh+bg:0.0f;   // UX.5: a full-width Quit row under the grid, desktop only
-    if(pad*2.0f+sh+gap+gh+bg*2.0f+bh*2.0f+qh>avail) gh=bh;
-    if(pad*2.0f+sh+gap+gh+bg*2.0f+bh*2.0f+qh>avail){ pad=du(8); gap=du(5); }
-    const float groupH=gh+bg*2.0f+bh*2.0f+qh;
-    const float ph=pad*2.0f+sh+gap+groupH;
-    const float gw=std::min((float)du(360),(float)(safe.size.width-margin*2.0f-pad*2.0f));
-    const float cw=(gw-bg)*0.5f;
-    const float pw=gw+pad*2.0f;
-    float py=bottom+std::max(0.0f,(avail-ph)*0.5f);
+    const float bh=tok(TOK_BTN_L), gap=osPt(6), side=osPt(9), head=k->subtitle.height()+osPt(14);
+    const float qh=homeQuitOffered()?bh+gap:0.0f;   // UX.5: a full-width Quit row under the grid, desktop only
+    const float ph=head+bh*3.0f+gap*2.0f+qh+side;
+    // The logo is art: it keeps its aspect and grows a little on a tall window.
+    float lh=std::max((float)osPt(38),std::min((float)(safe.size.height*0.12f),(float)osPt(64)));
+    float lgap=osPt(24);
+    const float over=lh+lgap+ph-safe.size.height+osPt(12);
+    if(over>0.0f) lgap=std::max((float)osPt(4),lgap-over);
+    const float lw=lh*284.0f/83.0f;
+    const float total=lh+lgap+ph;
+    const float py=safe.origin.y+std::max(0.0f,(float)(safe.size.height-total)*0.5f);
+    const float gw=std::min((float)osPt(258),(float)safe.size.width-2.0f*side);
+    const float pw=gw+side*2.0f, cw=(gw-gap)*0.5f;
     k->homePanel=CGRectMake(safe.origin.x+(safe.size.width-pw)*0.5f,py,pw,ph);
-    k->homeSubY=py+ph-pad;
-    const float x0=k->homePanel.origin.x+pad;
-    const float gy=py+pad+qh;   // the grid sits above the Quit row
-    float y=gy+bh*2.0f+bg;
-    if(qh>0.0f) k->quitBtn.setRect(CGRectMake(x0,py+pad,gw,bh));
+    k->logo=CGRectMake(safe.origin.x+(safe.size.width-lw)*0.5f,py+ph+lgap,lw,lh);
+    k->homeSubY=py+ph-osPt(8);
+    const float x0=k->homePanel.origin.x+side, x1=x0+cw+gap;
+    const float gy=py+side+qh;   // the grid sits above the Quit row
+    if(qh>0.0f) k->quitBtn.setRect(CGRectMake(x0,py+side,gw,bh));
     k->about.setRect(CGRectMake(x0,gy,cw,bh));
-    k->modsBtn.setRect(CGRectMake(x0+cw+bg,gy,cw,bh));
-    k->multiplayer.setRect(CGRectMake(x0,gy+bh+bg,cw,bh));
-    k->settings.setRect(CGRectMake(x0+cw+bg,gy+bh+bg,cw,bh));
-    y+=bg;
-    k->myWorlds.setRect(CGRectMake(x0,y,cw,gh));
-    k->getWorlds.setRect(CGRectMake(x0+cw+bg,y,cw,gh));
-    k->myWorlds.setTile(true); k->getWorlds.setTile(true);
+    k->modsBtn.setRect(CGRectMake(x1,gy,cw,bh));
+    k->multiplayer.setRect(CGRectMake(x0,gy+bh+gap,cw,bh));
+    k->settings.setRect(CGRectMake(x1,gy+bh+gap,cw,bh));
+    k->myWorlds.setRect(CGRectMake(x0,gy+(bh+gap)*2.0f,cw,bh));
+    k->getWorlds.setRect(CGRectMake(x1,gy+(bh+gap)*2.0f,cw,bh));
     { std::vector<GLW::Button*> hb; hb.push_back(&k->about); hb.push_back(&k->modsBtn); hb.push_back(&k->multiplayer); hb.push_back(&k->settings);
       hb.push_back(&k->myWorlds); hb.push_back(&k->getWorlds); if(qh>0.0f) hb.push_back(&k->quitBtn);
-      for(size_t i=0;i<hb.size();i++) hb[i]->setHitRect(hitFor(hb[i]->rect())); }   // the gaps already keep the floor-sized hits apart
-
-    // A label never wraps on a tile: when the pair's wider word would not fit, both shrink to it
-    // (a wrapped "My / Worlds" in a 30u tile is what a narrow window used to show). Rasterised
-    // only when the tile width changes.
-    if(k->homeTileW!=cw){
-        k->homeTileW=cw;
-        const float room=cw-du(20);
-        struct Pair { const char* a; const char* b; float pt; GLW::Button* x; GLW::Button* y; };
-        Pair pairs[3]={ {"My Worlds","Get Worlds",du(26),&k->myWorlds,&k->getWorlds},
-                        {"Multiplayer","Settings",du(22),&k->multiplayer,&k->settings},
-                        {"About","Mods",du(22),&k->about,&k->modsBtn} };
-        for(int i=0;i<3;i++){
-            float pt=pairs[i].pt;
-            GLW::Label m;
-            const char* words[2]={pairs[i].a,pairs[i].b};
-            for(int w=0;w<2;w++){
-                m.set(words[w],pt,UITextAlignmentCenter);
-                if(m.width()>room&&m.width()>0.0f) pt=std::max(du(11),pt*room/m.width());
-            }
-            pairs[i].x->setLabel(pairs[i].a,pt);
-            pairs[i].y->setLabel(pairs[i].b,pt);
-        }
+      for(size_t i=0;i<hb.size();i++) hb[i]->setHitRect(hitFor(hb[i]->rect()));
     }
 
     const bool idle=(loading==0);
@@ -388,28 +361,6 @@ void Menu::layoutHome(){
     k->quitBtn.setEnabled(idle);
 }
 
-// A tile's art and caption, inside the button it sits on (drawn first).
-static void menu_home_tile(const GLW::Button& b,int art,const GLW::Label& cap){
-    using namespace GLW;
-    const CGRect r=b.rect();
-    const float pad=r.size.width*0.10f;
-    const float capH=cap.height();
-    float a=(float)std::min(r.size.width-pad*2.0f,r.size.height-pad*2.0f-capH-pad*0.5f);
-    if(a<0) a=0;
-    const float cx=r.origin.x+r.size.width*0.5f;
-    const float artY=r.origin.y+pad+capH+pad*0.5f+((r.size.height-pad*2.0f-capH-pad*0.5f)-a)*0.5f;
-    // Disabled: the art greyed the way the kit greys a disabled label (a translucent ghost reads
-    // as a rendering bug — design-system.md); pressed: darkened with the face.
-    const float tint=!b.enabled()?0.45f:(b.pressed()?0.7f:1.0f);
-    Pen::color(tint,tint,tint,1.0f);
-    Resources::getResources->getMenuTex(art)->drawInRect2(CGRectMake(cx-a*0.5f,artY,a,a));
-    Pen::color(1.0f,1.0f,1.0f,1.0f);
-    const float capTop=r.origin.y+pad+capH;
-    if(!b.enabled())     cap.drawCentered(cx,capTop,kKeyline);
-    else if(b.pressed()) cap.drawChrome(cx,capTop,kTextPressed,kBlack);
-    else                 cap.drawChrome(cx,capTop,kText,kWhite);
-}
-
 void Menu::renderHome(){
     using namespace GLW;
     layoutHome();
@@ -418,20 +369,18 @@ void Menu::renderHome(){
     Pen::blend(true);
     Pen::blendFunc(R::B_ALPHA);
 
-    // The window, its heading on the gray surface in the kit's text colour, then the tiles.
+    Pen::color(1.0f,1.0f,1.0f,1.0f);
+    Resources::getResources->getMenuTex(MENU_LOGO)->drawInRect2(k->logo);
+
+    // The window, its heading on the gray surface in the kit's text colour, then the buttons.
     Focus::screen(&k->homePanel,&k->myWorlds);   // UX.7: Return = My Worlds
     bevel(k->homePanel,BEVEL_WINDOW);
     k->subtitle.drawCentered(k->homePanel.origin.x+k->homePanel.size.width*0.5f,k->homeSubY,kText);
     k->myWorlds.render();
     k->multiplayer.render();
-    {   // BETA badge: an amber pill straddling the Multiplayer button's top-right corner
+    {   // the BETA badge straddles the Multiplayer button's top-right corner
         const CGRect r=k->multiplayer.rect();
-        const float h=k->betaTag.height()+du(6), w=k->betaTag.width()+du(16);
-        const float x=r.origin.x+r.size.width-w+du(4), y=r.origin.y+r.size.height-h*0.5f;
-        const Color amber={0xf5/255.0f,0xa6/255.0f,0x23/255.0f,1.0f};
-        fill(x-1,y-1,w+2,h+2,kBlack);
-        fill(x,y,w,h,amber);
-        k->betaTag.drawCentered(x+w*0.5f,y+h-du(3),kBlack);
+        badge(r.origin.x+r.size.width-badgeWidth(k->betaTag)+osPt(4),r.origin.y+r.size.height,k->betaTag,kBadgeAmber);
     }
     k->getWorlds.render();
     k->settings.render();
@@ -475,7 +424,7 @@ static const Screen kScreens[] = {
         [](Menu* m){ if(!m->browser||GLDialog::active()) return false; m->browser->close(); m->showbrowser=false; return true; }},   // FX-10
     {"about",    &Menu::showabout,
         [](Menu* m,float t){ m->updateAbout(t); },
-        [](Menu* m){ m->renderAbout(); GLW::drawVersionTag(); },
+        [](Menu* m){ m->renderAbout(); },
         [](Menu* m){ if(GLDialog::active()) return false; m->showabout=false; return true; }},
     {"mods",     &Menu::showmods,
         [](Menu* m,float t){ m->mods->update(t); if(!m->mods->isOpen()) m->showmods=false; },   // Back
@@ -522,28 +471,11 @@ void Menu::showHome(bool home){
 // here: Menu::update recomputes their positions from SCREEN_WIDTH every frame anyway, so a
 // re-layout that reset them would only stomp the carousel animation mid-flight.
 void Menu::layoutForScreen(){
-	rect_name.size.width=284*.77f;
-	rect_name.size.height=83*.77f;
-	rect_name.origin.x=SCREEN_WIDTH/2-rect_name.size.width/2;
-    // I.2: under the safe top (a portrait island); the logo is centred, so x needs nothing.
-    rect_name.origin.y=GLW::safeRect().origin.y+GLW::safeRect().size.height-rect_name.size.height-10;
-    if(IS_IPAD&&!IS_RETINA){
-        rect_name.origin.x=SCREEN_WIDTH/2-(591/SCALE_WIDTH)/2.0f;
-        rect_name.origin.y-=10;
-    }
-
-
-	rect_loading.size.width=150;
-	rect_loading.size.height=40;
-	rect_loading.origin.x=SCREEN_WIDTH/2-rect_loading.size.width/2;
-	rect_loading.origin.y=SCREEN_HEIGHT-123;
 	rect_loading.size.width=SCREEN_WIDTH;
+	rect_loading.size.height=40;
 	rect_loading.origin.x=0;
-    if(IS_IPAD){
-        rect_loading.origin.y-=10;
-    }
+	rect_loading.origin.y=SCREEN_HEIGHT-133;
 	sbar->pos=rect_loading;
-
 }
 
 Menu::Menu(){
@@ -609,6 +541,7 @@ Menu::Menu(){
 void Menu::activate(){
     fade_out=0;
     showhome=false;   // I.7: Quit to Menu lands on My Worlds (the player was just in one of them)
+    forgetDetail();   // the world just left has a new size, maybe a new photo
     // MP.6 (UI plan §1): leaving a session lands on the server list, so Rejoin is one tap. exitToMenu
     // activates the menu before MpWorld::endSession, so the session still reads as active here.
     if(MpWorld::active()){ showservers=false; openServers(); }   // a fresh open re-probes the list
@@ -624,6 +557,7 @@ void Menu::loadWorlds(){
 	world_list=NULL;
 	selected_world=NULL;
 	world_list_end=NULL;
+	forgetDetail();
 	std::vector<FileManager::WorldEntry> entries;
 	World::getWorld->fm->listWorlds(&entries);   // K.0w-4: the one shared lister (Storage uses it too)
 	for(size_t i=0;i<entries.size();i++){
@@ -709,12 +643,6 @@ void Menu::openProperties(){
     if(!propertiesOffered()) return;
     if(props->open(selected_world)) showprops=true;
     else sbar->setStatus("Couldn't read this world",2);
-}
-
-// Stage S / S.5: Share sits beside Rename on the hosts that have it (native; WorldShare::offered
-// also wants a playable world selected and nothing running). Drawn disabled while it cannot act.
-bool Menu::shareShown(){
-    return selected_world!=NULL;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -806,6 +734,8 @@ void Menu::updateHome(float etime){
                 return;
             }
             if(chosen==&k->about){
+                k->aboutText.cancelTouches();
+                k->aboutText.setFirst(0);
                 showabout=true;
                 return;
             }
@@ -826,7 +756,7 @@ void Menu::updateHome(float etime){
     }
 }
 
-// ---- About: a placeholder licence + credits page (not styled; it exists to carry the notices) ----
+// ---- About: the licence and credits notices, a form screen of paragraphs ----
 static const char* const kAboutText[MenuKit::ABOUT_PARAS]={
     "Eden: Community Edition (Emod) is a fan project. It is not affiliated with or endorsed by Kingly Games or Ari Ronen.",
     "Community Edition is built on Eden: World Builder, (c) Ari Ronen / Kingly Games, whose source code was released under the GNU General Public License v3 (GPLv3). Community Edition is a fork of that code and, as a whole, is distributed under the GPLv3. You may use, study, share and modify it under that licence, and you are entitled to its source code: github.com/hagg3/Edencom. It comes with NO WARRANTY. Full text: gnu.org/licenses/gpl-3.0 (the COPYING file).",
@@ -840,31 +770,23 @@ void Menu::layoutAbout(){
     using namespace GLW;
     if(!kit->built) layoutKit();
     MenuKit* k=kit;
+    if(k->aboutText.count()==0){
+        std::vector<RowList::Row> rows(MenuKit::ABOUT_PARAS);
+        for(int i=0;i<MenuKit::ABOUT_PARAS;i++){
+            rows[i].kind=RowList::PARAGRAPH;
+            rows[i].title=kAboutText[i];
+            rows[i].noRule=true;
+        }
+        k->aboutText.setRows(rows);
+    }
     const RailFrame f=railFrame();
     k->aboutPanel=f.panel;
-    k->aboutContent=f.content;
-    k->aboutRail.setRect(f.rail);
     const CGRect& T=f.titlebar;
-    k->aboutBack.setRect(CGRectMake(T.origin.x,T.origin.y,0,T.size.height));
+    k->aboutBack.setRect(f.barButton(T.origin.x));
     titlebarHit(k->aboutBack);
-    const float pad=du(12), gap=du(8);
-    const float w=f.content.size.width-pad*2.0f;
-    const float room=f.content.size.height-pad*2.0f;
-    if(k->aboutW==w&&k->aboutPt>0&&k->aboutH==room) return;
-    // the largest size at which every paragraph fits; floored so it stays legible
-    float pt=du(15);
-    for(;;){
-        float h=0;
-        for(int i=0;i<MenuKit::ABOUT_PARAS;i++){
-            k->aboutPara[i].set(kAboutText[i],pt,UITextAlignmentLeft,w);
-            h+=k->aboutPara[i].height()+gap;
-        }
-        if(h<=room||pt<=du(8)) break;
-        pt-=du(0.5f);
-    }
-    k->aboutPt=pt;
-    k->aboutW=w;
-    k->aboutH=room;
+    const CGRect c=CGRectMake(f.rail.origin.x,f.content.origin.y,
+                              f.content.origin.x+f.content.size.width-f.rail.origin.x,f.content.size.height);
+    k->aboutText.layout(c,f.bar);
 }
 
 void Menu::renderAbout(){
@@ -875,33 +797,30 @@ void Menu::renderAbout(){
     Pen::blendFunc(R::B_ALPHA);
     const RailFrame f=railFrame();
     const CGRect p=k->aboutPanel;
-    const float pad=du(12), gap=du(8);
     Focus::screen(&k->aboutPanel,&k->aboutBack);   // UX.7
     bevel(p,BEVEL_WINDOW);
     k->aboutBack.render();
     k->aboutTitle.drawCentered(p.origin.x+p.size.width*0.5f,f.titleY(k->aboutTitle),kText);
-    k->aboutRail.render();
-    const CGRect c=k->aboutContent;
-    bevel(c,BEVEL_CONTENT);
-    float y=c.origin.y+c.size.height-pad;   // y grows up: text blocks hang from their top
-    for(int i=0;i<MenuKit::ABOUT_PARAS;i++){
-        k->aboutPara[i].draw(c.origin.x+pad,y,kText);
-        y-=k->aboutPara[i].height()+gap;
-    }
+    k->aboutText.render();
     Pen::color(1.0f,1.0f,1.0f,1.0f);
 }
 
 void Menu::updateAbout(float etime){
     layoutAbout();
     MenuKit* k=kit;
+    k->aboutText.update(etime);
+    if(float wheel=eden_ui_take_scroll()) k->aboutText.scrollBy(-wheel);
     itouch* touches=Input::getInput()->getTouches();
     for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
             touches[i].inuse=usage_id;
             k->aboutBack.setPressed(k->aboutBack.hit(touches[i].mx,touches[i].my));
+            k->aboutText.touchDown(i,touches[i].mx,touches[i].my);
         }
+        if(touches[i].inuse==usage_id&&touches[i].down==M_DOWN) k->aboutText.touchHeld(i,touches[i].mx,touches[i].my);
         if(touches[i].inuse==usage_id&&touches[i].down==M_RELEASE){
             const bool hit=k->aboutBack.pressed()&&k->aboutBack.hit(touches[i].mx,touches[i].my);
+            k->aboutText.touchUp(i,touches[i].mx,touches[i].my);
             touches[i].inuse=0;
             touches[i].down=M_NONE;
             k->aboutBack.setPressed(false);
@@ -912,6 +831,7 @@ void Menu::updateAbout(float etime){
 
 void Menu::update(float etime){
 	menu_back->update(etime);
+	kit->toast.update(etime);   // before the loading return: "Loading" fades in too
 	WorldShare::update();   // S.5: a running export/upload advances a slice per menu frame
     if(loading){
         if(loading>=4&&LOW_MEM_DEVICE)
@@ -934,12 +854,13 @@ void Menu::update(float etime){
 	// Stage 5.6: the kit menu's input (the stock carousel's block rects, arrows and corner buttons
 	// are no longer hit-tested; see the block comment at the top of this file). Same usage_id claim
 	// protocol as before: a free touch is claimed on its down edge, acted on at its release.
+	kit->scroll.update(etime);
 	layoutKit();
 	MenuKit* k=kit;
 	Input* input=Input::getInput();
 	itouch* touches=input->getTouches();
 	sbar->update(etime);
-	if(int wheel=eden_ui_take_wheel()) k->scroll.scrollBy(-wheel);   // wheel away = earlier rows
+	if(float wheel=eden_ui_take_scroll()) k->scroll.scrollBy(-wheel);   // wheel away = earlier rows
 
 	for(int i=0;i<MAX_TOUCHES;i++){
 		if(touches[i].inuse==0&&touches[i].down==M_DOWN){
@@ -949,8 +870,8 @@ void Menu::update(float etime){
 			k->create.setPressed(k->create.hit(mx,my));
 			k->play.setPressed(k->play.hit(mx,my));
 			k->del.setPressed(k->del.hit(mx,my));
-			if(propertiesOffered()) rect_rename.setPressed(rect_rename.hit(mx,my));
-			if(shareShown()) kit_share.setPressed(kit_share.hit(mx,my));
+			rect_rename.setPressed(rect_rename.hit(mx,my));
+			kit_share.setPressed(kit_share.hit(mx,my));
 			if(loading) continue;
 			if(k->barTouch<0&&k->scroll.hitBar(mx,my)){
 				k->barTouch=i;
@@ -959,8 +880,8 @@ void Menu::update(float etime){
 				k->listTouch=i;
 				k->scroll.beginContentDrag(my);
 				k->downRow=-1;
-				for(int r=0;r<k->scroll.visible();r++)
-					if(k->rows[r].hit(mx,my)) k->downRow=k->scroll.first()+r;
+				for(int v=k->scroll.shownFrom();v<k->scroll.shownTo();v++)
+					if(k->rows[v%MK_MAX_ROWS].hit(mx,my)) k->downRow=v;
 			}
 		}
 		// Held: the thumb follows its touch; a list touch becomes a scroll once it travels.
@@ -976,8 +897,8 @@ void Menu::update(float etime){
 			const bool createHit=k->create.pressed()&&k->create.hit(mx,my);
 			const bool playHit=k->play.pressed()&&k->play.hit(mx,my);
 			const bool delHit=k->del.pressed()&&k->del.hit(mx,my);
-			const bool propsHit=propertiesOffered()&&rect_rename.pressed()&&rect_rename.hit(mx,my);
-			const bool shareHit=shareShown()&&kit_share.pressed()&&kit_share.hit(mx,my);
+			const bool propsHit=rect_rename.pressed()&&rect_rename.hit(mx,my);
+			const bool shareHit=kit_share.pressed()&&kit_share.hit(mx,my);
 			kit_share.setPressed(false);
 			k->back.setPressed(false); k->create.setPressed(false); k->play.setPressed(false);
 			k->del.setPressed(false); rect_rename.setPressed(false);
@@ -990,10 +911,7 @@ void Menu::update(float etime){
 				const int row=k->downRow;
 				k->downRow=-1;
 				// A tap: released on the row it went down on. A drag that came back is still a drag.
-				if(!scrolled&&row>=0){
-					const int r=row-k->scroll.first();
-					if(r>=0&&r<k->scroll.visible()&&k->rows[r].hit(mx,my)) tapRow(row);
-				}
+				if(!scrolled&&row>=0&&inbox(mx,my,k->list)&&k->rows[row%MK_MAX_ROWS].hit(mx,my)) tapRow(row);
 				continue;
 			}
 			if(propsHit){
@@ -1022,13 +940,6 @@ void Menu::update(float etime){
 			}
 		}
 	}
-			
-	/*Input* input=[Input getInput];
-	if(input.click){
-		
-		
-	}*/
-	
 }
 
 void Menu::renderKit(){
@@ -1043,47 +954,62 @@ void Menu::renderKit(){
     bevel(k->panel,BEVEL_WINDOW);
     k->back.render();
     k->create.render();
-    // The title is centred on the window and gives way when it would run into Back or New on a
-    // narrow screen (I.7: Get Worlds left this titlebar for the home screen).
-    const float cx=k->panel.origin.x+k->panel.size.width*0.5f;
-    const float halfTitle=k->title.width()*0.5f;
-    const float titleRoom=std::min(k->create.rect().origin.x-cx,
-                                   cx-(k->back.rect().origin.x+k->back.rect().size.width))-du(6);
-    if(halfTitle<=titleRoom) k->title.drawCentered(cx,k->titleY,kText);
+    k->title.drawCentered(k->panel.origin.x+k->panel.size.width*0.5f,k->titleY,kText);
 
-    bevel(k->list,BEVEL_CONTENT);
-    const int vis=k->scroll.visible();
+    bevel(k->listBox,BEVEL_CONTENT);
     if(k->scroll.total()==0){
         const float cx=k->list.origin.x+k->list.size.width*0.5f;
-        const float h=k->empty.height()+du(6)+k->emptyHint.height();
+        const float h=k->empty.height()+osPt(6)+k->emptyHint.height();
         const float yTop=k->list.origin.y+(k->list.size.height+h)*0.5f;
         k->empty.drawCentered(cx,yTop,kText);
-        k->emptyHint.drawCentered(cx,yTop-k->empty.height()-du(6),kTextSecondary);
+        k->emptyHint.drawCentered(cx,yTop-k->empty.height()-osPt(6),kTextSecondary);
     }else{
-        for(int r=0;r<vis&&k->scroll.first()+r<k->scroll.total();r++) k->rows[r].render();
+        clipTo(k->list);
+        for(int v=k->scroll.shownFrom();v<k->scroll.shownTo();v++) k->rows[v%MK_MAX_ROWS].render();
+        clipOff();
     }
+    border(k->listBox,keyline(1),kPanelLine);   // over the cut rows' ends
     k->scroll.render();
 
-    k->del.render();
-    if(propertiesOffered()) rect_rename.render();
-    if(shareShown()) kit_share.render();
+    // The selected world's pane.
+    bevel(k->detail,BEVEL_CONTENT);
+    if(selected_world){
+        const CGRect pb=k->photoBox;
+        fill(pb,rgb(0x2c2b2b));
+        if(k->photo){
+            float w=pb.size.width, h=w/k->photoAspect;
+            if(h>pb.size.height){ h=pb.size.height; w=h*k->photoAspect; }
+            Pen::color(1,1,1,1);
+            k->photo->drawInRect(CGRectMake(pb.origin.x+(pb.size.width-w)*0.5f,pb.origin.y+(pb.size.height-h)*0.5f,w,h));
+        }else{
+            k->noPhoto.drawCentered(pb.origin.x+pb.size.width*0.5f,pb.origin.y+(pb.size.height+k->noPhoto.height())*0.5f,kTextPressed);
+        }
+        border(pb,keyline(1),kPanelLine);
+        // The lines stop above Play, dropping from the end rather than running under it.
+        const float tx=k->detail.origin.x+osPt(4), floorY=k->play.rect().origin.y+k->play.rect().size.height+osPt(2);
+        float yTop=pb.origin.y-osPt(4);
+        if(yTop-k->name.height()>=floorY) k->name.draw(tx,yTop,kText);
+        yTop-=k->name.height()+osPt(4);
+        for(int i=0;i<MK_META;i++){
+            if(k->meta[i].empty()) continue;
+            if(yTop-k->meta[i].height()<floorY) break;
+            k->meta[i].draw(tx,yTop,kText);
+            yTop-=k->meta[i].height();
+        }
+    }
     k->play.render();
+    rect_rename.render();
+    kit_share.render();
+    k->del.render();
 
-    // The status line, over the background art: in-game chrome's inverted palette (light text,
-    // dark 1u shadow — design-system.md, "In-game chrome"), centred under the window.
+    // sbar's line, as a toast over the window.
     const std::string* st=sbar->current();
     std::string t=st?*st:std::string();
     const size_t e=t.find_last_not_of(" ");      // "Loading " has a stock trailing space
     t=(e==std::string::npos)?std::string():t.substr(0,e+1);
-    if(t!=k->shownStatus){
-        k->shownStatus=t;
-        if(!t.empty()) k->status.set(t.c_str(),du(20),UITextAlignmentCenter);
-        else k->status.clear();
-    }
-    if(!k->status.empty()){
-        const float yTop=k->panel.origin.y-du(6);
-        k->status.drawChrome(k->panel.origin.x+k->panel.size.width*0.5f,yTop,kWhite,kBlack);   // I.2: under the window
-    }
+    if(t.empty()) k->toast.clear();
+    else k->toast.show(t.c_str(),10.0f);
+    k->toast.render();
     Pen::color(1.0f,1.0f,1.0f,1.0f);
 }
 
@@ -1115,16 +1041,12 @@ void Menu::render(){
     if(showservers){
         servers->render();   // MP.6: in this slot, so the loading ladder below runs for a join
     }else if(showhome){
-    if(IS_IPAD&&!IS_RETINA)
-        Resources::getResources->getMenuTex(MENU_LOGO)->drawText(rect_name);
-    else
-	Resources::getResources->getMenuTex(MENU_LOGO)->drawInRect2(rect_name);
 	renderHome();
     }else
 	// Stage 5.6: the kit window replaces the carousel, the corner icons and the two statusbar lines
 	// (sbar's text is drawn by the kit as the status line; the selection is the selected row).
 	renderKit();
-    if(!showservers) GLW::drawVersionTag();   // UX.3 (B3): home and the world list only; the server screens have a Back there
+    if(showhome&&!showservers) GLW::drawVersionTag();   // home only: every other screen has its bar there
     if(AUTO_LOAD&&loading==0){
        
         

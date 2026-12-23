@@ -67,6 +67,7 @@ public:
     bool   pageOpen() const;
     int    pageRowCount() const;
     bool   pageRowRect(int i, CGRect* r);        // the row's control (the whole row for a heading); false = off screen
+    bool pageOptionRect(int row, int opt, CGRect* r);   // a segmented choice row's option
     void   pageShowRow(int i);
     const char* pageTitle() const;
     bool   busy() const;                         // a catalogue fetch or a download is in flight

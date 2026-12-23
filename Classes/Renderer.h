@@ -154,6 +154,15 @@ void beginScene();  void endScene();       // the 3D pass, offscreen at render s
 void begin2D(float w, float h, float zfar); void end2D();   // push an ortho projection + identity modelview
 // Clear the target being drawn (the scene pass or the screen). A depth clear always writes depth.
 // While --scene-shot masks passes, a depth clear also clears colour (pass-alone captures start clean).
+// UI.23: draw only inside a rectangle, in the units of the open begin2D (0..w by 0..h, y up). One level: a second
+// setClip replaces the first. It lives inside its 2D bracket (end2D with a clip still set is an invariant failure,
+// and clears it), and R::clear ignores it.
+void setClip(float x, float y, float w, float h);
+void clearClip();
+// RD.7c: the part of the depth buffer the draws that follow land in, near .. far (0..1). (0, 1) unless the horizon
+// splits the scene pass; whoever splits it puts (0, 1) back before endScene (else an invariant failure, and it is put
+// back there). beginFrame starts at (0, 1). R::clear ignores it: a depth clear is always 1.
+void depthRange(float nearDepth, float farDepth);
 void setClearColor(const Rgba& c);         // glClearColor: kept until changed (GL's default is black, alpha 0)
 void clear(bool color, bool depth);
 

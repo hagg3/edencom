@@ -383,7 +383,8 @@ void synthetic() {
 
 }  // namespace trailer_test
 
-// --photo-selftest (H.16): round-trips a gradient through Util.cpp's PNG encoder and a zlib decode.
+// --photo-selftest (H.16): round-trips a gradient through Util.cpp's PNG encoder and a zlib decode; and photo
+// mode's fog stands farther back than play's at every Render distance.
 int run_photo_selftest() {
     const int w = 301, h = 200;
     std::vector<unsigned char> rgb((size_t)w * h * 3);
@@ -419,6 +420,23 @@ int run_photo_selftest() {
     for (int y = 0; same && y < h; y++)
         same = raw[(size_t)y * (w * 3 + 1)] == 0 && !std::memcmp(&raw[(size_t)y * (w * 3 + 1) + 1], &rgb[(size_t)y * w * 3], (size_t)w * 3);
     chk(same, "pixels round-trip, not one flat colour");
+    // Fog arithmetic only: no world is open, so the window can change size with nothing allocated for it. The variable
+    // is --radius='s, which stands in for the Render distance setting.
+    for (int r : {4, 5, 6, 7, 8, 9, 10, 12, 16}) {
+        eden_setenv("EDEN_WINDOW_RADIUS", std::to_string(r).c_str());
+        eden_set_window_radius(r);
+        float ps, pe, cs, ce;
+        Graphics::setZFAR(0);
+        Graphics::worldFogRange(&ps, &pe);
+        Graphics::setCameraFog();
+        Graphics::worldFogRange(&cs, &ce);
+        const float edge = (float)eden_meshed_radius_blocks();
+        char what[200];
+        std::snprintf(what, sizeof what, "R%d (land to %.0f): play fog %.1f..%.1f, photo %.1f..%.1f starts >= 1.3x as far and ends past the land",
+                      r, edge, ps, pe, cs, ce);
+        chk(cs >= 1.3f * ps && ce >= 1.3f * pe && ce > edge, what);
+        if (r == 9) chk(cs == 71.25f && ce == 160.0f, "R9 photo fog is the stock 71.25..160");
+    }
     std::printf("[eden-photo] %s\n", bad ? "FAILED" : "ALL PASS");
     return bad ? 1 : 0;
 }

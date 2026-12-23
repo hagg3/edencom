@@ -6,7 +6,7 @@
 //  Console screen over Console:: (Classes/Console.h) -- a line typed here is a command-block script.
 //
 //  FULL layout: the shared GLW::railFrame() panel. Titlebar Back · "Console" · [collapse]; rail tiles
-//    Console   (UIICON_TERMINAL): the scrollback (a row-snapped, variable-height ScrollView of body-face
+//    Console   (UIICON_TERMINAL): the scrollback (a variable-height ScrollView of body-face
 //              Labels, 200 lines, follows the bottom unless the player scrolled up), a suggestion/tool
 //              strip (completion matches, ⇥ ▲ ▼, the anchor) and the input (a 2-line GLW::TextField + Run);
 //    Variables (UIICON_SETTINGS): every cvar, name · value over its hint; a tap puts `name ` in the input;
@@ -124,9 +124,9 @@ private:
     bool m_follow;                       // the scrollback sticks to the bottom
     bool m_newBelow;                     // lines arrived while scrolled up
     unsigned m_lastSerial;
-    float m_builtU;                      // u() and text width the scrollback labels were built at
+    float m_builtU;                      // osPt(1) and text width the scrollback labels were built at
     float m_builtW;
-    float m_labelsU;                     // u() the chrome labels were built at (and their state)
+    float m_labelsU;                     // osPt(1) the chrome labels were built at (and their state)
     bool  m_labelsCollapsed;
     std::string m_builtMatches;
     float m_builtMatchW;
@@ -145,7 +145,7 @@ private:
 
     std::map<unsigned, Cached*> m_cache; // serial -> label
     std::map<unsigned, Cached*> m_cacheOther;   // Q.1 F25: the other source tab's labels, swapped in on a tab switch
-    float m_builtUOther, m_builtWOther;         // ...and the u()/width they were built at
+    float m_builtUOther, m_builtWOther;         // ...and the scale/width they were built at
     std::vector<unsigned> m_visSerials;  // the serials drawn, top row first (tests)
     std::vector<InfoRow*> m_info[TABS];  // the Variables / Help tabs' rows, built on first show
 

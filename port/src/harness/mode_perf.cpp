@@ -28,6 +28,7 @@
 
 #include "../seam/DisplayProfile.h"
 #include "../../../Classes/World.h"
+#include "../../../Classes/Horizon.h"
 #include "../../../Classes/Liquids.h"     // getLevel: a liquid top is not dry ground (OPT.3)
 #include "../../../Classes/SkyCycle.h"
 #include "../../../Classes/F3Timing.h"   // g_f3's rebuild counts, kept in every build (OPT.3)
@@ -92,6 +93,7 @@ struct Rec {
     const char* tag; int k;
     double ms, upd, mesh, stream, light, dyn, rend, pres;
     long allocs, allocKB, rebuilds;
+    int renderTop; double renderTopMs;   // the costliest leaf pass inside render
     const char* cause() const {   // the biggest non-nested share of the frame
         const double outside = ms - upd - rend - pres, updRest = upd - mesh - dyn;
         const double v[6] = {mesh, dyn, updRest, rend, pres, outside};
@@ -102,11 +104,22 @@ struct Rec {
     }
 };
 
+// Meshing is still going this frame: chunks were rebuilt (an F3 event's reset makes the delta negative). Not a
+// threshold on u_mesh: at R16 on an Air 2 its idle cost (0.20 ms) brushes 0.25 and noise reads as 25 s of settling.
+bool mesh_busy(long rebuilds0) { return g_f3.mesh_ne_n + g_f3.mesh_e_n != rebuilds0; }
+
+int render_top_pass() {
+    int top = P_R_SETUP;
+    for (int i : {P_R_CULL, P_R_CHUNKS, P_R_OBJECTS, P_R_SKY, P_R_HORIZON, P_R_MODELS, P_R_SIGNS, P_R_TCHUNKS, P_R_EFFECTS, P_R_UPSCALE, P_R_HUD})
+        if (g_pass.ms[i] > g_pass.ms[top]) top = i;
+    return top;
+}
+
 struct Phase {
     std::vector<Rec>* sink = nullptr;   // when set every frame is also kept here, tagged
     const char* tag = "";
     std::vector<double> allocs, allocKB;   // main-thread malloc calls / KB per frame (g_allocOn)
-    std::vector<double> frame, mesh, stream, light, dyn, update, render, present, act;
+    std::vector<double> frame, mesh, stream, light, dyn, update, render, present, act, horizon;
     double passSum[P_COUNT] = {0};
     long drawSum = 0;
     double drawsPass[P_COUNT] = {0};
@@ -116,7 +129,7 @@ struct Phase {
     // only for phases that start no F3 event, such as `load`'s first window mesh.
     double rebuildMs = 0.0, rebuildEmptyMs = 0.0;
     double wallMs = 0.0;
-    int lastBusy = -1;          // index of the last frame whose u_mesh took > 0.25 ms (meshing still going)
+    int lastBusy = -1;          // index of the last frame that rebuilt a chunk (mesh_busy)
     double busyWallMs = 0.0;    // wall ms up to and including that frame
     using Before = std::function<bool(int)>;
     void one(int k, const Before& before, double w0) {
@@ -134,7 +147,7 @@ struct Phase {
         if (sink)
             sink->push_back({tag, k, ms, g_pass.ms[P_UPDATE], g_pass.ms[P_U_MESH], g_pass.ms[P_U_STREAM], g_pass.ms[P_U_LIGHT],
                              g_pass.ms[P_U_TERRAIN], g_pass.ms[P_RENDER], g_pass.ms[P_PRESENT], da, db / 1024,
-                             g_f3.mesh_ne_n + g_f3.mesh_e_n - rb0});
+                             g_f3.mesh_ne_n + g_f3.mesh_e_n - rb0, render_top_pass(), g_pass.ms[render_top_pass()]});
         frame.push_back(ms);
         if (acted) act.push_back(ms);
         mesh.push_back(g_pass.ms[P_U_MESH]);
@@ -144,10 +157,11 @@ struct Phase {
         update.push_back(g_pass.ms[P_UPDATE]);
         render.push_back(g_pass.ms[P_RENDER]);
         present.push_back(g_pass.ms[P_PRESENT]);
+        horizon.push_back(g_pass.ms[P_U_HORIZON] + g_pass.ms[P_R_HORIZON]);
         for (int i = 0; i < P_COUNT; ++i) passSum[i] += g_pass.ms[i];
         drawSum += g_pass.draws[P_RENDER];
         for (int i = 0; i < P_COUNT; ++i) drawsPass[i] += (double)g_pass.draws[i];
-        if (g_pass.ms[P_U_MESH] > 0.25) { lastBusy = (int)frame.size() - 1; busyWallMs = now_ms() - w0; }
+        if (mesh_busy(rb0)) { lastBusy = (int)frame.size() - 1; busyWallMs = now_ms() - w0; }
         // --perf-paced: idle out the rest of a 60 fps frame, untimed, as the interactive pacer does. The
         // CPU then sleeps between frames and the OS clocks it as it would for a player.
         if (g_opt.perfPaced && ms < 1000.0 / 60.0) SDL_DelayPrecise((Uint64)((1000.0 / 60.0 - ms) * 1e6));
@@ -204,12 +218,12 @@ void emit(const char* phase, const Phase* ph, double extraMs) {
         "\"mem\":{\"footprint_mb\":%.1f,\"footprint_peak_mb\":%.1f,\"os_peak_mb\":%.1f,\"rss_mb\":%.1f,"
         "\"malloc_mb\":%.1f,\"malloc_peak_mb\":%.1f},"
         "\"gl\":{\"buf_mb\":%.1f,\"buf_peak_mb\":%.1f,\"buf_count\":%d,\"tex_mb\":%.1f,\"tex_peak_mb\":%.1f,"
-        "\"tex_count\":%d,\"tex_uploaded_mb\":%.1f},\"geometry\":%s,\"ledger\":%s,\"mesh_time_cuts\":%d",
+        "\"tex_count\":%d,\"tex_uploaded_mb\":%.1f},\"geometry\":%s,\"ledger\":%s,\"mesh_time_cuts\":%d,\"stream_time_cuts\":%d",
         T_RADIUS, T_SIZE, g_opt.headless ? 1 : 0,
         fp / MB, fpPeak / MB, (double)eden_mem_os_peak() / MB, rss / MB, live / MB, livePeak / MB,
         field(gb, "bytes") / MB, field(gb, "peakBytes") / MB, (int)field(gb, "count"),
         field(gt, "bytes") / MB, field(gt, "peakBytes") / MB, (int)field(gt, "count"), field(gu, "bytes") / MB,
-        eden_debug_terrain_geometry(), eden_debug_world_ram(), g_mesh_time_cuts);
+        eden_debug_terrain_geometry(), eden_debug_world_ram(), g_mesh_time_cuts, g_stream_time_cuts);
     out += b;
     if (ph) {
         std::snprintf(b, sizeof b, ",\"frames\":%d,\"wall_ms\":%.1f,\"mesh_busy_until_frame\":%d,\"mesh_busy_wall_ms\":%.1f,"
@@ -226,6 +240,7 @@ void emit(const char* phase, const Phase* ph, double extraMs) {
         out += dist("update_ms", ph->update);
         out += dist("render_ms", ph->render);
         out += dist("present_ms", ph->present);
+        out += dist("horizon_ms", ph->horizon);   // RD.7e: P_U_HORIZON + P_R_HORIZON, CPU only
         if (!ph->act.empty()) { out += dist("action_frame_ms", ph->act); }
         if (g_allocOn) { out += dist("main_allocs_per_frame", ph->allocs); out += dist("main_alloc_kb_per_frame", ph->allocKB); }
         // every PassTimers pass, mean ms per frame (passes nest: kEdenPassNames / PassTimers.h)
@@ -243,6 +258,10 @@ void emit(const char* phase, const Phase* ph, double extraMs) {
         }
         out += "}";
     }
+    // RD.7e: everything the horizon holds, its grid and patch bookkeeping and then its vertex buffers.
+    std::snprintf(b, sizeof b, ",\"horizon_mb\":{\"cpu\":%.2f,\"vb\":%.2f}", (double)horizon::bytes() / MB,
+                  horizon::active() ? (double)horizon::stats().vertexBytes / MB : 0.0);
+    out += b;
     if (extraMs >= 0.0) {
         std::snprintf(b, sizeof b, ",\"op_ms\":%.1f", extraMs);
         out += b;
@@ -315,6 +334,66 @@ bool drySpot(int x, int z, int n, int* ox, int* oz, int* oy) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// RD.7e: --perf-scenario=horizon --horizon=near|far. The world opens with the horizon off and its window settles where
+// the player was saved (or --at); then the horizon is turned on (`horizon-open`: generator fill plus the backfill of the
+// world's saved columns), and then the eye jumps 1,100 blocks along +x, past either reach (`horizon-teleport`). Each
+// runs until horizon::settled(). The budget is per frame, so the times are real only with --perf-paced.
+bool horizon_fill(const char* phase, const Phase::Before& hold) {
+    Phase ph;
+    const double w0 = now_ms();
+    int drawnAt = -1, nearAt = -1, completeAt = -1;
+    double drawnMs = -1, nearMs = -1, completeMs = -1;
+    int k = 0;
+    for (; k < 100000; ++k) {
+        ph.one(k, hold, w0);
+        const double t = now_ms() - w0;
+        if (drawnAt < 0 && horizon::drawn()) { drawnAt = k + 1; drawnMs = t; }
+        if (completeAt < 0 && horizon::complete()) { completeAt = k + 1; completeMs = t; }
+        if (nearAt < 0 && horizon::active()) {   // every patch within 256 blocks is built on the current land
+            const std::vector<horizon::PatchInfo> v = horizon::patches();
+            if (std::all_of(v.begin(), v.end(), [](const horizon::PatchInfo& p) { return p.dist > 256 || (p.built && !p.dirty); }))
+                { nearAt = k + 1; nearMs = t; }
+        }
+        if (horizon::settled()) break;
+    }
+    ph.wallMs = now_ms() - w0;
+    emit(phase, &ph, -1.0);
+    const Vector pos = World::getWorld->player->pos;
+    const int cx = (int)std::floor(pos.x / CHUNK_SIZE), cz = (int)std::floor(pos.z / CHUNK_SIZE);
+    const int r = horizon::reach() / CHUNK_SIZE;
+    long saved = 0;
+    for (int z = -r; z < r; ++z)
+        for (int x = -r; x < r; ++x) saved += World::getWorld->fm->hasSavedColumn(cx + x, cz + z);
+    std::printf("[eden-perf] horizon-fill {\"of\":\"%s\",\"reach\":%d,\"saved_columns_in_reach\":%ld,\"settled\":%d,"
+                "\"near256_frames\":%d,\"near256_ms\":%.0f,\"drawn_frames\":%d,\"drawn_ms\":%.0f,"
+                "\"complete_frames\":%d,\"complete_ms\":%.0f,\"settled_frames\":%d,\"settled_ms\":%.0f}\n",
+                phase, horizon::reach(), saved, horizon::settled() ? 1 : 0, nearAt, nearMs, drawnAt, drawnMs,
+                completeAt, completeMs, k + 1, ph.wallMs);
+    std::fflush(stdout);
+    return horizon::settled();
+}
+
+int run_horizon_scenario() {
+    const char* name = g_opt.world.empty() ? "perf-probe" : g_opt.world.c_str();
+    const horizon::Mode want = horizon::g_mode;
+    if (want == horizon::MODE_OFF) { std::fprintf(stderr, "[eden-perf] horizon needs --horizon=near|far\n"); return 2; }
+    horizon::g_mode = horizon::MODE_OFF;
+    if (!open_world(name, g_opt.height)) return 1;
+    Player* pl = World::getWorld->player;
+    if (g_opt.haveAt) eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
+    tick(g_opt.frames);
+    float pose[3] = {pl->pos.x, pl->pos.y, pl->pos.z};
+    const Phase::Before hold = [&](int) { eden_console_teleport(pose[0], pose[1], pose[2]); return false; };
+    horizon::g_mode = want;
+    if (!horizon_fill("horizon-open", hold)) return 1;
+    pose[0] += 1100.0f;
+    if (!horizon_fill("horizon-teleport", hold)) return 1;
+    g_pass.on = false;
+    if (!g_opt.headless) SDL_GL_SetSwapInterval(1);
+    return quit_to_menu() ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------------
 // OPT.4: load time, worst-frame causes, allocation churn.
 //   load   the same world opened three times in one process (cold = created, then two warm reloads), every frame of
 //          menu -> first settled PLAY frames kept: when the load thread finished, when PLAY began, how long the
@@ -334,9 +413,10 @@ void print_worst(const std::vector<Rec>& all, const char* what) {
     for (size_t i = 0; i < n; ++i) {
         const Rec& r = *v[i];
         std::printf("[eden-perf] worst {\"of\":\"%s\",\"rank\":%d,\"tag\":\"%s\",\"k\":%d,\"ms\":%.2f,\"cause\":\"%s\",\"mesh\":%.2f,\"stream\":%.2f,"
-                    "\"light\":%.2f,\"dynamics\":%.2f,\"update\":%.2f,\"render\":%.2f,\"present\":%.2f,\"rebuilds\":%ld,\"allocs\":%ld,\"alloc_kb\":%ld}\n",
+                    "\"light\":%.2f,\"dynamics\":%.2f,\"update\":%.2f,\"render\":%.2f,\"present\":%.2f,\"rebuilds\":%ld,\"allocs\":%ld,\"alloc_kb\":%ld,"
+                    "\"render_top\":\"%s\",\"render_top_ms\":%.2f}\n",
                     what, (int)i + 1, r.tag, r.k, r.ms, r.cause(), r.mesh, r.stream, r.light, r.dyn, r.upd, r.rend, r.pres, r.rebuilds,
-                    r.allocs, r.allocKB);
+                    r.allocs, r.allocKB, kEdenPassNames[r.renderTop], r.renderTopMs);
         ++byCause[r.cause()]; ++byTag[r.tag];
     }
     std::string c = "{", t = "{";
@@ -349,7 +429,7 @@ void print_worst(const std::vector<Rec>& all, const char* what) {
 
 struct LoadRun { double toThreadDone = -1, toPlay = -1, settleMs = -1; int frames = 0, settleFrames = 0; };
 
-// menu_play -> PLAY -> until the window stops meshing (120 frames with no u_mesh > 0.25 ms, at most 1,500 frames after PLAY),
+// menu_play -> PLAY -> until the window stops meshing (120 frames with no chunk rebuilt, at most 1,500 frames after PLAY),
 // the way open_world does it, but every frame timed and tagged: load-thread (menu up, thread running), finish (thread
 // done, main thread's tail), play (first PLAY frames: the window meshes).
 bool timed_open(const char* name, int height, const char* phaseName, std::vector<Rec>& all, LoadRun& lr) {
@@ -376,6 +456,7 @@ bool timed_open(const char* name, int height, const char* phaseName, std::vector
     int quiet = 0, lastBusy = 0, playFrame = 0;
     double lastBusyT = 0.0;
     for (int k = 0; k < cap; ++k) {
+        const long rb0 = g_f3.mesh_ne_n + g_f3.mesh_e_n;
         ph.one(k, nullptr, t0);   // no teleport: the world loads where the player was saved (a move would mesh the window again)
         ++lr.frames;
         // The thread stores doneLoading=2 and the main thread joins and resets it inside the same World::update, so
@@ -392,7 +473,7 @@ bool timed_open(const char* name, int height, const char* phaseName, std::vector
             ph.tag = "play";
         }
         if (played) {
-            if (g_pass.ms[P_U_MESH] > 0.25) { quiet = 0; lastBusy = k; lastBusyT = now_ms() - t0; } else ++quiet;
+            if (mesh_busy(rb0)) { quiet = 0; lastBusy = k; lastBusyT = now_ms() - t0; } else ++quiet;
             if (quiet >= 120 || k - playFrame > 1500) break;
         }
     }
@@ -493,9 +574,9 @@ int run_tour_scenario() {
 }
 
 int run_perf_scenario() {
-    if (!g_opt.haveAt) { g_opt.at[0] = 65536.5f; g_opt.at[1] = 60.0f; g_opt.at[2] = 65536.5f; }
+    if (!g_opt.haveAt && g_opt.perfScenario != "horizon") { g_opt.at[0] = 65536.5f; g_opt.at[1] = 60.0f; g_opt.at[2] = 65536.5f; }
     const std::string sc = g_opt.perfScenario;
-    static const char* const kKnown[] = {"menu", "still", "walk", "fly", "edit", "lamps", "water", "fire", "pause", "load", "tour"};
+    static const char* const kKnown[] = {"menu", "still", "walk", "fly", "edit", "lamps", "water", "fire", "pause", "load", "tour", "horizon"};
     alloc_enable();
     if (std::find_if(std::begin(kKnown), std::end(kKnown), [&](const char* k) { return sc == k; }) == std::end(kKnown)) {
         std::fprintf(stderr, "[eden-perf] unknown --perf-scenario=%s\n", sc.c_str());
@@ -515,6 +596,7 @@ int run_perf_scenario() {
     g_pass.on = true;
     if (sc == "load") return run_load_scenario();
     if (sc == "tour") return run_tour_scenario();
+    if (sc == "horizon") return run_horizon_scenario();
     if (sc == "menu") {
         Phase m;
         begin("menu");

@@ -42,6 +42,8 @@
 #include <cmath>
 #include "../../../Classes/SkyCycle.h"    // DN.2: day_night_cycle / day_length
 #include "../../../Classes/Weather.h"     // SX.6: snowline / mistheight
+#include "../../../Classes/Horizon.h"    // RD.7f: horizon::g_mode
+#include "../../../Classes/GLDialog.h"    // RD.8: the reopen popup
 #include "../../../Classes/TouchLook.h"   // Stage L: TOUCH_LOOK_* globals the touch_look_* rows write
 
 // ---------------------------------------------------------------------------------------------
@@ -159,7 +161,7 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   { "heading_video_quality", "Quality", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
   // B.8: a shortcut over render_radius + render_scale + atmosphere (see kPresets[]). Stored like any row, but
   // moving a knob by hand drops it to Custom. Default reproduces the pre-B.8 look exactly.
-  { "graphics_preset",   "Graphics preset",   "Video",     KIND_ENUM,   0,   3,   1,   2,  "Sets render distance, render scale and atmosphere.", "Custom,Low,Default,High" },
+  { "graphics_preset",   "Graphics preset",   "Video",     KIND_ENUM,   0,   3,   1,   2,  "Sets render distance, horizon, scale and atmosphere.", "Custom,Low,Default,High" },
   // SIM.T3: the B.5a "view_distance" row (draw cull, Auto/4-9) merged into this one; its stored value is read
   // once by eden_settings_init (view_distance_merged) and never written. The far plane follows this row live
   // (Graphics::viewDistanceZFAR), so a lower value culls at once inside a world.
@@ -172,6 +174,10 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // indexes 0-3 = new 5-8), migrated once in eden_settings_init.
   // N.6-2b: this is the desktop list; a mobile device class drops the 16 (kMobileRows[] below).
   { "render_radius",     "Render distance",   "Video",     KIND_ENUM,   0,   8,   1,   7,  NULL, "4,5,6,7,8,9,10,12,16" },
+  // RD.7f: low-detail land past the window, to 512 (Near) or 1024 (Far) blocks (Classes/Horizon). Read live, unlike
+  // the radius; no effect in a multiplayer session. Default Near, Off on a plain mobile class (kMobileRows[]); a preset
+  // knob (kPresets[].horizon). --horizon= overrides it for one run.
+  { "horizon",           "Horizon",           "Video",     KIND_ENUM,   0,   2,   1,   1,  NULL, "Off,Near,Far" },
   // Audit item #6 (§4a/§4c.1-2): the drawable used to be pinned to 1136x640 with devicePixelRatio
   // never read at all, so on any modern display the game was a small buffer upscaled — permanently
   // blurry. These two rows are the knobs on the now-dynamic drawable that public/eden-st.html
@@ -208,7 +214,7 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   { "fov",               "Field of view",     "Video",     KIND_RANGE,  60, 110,   1,  80,  "80 is the original.",                    NULL },
   { "crosshair",         "Crosshair",         "Interface", KIND_TOGGLE, 0,   1,   1,   1,  NULL,             NULL },
   { "block_preview",     "Block preview",     "Interface", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "Experiments" },
-  { "ui_scale",          "UI scale",          "Video",     KIND_ENUM,   0,   4,   1,   0,  NULL, "Auto,100%,125%,150%,200%" },
+  { "ui_scale",          "UI scale",          "Video",     KIND_ENUM,   0,   5,   1,   0,  NULL, "Auto,100%,125%,150%,175%,200%" },
   { "heading_video_comfort", "Comfort", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
   { "reduce_flashing",   "Reduce flashing",   "Video",     KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "Experiments" },
 
@@ -263,12 +269,13 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
 };
 static const int kSettingCount = (int)(sizeof(kSettings) / sizeof(kSettings[0]));
 
-// N.6-2b: the three rows whose option list is per device class. kSettings[] holds the desktop lists; a mobile class
+// N.6-2b: the rows whose option list or default is per device class. kSettings[] holds the desktop lists; a mobile class
 // (eden_device_class() != EDEN_DEVICE_DESKTOP) swaps in these once, at static-init time, before any reader runs. The
 // stored value is an INDEX, so these lists are a wire format: change them only with a migration (see fps_cap_v2).
 struct MobileRow { const char* key; float max; const char* options; float def; };
 static const MobileRow kMobileRows[] = {
     { "render_radius", 7, "4,5,6,7,8,9,10,12", 5 },       // no 16 (P.4 decision 5); default stays radius 9
+    { "horizon",       2, "Off,Near,Far", 0 },            // RD.7f (D3): default Off, but Near on mobile_high
     { "render_scale",  2, "50%,75%,100%", 2 },            // no 125% (N.4.11b)
     { "fps_cap",       2, "Uncapped,30,60", 0 },          // no 45 (P.14)
 };
@@ -280,7 +287,8 @@ static bool eden_apply_device_rows(void) {
                 if (eden_device_class() != EDEN_DEVICE_MOBILE_HIGH || std::strcmp(m.key, "render_radius")) {
                     kSettings[i].max = m.max; kSettings[i].options = m.options;   // MOBILE_HIGH keeps the desktop list (16)
                 }
-                kSettings[i].def = m.def;
+                if (eden_device_class() != EDEN_DEVICE_MOBILE_HIGH || std::strcmp(m.key, "horizon"))
+                    kSettings[i].def = m.def;   // MOBILE_HIGH keeps the desktop horizon default too
             }
     return true;
 }
@@ -330,7 +338,7 @@ float eden_fps_cap          = 0.0f;      // index into {Uncapped,30,45,60} ({Unc
 // Audit D1/D4. Both are enum indexes whose 0 is "Auto"; read (not written) by
 // src/seam/DisplayProfile.cpp, which resolves Auto against the active profile every time it
 // recomputes the point space. Never seeded by eden_apply_profile_defaults — see that function.
-float eden_ui_scale         = 0.0f;      // index into {Auto,100%,125%,150%,200%}
+float eden_ui_scale         = 0.0f;      // index into {Auto,100%,125%,150%,175%,200%}
 extern "C" void eden_window_set_fullscreen(int on);   // port/src/seam/WindowState_native.cpp (UX.5)
 extern "C" int  eden_host_can_quit(void);
 float eden_display_layout   = 0.0f;      // index into {Auto,Classic 16:9,Adaptive}
@@ -516,11 +524,11 @@ static SettingsMenu* eden_engine_settings(void) {
 // and 10 on iOS (P.4 decision 6, after T.B16 measured R10 on the Air 2; R12 is opt-in only there).
 // SIM.T3: view_distance is gone; Low was a 4-chunk cull at radius 9 and is now radius 5 (index 1), whose
 // meshed edge (56 blocks) is the old cull's 64 less half a chunk, with a smaller window as well.
-// AT.1a: atmosphere -1 = the device default.
-struct GfxPreset { int render_scale, render_distance, atmosphere; };
-static const GfxPreset kPresetsDesktop[] = { {0, 5, 0}, {1, 1, 0}, {2, 7, -1}, {2, 8, 2} };   // Custom, Low, Default (radius 12), High
-static const GfxPreset kPresetsMobile[]  = { {0, 5, 0}, {0, 1, 0}, {2, 5, -1}, {2, 6, 2} };   // N.6-2b: picked by device class
-static const GfxPreset kPresetsMobileHigh[] = { {0, 5, 0}, {0, 1, 0}, {2, 5, -1}, {2, 8, 2} };   // RD.5: >= 6 GB, High = radius 16
+// AT.1a: atmosphere -1 = the device default. RD.7f: horizon (0 Off, 1 Near, 2 Far), -1 = the row's default.
+struct GfxPreset { int render_scale, render_distance, atmosphere, horizon; };
+static const GfxPreset kPresetsDesktop[] = { {0, 5, 0, 0}, {1, 1, 0, 0}, {2, 7, -1, -1}, {2, 8, 2, 2} };   // Custom, Low, Default (radius 12), High
+static const GfxPreset kPresetsMobile[]  = { {0, 5, 0, 0}, {0, 1, 0, 0}, {2, 5, -1, -1}, {2, 6, 2, 1} };   // N.6-2b: picked by device class
+static const GfxPreset kPresetsMobileHigh[] = { {0, 5, 0, 0}, {0, 1, 0, 0}, {2, 5, -1, -1}, {2, 8, 2, 2} };   // RD.5: >= 6 GB, High = radius 16
 static const int kPresetCount = 4;
 static const GfxPreset* const kPresets =
     eden_device_class() == EDEN_DEVICE_MOBILE_HIGH ? kPresetsMobileHigh : eden_is_mobile() ? kPresetsMobile : kPresetsDesktop;
@@ -531,6 +539,10 @@ static int eden_preset_render_scale(int p) {
 static int eden_preset_atmosphere(int p) {
     return kPresets[p].atmosphere < 0 ? eden_atmo_device_default() : kPresets[p].atmosphere;
 }
+static int eden_preset_horizon(int p) {
+    return kPresets[p].horizon < 0 ? (int)kSettings[eden_setting_index("horizon")].def : kPresets[p].horizon;
+}
+static int g_horizonOverride = -1;   // --horizon=: -1 none, else the mode
 static void eden_preset_sync(int changedKnob);
 static void eden_persist_setting(int i);
 extern "C" void eden_settings_set(int i, float v);
@@ -634,11 +646,16 @@ static const SettingBinding kBindings[] = {
         eden_settings_set(eden_setting_index("render_radius"), (float)kPresets[p].render_distance);
         eden_settings_set(eden_setting_index("render_scale"), (float)eden_preset_render_scale(p));
         eden_settings_set(eden_setting_index("atmosphere"), (float)eden_preset_atmosphere(p));
+        eden_settings_set(eden_setting_index("horizon"), (float)eden_preset_horizon(p));
         g_presetApplying = false;
     } },
   { "render_radius",   &eden_render_distance, [](int i, float, bool) {
         // The window is read at the next world entry, never resized under an open one; the far plane follows now.
         if (World::getWorld) Graphics::setZFAR(0);
+        eden_preset_sync(i);
+    } },
+  { "horizon",         nullptr, [](int i, float v, bool) {
+        horizon::g_mode = (horizon::Mode)(g_horizonOverride >= 0 ? g_horizonOverride : (int)lroundf(v));
         eden_preset_sync(i);
     } },
   { "render_scale",    &eden_render_scale, apply_preset_knob },
@@ -789,6 +806,8 @@ static void eden_preset_sync(int changedKnob) {
     // AT.1a: a player who never touched the tier keeps the preset they had (the row's default is not a choice)
     const int ai = eden_setting_index("atmosphere");
     if (ai >= 0 && g_hadStored[ai]) match = match && (int)lroundf(g_value[ai]) == eden_preset_atmosphere(p);
+    const int hi = eden_setting_index("horizon");
+    if (hi >= 0 && g_hadStored[hi]) match = match && (int)lroundf(g_value[hi]) == eden_preset_horizon(p);
     if (!match) { g_value[pi] = 0.0f; g_hadStored[pi] = true; eden_persist_setting(pi); }
 }
 
@@ -896,6 +915,21 @@ void eden_settings_init(void) {
             eden_prefs_set_int("fps_cap_v2", 1000);
         }
     }
+    {   // UI scale gained 175% before 200%, so a stored 200% moves up one, once
+        int ui = eden_setting_index("ui_scale");
+        if (ui >= 0 && !eden_prefs_has("ui_scale_v2")) {
+            if (g_hadStored[ui] && (int)lroundf(g_value[ui]) == 4) { g_value[ui] = 5.0f; eden_persist_setting(ui); }
+            eden_prefs_set_int("ui_scale_v2", 1000);
+        }
+    }
+    {   // RD.7f: a Low or High preset chosen before the row existed brings its horizon, once
+        const int hi = eden_setting_index("horizon"), pi = eden_setting_index("graphics_preset");
+        const int p = (int)lroundf(g_value[pi]);
+        if (!g_hadStored[hi] && g_hadStored[pi] && p >= 1 && p < kPresetCount && kPresets[p].horizon >= 0) {
+            g_value[hi] = (float)kPresets[p].horizon; g_hadStored[hi] = true;
+            eden_persist_setting(hi);
+        }
+    }
     {   // B.8: a preset nobody chose is whatever the knobs add up to (Default, unless a seed moved them)
         int pi = eden_setting_index("graphics_preset");
         if (pi >= 0 && !g_hadStored[pi]) {
@@ -904,6 +938,8 @@ void eden_settings_init(void) {
                           && (int)lroundf(g_value[ri]) == eden_preset_render_scale(2);
             const int ai = eden_setting_index("atmosphere");
             if (ai >= 0 && g_hadStored[ai]) isDefault = isDefault && (int)lroundf(g_value[ai]) == eden_preset_atmosphere(2);
+            const int hi = eden_setting_index("horizon");
+            if (hi >= 0 && g_hadStored[hi]) isDefault = isDefault && (int)lroundf(g_value[hi]) == eden_preset_horizon(2);
             g_value[pi] = isDefault ? 2.0f : 0.0f;
         }
     }
@@ -993,6 +1029,11 @@ int eden_atmo_element(int e) {
 }
 void eden_atmo_set_override(int tier) { g_atmoOverride = tier < 0 ? -1 : tier > 2 ? 2 : tier; }
 int eden_atmo_override(void) { return g_atmoOverride; }
+void eden_horizon_set_override(int mode) {
+    g_horizonOverride = mode < 0 ? -1 : mode > 2 ? 2 : mode;
+    if (g_horizonOverride >= 0) horizon::g_mode = (horizon::Mode)g_horizonOverride;
+}
+int eden_horizon_override(void) { return g_horizonOverride; }
 void eden_weather_set_override(int kind) { g_weatherOverride = kind < 0 ? -1 : kind > 5 ? 5 : kind; }
 int eden_weather_override(void) { return g_weatherOverride; }
 int eden_weather_enabled(void) {
@@ -1087,6 +1128,7 @@ int eden_settings_menu_open(void) {
     return World::getWorld->menu->showsettings ? 1 : 0;
 }
 
+extern "C" int eden_window_radius_for_world(int height);   // below
 void eden_settings_menu_close(void) {
     if (!World::getWorld || !World::getWorld->menu) return;
     World::getWorld->menu->showsettings = false;
@@ -1094,6 +1136,13 @@ void eden_settings_menu_close(void) {
     // when it opened is still sitting in the slot table with a stale `inuse`. Clear the lot rather
     // than let the main menu act on a press that belonged to the panel.
     Input::getInput()->clearAll();
+    // RD.8: the window is sized at world entry, so a higher Render distance picked here does nothing yet. Say so,
+    // once, on the way out. A lower one culls at once; a session is capped at 9 (World::loadWorld).
+    World* w = World::getWorld;
+    if (w->game_mode == GAME_MODE_PLAY && !MpWorld::active() && eden_window_radius_for_world(T_HEIGHT) > T_RADIUS) {
+        static const char* const kOk[] = {"OK"};
+        GLDialog::show("Render distance", "Reopen this world to see the new render distance.", kOk, 1, nullptr);
+    }
 }
 
 // U.3: the "menu" key (Escape) while the engine's settings screen is up. 1 = consumed: the screen

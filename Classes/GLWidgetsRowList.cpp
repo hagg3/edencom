@@ -28,82 +28,82 @@ extern "C" void eden_input_pointer_event(int phase, int identity, float x, float
 
 namespace GLW {
 // --- TwoLineRow (U.1) ----------------------------------------------------------------------
-// eden-ui.css `.eden-listrow`: padding 4u 5u, a 10u gap before the control; the title is
-// display-md (32u) at line-height 1, the hint body-md (15u). Label lays lines out at 1.28 em, so
-// a one-line title is lifted (1.28 - 1) / 2 em — Label::blit centres the glyphs on the line — and
-// given a box of titleHeight().
-static const float kRowPadY = 4.0f, kRowPadX = 5.0f, kRowGap = 10.0f, kRowHintGap = 1.0f;
+// The title's box is its capitals and descenders (kTitleBox of its size), not the font's whole line, so a title
+// and a one-line hint share a 30 pt row.
+static const float kRowPadY = 4.0f, kRowPadX = 8.0f, kRowGap = 10.0f, kTitleBox = 0.7f;
 
-TwoLineRow::TwoLineRow() : m_width(0), m_controlW(0), m_ctlH(0), m_indent(0), m_titlePt(0),
-                           m_hintPt(0), m_height(0), m_x(0), m_yTop(0), m_muted(false), m_last(false),
+TwoLineRow::TwoLineRow() : m_width(0), m_controlW(0), m_ctlH(0), m_indent(0),
+                           m_height(0), m_x(0), m_yTop(0), m_muted(false), m_last(false),
                            m_hintColor(kText) {}
 
 void TwoLineRow::build(const char* title, const char* hint, float width, float controlW, float ctlH,
-                       float indent, float titlePt, float hintPt) {
+                       float indent) {
     const std::string t = title ? title : "", h = hint ? hint : "";
-    if (titlePt <= 0.0f) titlePt = du(32);
-    if (hintPt <= 0.0f) hintPt = du(15);
     const bool same = t == m_titleText && h == m_hintText && width == m_width && controlW == m_controlW &&
-                      indent == m_indent && titlePt == m_titlePt && hintPt == m_hintPt &&
+                      indent == m_indent &&
                       (!m_title.empty() || t.empty());
-    // UI.7: a row with a control is a list row (TOK_ROW): at least the touch floor tall, so its hit box is.
-    m_ctlH = controlW > 0.0f && touchFloor() > 0.0f ? std::max(ctlH, touchFloor() - 2.0f * du(kRowPadY)) : ctlH;
+    m_ctlH = ctlH;
     if (!same) {
         m_titleText = t; m_hintText = h;
         m_width = width; m_controlW = controlW; m_indent = indent;
-        m_titlePt = titlePt; m_hintPt = hintPt;
-        float textW = width - 2 * du(kRowPadX) - indent - (controlW > 0.0f ? controlW + du(kRowGap) : 0.0f);
-        if (textW < du(40)) textW = du(40);
-        m_title.set(t.c_str(), titlePt, UITextAlignmentLeft, textW, FACE_DISPLAY);
-        m_hint.set(h.c_str(), hintPt, UITextAlignmentLeft, textW, FACE_BODY);
+        float textW = width - 2 * osPt(kRowPadX) - indent - (controlW > 0.0f ? controlW + osPt(kRowGap) : 0.0f);
+        if (textW < osPt(40)) textW = osPt(40);
+        m_title.set(t.c_str(), TXT_ROW, UITextAlignmentLeft, textW);
+        m_hint.set(h.c_str(), TXT_BODY, UITextAlignmentLeft, textW);
     }
-    // Height from the BUILT labels. A one-line title is a 0.85 em box; a title that had to wrap keeps
-    // Label's own 1.28 em spacing (tighter would overlap the lines) — render() mirrors this.
-    float text = m_title.empty() ? 0.0f : titleHeight();
-    if (!m_hint.empty()) text += du(kRowHintGap) + m_hint.height();
-    m_height = std::max(text, m_ctlH) + 2 * du(kRowPadY);
+    // Height from the BUILT labels: a list row, or taller when the text wrapped or the control needs it. A
+    // paragraph (no title, no control) is as tall as its text.
+    const float text = textHeight();
+    if (t.empty() && controlW <= 0.0f && text > 0.0f) { m_height = text + 2 * osPt(kRowPadY); return; }
+    const float row = tok(TOK_ROW);
+    m_height = std::max(row, std::max(text, m_ctlH) + (text <= row ? 0.0f : 2 * osPt(kRowPadY)));
 }
 
-// 0.85 em, not the CSS's 1: Jersey's raster leaves its descender room under the baseline and the
-// hint's own line adds leading above its caps, so a full em read as a loose gap in the U.1 kit shot.
-float TwoLineRow::titleHeight() const {
-    return m_title.height() <= m_title.lineHeight() * 1.01f ? m_titlePt * 0.85f : m_title.height();
+float TwoLineRow::titleHeight() const {   // a title that wrapped keeps Label's own spacing
+    return m_title.empty() ? 0.0f : m_title.height() <= m_title.lineHeight() * 1.01f ? m_title.lineHeight() * kTitleBox : m_title.height();
+}
+float TwoLineRow::textHeight() const { return titleHeight() + (m_hint.empty() ? 0.0f : m_hint.height()); }
+
+void TwoLineRow::setFixed(float width, float height) {
+    m_titleText.clear(); m_hintText.clear();
+    m_title.clear(); m_hint.clear();
+    m_width = width;
+    m_height = height;
 }
 
 CGRect TwoLineRow::rect() const { return CGRectMake(m_x, m_yTop - m_height, m_width, m_height); }
 
-CGRect TwoLineRow::controlRect(float w, float h) const {
-    return CGRectMake(m_x + m_width - du(kRowPadX) - w, m_yTop - m_height * 0.5f - h * 0.5f, w, h);
+CGRect TwoLineRow::controlRect(float w, float h, float right) const {
+    return CGRectMake(m_x + m_width - osPt(right) - w, m_yTop - m_height * 0.5f - h * 0.5f, w, h);
 }
 
 bool TwoLineRow::hit(float x, float y) const { return inRect(rect(), x, y); }
 
 void TwoLineRow::render() const {
-    const float U = u();
-    if (!m_last) fill(m_x, m_yTop - m_height, m_width, 1*U, C(0x000000, 0.28f));
-    const float x = m_x + du(kRowPadX) + m_indent;
-    float y = m_yTop - du(kRowPadY);
+    debugRecordRow(rect());
+    if (!m_last) fill(m_x, m_yTop - m_height, m_width, keyline(1), kPanelLine);
+    const float x = m_x + osPt(kRowPadX) + m_indent;
+    float y = m_yTop - (m_height - textHeight()) * 0.5f;
     if (!m_title.empty()) {
         const bool one = m_title.height() <= m_title.lineHeight() * 1.01f;
-        const float lift = one ? (m_title.lineHeight() - m_titlePt) * 0.5f : 0.0f;
-        m_title.draw(x, y + lift, m_muted ? kTextMuted : kText);
+        m_title.draw(x, y + (one ? (m_title.lineHeight() - titleHeight()) * 0.5f : 0.0f), m_muted ? kTextMuted : kText);
         y -= titleHeight();
     }
-    if (!m_hint.empty()) m_hint.draw(x, y - du(kRowHintGap), m_muted ? kTextMuted : m_hintColor);
+    if (!m_hint.empty()) m_hint.draw(x, y, m_muted ? kTextMuted : m_hintColor);
 }
 
 // --- RowList (K.7-2b, UI.7) ----------------------------------------------------------------
 struct RowList::Item {
     Row row;
+    Kind kind;                              // what is drawn: row.kind, but a CHOICE is a SEGMENT or an ITEM
     TwoLineRow line;
     Toggle tog;
     Slider sl;
-    Stepper st;
     Button btn;                             // TEXT, BUTTON, a FIELD's trailing button
     TextField field;                        // FIELD
     Label readout, detail, value, head;     // SLIDER, ITEM, VALUE, SECTION
     std::vector<Button*> seg;               // SEGMENT: one per option
-    std::string shownReadout, shownChoice, shownText, shownDetail, shownValue, shownHead;
+    std::string shownReadout, shownText, shownDetail, shownValue, shownHead;
     Item() {}
     ~Item() { for (size_t i = 0; i < seg.size(); ++i) delete seg[i]; }
 private:
@@ -111,7 +111,7 @@ private:
     Item& operator=(const Item&);
 };
 
-RowList::RowList() : m_builtU(0), m_builtW(-1), m_dragSlot(-1), m_dragTouch(-1), m_scrollTouch(-1),
+RowList::RowList() : m_builtU(0), m_builtW(-1), m_dragFrom(0), m_dragSlot(-1), m_dragTouch(-1), m_scrollTouch(-1),
                      m_heldRow(-1), m_heldOpt(-1), m_barDrag(false) {
     m_content = CGRectMake(0, 0, 0, 0);
     m_keep = CGRectMake(0, 0, 0, 0);
@@ -131,9 +131,9 @@ void RowList::setRows(const std::vector<Row>& rows) {
     for (size_t i = 0; i < rows.size(); ++i) {
         Item* it = new Item();
         it->row = rows[i];
-        if (it->row.kind == CHOICE) it->st.setGlyphs("<", ">");
+        it->kind = it->row.kind;
         if (it->row.kind == SEGMENT)
-            for (size_t j = 0; j < it->row.options.size(); ++j) it->seg.push_back(new Button());
+            for (size_t j = 0; j < it->row.options.size(); ++j) { it->seg.push_back(new Button()); it->seg.back()->setDrop(1); }
         if (it->row.kind == FIELD) {
             it->field.setMaxBytes(it->row.maxBytes);
             it->field.setWorldNameOnly(it->row.worldName);
@@ -149,7 +149,7 @@ void RowList::setRows(const std::vector<Row>& rows) {
 // The widgets' state from it->row (setRows, setRow).
 void RowList::applyState(Item* it) {
     Row& r = it->row;
-    if (r.kind == SLIDER) { it->sl.setRange(r.min, r.max, r.step); it->sl.setValue(r.value); r.value = it->sl.value(); }
+    if (r.kind == SLIDER) { it->sl.setRange(r.min, r.max, r.step); it->sl.setNotches(r.notched); it->sl.setValue(r.value); r.value = it->sl.value(); }
     if (r.kind == TOGGLE) it->tog.setOn(r.on);
     if (r.kind == TEXT || r.kind == BUTTON || r.kind == FIELD) {
         it->btn.setEnabled(r.enabled);
@@ -166,6 +166,7 @@ void RowList::setRow(int i, const Row& r) {
     it->row.kind = k;
     it->row.readout = readout;
     applyState(it);
+    if (k == CHOICE && m_builtU != 0) labelButtons(it);
     if (k == TEXT || k == BUTTON) setTextLabel(i, it->row.text);
 }
 
@@ -175,12 +176,12 @@ const RowList::Row& RowList::row(int i) const { return m_items[(size_t)i]->row; 
 void RowList::setSliderReadout(int i, const std::string& s) {
     Item* it = m_items[(size_t)i];
     it->row.readout = s;
-    if (it->shownReadout != s || it->shownReadout.empty()) { it->shownReadout = s; it->readout.set(s.c_str(), textPt(20, FACE_DISPLAY), UITextAlignmentLeft); }
+    if (it->shownReadout != s || it->shownReadout.empty()) { it->shownReadout = s; it->readout.set(s.c_str(), TXT_BODY, UITextAlignmentLeft); }
 }
 void RowList::setTextLabel(int i, const std::string& s) {
     Item* it = m_items[(size_t)i];
     it->row.text = s;
-    if (it->shownText != s || it->shownText.empty()) { it->shownText = s; it->btn.setLabel(s.c_str(), textPt(it->row.labelPt, FACE_DISPLAY)); }
+    if (it->shownText != s || it->shownText.empty()) { it->shownText = s; it->btn.setLabel(s.c_str()); }
 }
 void RowList::setOn(int i, bool on) {
     Item* it = m_items[(size_t)i];
@@ -193,9 +194,28 @@ void RowList::setValue(int i, float v) {
     it->sl.setValue(v);
     it->row.value = it->sl.value();
 }
-void RowList::setChoice(int i, int c) { m_items[(size_t)i]->row.choice = c; }
+void RowList::setChoice(int i, int c) {
+    Item* it = m_items[(size_t)i];
+    it->row.choice = c;
+    if (it->row.kind == CHOICE && it->kind == ITEM && c >= 0 && c < (int)it->row.options.size()) it->row.detail = it->row.options[(size_t)c];
+}
+
+std::vector<RowList::Row> RowList::choicePage(const Row& choice) {
+    std::vector<Row> rows;
+    if (!choice.hint.empty()) { Row r; r.kind = PARAGRAPH; r.title = choice.hint; rows.push_back(r); }
+    for (size_t j = 0; j < choice.options.size(); ++j) {
+        Row r;
+        r.kind = RADIO;
+        r.title = choice.options[j];
+        r.on = (int)j == choice.choice;
+        r.enabled = choice.enabled;
+        rows.push_back(r);
+    }
+    return rows;
+}
 void RowList::setMuted(int i, bool m) { m_items[(size_t)i]->row.muted = m; }
 void RowList::setHint(int i, const std::string& s) { m_items[(size_t)i]->row.hint = s; }
+void RowList::setHintColor(int i, Color c) { m_items[(size_t)i]->row.hintColor = c; }
 void RowList::setHidden(int i, bool h) { m_items[(size_t)i]->row.hidden = h; }
 void RowList::setText(int i, const std::string& s) {
     Item* it = m_items[(size_t)i];
@@ -215,14 +235,10 @@ int RowList::indexOf(const TextField* f) const {
 void RowList::blurFields() {
     for (size_t i = 0; i < m_items.size(); ++i) if (m_items[i]->row.kind == FIELD) m_items[i]->field.blur();
 }
-bool RowList::fieldFocused() const {
-    for (size_t i = 0; i < m_items.size(); ++i) if (m_items[i]->row.kind == FIELD && m_items[i]->field.focused()) return true;
-    return false;
-}
 
 bool RowList::shown(int i) const {
     const int k = ord(i);
-    return k >= 0 && k >= m_scroll.first() && k < m_scroll.first() + m_scroll.visible() && k < (int)m_vis.size();
+    return k >= m_scroll.shownFrom() && k < m_scroll.shownTo() && k < (int)m_vis.size();
 }
 
 void RowList::showRow(int i) {
@@ -230,53 +246,93 @@ void RowList::showRow(int i) {
     if (k >= 0) m_scroll.ensureVisible(k);
 }
 
-static const float kItemIcon = 22.0f, kItemIconGap = 8.0f, kItemDetailW = 200.0f, kSectionH = 30.0f;
+static const float kItemIcon = 20.0f, kItemIconGap = 6.0f, kItemDetailW = 200.0f, kSectionH = 18.0f,
+                   kSegGap = 2.0f, kReadoutGap = 6.0f, kArrowGap = 8.0f, kRadio = 17.0f;
 
-// UI.7: a button-class control (stepper, text button, segment) and a field are drawn at their token on touch,
-// at the design size on a pointer (29u / 34u: the pointer's pixels are the tokens' own).
-static float ctlBtnH() { return touchFloor() > 0.0f ? tok(TOK_BTN) : du(29); }
-static float ctlFieldH() { return touchFloor() > 0.0f ? tok(TOK_FIELD) : du(34); }
+// How far a row's control sits from its right edge, in OS points. Text keeps the title's margin.
+static float ctlRight(RowList::Kind kind, const RowList::Row& r) {
+    switch (kind) {
+    case RowList::TOGGLE: return 3.0f;   // its art carries a shadow
+    case RowList::RADIO:  return 7.0f;
+    case RowList::ITEM:   return r.arrow ? 4.0f : kRowPadX;
+    case RowList::VALUE: case RowList::CUSTOM: return kRowPadX;
+    default: return 5.0f;
+    }
+}
 
 // A row's control column: how wide and tall the control it reserves is (the TwoLineRow keeps that much right).
-static void rowControlSize(const RowList::Row& r, const Label& detail, const Label& value, const Button& btn,
+static void rowControlSize(RowList::Kind kind, const RowList::Row& r, const Label& detail, const Label& value, const Button& btn,
                            const std::vector<Button*>& seg, float* w, float* h) {
-    switch (r.kind) {
+    switch (kind) {
     case RowList::TOGGLE:  *w = Toggle::designW(); *h = Toggle::designH(); break;
-    case RowList::CHOICE:  *w = ctlBtnH() * 2.0f + du(110); *h = ctlBtnH(); break;
-    case RowList::TEXT:    *w = du(r.boxW > 0 ? r.boxW : 190); *h = ctlBtnH(); break;
-    case RowList::BUTTON:  *w = du(r.boxW > 0 ? r.boxW : 160); *h = ctlBtnH(); break;
-    case RowList::ITEM:    *w = detail.empty() ? 0.0f : std::min(detail.width(), du(kItemDetailW)); *h = detail.empty() ? 0.0f : detail.height(); break;
-    case RowList::FIELD:   *w = r.detail.empty() ? du(320) : du(200) + du(5) + btn.fitWidth(); *h = ctlFieldH(); break;
+    case RowList::TEXT:    *w = osPt(r.boxW > 0 ? r.boxW : 190); *h = tok(TOK_BTN); break;
+    case RowList::BUTTON:  *w = osPt(r.boxW > 0 ? r.boxW : 160); *h = tok(TOK_BTN); break;
+    case RowList::ITEM:
+        *w = detail.empty() ? 0.0f : std::min(detail.width(), osPt(kItemDetailW));
+        *h = detail.empty() ? 0.0f : detail.height();
+        if (r.arrow) { *w += tok(TOK_BTN) + (detail.empty() ? 0.0f : osPt(kArrowGap)); *h = std::max(*h, tok(TOK_BTN)); }
+        break;
+    case RowList::RADIO:   *w = *h = osPt(kRadio); break;
+    case RowList::FIELD:   *w = r.detail.empty() ? osPt(320) : osPt(200) + osPt(5) + btn.fitWidth(); *h = tok(TOK_FIELD); break;
+    case RowList::CHOICE:   // never drawn as itself
     case RowList::SEGMENT: {
         float cw = 0;
-        for (size_t j = 0; j < seg.size(); ++j) cw += seg[j]->fitWidth() + (j ? du(5) : 0.0f);
-        *w = cw; *h = ctlBtnH();
+        for (size_t j = 0; j < seg.size(); ++j) cw += seg[j]->fitWidth() + (j ? osPt(kSegGap) : 0.0f);
+        *w = cw; *h = tok(TOK_BTN);
         break;
     }
-    case RowList::VALUE:   *w = value.empty() ? 0.0f : value.width() + du(4); *h = std::max(du(29), value.empty() ? 0.0f : value.height()); break;
-    case RowList::CUSTOM:  *w = du(r.boxW); *h = du(r.boxH); break;
+    case RowList::VALUE:   *w = value.empty() ? 0.0f : value.width() + osPt(4); *h = std::max(tok(TOK_BTN), value.empty() ? 0.0f : value.height()); break;
+    case RowList::CUSTOM:  *w = osPt(r.boxW); *h = osPt(r.boxH); break;
     case RowList::HEADING: case RowList::PARAGRAPH: case RowList::SECTION: *w = 0; *h = 0; break;
-    default:               *w = du(r.trackW) + du(r.readoutW); *h = du(29); break;
+    default:               *w = osPt(r.trackW) + osPt(r.readoutW); *h = tok(TOK_BTN); break;
     }
 }
 
 // The labels that depend on the scale or the row width (a texture upload each, so only when one changed).
 void RowList::labelButtons(Item* it) {
-    const Row& r = it->row;
-    if (r.kind == FIELD) {
-        it->field.setPointSize(du(20));
-        if (!r.detail.empty()) { it->btn.setLabel(r.detail.c_str(), textPt(20, FACE_DISPLAY)); it->btn.sizeToFit(); }
+    Row& r = it->row;
+    if (r.kind == CHOICE) {   // up to four options that fit are segments; else a row that opens a page of them
+        const int n = (int)r.options.size();
+        float total = 0.0f;
+        it->kind = n >= 1 && n <= 4 ? SEGMENT : ITEM;
+        for (int j = 0; j < n && it->kind == SEGMENT; ++j) {
+            if (j == (int)it->seg.size()) { it->seg.push_back(new Button()); it->seg.back()->setDrop(1); }
+            Button* b = it->seg[(size_t)j];
+            b->setLabel(r.options[(size_t)j].c_str());
+            b->setMinWidth(0.0f); b->setMaxWidth(0.0f);
+            b->sizeToFit();
+            total += b->fitWidth() + (j ? osPt(kSegGap) : 0.0f);
+            if (total > m_content.size.width * 0.6f - osPt(10)) it->kind = ITEM;
+        }
+        if (it->kind == ITEM) {
+            for (Button* b : it->seg) delete b;
+            it->seg.clear();
+            r.arrow = true;
+            r.detail = r.choice >= 0 && r.choice < n ? r.options[(size_t)r.choice] : std::string();
+        }
     }
-    if (r.kind == SEGMENT) {
+    if (it->kind == FIELD) {
+        if (!r.detail.empty()) { it->btn.setLabel(r.detail.c_str()); it->btn.sizeToFit(); }
+    }
+    if (it->kind == SEGMENT) {
         const int n = (int)it->seg.size();
         // UX.2 (B1): the option group lives in the control column (at most 60 % of the row), so FT.9's fit rule
         // shrinks the labels instead of the group running past the row.
-        const float colW = m_content.size.width * 0.6f - du(10) - du(5) * (n - 1);
+        const float colW = m_content.size.width * 0.6f - osPt(10) - osPt(kSegGap) * (n - 1);
+        float widest = 0.0f, total = 0.0f;
         for (int j = 0; j < n; ++j) {
-            it->seg[(size_t)j]->setLabel(r.options[(size_t)j].c_str(), textPt(20, FACE_DISPLAY));
-            it->seg[(size_t)j]->sizeToFit();
-            it->seg[(size_t)j]->setMaxWidth(std::max(colW / n, du(64)));
+            Button* b = it->seg[(size_t)j];
+            b->setLabel(r.options[(size_t)j].c_str());
+            b->sizeToFit();
+            b->setMinWidth(0.0f);
+            b->setMaxWidth(0.0f);
+            widest = std::max(widest, b->fitWidth());
+            total += b->fitWidth();
         }
+        // Equal segments where they fit the column; else each its own width, so a long label is not cut for the
+        // sake of a short one; else every one is held to its share.
+        if (widest * n <= colW) for (Button* b : it->seg) b->setMinWidth(widest);
+        else if (total > colW) for (Button* b : it->seg) b->setMaxWidth(std::max(colW / n, osPt(44)));
     }
 }
 
@@ -284,16 +340,16 @@ void RowList::layout(CGRect C, CGRect bar) {
     m_content = C;
     m_scroll.setBarRect(bar);
     const int n = (int)m_items.size();
-    const bool relabel = m_builtU != u() || m_builtW != C.size.width;
+    const bool relabel = m_builtU != osPt(1) || m_builtW != C.size.width;
     if (relabel) {
-        m_builtU = u();
+        m_builtU = osPt(1);
         m_builtW = C.size.width;
         for (int k = 0; k < n; ++k) {
             Item* it = m_items[(size_t)k];
-            it->shownReadout.clear(); it->shownChoice.clear(); it->shownText.clear(); it->shownDetail.clear();
+            it->shownReadout.clear(); it->shownText.clear(); it->shownDetail.clear();
             it->shownValue.clear(); it->shownHead.clear();
-            if (it->row.kind == SLIDER) setSliderReadout(k, it->row.readout);
-            if (it->row.kind == TEXT || it->row.kind == BUTTON) setTextLabel(k, it->row.text);
+            if (it->kind == SLIDER) setSliderReadout(k, it->row.readout);
+            if (it->kind == TEXT || it->kind == BUTTON) setTextLabel(k, it->row.text);
             labelButtons(it);
         }
     }
@@ -306,35 +362,35 @@ void RowList::layout(CGRect C, CGRect bar) {
     for (int v = 0; v < nv; ++v) {
         Item* it = m_items[(size_t)m_vis[(size_t)v]];
         Row& r = it->row;
-        if (r.kind == ITEM && (it->shownDetail != r.detail || (it->detail.empty() && !r.detail.empty()))) {
+        if (it->kind == ITEM && (it->shownDetail != r.detail || (it->detail.empty() && !r.detail.empty()))) {
             it->shownDetail = r.detail;
             if (r.detail.empty()) it->detail.clear();
-            else it->detail.set(r.detail.c_str(), du(15), UITextAlignmentRight, du(kItemDetailW), FACE_BODY);
+            else it->detail.set(r.detail.c_str(), TXT_BODY, UITextAlignmentLeft, osPt(kItemDetailW));
         }
         if (r.kind == VALUE && (it->shownValue != r.value_text || (it->value.empty() && !r.value_text.empty()))) {
             it->shownValue = r.value_text;
             if (r.value_text.empty()) it->value.clear();
             else {
-                it->value.set(r.value_text.c_str(), textPt(20, FACE_DISPLAY), UITextAlignmentLeft);
+                it->value.set(r.value_text.c_str(), TXT_BODY, UITextAlignmentLeft);
                 if (it->value.width() > C.size.width * 0.45f)   // UX.2 (B4): wrap inside a column share
-                    it->value.set(r.value_text.c_str(), textPt(20, FACE_DISPLAY), UITextAlignmentLeft, C.size.width * 0.45f);
+                    it->value.set(r.value_text.c_str(), TXT_BODY, UITextAlignmentLeft, C.size.width * 0.45f);
             }
         }
         if (r.kind == SECTION && (it->shownHead != r.title || it->head.empty()))
-            { it->shownHead = r.title; it->head.set(r.title.c_str(), textPt(20, FACE_DISPLAY), UITextAlignmentLeft); }
+            { it->shownHead = r.title; it->head.set(r.title.c_str(), TXT_BTN, UITextAlignmentLeft); }
         float cw, ch;
-        rowControlSize(r, it->detail, it->value, it->btn, it->seg, &cw, &ch);
+        rowControlSize(it->kind, r, it->detail, it->value, it->btn, it->seg, &cw, &ch);
         if (r.fixedH > 0 || r.kind == SECTION) {   // the owner draws it: exactly that tall, no text, no rule
-            it->line.build("", "", C.size.width, 0.0f, du(r.kind == SECTION ? kSectionH : r.fixedH) - 2.0f * du(4));
+            it->line.setFixed(C.size.width, osPt(r.kind == SECTION ? kSectionH : r.fixedH));
             it->line.setLast(true);
         } else {
             const bool para = r.kind == PARAGRAPH;
-            const float indent = r.kind == ITEM && r.icon >= 0 ? du(kItemIcon + kItemIconGap) : r.child ? du(14) : 0.0f;
-            it->line.build(para ? "" : r.title.c_str(), para ? r.title.c_str() : r.hint.c_str(), C.size.width, cw, ch,
-                           indent, 0.0f, textPt(15, FACE_BODY));
+            const float indent = it->kind == ITEM && r.icon >= 0 ? osPt(kItemIcon + kItemIconGap) : r.child ? osPt(14) : 0.0f;
+            it->line.build(para ? "" : r.title.c_str(), para ? r.title.c_str() : r.hint.c_str(), C.size.width, cw, ch, indent);
             it->line.setLast(v == nv - 1 || r.noRule);
         }
         it->line.setMuted(r.kind == HEADING || !r.enabled || r.muted);
+        it->line.setHintColor(r.hintColor);
         heights[(size_t)v] = it->line.height();
     }
     m_scroll.setRowHeights(nv ? &heights[0] : NULL, nv, C.size.height);
@@ -346,28 +402,21 @@ void RowList::layout(CGRect C, CGRect bar) {
         it->line.setOrigin(C.origin.x, C.origin.y + C.size.height - m_scroll.rowOffset(v));
         const CGRect rr = it->line.rect();
         float cw, ch;
-        rowControlSize(it->row, it->detail, it->value, it->btn, it->seg, &cw, &ch);
-        const CGRect cr = it->line.controlRect(cw, ch);
-        switch (it->row.kind) {
+        rowControlSize(it->kind, it->row, it->detail, it->value, it->btn, it->seg, &cw, &ch);
+        const CGRect cr = it->line.controlRect(cw, ch, ctlRight(it->kind, it->row));
+        switch (it->kind) {
         case TOGGLE:
             it->tog.setRect(cr);
             it->tog.setHitRect(touch ? rr : CGRectMake(0, 0, 0, 0));
             break;
-        case CHOICE: {
-            it->st.setRect(cr);
-            it->st.setHitRect(CGRectMake(cr.origin.x, rr.origin.y, cr.size.width, rr.size.height));
-            const std::string opt = it->row.choice >= 0 && it->row.choice < (int)it->row.options.size() ? it->row.options[(size_t)it->row.choice] : std::string();
-            if (opt != it->shownChoice) { it->shownChoice = opt; it->st.setValueText(opt.c_str(), textPt(20, FACE_DISPLAY)); }
-            break;
-        }
         case TEXT: case BUTTON:
             it->btn.setRect(cr);
             it->btn.setHitRect(touch ? CGRectMake(cr.origin.x, rr.origin.y, cr.size.width, rr.size.height) : CGRectMake(0, 0, 0, 0));
             break;
         case SLIDER: {
-            const CGRect sr = CGRectMake(cr.origin.x, cr.origin.y, du(it->row.trackW), cr.size.height);
+            const CGRect sr = CGRectMake(cr.origin.x + osPt(it->row.readoutW), cr.origin.y, osPt(it->row.trackW), cr.size.height);
             it->sl.setRect(sr);
-            it->sl.setHitRect(CGRectMake(sr.origin.x - du(8), rr.origin.y, sr.size.width + du(16), rr.size.height));
+            it->sl.setHitRect(CGRectMake(sr.origin.x - osPt(8), rr.origin.y, sr.size.width + osPt(16), rr.size.height));
             break;
         }
         case FIELD: {
@@ -375,21 +424,21 @@ void RowList::layout(CGRect C, CGRect bar) {
             if (it->row.detail.empty()) it->field.setRect(cr);
             else {
                 const float bw = it->btn.fitWidth();
-                it->field.setRect(CGRectMake(cr.origin.x, cr.origin.y, cr.size.width - bw - du(5), cr.size.height));
+                it->field.setRect(CGRectMake(cr.origin.x, cr.origin.y, cr.size.width - bw - osPt(5), cr.size.height));
                 it->btn.setRect(CGRectMake(cr.origin.x + cr.size.width - bw, cr.origin.y, 0, cr.size.height));
                 bs.push_back(&it->btn);
             }
             it->field.setKeepVisible(m_keep);
-            spreadHits(bs, &it->field);   // touch: the hit boxes reach the floor and meet in the gap
+            spreadHits(bs, &it->field, &rr);   // touch: the hit boxes fill the row and meet in the gap
             break;
         }
         case SEGMENT: {
             float x = cr.origin.x;
             for (size_t j = 0; j < it->seg.size(); ++j) {
                 it->seg[j]->setRect(CGRectMake(x, cr.origin.y, 0, cr.size.height));
-                x += it->seg[j]->fitWidth() + du(5);
+                x += it->seg[j]->fitWidth() + osPt(kSegGap);
             }
-            spreadHits(it->seg);
+            spreadHits(it->seg, NULL, &rr);
             break;
         }
         default: break;
@@ -399,49 +448,53 @@ void RowList::layout(CGRect C, CGRect bar) {
 
 void RowList::render() {
     bevel(m_content, BEVEL_CONTENT);
+    clipTo(m_content);
     for (int v = 0; v < (int)m_vis.size(); ++v) {
         const int k = m_vis[(size_t)v];
         if (!shown(k)) continue;
         Item* it = m_items[(size_t)k];
         const CGRect rr = it->line.rect();
         const bool dim = !it->row.enabled || it->row.muted;
-        if (it->row.kind == ITEM && it->row.enabled && hoverAt(rr, rr)) fill(rr, C(0xc6f175, 0.22f));   // as Focus::row
+        if ((it->kind == ITEM || it->kind == RADIO) && it->row.enabled && hoverAt(rr, rr)) fill(rr, C(0xc6f175, 0.22f));   // as Focus::row
         it->line.render();
-        switch (it->row.kind) {
+        switch (it->kind) {
         case ITEM: {   // K.7-3a: the whole row is the control (a Tab stop of its own: a button, not a list row)
             const Color ink = it->row.enabled ? kText : kTextMuted;
             if (it->row.icon >= 0) {
-                const float s = du(kItemIcon);
-                icon(it->row.icon, CGRectMake(rr.origin.x + du(5), rr.origin.y + (rr.size.height - s) * 0.5f, s, s), ink);
+                const float s = osPt(kItemIcon);
+                icon(it->row.icon, CGRectMake(rr.origin.x + osPt(kRowPadX), rr.origin.y + (rr.size.height - s) * 0.5f, s, s), ink);
             }
             if (!it->detail.empty()) {
-                const float w = std::min(it->detail.width(), du(kItemDetailW));
-                const CGRect dr = it->line.controlRect(w, it->detail.height());
-                it->detail.draw(dr.origin.x + dr.size.width - w, dr.origin.y + dr.size.height, it->row.enabled ? kTextSecondary : kTextMuted);
+                const float w = std::min(it->detail.width(), osPt(kItemDetailW));
+                const CGRect dr = it->line.controlRect(w, it->detail.height(), it->row.arrow ? ctlRight(it->kind, it->row) + kArrowGap : kRowPadX);
+                it->detail.draw(dr.origin.x - (it->row.arrow ? tok(TOK_BTN) : 0.0f), dr.origin.y + dr.size.height, it->row.enabled ? kTextSecondary : kTextMuted);
             }
+            if (it->row.arrow) arrowTile(it->line.controlRect(tok(TOK_BTN), tok(TOK_BTN), ctlRight(it->kind, it->row)), k == m_heldRow, dim);
             if (it->row.enabled) { focusAdd(it, 0, FI_BUTTON, rr); focusRing(it, 0, rr, true); }
             break;
         }
+        case RADIO:
+            radio(it->line.controlRect(osPt(kRadio), osPt(kRadio), ctlRight(it->kind, it->row)), it->row.on, dim);
+            if (it->row.enabled) { focusAdd(it, 0, FI_BUTTON, rr, it->row.on); focusRing(it, 0, rr, true); }
+            break;
         case TOGGLE: it->tog.setMuted(dim); it->tog.render(); break;
-        case CHOICE: it->st.setMuted(dim); it->st.render(); break;
         case TEXT: case BUTTON: it->btn.setMuted(it->row.muted); it->btn.render(); break;
         case SLIDER: {
             it->sl.render();
             const CGRect sr = it->sl.rect();
             const float cy = sr.origin.y + sr.size.height * 0.5f;
-            it->readout.draw(sr.origin.x + sr.size.width + du(8), cy + it->readout.lineHeight() * 0.5f, dim ? kTextMuted : kText);
+            it->readout.draw(sr.origin.x - osPt(kReadoutGap) - it->readout.width(), cy + it->readout.lineHeight() * 0.5f, dim ? kTextMuted : kText);
             break;
         }
-        case SECTION: {   // a heading sits on the bottom of its slot, next to the rows it names
-            const float top = m_content.origin.y + m_content.size.height - m_scroll.rowOffset(v);
-            it->head.draw(m_content.origin.x + du(5), top - du(kSectionH) + du(4) + it->head.lineHeight(), kTextSecondary);
+        case SECTION: {
+            categoryHeader(rr, it->head);
             break;
         }
         case VALUE:
             if (!it->value.empty()) {
                 float cw, ch;
-                rowControlSize(it->row, it->detail, it->value, it->btn, it->seg, &cw, &ch);
-                const CGRect cr = it->line.controlRect(cw, ch);
+                rowControlSize(it->kind, it->row, it->detail, it->value, it->btn, it->seg, &cw, &ch);
+                const CGRect cr = it->line.controlRect(cw, ch, ctlRight(it->kind, it->row));
                 it->value.draw(cr.origin.x, cr.origin.y + (cr.size.height + it->value.height()) * 0.5f, kText);
             }
             break;
@@ -452,26 +505,30 @@ void RowList::render() {
         case SEGMENT:   // a choice is a segmented group: pressed == selected (design-system.md), and the held one
             for (size_t j = 0; j < it->seg.size(); ++j) {
                 it->seg[j]->setPressed((int)j == it->row.choice || (k == m_heldRow && (int)j == m_heldOpt));
+                it->seg[j]->setMuted(it->row.muted);
                 it->seg[j]->render();
             }
             break;
         default: break;
         }
     }
+    clipOff();
+    border(m_content, keyline(1), kPanelLine);   // over the ends of the strips
     m_scroll.render();
 }
 
-void RowList::update() {
+void RowList::update(float etime) {
+    m_scroll.update(etime);
     for (size_t i = 0; i < m_items.size(); ++i) {
         Item* it = m_items[i];
-        if (it->row.kind != FIELD || it->row.hidden) continue;
+        if (it->kind != FIELD || it->row.hidden) continue;
         // Return in a field is the form's default action; Escape only leaves the field.
         if (it->field.update() == TextField::EV_COMMIT) m_changes.push_back(std::make_pair((int)i, (int)EV_COMMIT));
     }
 }
 
 void RowList::cancelPress() {
-    for (size_t i = 0; i < m_items.size(); ++i) { m_items[i]->st.setPressed(false, false); m_items[i]->btn.setPressed(false); }
+    for (size_t i = 0; i < m_items.size(); ++i) m_items[i]->btn.setPressed(false);
 }
 
 bool RowList::touchDown(int touch, float x, float y) {
@@ -480,23 +537,27 @@ bool RowList::touchDown(int touch, float x, float y) {
         m_scroll.barBegin(y);
         return true;
     }
-    const bool inContent = x >= m_content.origin.x && x <= m_content.origin.x + m_content.size.width &&
-                           y >= m_content.origin.y && y <= m_content.origin.y + m_content.size.height;
-    if (!inContent) return false;
+    if (!inRect(m_content, x, y)) return false;
     bool grabbed = false;
     m_heldRow = m_heldOpt = -1;
+    if (m_scroll.gliding()) {                  // the touch stops the list; it is not on a row
+        if (m_scrollTouch < 0) { m_scrollTouch = touch; m_barDrag = false; m_scroll.beginContentDrag(y); }
+        return true;
+    }
     for (int v = 0; v < (int)m_vis.size() && !grabbed; ++v) {
         const int k = m_vis[(size_t)v];
         if (!shown(k)) continue;
         Item* it = m_items[(size_t)k];
         if (!it->row.enabled) continue;
-        if (it->row.kind == SLIDER && m_dragSlot < 0 && it->sl.hit(x, y)) {
+        if (it->kind == SLIDER && m_dragSlot < 0 && it->sl.hit(x, y)) {
             m_dragSlot = k; m_dragTouch = touch; grabbed = true;
-            if (it->sl.beginDrag(x)) { it->row.value = it->sl.value(); m_changes.push_back(std::make_pair(k, (int)EV_SLIDER)); }
-        } else if (it->row.kind == CHOICE) it->st.setPressed(it->st.hitDec(x, y), it->st.hitInc(x, y));
-        else if (it->row.kind == TEXT || it->row.kind == BUTTON) it->btn.setPressed(it->btn.hit(x, y));
-        else if (it->row.kind == FIELD && !it->row.detail.empty()) it->btn.setPressed(it->btn.hit(x, y));
-        else if (it->row.kind == SEGMENT)
+            m_dragFrom = it->row.value;
+            if (it->sl.beginDrag(x)) { it->row.value = it->sl.value(); if (!it->row.notched) m_changes.push_back(std::make_pair(k, (int)EV_SLIDER)); }
+        }
+        else if (it->kind == TEXT || it->kind == BUTTON) it->btn.setPressed(it->btn.hit(x, y));
+        else if (it->kind == FIELD && !it->row.detail.empty()) it->btn.setPressed(it->btn.hit(x, y));
+        else if (it->kind == ITEM || it->kind == RADIO) { if (it->line.hit(x, y)) m_heldRow = k; }
+        else if (it->kind == SEGMENT)
             for (size_t j = 0; j < it->seg.size(); ++j) if (it->seg[j]->hit(x, y)) { m_heldRow = k; m_heldOpt = (int)j; }
     }
     if (!grabbed && m_scrollTouch < 0) { m_scrollTouch = touch; m_barDrag = false; m_scroll.beginContentDrag(y); }
@@ -506,7 +567,7 @@ bool RowList::touchDown(int touch, float x, float y) {
 void RowList::touchHeld(int touch, float x, float y) {
     if (touch == m_dragTouch && m_dragSlot >= 0) {
         Item* it = m_items[(size_t)m_dragSlot];
-        if (it->sl.dragTo(x)) { it->row.value = it->sl.value(); m_changes.push_back(std::make_pair(m_dragSlot, (int)EV_SLIDER)); }
+        if (it->sl.dragTo(x)) { it->row.value = it->sl.value(); if (!it->row.notched) m_changes.push_back(std::make_pair(m_dragSlot, (int)EV_SLIDER)); }
     }
     if (touch == m_scrollTouch) {
         if (m_barDrag) m_scroll.barDragTo(y);
@@ -519,28 +580,23 @@ void RowList::cancelTouches() {
     if (m_dragSlot >= 0 && m_dragSlot < (int)m_items.size()) m_items[(size_t)m_dragSlot]->sl.endDrag();
     m_dragSlot = m_dragTouch = m_scrollTouch = m_heldRow = m_heldOpt = -1;
     m_barDrag = false;
-    m_scroll.endDrag();
-}
-
-void RowList::step(int k, int dir) {
-    Item* it = m_items[(size_t)k];
-    const int n = (int)it->row.options.size();
-    if (n < 1) return;
-    it->row.choice = (it->row.choice + dir + n) % n;
-    m_changes.push_back(std::make_pair(k, (int)EV_CHOICE));
+    m_scroll.stop();
 }
 
 void RowList::touchUp(int touch, float x, float y) {
     const int heldRow = m_heldRow, heldOpt = m_heldOpt;
+    const bool in = inRect(m_content, x, y);   // a row cut off at the edge is only there where it shows
     if (touch == m_scrollTouch || touch == m_dragTouch) m_heldRow = m_heldOpt = -1;
     int dice = -1;   // a FIELD's trailing button, pressed on the down edge
     for (size_t i = 0; i < m_items.size(); ++i)
-        if (m_items[i]->row.kind == FIELD && !m_items[i]->row.detail.empty() && m_items[i]->btn.pressed() && m_items[i]->btn.hit(x, y) && shown((int)i)) dice = (int)i;
+        if (m_items[i]->row.kind == FIELD && !m_items[i]->row.detail.empty() && m_items[i]->btn.pressed() && m_items[i]->btn.hit(x, y) && in && shown((int)i)) dice = (int)i;
     cancelPress();
     if (touch == m_dragTouch) {
         if (m_dragSlot >= 0) {
             Item* it = m_items[(size_t)m_dragSlot];
-            if (it->sl.dragTo(x)) { it->row.value = it->sl.value(); m_changes.push_back(std::make_pair(m_dragSlot, (int)EV_SLIDER)); }
+            const bool moved = it->sl.dragTo(x);
+            if (moved) it->row.value = it->sl.value();
+            if (it->row.notched ? it->row.value != m_dragFrom : moved) m_changes.push_back(std::make_pair(m_dragSlot, (int)EV_SLIDER));
             it->sl.endDrag();
         }
         m_dragSlot = m_dragTouch = -1;
@@ -552,7 +608,7 @@ void RowList::touchUp(int touch, float x, float y) {
     int focus = -1;
     for (size_t i = 0; i < m_items.size(); ++i) {
         Item* it = m_items[i];
-        if (it->row.kind != FIELD || !it->row.enabled || !shown((int)i)) continue;
+        if (it->kind != FIELD || !it->row.enabled || !in || !shown((int)i)) continue;
         if (!it->row.detail.empty() && it->btn.hit(x, y)) continue;
         if (it->field.hit(x, y) || (touchUi && it->line.hit(x, y))) focus = (int)i;
     }
@@ -562,7 +618,7 @@ void RowList::touchUp(int touch, float x, float y) {
     m_scroll.endDrag();
     m_scrollTouch = -1;
     m_barDrag = false;
-    if (scrolled) return;
+    if (scrolled || !in) return;
     if (dice >= 0) { m_changes.push_back(std::make_pair(dice, (int)EV_ACTIVATE)); return; }
     if (heldRow >= 0 && heldRow < (int)m_items.size() && heldOpt >= 0 && heldOpt < (int)m_items[(size_t)heldRow]->seg.size() &&
         m_items[(size_t)heldRow]->seg[(size_t)heldOpt]->hit(x, y)) {
@@ -575,16 +631,22 @@ void RowList::touchUp(int touch, float x, float y) {
         if (!shown(k)) continue;
         Item* it = m_items[(size_t)k];
         if (!it->row.enabled) continue;
-        if (it->row.kind == TOGGLE) {
+        if (it->kind == TOGGLE) {
             if (it->tog.hit(x, y)) { it->row.on = !it->row.on; it->tog.setOn(it->row.on); m_changes.push_back(std::make_pair(k, (int)EV_TOGGLE)); return; }
-        } else if (it->row.kind == CHOICE) {
-            if (it->st.hitDec(x, y)) { step(k, -1); return; }
-            if (it->st.hitInc(x, y)) { step(k, +1); return; }
-        } else if (it->row.kind == TEXT) {
+        } else if (it->kind == TEXT) {
             if (it->btn.hit(x, y)) { m_changes.push_back(std::make_pair(k, (int)EV_TEXT)); return; }
-        } else if (it->row.kind == BUTTON) {
+        } else if (it->kind == BUTTON) {
             if (it->btn.hit(x, y)) { m_changes.push_back(std::make_pair(k, (int)EV_ACTIVATE)); return; }
-        } else if (it->row.kind == ITEM) {
+        } else if (it->kind == RADIO) {
+            if (!it->line.hit(x, y)) continue;
+            if (it->row.on) return;
+            for (int d = -1; d <= 1; d += 2)   // the group: the RADIO rows on either side
+                for (int o = v + d; o >= 0 && o < (int)m_vis.size() && m_items[(size_t)m_vis[(size_t)o]]->row.kind == RADIO; o += d)
+                    m_items[(size_t)m_vis[(size_t)o]]->row.on = false;
+            it->row.on = true;
+            m_changes.push_back(std::make_pair(k, (int)EV_CHOICE));
+            return;
+        } else if (it->kind == ITEM) {
             if (it->line.hit(x, y)) { m_changes.push_back(std::make_pair(k, (int)EV_ACTIVATE)); return; }
         }
     }
@@ -607,11 +669,11 @@ bool RowList::rowRect(int i, CGRect* r) const {
 bool RowList::controlRect(int i, CGRect* r) const {
     if (!rowRect(i, r)) return false;
     const Item* it = m_items[(size_t)i];
-    switch (it->row.kind) {
+    switch (it->kind) {
     case TOGGLE: *r = it->tog.rect(); break;
-    case CHOICE: *r = it->st.rect(); break;
     case TEXT: case BUTTON: *r = it->btn.rect(); break;
     case SLIDER: *r = it->sl.rect(); break;
+    case RADIO: *r = it->line.controlRect(osPt(kRadio), osPt(kRadio), ctlRight(it->kind, it->row)); break;
     case FIELD: *r = it->field.rect(); break;
     case SEGMENT:
         if (!it->seg.empty()) {
@@ -621,8 +683,8 @@ bool RowList::controlRect(int i, CGRect* r) const {
         break;
     case VALUE: case CUSTOM: {
         float cw, ch;
-        rowControlSize(it->row, it->detail, it->value, it->btn, it->seg, &cw, &ch);
-        if (it->row.fixedH <= 0) *r = it->line.controlRect(cw, ch);
+        rowControlSize(it->kind, it->row, it->detail, it->value, it->btn, it->seg, &cw, &ch);
+        if (it->row.fixedH <= 0) *r = it->line.controlRect(cw, ch, ctlRight(it->kind, it->row));
         break;
     }
     default: break;   // a heading, paragraph or ITEM: the row
@@ -632,14 +694,14 @@ bool RowList::controlRect(int i, CGRect* r) const {
 bool RowList::optionRect(int i, int opt, CGRect* r) const {
     if (!rowRect(i, r)) return false;
     const Item* it = m_items[(size_t)i];
-    if (it->row.kind != SEGMENT || opt < 0 || opt >= (int)it->seg.size()) return false;
+    if (it->kind != SEGMENT || opt < 0 || opt >= (int)it->seg.size()) return false;
     *r = it->seg[(size_t)opt]->rect();
     return true;
 }
 bool RowList::buttonRect(int i, CGRect* r) const {
     if (!rowRect(i, r)) return false;
     const Item* it = m_items[(size_t)i];
-    if (it->row.kind != FIELD || it->row.detail.empty()) return false;
+    if (it->kind != FIELD || it->row.detail.empty()) return false;
     *r = it->btn.rect();
     return true;
 }

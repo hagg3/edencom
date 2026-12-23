@@ -2,7 +2,7 @@
 //  ModsMenu.cpp
 //  Emod — K.3-5/K.3-6. See ModsMenu.h. The shape is WorldBrowser's: wb-style layout() run every frame
 //  (pure rect arithmetic from SCREEN_* plus one-time rasters), claim-at-down / act-at-release touches,
-//  a row-snapped ScrollView, and a harness surface (controlRect / rowRect / entry*).
+//  a ScrollView, and a harness surface (controlRect / rowRect / entry*).
 //
 #include "ModsMenu.h"
 #include "ContentPack.h"
@@ -35,7 +35,7 @@ const char* eden_pick_zip_take(void);
 int  eden_pick_zip_busy(void);
 }
 
-#define MM_MAX_ROWS 24
+#define MM_MAX_ROWS 80   // a 4K window at 1x shows about 70; entry v is drawn by rows[v % MM_MAX_ROWS]
 #define MM_MAX_LINES 24
 
 namespace {
@@ -94,7 +94,7 @@ struct ModsImpl {
     bool open;
     int  tab;
     std::vector<ContentPack::ModPack> packs;
-    int  sel[2], first[2];
+    int  sel[2];
 
     // Get Mods
     std::vector<PackInstall::CatalogueEntry> cat;
@@ -117,11 +117,12 @@ struct ModsImpl {
     GLW::ListRow rows[MM_MAX_ROWS];
     std::string rowText[MM_MAX_ROWS];
     bool rowBuilt[MM_MAX_ROWS];
-    GLW::ScrollView scroll;
+    GLW::ScrollView scroll[2];   // per tab
     CGRect panel, list, detail;
-    float pitch, btnH, titleY;
-    float footX, footRight, footY;    // UI.5: the status note's left edge, right edge and the footer row's y
-    float builtU;                     // UI.2: u() the labels were set at (0 = never)
+    float pitch, titleY;
+    float footTop;                    // the top of the pane's buttons (the status note sits on it)
+    CGRect progBox;
+    float builtU;                     // UI.2: osPt(1) the labels were set at (0 = never)
     bool showTitle, tabsOn, shownTabsOn;
     std::string shownStatus, shownToggle, shownInstall, detailKey, shownEmpty, detailPlain;   // detailPlain: every detail line as text (harness)
     int gen;                                  // bumps on every rescan / catalogue change (the detail's cache key)
@@ -132,17 +133,19 @@ struct ModsImpl {
     ContentPack::ModPack pagePack;            // a copy: the list may rescan under the page
     std::vector<ContentPack::SettingValue> pageVals;
     GLW::RowList rl;
-    GLW::Label pageTitleL;
+    GLW::Label pageTitleL, pageNote;
+    std::string shownNote;
+    int choiceRow;                            // >= 0: the page shows that choice setting's radio rows
+    float noteY;
     std::string pageTitleText, shownPageTitle;
     int pageTouch;
     CGRect pageContent;
 
     ModsImpl() : open(false), tab(0), catLoaded(false), catJob(0), dlJob(0), dlFrac(0), pickWait(0), nLines(0),
-                 pitch(30), btnH(30), titleY(0), footX(0), footRight(0), footY(0), builtU(0), showTitle(true), tabsOn(false), shownTabsOn(false),
-                 gen(0), clock(0), listTouch(-1), barTouch(-1), downRow(-1), tabTouch(-1), page(false), pageTouch(-1) {
+                 pitch(30), titleY(0), footTop(0), builtU(0), showTitle(true), tabsOn(false), shownTabsOn(false),
+                 gen(0), clock(0), listTouch(-1), barTouch(-1), downRow(-1), tabTouch(-1), page(false), choiceRow(-1), noteY(0), pageTouch(-1) {
         pageContent = CGRectMake(0, 0, 0, 0);
         sel[0] = sel[1] = -1;
-        first[0] = first[1] = 0;
         panel = list = detail = CGRectMake(0, 0, 0, 0);
         for (int r = 0; r < MM_MAX_ROWS; r++) rowBuilt[r] = false;
         for (int i = 0; i < MM_MAX_LINES; i++) lineColor[i] = GLW::kText;
@@ -151,6 +154,7 @@ struct ModsImpl {
     bool catalogueOn() const { const char* u = eden_mods_catalogue_url(); return u && *u; }
     int  count() const { return tab == ModsMenu::TAB_INSTALLED ? (int)packs.size() : (int)cat.size(); }
     int& cur() { return sel[tab]; }
+    GLW::ScrollView& sv() { return scroll[tab]; }
 
     void rescan() {
         std::vector<std::string> loaderLines;
@@ -374,32 +378,81 @@ struct ModsImpl {
         if (st.type == "slider") rl.setSliderReadout(i, sliderText(st, pageVals[(size_t)i].n));
         else if (st.type == "text") rl.setTextLabel(i, buttonText(pageVals[(size_t)i].s));
     }
+    GLW::RowList::Row kitRow(size_t i) const {
+        const ContentPack::ModSetting& st = pagePack.settings[i];
+        const ContentPack::SettingValue& v = pageVals[i];
+        GLW::RowList::Row r;
+        r.title = st.label;
+        r.hint = st.hint;
+        if (st.type == "toggle") { r.kind = GLW::RowList::TOGGLE; r.on = v.b; }
+        else if (st.type == "slider") { r.kind = GLW::RowList::SLIDER; r.min = (float)st.min; r.max = (float)st.max; r.step = (float)st.step; r.value = (float)v.n; }
+        else if (st.type == "choice") {
+            r.kind = GLW::RowList::CHOICE;
+            r.options = st.options;
+            for (size_t o = 0; o < st.options.size(); o++) if (st.options[o] == v.s) r.choice = (int)o;
+        } else if (st.type == "text") r.kind = GLW::RowList::TEXT;
+        else if (st.hint.empty()) r.kind = GLW::RowList::SECTION;
+        return r;
+    }
+    void buildPage() {
+        std::vector<GLW::RowList::Row> rows;
+        pageTitleText = packTitle(pagePack) + " settings";
+        if (choiceRow >= 0) {
+            rows = GLW::RowList::choicePage(kitRow((size_t)choiceRow));
+            pageTitleText += " > " + pagePack.settings[(size_t)choiceRow].label;
+            rl.setRows(rows);
+            return;
+        }
+        for (size_t i = 0; i < pagePack.settings.size(); i++) {
+            rows.push_back(kitRow(i));
+            if (rows.back().kind == GLW::RowList::SECTION && i > 0) rows[i - 1].noRule = true;   // no hairline over a header
+        }
+        rl.setRows(rows);
+        for (int i = 0; i < (int)pagePack.settings.size(); i++) refreshRow(i);
+    }
     void openPage() {
         if (!canSettings()) return;
         pagePack = *pack();
         pageVals = ContentPack::settingValues(docs(), pagePack);
-        std::vector<GLW::RowList::Row> rows;
-        for (size_t i = 0; i < pagePack.settings.size(); i++) {
-            const ContentPack::ModSetting& st = pagePack.settings[i];
-            const ContentPack::SettingValue& v = pageVals[i];
-            GLW::RowList::Row r;
-            r.title = st.label;
-            r.hint = st.hint;
-            if (st.type == "toggle") { r.kind = GLW::RowList::TOGGLE; r.on = v.b; }
-            else if (st.type == "slider") { r.kind = GLW::RowList::SLIDER; r.min = (float)st.min; r.max = (float)st.max; r.step = (float)st.step; r.value = (float)v.n; }
-            else if (st.type == "choice") {
-                r.kind = GLW::RowList::CHOICE;
-                r.options = st.options;
-                for (size_t o = 0; o < st.options.size(); o++) if (st.options[o] == v.s) r.choice = (int)o;
-            } else if (st.type == "text") r.kind = GLW::RowList::TEXT;
-            rows.push_back(r);
-        }
-        rl.setRows(rows);
-        for (int i = 0; i < (int)pagePack.settings.size(); i++) refreshRow(i);
-        pageTitleText = packTitle(pagePack) + " settings";
+        choiceRow = -1;
+        buildPage();
         page = true;
         pageTouch = -1;
         status.clear();
+    }
+    // Back / Escape on the page: up from a choice page to the row that opened it, else to the list.
+    void pageBack() {
+        if (choiceRow < 0) { closePage(); return; }
+        const int row = choiceRow;
+        choiceRow = -1;
+        buildPage();
+        rl.showRow(row);
+    }
+    // What the player changed on the page since the last call.
+    void drainPage() {
+        int row;
+        GLW::RowList::Event ev;
+        while (rl.takeChange(&row, &ev)) {
+            if (choiceRow >= 0) {
+                const size_t i = (size_t)choiceRow;
+                const int n = (int)pagePack.settings[i].options.size();
+                pageVals[i].s = pagePack.settings[i].options[(size_t)(row - (rl.count() - n))];
+                store(i);
+            }
+            else if (ev == GLW::RowList::EV_TEXT) askText(row);
+            else if (ev == GLW::RowList::EV_ACTIVATE) {   // a long choice: open its page
+                choiceRow = row;
+                buildPage();
+                const int n = (int)pagePack.settings[(size_t)row].options.size();
+                for (int k = rl.count() - n; k < rl.count(); k++) if (rl.row(k).on) rl.showRow(k);
+                return;
+            }
+            else saveRow(row);
+        }
+    }
+    void store(size_t i) {
+        if (!ContentPack::saveSetting(docs(), pagePack, i, pageVals[i])) status = "Couldn't save " + pagePack.settings[i].label;
+        else status.clear();
     }
     void closePage() { page = false; pageTouch = -1; status.clear(); detailKey.clear(); }
     void saveRow(int i) {
@@ -408,9 +461,8 @@ struct ModsImpl {
         ContentPack::SettingValue& v = pageVals[(size_t)i];
         if (st.type == "toggle") v.b = r.on;
         else if (st.type == "slider") v.n = r.value;
-        else if (st.type == "choice") v.s = st.options[(size_t)r.choice];
-        if (!ContentPack::saveSetting(docs(), pagePack, (size_t)i, v)) status = "Couldn't save " + st.label;
-        else status.clear();
+        else if (st.type == "choice") { v.s = st.options[(size_t)r.choice]; }
+        store((size_t)i);
         refreshRow(i);
     }
     static void textCb(int chosen, const char* text);
@@ -476,8 +528,7 @@ void ModsImpl::textCb(int chosen, const char* text) {
         if (!t.empty() && (unsigned char)t[t.size() - 1] >= 0xC0) t.erase(t.size() - 1);
     }
     d->pageVals[(size_t)i].s = t;
-    if (!ContentPack::saveSetting(docs(), d->pagePack, (size_t)i, d->pageVals[(size_t)i])) d->status = "Couldn't save " + d->pagePack.settings[(size_t)i].label;
-    else d->status.clear();
+    d->store((size_t)i);
     d->refreshRow(i);
 }
 
@@ -501,8 +552,7 @@ void ModsMenu::open() {
     d->status.clear();
     d->installLines.clear();
     d->rescan();
-    d->scroll.setFirst(0);
-    d->first[0] = d->first[1] = 0;
+    for (GLW::ScrollView& v : d->scroll) { v.stop(); v.setOffset(0); }
     d->detailKey.clear();
     if (d->catalogueOn() && !d->catLoaded && !d->catJob) d->startCatalogue();
 }
@@ -519,7 +569,7 @@ void ModsMenu::close() {
 
 bool ModsMenu::back() {
     if (!d->open) return false;
-    if (d->page) { d->closePage(); return true; }   // K.7-2b: Escape on the page goes back to the list
+    if (d->page) { d->pageBack(); return true; }   // K.7-2b: Escape on the page goes up a level
     close();
     return true;
 }
@@ -528,22 +578,23 @@ static const int usage_id = TOUCH_MODS;
 
 static void mm_layout(ModsImpl* d) {
     using namespace GLW;
-    // UI.2 (S3): re-set when u() moves (a resize across the snap, a UI-scale change), like the
+    // UI.2 (S3): re-set when the menu scale moves (a resize across the snap, a UI-scale change), like the
     // other kit screens' m_builtU; a one-time `built` flag left these at the old size.
     // UI.5: the tokens also change with the input profile, so the bar token is part of the key.
-    const float builtKey = u() * 1000.0f + tok(TOK_BAR);
+    const float builtKey = osPt(1) * 1000.0f + tok(TOK_BAR);
     if (d->builtU != builtKey) {
         d->builtU = builtKey;
-        d->title.set("Mods", txt(TXT_TITLE), UITextAlignmentCenter);
-        d->back.setLabel("Back", txt(TXT_BTN)); d->back.sizeToFit();
-        d->up.setLabel("", txt(TXT_BTN)); d->up.setIcon(UIICON_ARROW_UP);       // H2: chevron-style icon buttons
-        d->down.setLabel("", txt(TXT_BTN)); d->down.setIcon(UIICON_ARROW_DOWN);
-        d->remove.setLabel("Remove", txt(TXT_BTN));
+        d->title.set("Mods", TXT_TITLE, UITextAlignmentCenter);
+        d->back.setLabel("Back"); d->back.sizeToFit();
+        d->up.setLabel(""); d->up.setIcon(UIICON_ARROW_UP);       // H2: chevron-style icon buttons
+        d->down.setLabel(""); d->down.setIcon(UIICON_ARROW_DOWN);
+        d->remove.setLabel("Remove");
         d->remove.setTone(GLW::Button::TONE_DANGER);
-        d->file.setLabel("Install from file...", txt(TXT_BTN)); d->file.sizeToFit();
-        d->refresh.setLabel("Refresh", txt(TXT_BTN)); d->refresh.sizeToFit();
-        d->settings.setLabel("Settings", txt(TXT_BTN)); d->settings.sizeToFit();
-        d->tabs.setTabs(kTabNames, 2, txt(TXT_TAB));
+        d->shownNote.clear();
+        d->file.setLabel("Install from file..."); d->file.sizeToFit();
+        d->refresh.setLabel("Refresh"); d->refresh.sizeToFit();
+        d->settings.setLabel("Settings"); d->settings.sizeToFit();
+        d->tabs.setTabs(kTabNames, 2);
         d->shownToggle.clear(); d->shownInstall.clear(); d->shownEmpty.clear(); d->shownStatus.clear();
         d->shownPageTitle.clear(); d->detailKey.clear();
         for (int r = 0; r < MM_MAX_ROWS; r++) d->rowBuilt[r] = false;
@@ -551,14 +602,13 @@ static void mm_layout(ModsImpl* d) {
     d->tabsOn = d->catalogueOn();
     if (!d->tabsOn && d->tab != ModsMenu::TAB_INSTALLED) d->tab = ModsMenu::TAB_INSTALLED;
     d->pitch = tok(TOK_ROW);
-    d->btnH = tok(TOK_BTN);
     const float gap = tok(TOK_GUTTER);
     // UI.5 (H1, H2): the shared frame. Back at the left, the tabs (or the title) centred, and at the right
-    // the two things that used to sit in a footer row: Install from file... and Settings (Refresh on the
-    // Get Mods tab). One footer row is left: the selection's actions and the status note.
+    // Install from file... and Settings (Refresh on the Get Mods tab). The selection's actions and the status
+    // note are at the foot of its pane.
     const MenuFrame f = menuFrame();
     d->panel = f.panel;
-    const float left = f.body.origin.x, cw = f.body.size.width, right = left + cw;
+    const float left = f.body.origin.x, cw = f.body.size.width;
     const bool inst = d->tab == ModsMenu::TAB_INSTALLED;
     const bool canPick = eden_pick_zip_available() != 0;
     d->back.setRect(f.barButton(f.titlebar.origin.x));
@@ -582,42 +632,26 @@ static void mm_layout(ModsImpl* d) {
         const float room = std::min(cx - x0, rx - cx);
         d->titleY = f.titleY(d->title);
         if (d->tabsOn) {
-            const float w = std::max(0.0f, std::min(du(300), room * 2.0f));
+            const float w = std::max(0.0f, std::min(osPt(300), room * 2.0f));
             d->tabs.setRect(CGRectMake(cx - w * 0.5f, f.titlebar.origin.y + (f.titlebar.size.height - f.barBtnH) * 0.5f, w, f.barBtnH));
+            titlebarHit(d->tabs);
         }
         if (d->showTitle && d->title.width() * 0.5f > room) d->showTitle = false;
     }
     d->tabs.setSelected(d->tab);
 
-    // The one footer row: Installed: Turn off | Up | Down | Remove. Get Mods: Install.
-    const float rowY = f.body.origin.y;
-    const float iconW = d->btnH * 1.3f;
-    if (inst) {
-        const float rw = std::max(du(86), std::min(du(110), cw * 0.16f));
-        const float tw = std::max(du(86), std::min(du(120), cw * 0.18f));
-        d->toggle.setRect(CGRectMake(left, rowY, tw, d->btnH));
-        d->up.setRect(CGRectMake(left + tw + gap, rowY, iconW, d->btnH));
-        d->down.setRect(CGRectMake(left + tw + gap + iconW + gap, rowY, iconW, d->btnH));
-        d->remove.setRect(CGRectMake(left + tw + gap + 2.0f * (iconW + gap), rowY, rw, d->btnH));
-    } else {
-        d->install.setRect(CGRectMake(left, rowY, du(120), d->btnH));
-    }
-    { std::vector<GLW::Button*> hb; if (inst) { hb.push_back(&d->toggle); hb.push_back(&d->up); hb.push_back(&d->down); hb.push_back(&d->remove); } else hb.push_back(&d->install); spreadHits(hb); }
-    d->footX = (inst ? d->remove.rect().origin.x + d->remove.rect().size.width : d->install.rect().origin.x + d->install.rect().size.width) + gap * 1.5f;
-    d->footRight = right;
-    d->footY = rowY;
     d->settings.setEnabled(d->canSettings());
 
     // Toggle / Install labels flip on state (setLabel is a raster: only on change).
     const ContentPack::ModPack* sp = d->pack();
     const std::string tl = (sp && sp->state == ContentPack::PACK_DISABLED) ? "Turn on" : "Turn off";
-    if (tl != d->shownToggle) { d->shownToggle = tl; d->toggle.setLabel(tl.c_str(), txt(TXT_BTN)); }
+    if (tl != d->shownToggle) { d->shownToggle = tl; d->toggle.setLabel(tl.c_str(), TXT_BTN_L); }
     d->toggle.setTone(tl == "Turn on" ? GLW::Button::TONE_POSITIVE : GLW::Button::TONE_DEFAULT);
     const bool busy = d->dlJob != 0;
     const std::string il = busy ? "Cancel" : "Install";
     if (il != d->shownInstall) {
         d->shownInstall = il;
-        d->install.setLabel(il.c_str(), txt(TXT_BTN));
+        d->install.setLabel(il.c_str(), TXT_BTN_L);
         d->install.setTone(busy ? GLW::Button::TONE_DANGER : GLW::Button::TONE_POSITIVE);
     }
     d->toggle.setEnabled(d->canToggle());
@@ -628,68 +662,88 @@ static void mm_layout(ModsImpl* d) {
     d->refresh.setEnabled(!d->catJob && !busy);
     d->install.setEnabled(busy || d->entry() != NULL);
 
-    if (d->page) {   // K.7-2b: the pack's settings page replaces the list and the detail pane
-        const float barW = du(20);
-        const float bodyTop2 = f.body.origin.y + f.body.size.height;
-        const float bodyBottom2 = f.body.origin.y + d->btnH + gap;
-        d->pageContent = CGRectMake(left, bodyBottom2, cw - barW - du(6), std::max(d->pitch, bodyTop2 - bodyBottom2));
-        d->rl.layout(d->pageContent, CGRectMake(left + cw - barW, bodyBottom2, barW, d->pageContent.size.height));
-        const std::string titleKey = d->pageTitleText + "|" + std::to_string((int)(textPt(22, FACE_DISPLAY) * 10.0f)) + "|" + std::to_string((int)cw);
+    if (d->page) {   // K.7-2b: the pack's settings page replaces the list and the pane: a form screen (at most 900 pt)
+        const RailFrame rf = railFrame();
+        d->panel = rf.panel;
+        d->back.setRect(rf.barButton(rf.titlebar.origin.x));
+        titlebarHit(d->back);
+        const std::string note = d->status.empty() ? std::string("Saved as you change them. Apply when a world opens.") : d->status;
+        const float x = rf.rail.origin.x, w = rf.bar.origin.x + rf.bar.size.width - x, pad = osPt(3);
+        if (note != d->shownNote) { d->shownNote = note; d->pageNote.set(note.c_str(), TXT_BODY, UITextAlignmentLeft, w - 2.0f * pad); }
+        d->noteY = rf.rail.origin.y + d->pageNote.height();
+        const float top = rf.content.origin.y + rf.content.size.height, bottom = d->noteY + pad;
+        d->pageContent = CGRectMake(x, bottom, w - barColumn(18) - barColumn(4), std::max(d->pitch, top - bottom));
+        d->rl.layout(d->pageContent, CGRectMake(rf.bar.origin.x, bottom, rf.bar.size.width, d->pageContent.size.height));
+        const float tw = std::max(osPt(60), (float)(rf.titlebar.size.width - 2.0f * (d->back.rect().size.width + gap)));
+        const std::string titleKey = d->pageTitleText + "|" + std::to_string((int)(txt(TXT_TITLE) * 10.0f)) + "|" + std::to_string((int)tw);
         if (titleKey != d->shownPageTitle) {
             d->shownPageTitle = titleKey;
-            d->pageTitleL.set(d->pageTitleText.c_str(), textPt(22, FACE_DISPLAY), UITextAlignmentCenter, std::max(du(60), (float)(cw - 2.0f * (d->back.rect().size.width + gap))), FACE_DISPLAY);
+            d->pageTitleL.set(d->pageTitleText.c_str(), TXT_TITLE, UITextAlignmentCenter, tw);
         }
-        d->titleY = f.titleY(d->pageTitleL);
+        d->titleY = rf.titleY(d->pageTitleL);
         return;
     }
 
-    // Body: list + scrollbar, detail beside (wide) or below (narrow).
-    const bool narrow = cw < du(540);
-    const float bodyTop = f.body.origin.y + f.body.size.height;
-    const float bodyBottom = rowY + d->btnH + tokGapBelow(d->btnH);
-    const float bodyH = std::max(d->pitch, bodyTop - bodyBottom);
-    const float barW = du(20);
-    float listW, listAreaH;
-    if (narrow) { listW = cw; listAreaH = std::floor(bodyH * 0.5f); }
-    else        { listW = std::floor(cw * 0.60f); listAreaH = bodyH; }   // H3: the list gets ~60 %
-    int vis = (int)std::floor((listAreaH + 0.5f) / d->pitch);
-    if (vis < 1) vis = 1;
-    if (vis > MM_MAX_ROWS) vis = MM_MAX_ROWS;
-    const float listH = vis * d->pitch;
-    d->list = CGRectMake(left, bodyTop - listH, listW - barW - du(6), listH);
-    d->scroll.setBarRect(CGRectMake(left + listW - barW, bodyTop - listH, barW, listH));
-    d->scroll.setPitch(d->pitch);
-    d->scroll.setRows(d->count(), vis);
-    d->scroll.setFirst(d->first[d->tab]);
-    d->first[d->tab] = d->scroll.first();
+    // The body: list | pane, as Get Worlds.
+    const float bottom = f.body.origin.y, top = bottom + f.body.size.height, colGap = osPt(4), pad = osPt(3);
+    const float paneW = std::max(osPt(186), std::min(std::floor(cw * 0.34f), osPt(300)));
+    const float listW = cw - paneW - colGap;
+    const float barW = barColumn(16);
+    const float listH = std::min(top - bottom, (MM_MAX_ROWS - 2) * d->pitch);
+    d->list = CGRectMake(left, top - listH, listW - barW, listH);
+    d->sv().setBarRect(CGRectMake(left + listW - barW, top - listH, barW, listH));
+    d->sv().setRows(d->count(), d->pitch, listH);
     if (d->sel[d->tab] >= d->count()) d->sel[d->tab] = d->count() - 1;
-    if (narrow) d->detail = CGRectMake(left, bodyBottom, cw, std::max(0.0f, bodyTop - listH - gap - bodyBottom));
-    else        d->detail = CGRectMake(left + listW + gap, bodyBottom, cw - listW - gap, bodyTop - bodyBottom);
+    d->detail = CGRectMake(left + listW + colGap, bottom, paneW, top - bottom);
 
-    for (int r = 0; r < MM_MAX_ROWS; r++) {
-        d->rows[r].setRect(CGRectMake(d->list.origin.x, d->list.origin.y + listH - (r + 1) * d->pitch, d->list.size.width, d->pitch));
-        d->rows[r].setLast(r == vis - 1);
+    // The pane's foot. Installed: Up | Down | Remove under Turn on/off. Get Mods: Install, or while it downloads the
+    // progress bar and Cancel in the same place.
+    const float inX = d->detail.origin.x + pad, inW = paneW - 2.0f * pad, footY = bottom + pad;
+    const float bigH = tok(TOK_BTN_L);
+    if (inst) {
+        const float h = tok(TOK_BTN), iconW = osPt(38), upper = footY + h + tokGapBetween(h);
+        d->up.setRect(CGRectMake(inX, footY, iconW, h));
+        d->down.setRect(CGRectMake(inX + iconW + gap, footY, iconW, h));
+        d->remove.setRect(CGRectMake(inX + 2.0f * (iconW + gap), footY, inW - 2.0f * (iconW + gap), h));
+        d->toggle.setRect(CGRectMake(inX, upper, inW, bigH));
+        std::vector<GLW::Button*> hb = { &d->up, &d->down, &d->remove, &d->toggle };
+        spreadHits(hb);
+        d->footTop = upper + bigH;
+    } else {
+        const float bw = busy ? osPt(80) : inW;
+        d->install.setRect(CGRectMake(inX + inW - bw, footY, bw, bigH));
+        d->install.setHitRect(hitFor(d->install.rect()));
+        d->progBox = CGRectMake(inX, footY + (bigH - osPt(18)) * 0.5f, inW - bw - gap, osPt(18));
+        d->footTop = footY + bigH;
     }
-    for (int r = 0; r < vis; r++) {
-        const int v = d->scroll.first() + r;
+    // The status note over the buttons: the last action's outcome, else the standing note.
+    const std::string st = d->status.empty() ? std::string(kFooter) : d->status;
+    if (st != d->shownStatus) {
+        d->shownStatus = st;
+        d->statusL.set(st.c_str(), TXT_BODY, UITextAlignmentLeft, inW - 2.0f * pad);
+        d->detailKey.clear();   // the lines above get what is left
+    }
+
+    for (int v = d->sv().shownFrom(); v < d->sv().shownTo(); v++) {
+        const int r = v % MM_MAX_ROWS;
+        d->rows[r].setRect(CGRectMake(d->list.origin.x, top - d->sv().rowOffset(v) - d->pitch, d->list.size.width, d->pitch));
+        d->rows[r].setLast(d->rows[r].rect().origin.y < d->list.origin.y + 0.5f);
         std::string t, dt;
-        if (v < d->count()) {
-            if (inst) { t = packTitle(d->packs[(size_t)v]); dt = stateWord(d->packs[(size_t)v].state); if (!d->packs[(size_t)v].scripts.empty()) dt += ", Scripts"; }
-            else {
-                t = d->cat[(size_t)v].name.empty() ? d->cat[(size_t)v].id : d->cat[(size_t)v].name;
-                const char* iv = d->installed(d->cat[(size_t)v].id);
-                dt = *iv ? "Installed" : "";
-                if (d->cat[(size_t)v].scripts) dt += dt.empty() ? "Scripts" : ", Scripts";
-            }
+        if (inst) { t = packTitle(d->packs[(size_t)v]); dt = stateWord(d->packs[(size_t)v].state); if (!d->packs[(size_t)v].scripts.empty()) dt += ", Scripts"; }
+        else {
+            t = d->cat[(size_t)v].name.empty() ? d->cat[(size_t)v].id : d->cat[(size_t)v].name;
+            const char* iv = d->installed(d->cat[(size_t)v].id);
+            dt = *iv ? "Installed" : "";
+            if (d->cat[(size_t)v].scripts) dt += dt.empty() ? "Scripts" : ", Scripts";
         }
         const std::string key = (inst ? "i:" : "g:") + t + "\n" + dt;
         if (!d->rowBuilt[r] || key != d->rowText[r]) {
             d->rowBuilt[r] = true;
             d->rowText[r] = key;
-            d->rows[r].setTitle(t.c_str(), txt(TXT_ROW));
-            d->rows[r].setDetail(dt.c_str(), txt(TXT_ROW_DETAIL));
+            d->rows[r].setTitle(t.c_str());
+            d->rows[r].setDetail(dt.c_str());
         }
-        d->rows[r].setSelected(v == d->sel[d->tab] && v < d->count());
+        d->rows[r].setSelected(v == d->sel[d->tab]);
     }
 
     // The detail pane's lines: rebuilt when the selection, the data or the pane width/height changes.
@@ -697,79 +751,79 @@ static void mm_layout(ModsImpl* d) {
     std::snprintf(key, sizeof(key), "%d:%d:%d:%.0f:%.0f:%d", d->tab, d->sel[d->tab], d->gen, d->detail.size.width, d->detail.size.height, d->dlJob != 0);
     if (key != d->detailKey) {
         d->detailKey = key;
-        const float dp = tok(TOK_INSET), wrap = std::max(du(40), (float)d->detail.size.width - 2.0f * dp);
+        const float dp = osPt(4), wrap = std::max(osPt(40), (float)d->detail.size.width - 2.0f * dp);
         for (int i = 0; i < MM_MAX_LINES; i++) d->lines[i].clear();
         d->nLines = 0;
         d->detailPlain.clear();
         float used = dp;
-        const float room = d->detail.size.height - dp;
+        const float room = d->detail.origin.y + d->detail.size.height - d->footTop - d->statusL.height() - osPt(12);
         int more = 0;
-        auto add = [&](const std::string& text, float pt, GLW::Color c, bool bold) {
+        auto add = [&](const std::string& text, Txt style, GLW::Color c) {
             if (text.empty()) return;
             d->detailPlain += text + "\n";
             if (d->nLines >= MM_MAX_LINES - 1) { more++; return; }
             GLW::Label& L = d->lines[d->nLines];
-            L.set(text.c_str(), pt, UITextAlignmentLeft, wrap, bold ? FACE_DISPLAY : FACE_BODY);
+            L.set(text.c_str(), style, UITextAlignmentLeft, wrap);
             if (used + L.height() > room) { L.clear(); more++; return; }
-            used += L.height() + du(2);
+            used += L.height() + osPt(2);
             d->lineColor[d->nLines++] = c;
         };
         if (inst) {
             const ContentPack::ModPack* p = d->pack();
             if (p) {
-                add(packTitle(*p), textPt(21, FACE_DISPLAY), kText, true);
+                add(packTitle(*p), TXT_ROW, kText);
+                if (!p->why.empty()) add(p->why, TXT_BODY, kTextWarn);   // UX.11: ahead of what a short pane cuts
                 std::string idv = p->id.empty() ? "(no id)" : p->id;
                 if (!p->version.empty()) idv += "  v" + p->version;
-                add(idv, textPt(14, FACE_BODY), kTextSecondary, false);
-                add(p->fromExtraDir ? "From a --packs= folder: always on, can't be moved or removed." : "Folder: Packs/" + p->folder, textPt(14, FACE_BODY), kTextSecondary, false);
+                add(idv, TXT_BODY, kTextSecondary);
+                add(p->fromExtraDir ? "From a --packs= folder: always on, can't be moved or removed." : "Folder: Packs/" + p->folder, TXT_BODY, kTextSecondary);
                 char b[64];
                 std::snprintf(b, sizeof(b), "%d block%s", (int)p->blocksInFile, p->blocksInFile == 1 ? "" : "s");
-                add(b, textPt(14, FACE_BODY), kText, false);   // H3: the row already says the state
-                if (!p->why.empty()) add(p->why, textPt(14, FACE_BODY), kTextWarn, false);
+                add(b, TXT_BODY, kText);   // H3: the row already says the state
                 // K.8-6 (C-12, C-9): a "Scripts" tag, and what the scripts did the last time a world ran them
                 if (!p->scripts.empty()) {
-                    add("Runs scripts (" + std::to_string(p->scripts.size()) + " file" + (p->scripts.size() == 1 ? "" : "s") + ")", textPt(14, FACE_BODY), kText, false);
+                    add("Runs scripts (" + std::to_string(p->scripts.size()) + " file" + (p->scripts.size() == 1 ? "" : "s") + ")", TXT_BODY, kText);
                     for (const ModScript::Info& si : ModScript::lastReport()) {
                         if (si.pack != p->id) continue;
-                        if (si.stopped) add("Scripts stopped: " + si.why, textPt(14, FACE_BODY), kTextError, false);
+                        if (si.stopped) add("Scripts stopped: " + si.why, TXT_BODY, kTextError);
                         else if (si.errors > 0) {
                             char eb[48];
                             std::snprintf(eb, sizeof(eb), "%d script error%s. Last:", si.errors, si.errors == 1 ? "" : "s");
-                            add(eb, textPt(14, FACE_BODY), kTextWarn, false);
-                            add(si.why, textPt(13, FACE_BODY), kTextError, false);
+                            add(eb, TXT_BODY, kTextWarn);
+                            add(si.why, TXT_BODY, kTextError);
                         }
                         break;
                     }
                 }
-                if (!p->needs.empty()) add("Requires: " + joinNeeds(p->needs), textPt(14, FACE_BODY), kTextSecondary, false);
-                if (!p->conflicts.empty()) add("Conflicts with: " + joinNeeds(p->conflicts), textPt(14, FACE_BODY), kTextSecondary, false);
+                if (!p->needs.empty()) add("Requires: " + joinNeeds(p->needs), TXT_BODY, kTextSecondary);
+                if (!p->conflicts.empty()) add("Conflicts with: " + joinNeeds(p->conflicts), TXT_BODY, kTextSecondary);
                 for (size_t i = 0; i < p->lines.size(); i++)
-                    add(p->lines[i], textPt(13, FACE_BODY), p->lines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError, false);
+                    add(p->lines[i], TXT_BODY, p->lines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError);
             } else {
-                add("No mods installed.", textPt(18, FACE_DISPLAY), kText, true);
-                add("Put a pack folder in Packs/, or install a .zip.", textPt(14, FACE_BODY), kTextSecondary, false);
+                add("No mods installed.", TXT_ROW, kText);
+                add("Put a pack folder in Packs/, or install a .zip.", TXT_BODY, kTextSecondary);
             }
         } else {
             const PackInstall::CatalogueEntry* e = d->entry();
             if (e) {
-                add(e->name.empty() ? e->id : e->name, textPt(21, FACE_DISPLAY), kText, true);
+                add(e->name.empty() ? e->id : e->name, TXT_ROW, kText);
                 std::string v = e->id + "  v" + e->version;
-                add(v, textPt(14, FACE_BODY), kTextSecondary, false);
-                if (!e->author.empty()) add("By " + e->author, textPt(14, FACE_BODY), kTextSecondary, false);
-                if (e->size >= 0) add(sizeText(e->size), textPt(14, FACE_BODY), kTextSecondary, false);
+                add(v, TXT_BODY, kTextSecondary);
+                if (!e->author.empty()) add("By " + e->author, TXT_BODY, kTextSecondary);
+                if (e->size >= 0) add(sizeText(e->size), TXT_BODY, kTextSecondary);
                 const char* iv = d->installed(e->id);
-                if (*iv) add(std::string("installed v") + iv, textPt(14, FACE_BODY), kText, false);
-                if (!e->needs.empty()) { std::string r; for (size_t i = 0; i < e->needs.size(); i++) r += (i ? ", " : "") + e->needs[i]; add("Requires: " + r, textPt(14, FACE_BODY), kTextSecondary, false); }
-                if (e->scripts) add("Runs scripts", textPt(14, FACE_BODY), kText, false);
-                add(e->description, textPt(14, FACE_BODY), kText, false);
+                if (*iv) add(std::string("installed v") + iv, TXT_BODY, kText);
+                if (!e->needs.empty()) { std::string r; for (size_t i = 0; i < e->needs.size(); i++) r += (i ? ", " : "") + e->needs[i]; add("Requires: " + r, TXT_BODY, kTextSecondary); }
+                if (e->scripts) add("Runs scripts", TXT_BODY, kText);
+                add(e->description, TXT_BODY, kText);
             }
         }
         for (size_t i = 0; i < d->installLines.size(); i++)
-            add(d->installLines[i], textPt(13, FACE_BODY), d->installLines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError, false);
+            add(d->installLines[i], TXT_BODY, d->installLines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError);
         if (more > 0 && d->nLines < MM_MAX_LINES) {
             char b[40];
             std::snprintf(b, sizeof(b), "(%d more line%s)", more, more == 1 ? "" : "s");
-            d->lines[d->nLines].set(b, textPt(13, FACE_BODY), UITextAlignmentLeft, wrap, FACE_BODY);
+            d->lines[d->nLines].set(b, TXT_BODY, UITextAlignmentLeft, wrap);
             d->lineColor[d->nLines++] = kTextSecondary;
         }
     }
@@ -790,7 +844,8 @@ void ModsMenu::update(float etime) {
 
     if (GLDialog::active()) return;   // the Remove confirmation is modal
     if (d->page) {   // K.7-2b: the settings page has its own touches: Back, then the RowList
-        if (int wheel = eden_ui_take_wheel()) d->rl.scrollBy(-wheel);
+        d->rl.update(etime);
+        if (float wheel = eden_ui_take_scroll()) d->rl.scrollBy(-wheel);
         Input* pin = Input::getInput();
         itouch* pt = pin->getTouches();
         for (int i = 0; i < MAX_TOUCHES; i++) {
@@ -807,28 +862,18 @@ void ModsMenu::update(float etime) {
                 if (i == d->pageTouch) {
                     d->pageTouch = -1;
                     d->back.setPressed(false);
-                    if (d->back.hit(mx, my)) { d->closePage(); return; }
+                    if (d->back.hit(mx, my)) { d->pageBack(); return; }
                     continue;
                 }
                 d->rl.touchUp(i, mx, my);
-                int row;
-                GLW::RowList::Event ev;
-                while (d->rl.takeChange(&row, &ev)) {
-                    if (ev == GLW::RowList::EV_TEXT) d->askText(row);
-                    else d->saveRow(row);
-                }
+                d->drainPage();
             }
         }
-        // A slider drag saves per snapped step while it is held.
-        int row;
-        GLW::RowList::Event ev;
-        while (d->rl.takeChange(&row, &ev)) {
-            if (ev == GLW::RowList::EV_TEXT) d->askText(row);
-            else d->saveRow(row);
-        }
+        d->drainPage();   // a slider drag saves per snapped step while it is held
         return;
     }
-    if (int wheel = eden_ui_take_wheel()) { d->scroll.scrollBy(-wheel); d->first[d->tab] = d->scroll.first(); }
+    d->sv().update(etime);
+    if (float wheel = eden_ui_take_scroll()) d->sv().scrollBy(-wheel);
 
     Input* input = Input::getInput();
     itouch* touches = input->getTouches();
@@ -850,21 +895,20 @@ void ModsMenu::update(float etime) {
             const float mx = touches[i].mx, my = touches[i].my;
             for (int b = 0; b < nb; b++) btns[b]->setPressed(live(btns[b]) && btns[b]->enabled() && btns[b]->hit(mx, my));
             if (d->tabsOn) { const int t = d->tabs.hit(mx, my); if (t >= 0) { d->tabTouch = i; d->tabs.setHeld(t); } }
-            if (d->barTouch < 0 && d->scroll.hitBar(mx, my)) {
+            if (d->barTouch < 0 && d->sv().hitBar(mx, my)) {
                 d->barTouch = i;
-                d->scroll.barBegin(my);
-                d->first[d->tab] = d->scroll.first();
+                d->sv().barBegin(my);
             } else if (d->listTouch < 0 && inList(mx, my)) {
                 d->listTouch = i;
-                d->scroll.beginContentDrag(my);
+                d->sv().beginContentDrag(my);
                 d->downRow = -1;
-                for (int r = 0; r < d->scroll.visible(); r++)
-                    if (d->rows[r].hit(mx, my)) d->downRow = d->scroll.first() + r;
+                for (int v = d->sv().shownFrom(); v < d->sv().shownTo(); v++)
+                    if (d->rows[v % MM_MAX_ROWS].hit(mx, my)) d->downRow = v;
             }
         }
         if (touches[i].inuse == usage_id && touches[i].down == M_DOWN) {
-            if (i == d->barTouch) { d->scroll.barDragTo(touches[i].my); d->first[d->tab] = d->scroll.first(); }
-            if (i == d->listTouch && d->scroll.contentDragTo(touches[i].my)) { d->downRow = -1; d->first[d->tab] = d->scroll.first(); }
+            if (i == d->barTouch) d->sv().barDragTo(touches[i].my);
+            if (i == d->listTouch && d->sv().contentDragTo(touches[i].my)) d->downRow = -1;
         }
         if (touches[i].inuse == usage_id && touches[i].down == M_RELEASE) {
             const float mx = touches[i].mx, my = touches[i].my;
@@ -886,17 +930,14 @@ void ModsMenu::update(float etime) {
                 }
                 return;
             }
-            if (i == d->barTouch) { d->scroll.endDrag(); d->barTouch = -1; continue; }
+            if (i == d->barTouch) { d->sv().endDrag(); d->barTouch = -1; continue; }
             if (i == d->listTouch) {
-                const bool scrolled = d->scroll.scrolling();
-                d->scroll.endDrag();
+                const bool scrolled = d->sv().scrolling();
+                d->sv().endDrag();
                 d->listTouch = -1;
                 const int row = d->downRow;
                 d->downRow = -1;
-                if (!scrolled && row >= 0 && row < d->count()) {
-                    const int r = row - d->scroll.first();
-                    if (r >= 0 && r < d->scroll.visible() && d->rows[r].hit(mx, my)) d->sel[d->tab] = row;
-                }
+                if (!scrolled && row >= 0 && row < d->count() && inList(mx, my) && d->rows[row % MM_MAX_ROWS].hit(mx, my)) d->sel[d->tab] = row;
                 continue;
             }
             if (hit == &d->back) { close(); return; }
@@ -925,10 +966,7 @@ void ModsMenu::render() {
     if (d->page) {   // K.7-2b
         d->pageTitleL.drawCentered(d->panel.origin.x + d->panel.size.width * 0.5f, d->titleY, kText);
         d->rl.render();
-        const std::string pst = d->status.empty() ? std::string("Saved as you change them. Apply when a world opens.") : d->status;
-        const float pw = d->footRight - d->panel.origin.x - tok(TOK_INSET);
-        if (pst != d->shownStatus) { d->shownStatus = pst; d->statusL.set(pst.c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, std::max(du(40), pw), FACE_BODY); }
-        d->statusL.draw(d->panel.origin.x + tok(TOK_INSET), d->footY + (d->btnH + d->statusL.height()) * 0.5f, d->status.empty() ? kTextSecondary : kText);
+        d->pageNote.draw(d->pageContent.origin.x + osPt(3), d->noteY, d->status.empty() ? kTextSecondary : kText);
         Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
         return;
     }
@@ -951,56 +989,39 @@ void ModsMenu::render() {
         d->shownEmpty = emptyText;
         if (emptyText.empty()) { d->empty.clear(); d->emptyHint.clear(); }
         else {
-            d->empty.set(emptyText.c_str(), textPt(22, FACE_DISPLAY), UITextAlignmentCenter);
+            d->empty.set(emptyText.c_str(), TXT_TITLE, UITextAlignmentCenter);
             const char* hint = inst ? "Put a pack folder in Packs/ or install a .zip." : (!d->catStatus.empty() ? d->catStatus.c_str() : "");
-            d->emptyHint.set(hint, textPt(14, FACE_BODY), UITextAlignmentCenter, d->list.size.width - du(20), FACE_BODY);
+            d->emptyHint.set(hint, TXT_BODY, UITextAlignmentCenter, d->list.size.width - osPt(20));
         }
     }
     if (!d->empty.empty()) {
         const float cx = d->list.origin.x + d->list.size.width * 0.5f;
-        const float h = d->empty.height() + du(6) + d->emptyHint.height();
+        const float h = d->empty.height() + osPt(6) + d->emptyHint.height();
         const float yTop = d->list.origin.y + (d->list.size.height + h) * 0.5f;
         d->empty.drawCentered(cx, yTop, kText);
-        d->emptyHint.drawCentered(cx, yTop - d->empty.height() - du(6), kTextSecondary);
+        d->emptyHint.drawCentered(cx, yTop - d->empty.height() - osPt(6), kTextSecondary);
     } else {
-        for (int r = 0; r < d->scroll.visible() && d->scroll.first() + r < d->count(); r++) d->rows[r].render();
+        clipTo(d->list);
+        for (int v = d->sv().shownFrom(); v < d->sv().shownTo(); v++) d->rows[v % MM_MAX_ROWS].render();
+        clipOff();
+        border(d->list, keyline(1), kPanelLine);   // over the cut rows' ends
     }
-    d->scroll.render();
+    d->sv().render();
 
     // The detail pane.
     bevel(d->detail, BEVEL_CONTENT);
-    const float dp = tok(TOK_INSET);
+    const float dp = osPt(4);
     float yTop = d->detail.origin.y + d->detail.size.height - dp;
     for (int i = 0; i < d->nLines; i++) {
         d->lines[i].draw(d->detail.origin.x + dp, yTop, d->lineColor[i]);
-        yTop -= d->lines[i].height() + du(2);
+        yTop -= d->lines[i].height() + osPt(2);
     }
-    if (d->dlJob) {
-        progressBar(CGRectMake(d->detail.origin.x + dp, d->detail.origin.y + dp, d->detail.size.width - 2.0f * dp, du(18)),
-                    d->dlFrac, d->clock * 0.8f);
-    }
+    d->statusL.draw(d->detail.origin.x + dp, d->footTop + osPt(6) + d->statusL.height(), d->status.empty() ? kTextSecondary : kText);
+    if (d->dlJob) progressBar(d->progBox, d->dlFrac, d->clock * 0.8f);
 
-    // Action rows.
+    // The pane's buttons.
     if (inst) { d->toggle.render(); d->up.render(); d->down.render(); d->remove.render(); }
     else d->install.render();
-
-    // Footer: the outcome of the last action, else the standing note.
-    // UX.11 (U9): a refused mod's reason on the footer too (phones have no room for the detail pane).
-    std::string st = d->status.empty() ? std::string(kFooter) : d->status;
-    bool refusedWhy = false;
-    if (d->status.empty() && d->tab == TAB_INSTALLED) {
-        const int si = d->sel[d->tab];
-        if (si >= 0 && si < (int)d->packs.size() && d->packs[(size_t)si].state == ContentPack::PACK_REFUSED && !d->packs[(size_t)si].why.empty()) {
-            st = d->packs[(size_t)si].why; refusedWhy = true;
-        }
-    }
-    const float fx = d->footX;
-    const float fw = d->footRight - fx;
-    if (st != d->shownStatus) {
-        d->shownStatus = st;
-        d->statusL.set(st.c_str(), textPt(14, FACE_BODY), UITextAlignmentLeft, std::max(du(40), fw), FACE_BODY);
-    }
-    d->statusL.draw(fx, d->footY + (d->btnH + d->statusL.height()) * 0.5f, refusedWhy ? kTextError : (d->status.empty() ? kTextSecondary : kText));
     Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
@@ -1017,18 +1038,17 @@ CGRect ModsMenu::controlRect(const char* which) {
     if (!std::strcmp(which, "refresh"))   return d->refresh.rect();
     if (!std::strcmp(which, "settings"))  return d->settings.rect();
     if (!std::strcmp(which, "list"))      return d->list;
-    if (!std::strcmp(which, "scrollbar")) return d->scroll.barRect();
+    if (!std::strcmp(which, "scrollbar")) return d->sv().barRect();
     return CGRectMake(0, 0, 0, 0);
 }
 CGRect ModsMenu::tabRect(int t) { mm_layout(d); return d->tabsOn ? d->tabs.tabRect(t) : CGRectMake(0, 0, 0, 0); }
 bool ModsMenu::rowRect(int index, CGRect* r) {
     mm_layout(d);
-    const int k = index - d->scroll.first();
-    if (index < 0 || k < 0 || k >= d->scroll.visible() || index >= d->scroll.total()) return false;
-    if (r) *r = d->rows[k].rect();
+    if (!d->sv().wholeRow(index)) return false;
+    if (r) *r = d->rows[index % MM_MAX_ROWS].rect();
     return true;
 }
-void ModsMenu::showRow(int index) { mm_layout(d); d->scroll.ensureVisible(index); d->first[d->tab] = d->scroll.first(); }
+void ModsMenu::showRow(int index) { mm_layout(d); d->sv().ensureVisible(index); }
 int  ModsMenu::tab() const { return d->tab; }
 void ModsMenu::showTab(int t) {
     if (t < 0 || t > 1) return;
@@ -1060,6 +1080,7 @@ bool ModsMenu::canSettings() const { return d->canSettings(); }
 bool ModsMenu::pageOpen() const { return d->open && d->page; }
 int  ModsMenu::pageRowCount() const { return d->page ? d->rl.count() : 0; }
 bool ModsMenu::pageRowRect(int i, CGRect* r) { mm_layout(d); return d->page && d->rl.controlRect(i, r); }
+bool ModsMenu::pageOptionRect(int i, int opt, CGRect* r) { mm_layout(d); return d->page && d->rl.optionRect(i, opt, r); }
 void ModsMenu::pageShowRow(int i) { mm_layout(d); if (d->page) { d->rl.showRow(i); mm_layout(d); } }
 const char* ModsMenu::pageTitle() const { return d->pageTitleText.c_str(); }
 bool ModsMenu::canRemove() const { return d->canRemove(); }

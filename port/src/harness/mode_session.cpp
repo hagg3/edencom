@@ -159,13 +159,8 @@ int run_input_selftest() {
     // Put a block where the crosshair can definitely reach it, rather than trying to find one.
     //
     // The obvious version of this check — descend to the ground, look down, click — was written
-    // first and was FLAKY, and the reason is worth recording because it is a real property of the
-    // input path rather than test scaffolding. This fork ships FLY_MODE=true
-    // (Classes/Player.cpp), so a teleported player HOVERS instead of falling; whether a
-    // fly-down descent actually reached the ground varied run to run, and when it did not, the
-    // raycast missed. **A miss is sticky**: eden_click_begin() responds to a miss by setting
-    // hud->mode = MODE_NONE, and every subsequent click then returns early on that same test. So
-    // one unlucky frame turned into a permanently dead mouse button for the rest of the session.
+    // first and was FLAKY: a flying player hovers instead of falling, so whether the descent reached
+    // the ground varied run to run, and when it did not, the raycast missed.
     //
     // Placing a block two below the player's own feet (Terrain's argument order is (x, z, y) with
     // y vertical) and pitching straight down removes the terrain from
@@ -221,7 +216,7 @@ int run_input_selftest() {
 
         // WHAT IS ASSERTED vs WHAT IS REPORTED, and why the line is drawn here. The gate is "the
         // click produced an observable change in the engine" — either hud->mode moved (only
-        // eden_click_begin() writes MODE_MINE, and only it writes MODE_NONE on a raycast miss) or
+        // eden_click_begin() writes MODE_MINE) or
         // terrain geometry changed. That is deterministic and it exercises the whole mouse path.
         //
         // What is NOT gated is which of those outcomes happened, because neither is under a

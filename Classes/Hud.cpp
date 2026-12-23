@@ -118,8 +118,9 @@ bool Hud::pickerToolEnabled(int type){
 static int picker_bt(int type){ return hud_picker_is_tool(type)?-1:hudBlocksMap[type]; }
 static CGRect picker_hit(CGRect r){
     const float h=std::max((float)r.size.height,GLW::touchFloor());
+    const float w=std::max((float)r.size.width,GLW::touchFloor());
     // Grown DOWNWARD only: centred, it would reach into the grid's last row and steal its taps.
-    return CGRectMake(r.origin.x,r.origin.y+r.size.height-h,r.size.width,h);
+    return CGRectMake(r.origin.x+(r.size.width-w)*0.5f,r.origin.y+r.size.height-h,w,h);
 }
 // K.2-3: the page a cell is on, from the pages themselves (was a hard-coded id list of page 2).
 static int picker_page_of(int type){
@@ -195,16 +196,12 @@ void Hud::genColorTable(){
 // ---------------------------------------------------------------------------------------------
 // Stage 5.5 — the in-game (pause) menu on the GL widget kit.
 // ---------------------------------------------------------------------------------------------
-// The buttons (rresume/rsave/rhome/rcam/rsettings/rmods/rdebug/rexit) are hit rects, floor-sized on touch,
-// hit-tested by handlePickMenu(): the claim on touch-down (inbox3, 4 pt of slop a side), the action on
-// release (inbox2). layoutPauseMenu() places them as a column in a WINDOW panel; renderMenuScreen() draws
-// the kit's token-sized art centred in each.
+// The buttons (rresume/rsave/rhome/rcam/rsettings/rmods/rdebug/rexit) are hit rects, hit-tested by handlePickMenu():
+// the claim on touch-down (inbox3, 4 pt of slop a side), the action on release (inbox2). layoutPauseMenu() places an
+// alert-width window, Resume over a two-column grid of large buttons; renderMenuScreen() draws the art.
 //
 // Two actions are new, both from the DOM pause menu (web-port-final:web/public/eden-pausemenu.js): Resume, and
 // Settings — the GL SettingsMenu as an in-game modal (World::update).
-//
-// The engine's own action icons stay, drawn on the left of each button — design-system.md's
-// "Action icons" rule: the same painted objects the 2010 HUD used for these actions.
 extern "C" int eden_get_hotbar_shown(void);       // Settings.cpp: Settings > Gameplay > Hotbar (UX.8-4)
 extern "C" int eden_get_crosshair(void);           // Settings.cpp: Settings > Interface > Crosshair
 extern "C" void eden_console_menu_open(void);      // Menu.cpp (C.3): opens ConsoleMenu over the world
@@ -220,9 +217,10 @@ struct HudPauseKit {
     GLW::Label  title;
     GLW::Button btn[PM_COUNT];
     CGRect      panel;
+    CGRect      art[PM_COUNT];   // drawn rects; zero-width = not offered
     float       titleTop;
     float       builtU;   // u() the labels were set at: a point-space change re-sets them
-    HudPauseKit() : titleTop(0), builtU(0) { panel = CGRectMake(0, 0, 0, 0); }
+    HudPauseKit() : art(), titleTop(0), builtU(0) { panel = CGRectMake(0, 0, 0, 0); }
 };
 
 Hud::Hud(){
@@ -502,55 +500,43 @@ void Hud::layoutPauseMenu(){
     auto hidden=[&](int k){ return (k==PM_DEBUG&&!DebugMenu::shown())||(k==PM_MODS&&!ModScript::modsPageAvailable())||(session&&(k==PM_SAVE||k==PM_HOME||k==PM_PHOTO)); };
     int n=0;
     for(int k=0;k<PM_COUNT;k++) if(!hidden(k)) n++;
-    // Gap > 8pt on purpose: inbox2/inbox3 add 4pt of slop on every side, and a smaller gap would
-    // let one release land on two buttons — handlePickMenu runs every matching action.
-    // r[] are the hit rects (floor-sized on touch); renderMenuScreen draws the token-sized art centred in each.
-    // UI.12: the stack's pitch is the pitch rule (centres one touch floor apart, or art + gutter on a pointer), so the art
-    // gap tracks the button height; the hit rects stop 9 pt short of the pitch to keep the slop clear.
-    const float artH=tok(TOK_BTN), minGap=9.0f;
-    const float pitch=std::max({artH+tok(TOK_GUTTER),artH+minGap,touchFloor()});
-    const float btnH=std::max(artH,pitch-minGap);
-    const float gap=pitch-btnH, pad=du(14), titleH=du(40);
-    const float bw=du(240);
+    const float pad=osPt(9), gap=osPt(6), titleH=osPt(36);
+    const float artH=tok(TOK_BTN_L), pitch=std::max(artH+gap,touchFloor());
     const CGRect safe=safeRect();   // I.2: centred on the safe rect
-    // I.4: one column when it fits the safe rect, else Resume full-width on top and the rest in
-    // pairs (a 320-point phone needs 7 rows otherwise). The gap between columns is the same > 8pt.
-    float ph=pad+titleH+n*btnH+(n-1)*gap+pad;
-    const bool twoCol=ph>safe.size.height;
-    int rows=n;
-    if(twoCol){
-        rows=1+(n-1+1)/2;
-        ph=pad+titleH+rows*btnH+(rows-1)*gap+pad;
-    }
-    const float colW=twoCol?bw*0.75f:bw;   // each of the pair: wide enough for "Quit to menu"
-    const float fullW=twoCol?colW*2.0f+gap:bw;
-    const float pw=fullW+pad*2.0f;
+    const float pw=std::min<float>(osPt(276),safe.size.width-osPt(12)), fullW=pw-pad*2.0f, colW=(fullW-gap)*0.5f;
+    const int rows=1+n/2;                             // Resume, then the n-1 others in pairs
+    const float ph=pad+titleH+artH+(rows-1)*pitch+pad;
     const float px=safe.origin.x+(safe.size.width-pw)*0.5f, py=safe.origin.y+(safe.size.height-ph)*0.5f;
     pauseKit->panel=CGRectMake(px,py,pw,ph);
     pauseKit->titleTop=py+ph-pad;
-    float y=py+ph-pad-titleH-btnH;
+    const float top=py+ph-pad-titleH-artH;            // Resume's bottom edge
+    // inbox2/inbox3 add 4pt of slop on every side, and handlePickMenu runs every matching action: the hit rects stay
+    // over 8pt apart, pulled in from the art where the gap is narrower than that.
+    const float ix=std::max(0.0f,(9.0f-gap)*0.5f), iy=std::max(0.0f,(9.0f-(pitch-artH))*0.5f);
     int slot=0;   // visible-button counter
     for(int k=0;k<PM_COUNT;k++){
         if(hidden(k)){
             r[k]->origin.x=r[k]->origin.y=-10000;          // off-screen: never hit
             r[k]->size.width=r[k]->size.height=0;
+            pauseKit->art[k]=CGRectMake(0,0,0,0);
             continue;
         }
-        if(!twoCol){
-            r[k]->origin.x=px+pad; r[k]->origin.y=y;
-            r[k]->size.width=bw;   r[k]->size.height=btnH;
-            y-=btnH+gap;
-        }else if(slot==0){
-            r[k]->origin.x=px+pad; r[k]->origin.y=y;
-            r[k]->size.width=fullW; r[k]->size.height=btnH;
-        }else{
+        CGRect a=CGRectMake(px+pad,top,fullW,artH);
+        if(slot>0){
             const int row=1+(slot-1)/2, col=(slot-1)%2;
-            r[k]->origin.x=px+pad+col*(colW+gap);
-            r[k]->origin.y=y-row*(btnH+gap);
-            r[k]->size.width=colW; r[k]->size.height=btnH;
+            a.origin.y=top-row*pitch;
+            if(col==1||slot!=n-1){ a.origin.x+=col*(colW+gap); a.size.width=colW; }   // an odd last one spans both
         }
+        pauseKit->art[k]=a;
+        r[k]->origin.x=a.origin.x+ix; r[k]->origin.y=a.origin.y+iy;
+        r[k]->size.width=a.size.width-2.0f*ix; r[k]->size.height=a.size.height-2.0f*iy;
         slot++;
     }
+}
+bool Hud::pauseArtRect(int j,CGRect* out) const{
+    if(j<0||j>=PM_COUNT||pauseKit->art[j].size.width<=0) return false;
+    *out=pauseKit->art[j];
+    return true;
 }
 static float at1=0,at2=0,at3=0;
 void Hud::worldLoaded(){
@@ -1404,6 +1390,15 @@ bool Hud::handlePickMenu(int x,int y){
     return handled;
 }
 
+bool Hud::closePicker(){
+    if(mode==MODE_PICK_BLOCK){ buildButtonTap(); return true; }   // as the Build button does: back to building
+    if(mode!=MODE_PICK_COLOR) return false;
+    mode=MODE_PAINT;                                              // as the Paint button does
+    blocktype_pressed=-1;
+    Input::getInput()->clearAll();
+    return true;
+}
+
 bool Hud::pickerPageStep(int delta){
     if(mode!=MODE_PICK_BLOCK||delta==0) return false;
     const int np=pickerPageCount();
@@ -1577,10 +1572,10 @@ void Hud::renderColorPickScreen(){
     Pen::blend(true);
     Pen::blendFunc(R::B_ALPHA);
 
-    bevel(picker_panel(colorBounds,NUM_COLORS),BEVEL_WINDOW);
+    hudBevel(picker_panel(colorBounds,NUM_COLORS),BEVEL_WINDOW);
     const int current=(int)paintColor-1;           // paintColor is the colour index + 1, 0 = none
     for(int i=0;i<NUM_COLORS;i++)
-        bevel(colorBounds[i],(blocktype_pressed==i||current==i)?BEVEL_PRESSED:BEVEL_RAISED);
+        hudBevel(colorBounds[i],(blocktype_pressed==i||current==i)?BEVEL_PRESSED:BEVEL_RAISED);
 
     Pen::textured(true);
     Pen::texture(Resources::getResources->atlas->name);
@@ -1780,10 +1775,11 @@ void Hud::renderMenuScreen(){
     using namespace GLW;
     layoutPauseMenu();   // cheap; keeps up with a display-profile switch mid-game
     HudPauseKit* k=pauseKit;
-    if(k->builtU!=u()){
-        k->builtU=u();
-        k->title.set("Paused", du(34), UITextAlignmentCenter);
-        for(int j=0;j<PM_COUNT;j++) k->btn[j].setLabel(kPauseLabels[j], du(22));
+    if(k->builtU!=osPt(1)){
+        k->builtU=osPt(1);
+        k->title.set("Paused", TXT_BTN_L, UITextAlignmentLeft);
+        for(int j=0;j<PM_COUNT;j++) k->btn[j].setLabel(kPauseLabels[j], TXT_BTN_L);
+        k->btn[PM_RESUME].setTone(GLW::Button::TONE_CANCEL);   // the default, and what Escape does
     }
     ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rdebug,&rexit};
 
@@ -1796,27 +1792,16 @@ void Hud::renderMenuScreen(){
     Focus::screen(k,&k->btn[0]);   // UX.7: Return = Resume
     fill(CGRectMake(0,0,SCREEN_WIDTH,SCREEN_HEIGHT), kScrim);
     bevel(k->panel, BEVEL_WINDOW);
-    k->title.drawCentered(k->panel.origin.x+k->panel.size.width*0.5f,
-                          k->titleTop-(du(40)-k->title.height())*0.5f, kText);
+    k->title.drawShadowed(k->panel.origin.x+osPt(9), k->titleTop, kText, kWhite);
 
-    Resources* res=Resources::getResources;
-    Texture2D* icon[PM_COUNT]={NULL,res->getTex(ICO_SAVE),res->getTex(ICO_HOME),
-                               res->getTex(ICO_SCREENSHOT),res->getTex(ICO_OPEN_MENU),NULL,
-                               NULL,res->getTex(ICO_EXIT)};
     for(int j=0;j<PM_COUNT;j++){
-        if(r[j]->size.width<=0) continue;
-        const float ah=std::min<float>(tok(TOK_BTN),r[j]->size.height);
-        const CGRect art=CGRectMake(r[j]->origin.x,r[j]->origin.y+(r[j]->size.height-ah)*0.5f,r[j]->size.width,ah);
+        const CGRect art=k->art[j];
+        if(art.size.width<=0) continue;
         k->btn[j].setRect(art);
-        k->btn[j].setHitRect(CGRectMake(r[j]->origin.x,r[j]->origin.y,r[j]->size.width,r[j]->size.height));
+        // The touch area: the hit rect and inbox2's slop.
+        k->btn[j].setHitRect(CGRectMake(r[j]->origin.x-4,r[j]->origin.y-4,r[j]->size.width+8,r[j]->size.height+8));
         k->btn[j].setPressed(r[j]->pressed);
         k->btn[j].render();
-        if(icon[j]&&r[j]->size.width>=du(236)){   // UX.2 (B6): no icon in the narrow two-column cells (it sat over the label)
-            const float sz=art.size.height-du(8);
-            Pen::color(1.0f,1.0f,1.0f,1.0f);
-            icon[j]->drawInRect(CGRectMake(art.origin.x+du(6),
-                                           art.origin.y+(art.size.height-sz)*0.5f,sz,sz));
-        }
     }
     Pen::color(1.0f,1.0f,1.0f,1.0f);
 }
@@ -1843,13 +1828,13 @@ void Hud::renderBlockScreen(){
     if(!k->built){
         // UX.8-6: keyboard hint on the arrows (native `[` `]`); touch has no keys.
         const bool keys=eden_profile_touch_chrome()==0;
-        k->prev.setLabel(keys?"[ <":"<",18.0f);
-        k->next.setLabel(keys?"> ]":">",18.0f);
+        k->prev.setHudLabel(keys?"[ <":"<",18.0f);
+        k->next.setHudLabel(keys?"> ]":">",18.0f);
         k->built=true;
     }
     // The art is token-sized under the grid's last row; the hit is picker_hit's (grown downward to the floor).
     auto place=[](GLW::Button& b,CGRect r){
-        const float ah=std::min<float>(r.size.height,GLW::tok(GLW::TOK_BTN));
+        const float ah=std::min<float>(r.size.height,GLW::osPt(GLW::touchFloor()>0.0f?30:36));
         b.setRect(CGRectMake(r.origin.x,r.origin.y+r.size.height-ah,r.size.width,ah));
         b.setHitRect(picker_hit(r));
     };
@@ -1862,7 +1847,7 @@ void Hud::renderBlockScreen(){
         memcpy(cells,blockBounds,sizeof(blockBounds));
         cells[NUM_DISPLAY_BLOCKS]=pickerPrev;
         cells[NUM_DISPLAY_BLOCKS+1]=pickerNext;
-        bevel(picker_panel(cells,NUM_DISPLAY_BLOCKS+2),BEVEL_WINDOW);
+        hudBevel(picker_panel(cells,NUM_DISPLAY_BLOCKS+2),BEVEL_WINDOW);
     }
     int hudBlocks[NUM_DISPLAY_BLOCKS];
     const int ncells=page_cells(pickerPage,hudBlocks);
@@ -1881,7 +1866,7 @@ void Hud::renderBlockScreen(){
             const CGRect c=blockBounds[i];
             fill(CGRectMake(c.origin.x-g,c.origin.y-g,c.size.width+g*2.0f,c.size.height+g*2.0f),rgb(0x89c31f));
         }
-        bevel(blockBounds[i],on?BEVEL_PRESSED:BEVEL_RAISED);
+        hudBevel(blockBounds[i],on?BEVEL_PRESSED:BEVEL_RAISED);
     }
 
     // Pass 2, art: the atlas face (or the item's own icon) inside each cell.
@@ -2262,8 +2247,7 @@ void Hud::render(){
     Graphics::beginHud();
    
 	if(mode==MODE_CAMERA){
-        Graphics::setCameraFog(100);
-        
+        Graphics::setCameraFog();
 		if(take_screenshot){
 			if(!SUPPORTS_OGL2){
                 Graphics::setZFAR(40);
@@ -2512,8 +2496,8 @@ void Hud::render(){
 	sb->render();
     // Crosshair: a small cross with a gap at the screen centre (where mouse mine/build aims), drawn
     // dark first then light so it reads on any background. Hidden with no tool in hand and while a
-    // picker is open.
-    if(eden_get_crosshair()&&mode!=MODE_NONE&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR&&at2<=0&&at3<=0){
+    // picker or the pause menu is open.
+    if(eden_get_crosshair()&&mode!=MODE_NONE&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR&&!inmenu&&at2<=0&&at3<=0){
         float cw=SCREEN_WIDTH,ch=SCREEN_HEIGHT;
         if(IS_IPAD){
             if(IS_RETINA){cw=SCREEN_WIDTH*2;ch=SCREEN_HEIGHT*2;}

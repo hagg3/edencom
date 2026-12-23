@@ -86,7 +86,7 @@ public:
     // pixels are decoded from the bundle the first time a mod tile is needed and kept. Main thread (GL).
     struct AtlasTile { int atlas, index; const uint8_t* rgba; };
     void setModTiles(const std::vector<AtlasTile>& tiles);
-    int atlasUploads(int atlas) const { return atlasUploadCount[atlas==2]; }   // --packs-selftest
+    int atlasUploads(int atlas) const { return atlasUploadCount[atlas==2]; }   // --packs-selftest; the horizon's colours
     // The RGBA the live atlas was last built from when it holds mod tiles (empty: the stock upload).
     const std::vector<uint8_t>& atlasModPixels(int atlas) const { return modAtlasPx[atlas==2]; }
     

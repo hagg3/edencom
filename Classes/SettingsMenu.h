@@ -17,19 +17,11 @@
 #include <vector>
 
 class KeybindsMenu;
-// Phase N Stage 2.5: the GL settings screen is a generic list over the shared kSettings[] table
-// (port/src/seam/Settings.cpp), reached through eden_settings_* accessors — see SettingsMenu.cpp.
-// Stage 5.4 reskinned it onto the GL widget kit (Classes/GLWidgets.h).
-// QA.19: the stock five toggles (Health, Auto-jump, Creatures, Sound effects, Music) are ordinary rows of that
-// table now, persisted under their stock prefs names; `properties[]` and save() are gone, and load() runs once,
-// at construction (eden_settings_boot_stock applies the five before the title tune starts).
-//
-// Stage U.3 (WORKING/ui-rework-plan-2026-10-11.md §3) rebuilt the screen on the reference layout: a
-// FIXED panel (the same size on every tab), a vertical IconRail of 7 tabs, the tab's rows as
-// TwoLineRows (title + hint) on one CONTENT surface, a row-snapped variable-height ScrollView, and
-// dependent rows indented and muted while their parent toggle is off. The pages, the pager and the
-// group headings are gone. SM_MAX_ROWS is only the per-tab array capacity.
-#define SM_MAX_ROWS 32
+// The settings screen: a list over the shared kSettings[] table (port/src/seam/Settings.cpp), reached through the
+// eden_settings_* accessors. The panel is the same size on every tab; dependent rows are indented and muted while
+// their parent toggle is off.
+// UI.24: heading rows are category headers (their hint a line under them). An enum of up to 4 short
+// options is a segmented group; a longer one is a -> row that opens a page of radio rows.
 
 class SettingsMenu{
 public:
@@ -51,8 +43,8 @@ public:
     CGRect defaultsRect() const { return m_defaults.rect(); }   // the Keys tab's Defaults
     bool keyRect(int keybind, CGRect* r);              // Keys tab: that action's key button
     // Harness entry points: --shot captures every tab, and --ui-selftest asks where a row's control
-    // is (showRow switches to that row's tab, scrolls it into view and returns the toggle / slider /
-    // stepper rect in point space) instead of hard-coding a layout. The Keys tab has no settings
+    // is (showRow switches to that row's tab, scrolls it into view and returns the control's
+    // rect in point space) instead of hard-coding a layout. The Keys tab has no settings
     // rows (tabRowCount 0): its content is KeybindsMenu. tabName() is the shot suffix ("gameplay").
     int  tabCount() const;
     void showTab(int t);
@@ -66,6 +58,11 @@ public:
     // SX.6: the hint a shown row draws (the This world heading's is the multiplayer badge in a session);
     // NULL if the row is not on any view in the current scope (world rows on the title screen).
     const char* rowHint(const char* key);
+    // UI.24: an enum row that has a radio page. openChoice() shows it (false: no such row, or the row is
+    // segmented); choiceOpen() says whether one is shown; choiceRect() is option `opt`'s row on it.
+    bool openChoice(const char* key);
+    bool choiceOpen() const { return m_choice >= 0; }
+    bool choiceRect(int opt, CGRect* r);
 
 	CGRect rect_settings;
 
@@ -75,7 +72,9 @@ public:
 private:
     void build();                      // kSettings[] rows -> tabs, once
     void selectTab(int t);             // switch tab: reset scroll, rebuild that tab's labels
-    bool upLevel();                    // SX.1: on a sub-page, go to its parent tab; false on a tab
+    bool upLevel();                    // SX.1: from a radio page or sub-page, up one level; false on a tab
+    void showChoice(int si);           // UI.24: settings row si's radio page, over the current view
+    int  listRow(int si) const;        // the list row showing settings row si, -1 none
     void buildRows();                  // the current tab's row labels + widget state
     void layout();                     // panel/rail/rows from SCREEN_* (per frame; labels only on change)
     void syncRows();                   // every row's value, readout, label and mute from the model (per frame)
@@ -98,11 +97,12 @@ private:
     GLW::Button     m_defaults;            // U.4: the Keys tab's titlebar action; SX.1: a page's reset too
     GLW::IconRail   m_rail;
     GLW::RowList m_rl;                 // UI.7: the current tab's rows (the Keys tab's are m_keys->list())
-    int  m_nRows;                      // rows on the current tab
-    int  m_si[SM_MAX_ROWS];            // row k's kSettings[] index
+    int  m_choice;                     // UI.24: the settings row whose radio page is shown, -1 none
+    int  m_choiceFirst;                // the list row of option 0 on it (a hint line may sit above)
+    std::vector<int> m_si;             // list row k's kSettings[] index, -1 for a line of the screen's own
     CGRect m_panel, m_content;
     float  m_titleY;
-    float  m_builtU;                   // u() the labels were built at; a change rebuilds them
+    float  m_builtU;                   // osPt(1) the labels were built at; a change rebuilds them
     int    m_railTouch;                // a touch that went down on the rail, -1 none
     KeybindsMenu* m_keys;              // U.4: the Keys tab's content
 };

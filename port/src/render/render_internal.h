@@ -22,6 +22,7 @@ struct DrawState {
     float       hfogPlane[4] = {0, 0, 0, 0}, hfogParams[4] = {0, 0, 0, 0};
     bool        wtOn = false;                          // AT.8: R::setWaterTint (the EDEN_WATER_TINT twins)
     float       wtTint[4] = {0, 0, 0, 0};
+    float       depthNear = 0.0f, depthFar = 1.0f;     // RD.7c: R::depthRange
 };
 DrawState& ds();
 
@@ -34,6 +35,8 @@ struct Invariants {
     long nestedFrames = 0, endWithoutBegin = 0;
     long stackUnbalancedFrames = 0;       // a frame whose mv/proj/uv depth at end != at begin
     long unbalanced2D = 0, unbalancedScene = 0;
+    long clipMisuse = 0;                  // setClip outside begin2D, or a clip still set at end2D/endFrame
+    long depthRangeLeft = 0;              // R::depthRange still split at endScene/endFrame
     long passUnbalancedFrames = 0;        // the pass tracker not back at depth 0 at endFrame (when tracking)
     long contractChecks = 0, contractFails = 0;
     std::string firstFailure;
@@ -41,6 +44,9 @@ struct Invariants {
 Invariants& inv();
 void fail(const char* what);              // count is the caller's; records the first failure's text
 bool inFrame();
+bool clipSet();                           // R::setClip without its clearClip yet
+void mutateClipLeak(bool on);             // --render-mutate=clipleak: clearClip and the brackets leave the clip on
+void mutateDepthLeak(bool on);            // --render-mutate=depthleak: R::depthRange(0, 1) is ignored inside a frame
 void noteDraw(bool renderer);
 void setPassContracts(bool on);           // check the signs pass contract at P_R_SIGNS begin/end
 bool passContracts();
@@ -70,6 +76,8 @@ bool   readPixels(int x, int y, int w, int h, void* rgba);
 bool   texReadLevel(R::Tex t, int level, int w, int h, void* rgba);   // X.32
 void   texSampling(R::Tex t, const R::TexDesc& d);
 void   clear(bool color, bool depth, const R::Rgba& c);
+void   setClip(float x0, float y0, float x1, float y1);   // fractions of the letterbox box, y up
+void   clearClip();
 unsigned takeError();
 const char* driverString(int which);      // R::DriverString
 int    compileAll(std::string* log);      // the programs (five + lit-flat + twins + precip); returns how many linked

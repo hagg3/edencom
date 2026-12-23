@@ -15,6 +15,8 @@ bundles libzstd 1.5.7 -- the version S.0(c) measured and S.2 vendors); zlib is s
   python3 emod.py convert --stream WORLD.eden|WORLD.eden.gz|- [-o OUT.emod] [--name SRC.eden] [--epoch N] [--chunk B]
                                                           forward-only (S.3): the reference for the engine's
                                                           EdenEmodConverter; byte-identical to `convert`
+  python3 emod.py bake-horizon Eden.eden [-o media/horizon/eden-4.png]
+  python3 emod.py verify-horizon Eden.eden media/horizon/eden-4.png
   python3 emod.py bake-default Eden.eden [-o Eden.emod] [--level 19] [--epoch N]
                                                           S.6: the bundled RLE map -> Eden.emod (RLE decoded,
                                                           un-transposed to CC(x,z,y), zstd-19, file-offset order)
@@ -2743,6 +2745,109 @@ def verify_default(src, emod_path):
     return not bad and not extra
 
 
+# ================================================================== RD.7a: the horizon's default-map asset
+HORIZON_CELL = 4                 # blocks a side (Classes/Horizon.h kCellBlocks)
+HORIZON_SIDE = 720               # 2880 / 4
+HORIZON_ORIGIN = 4006            # first chunk column of the default map, both axes (4096 - 90)
+HORIZON_SKIP = (19, 80, 101)     # cloud, small-block host, big-tree cloud: the next block down is the surface
+
+
+def horizon_cells(src):
+    """The default map as HORIZON_SIDE^2 cells of 4x4 blocks, row-major (z, x), 3 bytes each: top, type, paint.
+    A column's top is y+1 of its highest block that is neither air nor in HORIZON_SKIP (0 = none). A cell's top is
+    the second highest of its 16 column tops, so a lone post does not raise it; its colour is the most common
+    (type, paint) among columns whose top is that or one lower, the first in z-then-x order on a tie."""
+    with open(src, 'rb') as f:
+        data = f.read()
+    _, dir_off = check_eden_header(src, data[:EDEN_HEADER], len(data))
+    skip = bytes(0 if b in HORIZON_SKIP else b for b in range(256))
+    n = HORIZON_SIDE * 4                     # blocks a side
+    top = bytearray(n * n); typ = bytearray(n * n); paint = bytearray(n * n)
+    for i in range((len(data) - dir_off) // DIR_ROW):
+        x, z, o = struct.unpack_from('<iiQ', data, dir_off + i * DIR_ROW)
+        bx = (x - HORIZON_ORIGIN) * 16; bz = (z - HORIZON_ORIGIN) * 16
+        if not (0 <= bx < n and 0 <= bz < n):
+            continue
+        bands = []
+        for _ in range(4):
+            t, c, o = rle_band(data, o)
+            bands.append((t.translate(skip), t, c))
+        for lx in range(16):
+            for lz in range(16):
+                for cy in (3, 2, 1, 0):
+                    solid, t, c = bands[cy]
+                    base = lz * 16 + lx        # a band is stored CC(y,z,x): y is the slow axis
+                    h = len(solid[base::256].rstrip(b'\0'))
+                    if h:
+                        k = (bz + lz) * n + bx + lx
+                        v = (h - 1) * 256 + base
+                        top[k] = cy * 16 + h; typ[k] = t[v]; paint[k] = c[v]
+                        break
+    out = bytearray(HORIZON_SIDE * HORIZON_SIDE * 3)
+    for cz in range(HORIZON_SIDE):
+        for cx in range(HORIZON_SIDE):
+            ks = [(cz * 4 + dz) * n + cx * 4 + dx for dz in range(4) for dx in range(4)]
+            h = sorted((top[k] for k in ks), reverse=True)[1]
+            if not h:
+                continue
+            seen = {}
+            for k in ks:
+                if top[k] and h - 1 <= top[k] <= h:
+                    key = (typ[k], paint[k])
+                    seen[key] = seen.get(key, 0) + 1
+            i = (cz * HORIZON_SIDE + cx) * 3
+            out[i] = h
+            out[i + 1], out[i + 2] = max(seen, key=seen.get)
+    return bytes(out)
+
+
+def horizon_png(cells):
+    """8-bit RGB PNG, every row "Up"-filtered."""
+    stride = HORIZON_SIDE * 3
+    raw = bytearray(); prev = bytes(stride)
+    for r in range(HORIZON_SIDE):
+        row = cells[r * stride:(r + 1) * stride]
+        raw.append(2)
+        raw += bytes((a - b) & 255 for a, b in zip(row, prev))
+        prev = row
+
+    def chunk(tag, body):
+        return struct.pack('>I', len(body)) + tag + body + struct.pack('>I', crc32(tag, body))
+    ihdr = struct.pack('>IIBBBBB', HORIZON_SIDE, HORIZON_SIDE, 8, 2, 0, 0, 0)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', zlib.compress(bytes(raw), 9)) + chunk(b'IEND', b'')
+
+
+def horizon_png_cells(path):
+    """The cells of a PNG horizon_png wrote (that one layout only)."""
+    with open(path, 'rb') as f:
+        d = f.read()
+    if d[:8] != b'\x89PNG\r\n\x1a\n' or d[16:29] != struct.pack('>IIBBBBB', HORIZON_SIDE, HORIZON_SIDE, 8, 2, 0, 0, 0):
+        die('%s is not a %d x %d RGB PNG' % (path, HORIZON_SIDE, HORIZON_SIDE))
+    idat = b''; p = 8
+    while p + 12 <= len(d):
+        ln = struct.unpack_from('>I', d, p)[0]
+        if d[p + 4:p + 8] == b'IDAT':
+            idat += d[p + 8:p + 8 + ln]
+        p += 12 + ln
+    raw = zlib.decompress(idat)
+    stride = HORIZON_SIDE * 3
+    out = bytearray(); prev = bytes(stride)
+    for r in range(HORIZON_SIDE):
+        at = r * (stride + 1)
+        if raw[at] != 2:
+            die('%s: row %d is not Up-filtered (re-run bake-horizon)' % (path, r))
+        prev = bytes((a + b) & 255 for a, b in zip(raw[at + 1:at + 1 + stride], prev))
+        out += prev
+    return bytes(out)
+
+
+def verify_horizon(src, png):
+    want = horizon_cells(src); got = horizon_png_cells(png)
+    bad = sum(want[i:i + 3] != got[i:i + 3] for i in range(0, len(want), 3))
+    print('verify-horizon: %d cells compared, %d differ -> %s' % (len(want) // 3, bad, 'OK' if not bad else 'FAILED'))
+    return not bad
+
+
 def palette_selftest(work):
     """K.1-2: the flag, the BLOCK_PALETTE rules verify enforces, the flag compaction (D13/D14)."""
     import shutil
@@ -3328,6 +3433,8 @@ def main():
     bk = sub.add_parser('bake-default'); bk.add_argument('world'); bk.add_argument('-o')
     bk.add_argument('--level', type=int, default=19); bk.add_argument('--epoch', type=int)
     vd = sub.add_parser('verify-default'); vd.add_argument('eden'); vd.add_argument('emod')
+    bh = sub.add_parser('bake-horizon'); bh.add_argument('world'); bh.add_argument('-o', default='media/horizon/eden-4.png')
+    vh = sub.add_parser('verify-horizon'); vh.add_argument('eden'); vh.add_argument('png')
     ho = sub.add_parser('hostile'); ho.add_argument('world'); ho.add_argument('kind')
     s = sub.add_parser('selftest'); s.add_argument('--work', default='emod-work')
     g = sub.add_parser('corrupt-gate'); g.add_argument('--no-crc', action='store_true'); g.add_argument('--work', default='emod-work')
@@ -3337,6 +3444,14 @@ def main():
         bake_default(a.world, a.o or os.path.splitext(a.world)[0] + '.emod', a.level, a.epoch)
     elif a.cmd == 'verify-default':
         sys.exit(0 if verify_default(a.eden, a.emod) else 1)
+    elif a.cmd == 'bake-horizon':
+        png = horizon_png(horizon_cells(a.world))
+        os.makedirs(os.path.dirname(a.o) or '.', exist_ok=True)
+        with open(a.o, 'wb') as f:
+            f.write(png)
+        print('baked %s -> %s: %d bytes' % (a.world, a.o, len(png)))
+    elif a.cmd == 'verify-horizon':
+        sys.exit(0 if verify_horizon(a.eden, a.png) else 1)
     elif a.cmd == 'convert':
         if a.stream:
             if a.world == '-' and not a.o:

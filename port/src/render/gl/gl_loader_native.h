@@ -13,7 +13,7 @@
 // THE LIST IS EXPLICIT, AND THAT IS THE POINT. It is not a hand-guessed set: it is the exact
 // symbol set the macOS link leaves undefined, extracted mechanically —
 //
-//     nm -u native/build/eden_native | grep -oE '^_gl[A-Za-z0-9]+'   # -> the 70 below
+//     nm -u native/build/eden_native | grep -oE '^_gl[A-Za-z0-9]+'   # -> the entry points below
 //
 // (G.5b-7 ran it on the linked binary, not the .o files: CMakeFiles keeps objects of sources the
 // build no longer compiles, and the deleted ES 1.1 shim's stale object made the old per-object recipe
@@ -70,6 +70,7 @@
   X(void,           glDeleteTextures,          (GLsizei n, const GLuint *textures))              \
   X(void,           glDeleteVertexArrays,      (GLsizei n, const GLuint *arrays))                \
   X(void,           glDepthMask,               (GLboolean flag))                                 \
+  X(void,           glDepthRange,              (GLdouble nearVal, GLdouble farVal))              \
   X(void,           glDisable,                 (GLenum cap))                                     \
   X(void,           glDisableVertexAttribArray,(GLuint index))                                   \
   X(void,           glDrawArrays,              (GLenum mode, GLint first, GLsizei count))        \
@@ -106,6 +107,7 @@
   X(void,           glReadPixels,              (GLint x, GLint y, GLsizei width, GLsizei height, \
                                                 GLenum format, GLenum type, void *pixels))       \
   X(void,           glRenderbufferStorage,     (GLenum target, GLenum internalformat, GLsizei width, GLsizei height)) \
+  X(void,           glScissor,                 (GLint x, GLint y, GLsizei width, GLsizei height))\
   X(void,           glShaderSource,            (GLuint shader, GLsizei count,                    \
                                                 const GLchar *const *string, const GLint *length))\
   X(void,           glTexImage2D,              (GLenum target, GLint level, GLint internalformat,\
@@ -206,6 +208,7 @@ enum { EDEN_GL_ENTRY_POINT_COUNT = 0 EDEN_GL_ENTRY_POINTS(EDEN_GL_COUNT_ONE) };
 #define glDeleteTextures           eden_glfp_glDeleteTextures
 #define glDeleteVertexArrays       eden_glfp_glDeleteVertexArrays
 #define glDepthMask                eden_glfp_glDepthMask
+#define glDepthRange               eden_glfp_glDepthRange
 #define glDisable                  eden_glfp_glDisable
 #define glDisableVertexAttribArray eden_glfp_glDisableVertexAttribArray
 #define glDrawArrays               eden_glfp_glDrawArrays
@@ -237,6 +240,7 @@ enum { EDEN_GL_ENTRY_POINT_COUNT = 0 EDEN_GL_ENTRY_POINTS(EDEN_GL_COUNT_ONE) };
 #define glPolygonOffset            eden_glfp_glPolygonOffset
 #define glReadPixels               eden_glfp_glReadPixels
 #define glRenderbufferStorage      eden_glfp_glRenderbufferStorage
+#define glScissor                  eden_glfp_glScissor
 #define glShaderSource             eden_glfp_glShaderSource
 #define glTexImage2D               eden_glfp_glTexImage2D
 #define glTexParameteri            eden_glfp_glTexParameteri

@@ -135,6 +135,7 @@ public:
     // --console-selftest's QA.9 bug-put-back switch (mutation flipburst): the mesh pass is unbudgeted again.
     static bool testUnbudgetedMesh;
     static double meshFrameMs;           // OPT.F1: the mesh pass's time cap a frame (0 = none)
+    static double streamFrameMs;         // OPT.F12: a bulk reload's read cap a frame, from the pass's start (0 = none)
     static int meshPassWorst;            // most budget-counted chunks one mesh pass took (the harness zeroes it)
     static const int meshChunkBudget;    // BULK_RELOAD_CHUNK_BUDGET
     void allocateMemory();

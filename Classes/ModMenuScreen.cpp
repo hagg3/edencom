@@ -28,6 +28,7 @@ const int usage_id = TOUCH_MODSCREEN;
 struct State {
     bool open = false;
     int serial = 0, tab = 0, builtTab = -1, builtSerial = 0;
+    int choiceRow = -1;   // >= 0: the list is that choice row's page of radio rows
     ModMenu::Spec spec;
     RowList rl;
     IconRail rail;
@@ -63,7 +64,7 @@ RowList::Row kitRow(const ModMenu::Row& m) {
     r.hint = m.hint;
     r.enabled = m.enabled;
     switch (m.type) {
-    case ModMenu::R_HEADING: r.kind = RowList::HEADING; break;
+    case ModMenu::R_HEADING: r.kind = m.hint.empty() ? RowList::SECTION : RowList::HEADING; break;
     case ModMenu::R_TEXT:    r.kind = RowList::PARAGRAPH; break;
     case ModMenu::R_ROW:     r.kind = RowList::ITEM; r.detail = m.detail; r.icon = m.icon; break;
     case ModMenu::R_BUTTON:  r.kind = RowList::BUTTON; r.text = m.action; r.danger = m.danger; break;
@@ -78,9 +79,14 @@ void buildRows() {
     State& s = st();
     std::vector<RowList::Row> rows;
     const std::vector<ModMenu::Row>& src = s.spec.tabs[(size_t)s.tab].rows;
-    for (const ModMenu::Row& m : src) rows.push_back(kitRow(m));
+    if (s.choiceRow >= (int)src.size() || (s.choiceRow >= 0 && src[(size_t)s.choiceRow].type != ModMenu::R_CHOICE)) s.choiceRow = -1;
+    for (const ModMenu::Row& m : src) {
+        rows.push_back(kitRow(m));
+        if (rows.back().kind == RowList::SECTION && rows.size() > 1) rows[rows.size() - 2].noRule = true;   // no hairline over a header
+    }
+    if (s.choiceRow >= 0) rows = RowList::choicePage(rows[(size_t)s.choiceRow]);
     s.rl.setRows(rows);
-    for (size_t i = 0; i < src.size(); ++i)
+    for (size_t i = 0; s.choiceRow < 0 && i < src.size(); ++i)
         if (src[i].type == ModMenu::R_SLIDER) s.rl.setSliderReadout((int)i, sliderText(src[i]));
         else if (src[i].type == ModMenu::R_BUTTON) s.rl.setTextLabel((int)i, src[i].action);
     s.builtTab = s.tab;
@@ -102,15 +108,15 @@ void buildTabs() {
     if (s.tabsOn) {
         const char* labels[GLW_MAX_TABS];
         for (int i = 0; i < n && i < GLW_MAX_TABS; ++i) labels[i] = s.spec.tabs[(size_t)i].label.c_str();
-        s.tabs.setTabs(labels, std::min(n, (int)GLW_MAX_TABS), textPt(18, FACE_DISPLAY));
+        s.tabs.setTabs(labels, std::min(n, (int)GLW_MAX_TABS));
     }
 }
 
 void layout() {
     State& s = st();
-    if (s.labelsU != u()) {
-        s.labelsU = u();
-        s.back.setLabel("Back", du(20));
+    if (s.labelsU != osPt(1)) {
+        s.labelsU = osPt(1);
+        s.back.setLabel("Back");
         s.back.sizeToFit();
         s.shownTitle.clear();
         s.shownFooter.clear();
@@ -122,13 +128,15 @@ void layout() {
     s.back.setRect(f.barButton(T.origin.x));
     titlebarHit(s.back);
     const std::string foot = s.spec.pack.empty() ? std::string() : "Mod: " + s.spec.pack;   // K.7-3b: the pause menu's Mods page is the game's own
-    if (foot != s.shownFooter) { s.shownFooter = foot; s.footer.set(foot.c_str(), du(15), UITextAlignmentLeft, 0.0f, FACE_BODY); }
-    const float side = std::max(s.back.fitWidth(), s.footer.width()) + du(8);
-    const float tw = std::max((float)du(60), (float)T.size.width - 2.0f * side);
-    if (s.spec.title != s.shownTitle || tw != s.titleW) {
-        s.shownTitle = s.spec.title;
+    if (foot != s.shownFooter) { s.shownFooter = foot; s.footer.set(foot.c_str(), TXT_BODY, UITextAlignmentLeft); }
+    const float side = std::max(s.back.fitWidth(), s.footer.width()) + osPt(8);
+    const float tw = std::max((float)osPt(60), (float)T.size.width - 2.0f * side);
+    std::string title = s.spec.title;
+    if (s.choiceRow >= 0) title += " > " + s.spec.tabs[(size_t)s.tab].rows[(size_t)s.choiceRow].label;
+    if (title != s.shownTitle || tw != s.titleW) {
+        s.shownTitle = title;
         s.titleW = tw;
-        s.title.set(s.spec.title.c_str(), du(26), UITextAlignmentCenter, tw, FACE_DISPLAY);
+        s.title.set(title.c_str(), TXT_TITLE, UITextAlignmentCenter, tw);
     }
     s.titleY = f.titleY(s.title);
 
@@ -141,13 +149,12 @@ void layout() {
         C.origin.x = f.rail.origin.x;
         C.size.width = right - C.origin.x;
         if (s.tabsOn) {
-            // The tabs are a second bar under the titlebar: their hit boxes keep centres a touch floor apart (the
-            // pitch rule), so on touch they sit a little lower than the body's inset puts them.
+            // A second bar under the titlebar: on touch its 44 pt hit boxes start where the body does.
             const float h = tok(TOK_BAR_BTN);
-            const float lower = std::max(0.0f, touchFloor() - tok(TOK_BAR) * 0.5f - tok(TOK_INSET) - h * 0.5f);
+            const float lower = std::max(osPt(3), (touchFloor() - h) * 0.5f);   // 3: the frame
             s.tabs.setRect(CGRectMake(C.origin.x, C.origin.y + C.size.height - lower - h, C.size.width, h));
             s.tabs.setSelected(s.tab);
-            C.size.height -= lower + h + du(6);
+            C.size.height -= lower + h + tokGapBelow(h);
         }
     }
     s.content = C;
@@ -160,6 +167,7 @@ void selectTab(int t) {
     State& s = st();
     if (t < 0 || t >= (int)s.spec.tabs.size() || t == s.tab) return;
     s.tab = t;
+    s.choiceRow = -1;
     layout();
 }
 
@@ -172,10 +180,26 @@ void drainChanges() {
     while (s.rl.takeChange(&k, &ev))
         if (std::find(rows.begin(), rows.end(), k) == rows.end()) rows.push_back(k);
     std::vector<ModMenu::Row>& src = s.spec.tabs[(size_t)s.tab].rows;
+    if (s.choiceRow >= 0) {   // a radio row picked an option: the script hears it as the choice row's change
+        if (rows.empty() || s.choiceRow >= (int)src.size()) return;
+        ModMenu::Row& m = src[(size_t)s.choiceRow];
+        m.choice = rows.back() - (s.rl.count() - (int)m.options.size());
+        const ModMenu::Row copy = m;   // the handler may replace the spec
+        if (s.serial == ModScript::MODS_PAGE) ModScript::modsPageInput(s.tab, s.choiceRow, copy);
+        else ModScript::menuInput(s.serial, s.tab, s.choiceRow, copy);
+        return;
+    }
     for (int r : rows) {
         if (r < 0 || r >= (int)src.size()) continue;
         ModMenu::Row& m = src[(size_t)r];
         const RowList::Row& kr = s.rl.row(r);
+        if (m.type == ModMenu::R_CHOICE && kr.arrow && kr.choice == m.choice) {   // a long choice: open its page
+            s.choiceRow = r;
+            buildRows();
+            layout();
+            s.rl.showRow(s.rl.count() - (int)m.options.size() + m.choice);
+            return;
+        }
         if (m.type == ModMenu::R_TOGGLE) m.on = kr.on;
         else if (m.type == ModMenu::R_SLIDER) { m.value = kr.value; s.rl.setSliderReadout(r, sliderText(m)); }
         else if (m.type == ModMenu::R_CHOICE) m.choice = kr.choice;
@@ -195,6 +219,7 @@ void open(int serialNo, const ModMenu::Spec& spec, int tab) {
     s.open = true;
     s.serial = serialNo;
     s.spec = spec;
+    s.choiceRow = -1;
     s.tab = tab >= 0 && tab < (int)spec.tabs.size() ? tab : 0;
     s.builtTab = -1;
     s.labelsU = 0;            // relabel + rebuild the tabs for this spec
@@ -223,6 +248,10 @@ void setRow(int t, int row, const ModMenu::Row& r) {
     if (!s.open || t < 0 || t >= (int)s.spec.tabs.size() || row < 0 || row >= (int)s.spec.tabs[(size_t)t].rows.size()) return;
     s.spec.tabs[(size_t)t].rows[(size_t)row] = r;
     if (t != s.tab || s.builtTab != s.tab) return;   // another tab: built from the spec when it shows
+    if (s.choiceRow >= 0) {   // a choice page shows one row; the rest are built from the spec on return
+        if (row == s.choiceRow) buildRows();
+        return;
+    }
     s.rl.setRow(row, kitRow(r));
     if (r.type == ModMenu::R_SLIDER) s.rl.setSliderReadout(row, sliderText(r));
 }
@@ -231,17 +260,26 @@ void showTab(int t) { if (isOpen()) selectTab(t); }
 
 void back() {
     if (!isOpen()) return;
+    if (g_st->choiceRow >= 0) {   // up from a choice page to the row that opened it
+        const int row = g_st->choiceRow;
+        g_st->choiceRow = -1;
+        buildRows();
+        layout();
+        g_st->rl.showRow(row);
+        return;
+    }
     const int was = g_st->serial;
     close();
     ModScript::menuClosed(was);
 }
 
 void update(float etime) {
-    (void)etime;
     if (!isOpen()) return;
     State& s = st();
+    s.rl.update(etime);
+    s.rail.update(etime);
     layout();
-    if (int wheel = eden_ui_take_wheel()) {
+    if (float wheel = eden_ui_take_scroll()) {
         float px = 0, py = 0;
         if (s.railOn && eden_ui_pointer(&px, &py) && s.rail.hitRail(px, py)) s.rail.scrollBy(-wheel);
         else s.rl.scrollBy(-wheel);
@@ -330,6 +368,7 @@ CGRect tabRect(int t) {
 }
 int rowCount() { return isOpen() ? st().rl.count() : 0; }
 bool rowControlRect(int row, CGRect* r) { if (!isOpen()) return false; layout(); return st().rl.controlRect(row, r); }
+bool optionRect(int row, int opt, CGRect* r) { if (!isOpen()) return false; layout(); return st().rl.optionRect(row, opt, r); }
 void showRow(int row) { if (!isOpen()) return; layout(); st().rl.showRow(row); layout(); }
 std::string rowTitle(int row) {
     if (!isOpen() || row < 0 || row >= st().rl.count()) return "";

@@ -128,6 +128,7 @@ public:
     bool handlePickBlock(int x,int y);
     // D.2p: step the block picker's page by `delta` (wraps). FALSE (and nothing happens) unless
     // the block picker is open — the ◀ ▶ taps, [ ] and the wheel all come through here.
+    bool closePicker();      // PAD.1: false = no picker was open
     bool pickerPageStep(int delta);
     // K.2-5: pages = 2 stock + one per 35 picker-visible mod blocks (none in a session / without packs).
     static int pickerPageCount();
@@ -180,6 +181,7 @@ public:
     
     static void genColorTable();
     
+    bool pauseArtRect(int j,CGRect* out) const;   // where button j is drawn (--fit-selftest); false = not offered
 private:
     void renderColorPickScreen();
     void renderBlockAndBorder(CGRect recto);

@@ -131,7 +131,7 @@ int run_display_selftest() {
     char d[300];
     std::string st;
     auto state = [&]() -> const char* { st = eden_debug_display_state(); return st.c_str(); };
-    // Option indexes: ui_scale 0 Auto, 1 100%, 2 125%, 3 150%, 4 200%; display_layout 0 Auto,
+    // Option indexes: ui_scale 0 Auto, 1 100%, 2 125%, 3 150%, 4 175%, 5 200%; display_layout 0 Auto,
     // 1 Classic, 2 Adaptive; input_mode 0 Auto, 1 Touch, 2 Keyboard+Mouse.
     auto set = [](const char* key, float v) {
         if (!set_setting_by_key(key, v)) std::fprintf(stderr, "[eden-display] no setting %s\n", key);
@@ -166,7 +166,7 @@ int run_display_selftest() {
     // ---- 1. The classic profile is byte-exact ----------------------------------------------------
     set("input_mode", 2);
     set("display_layout", 1);
-    set("ui_scale", 4);
+    set("ui_scale", 5);
     const std::string classic = state();
     const char* c = classic.c_str();
     check(probe_num(c, "SCREEN_WIDTH") == 568 && probe_num(c, "SCREEN_HEIGHT") == 320, "classic: 568x320 points", dims(c));
@@ -255,7 +255,7 @@ int run_display_selftest() {
 
     // ---- 4. Back to classic: the stock numbers again ---------------------------------------------
     set("display_layout", 1);
-    set("ui_scale", 4);
+    set("ui_scale", 5);
     const std::string back = state();
     bool same = true;
     for (const char* k : {"rmine", "rjumphit", "rmenu", "block0", "color0", "rpaintframe"})
@@ -330,7 +330,7 @@ int run_display_selftest() {
               eden_display_px_per_point() == k.wantP, k.what, d);
     }
     pickViewport("snapped 4 px/pt", st.c_str());
-    set("ui_scale", 4);
+    set("ui_scale", 5);
     eden_display_set_viewport_px(1920, 1050, 1920, 1050);
     tick(2);
     std::snprintf(d, sizeof(d), "%s, snap %d", dims(state()), eden_display_px_per_point());

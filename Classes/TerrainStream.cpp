@@ -240,6 +240,15 @@ bool Terrain::testUnbudgetedMesh=false;
 #define MESH_FRAME_BUDGET_MS 6.0
 // OPT.F1: the mesh pass's time cap (ms of rebuild + upload a frame; 0 = none). Harness: --mesh-frame-ms=.
 double Terrain::meshFrameMs=MESH_FRAME_BUDGET_MS;
+// OPT.F12: a bulk reload's frame shares one clock, started before its save. Column reads stop once the
+// pass has run this long (0 = the chunk budget only; harness: --stream-frame-ms=)...
+#define STREAM_FRAME_BUDGET_MS 4.0
+double Terrain::streamFrameMs=STREAM_FRAME_BUDGET_MS;
+// ...and meshing at the latest this long after that, so save + reads + meshing do not add up. A frame that
+// only meshes, or lands a walk's one column, never reaches it.
+#define PASS_MESH_AFTER_STREAM_MS 4.0
+// Diagnostics: bulk-reload frames the read cap cut short since launch.
+int g_stream_time_cuts=0;
 // Diagnostics (--perf-* runs): passes the time cap cut short since launch.
 int g_mesh_time_cuts=0;
 // Diagnostics (--console-selftest's QA.9 leg): the most budget-counted chunks one mesh pass took
@@ -692,10 +701,8 @@ void Terrain::prepareAndLoadGeometry(){
     time1=time2=((eden_platform_now_ms()-start)/1000.0);
     World* world=World::getWorld;
     Player* player=world->player;
+    const double passStart=eden_platform_now_ms();
 
-    
-    
-    
     int m_chunkOffsetX=0;
     int m_chunkOffsetZ=0;
     // Hoisted out of the load block below because the meshing pass reads it too: mid-bulk-reload
@@ -893,14 +900,23 @@ void Terrain::prepareAndLoadGeometry(){
                     double genMs=0; int genCols=0;
                     if(budget>nstale)budget=nstale;
                     bool evictSaveFailed=false;
+                    int landed=0;
                     for(int i=0,taken=0;i<nstale&&taken<budget&&
                                         (!byBands||spent<BULK_RELOAD_CHUNK_BUDGET);i++){
+                        // OPT.F12: out of time. The 3x3 around the player always lands (collision reads
+                        // it), and so does one column a frame, so a slow device still makes progress.
+                        if(stale[i].d2>2&&landed>0&&streamFrameMs>0&&
+                           eden_platform_now_ms()-passStart>=streamFrameMs){
+                            g_stream_time_cuts++;
+                            break;
+                        }
                         if(world->fm->columnWillGenerate(stale[i].cx,stale[i].cz)){
                             if(genCols>0&&genMs>=GEN_FRAME_BUDGET_MS)continue;
                             double g0=eden_platform_now_ms();
                             if(!landColumn(stale[i].cx,stale[i].cz,evictSaveFailed))continue;
                             genMs+=eden_platform_now_ms()-g0;
                             genCols++;
+                            landed++;
                             isloaded[stale[i].cx-m_chunkOffsetX][stale[i].cz-m_chunkOffsetZ]=true;
                             continue;
                         }
@@ -915,6 +931,7 @@ void Terrain::prepareAndLoadGeometry(){
                             spent+=occupied>0?occupied:1;
                         }
                         taken++;
+                        landed++;
                     }
                 }
             }
@@ -1084,10 +1101,13 @@ void Terrain::prepareAndLoadGeometry(){
         }
 
         const double meshStart=eden_platform_now_ms();
+        double meshEnd=meshStart+meshFrameMs;
+        if(streamFrameMs>0)   // OPT.F12: a frame that also saved or read columns has less left
+            meshEnd=std::min(meshEnd,passStart+streamFrameMs+PASS_MESH_AFTER_STREAM_MS);
         for(int i=0;i<idxrl;i++){
             // OPT.F1: out of time. What is left is the far end of the list: dirty again, for the next
             // frame. The first chunk always meshes, so a slow device still makes progress.
-            if(i>0&&meshFrameMs>0&&!testUnbudgetedMesh&&eden_platform_now_ms()-meshStart>=meshFrameMs){
+            if(i>0&&meshFrameMs>0&&!testUnbudgetedMesh&&eden_platform_now_ms()>=meshEnd){
                 for(int j=i;j<idxrl;j++)redirtyChunk(rebuildList[j]->idxn);
                 mesh_backlog=true;
                 g_mesh_time_cuts++;
@@ -1095,6 +1115,7 @@ void Terrain::prepareAndLoadGeometry(){
             }
             double _f3m0=f3_now();
             int _f3r=rebuildList[i]->rebuild2();
+            rebuildList[i]->meshed=true;   // RD.7c
             { double _d=f3_now()-_f3m0;
               if(rebuildList[i]->n_vertices+rebuildList[i]->n_vertices2==0){g_f3.mesh_e_n++;g_f3.mesh_e_ms+=_d;}
               else{g_f3.mesh_ne_n++;g_f3.mesh_ne_ms+=_d;}

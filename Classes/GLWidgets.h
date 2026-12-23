@@ -2,25 +2,12 @@
 //  GLWidgets.h
 //  Eden
 //
-//  The engine-side GL widget kit (Phase N Stage 5.1,
-//  WORKING/phase-n-stage3plus-plan-2026-09-05.md). ONE cross-platform UI language drawn with the
-//  engine's own GL calls, so iOS, Android, the native desktop builds and the web build's
-//  `legacy_menu` fallback all get the same chrome without a per-platform toolkit and without a
-//  new dependency.
-//
-//  It is a transcription of web-port-final:web/docs/design-system.md — the same tokens, the same THREE bevel
-//  mechanics (RAISED / SUNKEN / PRESSED, plus the two surfaces WINDOW / CONTENT), square corners,
-//  hard-edged zero-blur shadows. Read that document before changing anything here; if you think
-//  you need a fourth bevel you almost certainly need one of the three.
-//
-//  WHAT IT IS NOT (yet): a retained widget tree. Stage 5.1's plan calls for Panel/Label/Button/
-//  Toggle/Slider/Stepper/Cycler/ListRow/ScrollView/TabRail/TextField; this file ships the token +
-//  drawing layer, Label (with word wrap), Button, and since Stage 5.4 / N.4.5 Toggle, Slider,
-//  Stepper (which is also the Cycler) and TextField, and since Stage 5.6 ListRow and a
-//  row-snapped ScrollView, and since Stage 5.9 a horizontal TabRail and progressBar() (the world
-//  browser's). A new control lands HERE, not in a screen. Stage U.1 (WORKING/ui-rework-plan-
-//  2026-10-11.md) added the vertical IconRail, tinted atlas icons (icon()), the Toggle's muted state, Button::sizeToFit + a leading icon, variable row heights in ScrollView, and
-//  TwoLineRow; `--shot`'s `kit` page draws every one of them in every state.
+//  The menus' widget kit: one UI language on every platform, drawn with the engine's own 2D calls. The tokens
+//  (colours, text styles, sizes) and the drawing layer, then Label, Button, Toggle, Slider, TextField, TabRail,
+//  IconRail, ScrollView, RowList, progressBar(), Toast and the shared window frames. Sizes and rules:
+//  port/docs/design-system.md. There are three bevels (RAISED / SUNKEN / PRESSED) and two surfaces (WINDOW /
+//  CONTENT), square corners and hard-edged shadows. A new control lands HERE, not in a screen; `--shot`'s `kit`
+//  and `kit-parts` pages draw every one of them in every state.
 //
 //  COORDINATE SPACE. Everything below is in POINT space with y UP, the space Button/CGRect and
 //  Input's touch coordinates already use. GLW::fill()/bevel() apply the SCALE_* multiply that
@@ -45,24 +32,25 @@ void begin2D();
 void end2D();
 
 // --- scale ---------------------------------------------------------------------------------
-// The kit's answer to the CSS `--u` unit: every dimension is authored in mockup pixels against
-// the 783x587 design frame and multiplied by u(). Unlike the web the denominator here is POINT
-// space (~1138x640 at the default UI scale), which already tracks the window, so u() sits near
-// 1.1 on desktop and moves with the display profile instead of with raw pixels.
+// Menus are sized in OS points through osPt() and keyline() (below): a control is the same physical size on
+// every screen. u() / du() are the in-game HUD's unit, which scales with the window: min(W/783, H/587) of
+// the point space, clamped.
 float u();
 inline float du(float designPx) { return designPx * u(); }
 
-// --- palette (web-port-final:web/public/eden-ui.css :root) ------------------------------------------------
+// --- palette ---------------------------------------------------------------------------------
 struct Color { float r, g, b, a; };
 Color rgb(unsigned int hex, float a = 1.0f);
 
 extern const Color kScrim;         // --eden-scrim
 extern const Color kWindowFace;    // --eden-surface-window
 extern const Color kContentFace;   // --eden-surface-content
-extern const Color kFaceTop;       // --eden-face-top      (the 6% fake top-edge highlight)
+extern const Color kFaceTop;       // --eden-face-top      (the 9% fake top-edge highlight)
 extern const Color kFaceBottom;    // --eden-face-bottom
 extern const Color kFacePressed;   // --eden-face-pressed
 extern const Color kKeyline;       // --eden-gray-500
+extern const Color kPanelLine;     // #909090: a content panel's border, a row's divider
+extern const Color kStripFace;     // #b9b9b9: the title bar, a category header
 extern const Color kWindowKeyline; // --eden-gray-700
 extern const Color kText;          // --eden-text
 extern const Color kTextSecondary; // --eden-text-secondary
@@ -72,10 +60,17 @@ extern const Color kTextMuted;     // --eden-text-muted (U.1: a muted row, a dis
 extern const Color kWhite;
 extern const Color kBlack;
 extern const Color kTextError;     // MP.6: a validation hint that blocks (--eden-red-500)
+extern const Color kBadgeAmber;    // BETA, EXP (black text)
+extern const Color kBadgeBlue;     // MOD (white text)
 extern const Color kTextWarn;      // MP.6: one that warns (an amber readable on white)
 
 // --- primitives ----------------------------------------------------------------------------
 void fill(CGRect r, Color c);
+// UI.23: draw only inside `r` (point space) until clipOff(): a scrolled page's rows. Inside it, focus, hover and
+// the layout recorder see only what shows of a control too. One level, inside one begin2D/end2D; flush a
+// FillBatch before each of the two. A screen tests its own touches against the same rect.
+void clipTo(CGRect r);
+void clipOff();
 // OPT.F3: rects queued in draw order and drawn as one R::draw2D (same pixels as the same fills one by one,
 // as long as nothing else is drawn between add() and flush()).
 struct FillBatch {
@@ -93,6 +88,19 @@ void fill(float x, float y, float w, float h, Color c);
 // OUTSIDE it (down-right in screen terms, i.e. -y here), as CSS box-shadow does.
 enum BevelStyle { BEVEL_RAISED, BEVEL_SUNKEN, BEVEL_PRESSED, BEVEL_WINDOW, BEVEL_CONTENT };
 void bevel(CGRect r, BevelStyle style);
+void border(CGRect r, float t, Color c);       // `t` thick, drawn inside r
+void hudBevel(CGRect r, BevelStyle style);   // the HUD's (block and colour pickers): lines in u(), its own grey
+
+// --- small parts ---------------------------------------------------------------------------
+void titlebarFace(CGRect panel);                       // the grey TOK_BAR strip along a WINDOW's top edge, inside its border
+class Label;
+void categoryHeader(CGRect r, const Label& title);     // a group's grey strip in a list (TXT_BTN)
+void badge(float x, float yMid, const Label& text, Color face);   // 18 pt tall, kBadgeAmber or kBadgeBlue (TXT_BADGE)
+float badgeWidth(const Label& text);
+void radio(CGRect r, bool on, bool muted = false);     // a square radio button; its row is what is tapped
+// The arrow at the end of a row that opens a page; likewise. `focus` (with `muted` false) makes it a keyboard
+// focus stop of its own, for a row whose tap does something else.
+void arrowTile(CGRect r, bool pressed, bool muted = false, const void* focus = 0);
 
 // --- icons (U.1) ---------------------------------------------------------------------------
 // One cell of media/ui/ui_icons.png (port/tools/ui-icons.py; ids in UIIcons.h), drawn into `r` and
@@ -110,12 +118,21 @@ int  packIconCount();
 const uint8_t* packIconPixels(int i);   // 64x64x4, or NULL
 
 // --- text ----------------------------------------------------------------------------------
-// The design system's two faces (design-system.md, "Type"): DISPLAY is Jersey 10, the pixel face
-// for everything the player reads as chrome — titles, button labels, row titles, values; BODY is
-// Rubik, for actual descriptive sentences only (a dialog's body, a hint line). Jersey
-// is small for its em (caps are 0.50 of the pixel height against Arial's 0.64), so a display size
-// reads like a body size about 1.28x smaller — the CSS's 22u buttons beside 15u body text.
-enum Face { FACE_BODY = 0, FACE_DISPLAY = 1 };
+// Three faces: DISPLAY is Jersey 10, the pixel face, for screen titles, row titles and badges (and the HUD);
+// STRONG is Rubik SemiBold, for buttons, tabs and headings; BODY is Rubik Regular, for everything else.
+enum Face { FACE_BODY = 0, FACE_DISPLAY = 1, FACE_STRONG = 2 };
+
+// A menu label's style: face, size and line pitch in one name, so no menu states a point size. The sizes
+// are OS points (docs/ui.md "Density"). A label set by style follows the menu scale by itself.
+enum Txt {
+    TXT_BTN,          // STRONG 12: a button, a tab, a segment, a category header
+    TXT_BTN_L,        // STRONG 18: a large button, a dialog's title
+    TXT_TITLE,        // DISPLAY 1.5 pt a font pixel: a screen's title, a detail pane's name
+    TXT_ROW,          // DISPLAY 1 pt a font pixel: a row's title
+    TXT_BADGE,        // DISPLAY, as TXT_ROW: BETA, EXP, MOD
+    TXT_BODY,         // BODY 12: hints, details, values, status lines, text fields
+    TXT_DIALOG,       // BODY 16: a dialog's sentence
+};
 
 // One label = one or more rasterised lines. Word-wrapped at construction (the raster seam is
 // single-line), so building one is a texture upload per line: build on show()/resize, never in a
@@ -131,6 +148,7 @@ public:
     // with the caret -- so a long text scrolls up instead of overflowing the field.
     void set(const char* text, float pt, UITextAlignment align, float maxWidth = 0.0f,
              Face face = FACE_DISPLAY, int keepLastLines = 0);
+    void set(const char* text, Txt style, UITextAlignment align, float maxWidth = 0.0f, int keepLastLines = 0);
     void clear();
     // UI.3: > 0 makes a one-line label (maxWidth 0) end in "..." when wider than this, in points;
     // 0 (default) never cuts. Sticky across set(); re-lays out the current text when it changes.
@@ -138,21 +156,19 @@ public:
 
     bool  empty()  const { return m_lines.empty(); }
     float height() const;                     // total laid-out height, points
-    // N.5.11: the widest line's real advance, points — measured by the raster seam
-    // (eden_text_raster_measure), or the kAvgGlyph estimate where it has no font (headless web).
+    // The widest line's advance, points, as the raster measures it (an estimate where no font loaded).
     // UI.2: width() and the draws re-raster first when the raster density moved since set().
     float width()  const { refresh(); return m_width; }
     float lineHeight() const;
-    // FT.10: line pitch in ems (default 1.28). Set before set(); a text field's Rubik is tighter.
-    void setLead(float em) { m_lead = em; }
 
     // Anchors, all point space: `x,yTop` is the top-left of the text block (lines run downward);
     // drawCentered centres the block horizontally on cx with its top at yTop.
     void draw(float x, float yTop, Color c) const;
     void drawCentered(float cx, float yTop, Color c) const;
-    // Chrome text: the label in `c` with a 1u offset shadow in `shadow` (the design system's
-    // press cue is that BOTH invert — black-on-white raised, white-on-black pressed).
+    // Chrome text: the label in `c` with an offset shadow in `shadow` (1 pt; 1u for a HUD label). The
+    // press cue is that BOTH invert: black on white raised, white on black pressed.
     void drawChrome(float cx, float yTop, Color c, Color shadow) const;
+    void drawShadowed(float x, float yTop, Color c, Color shadow) const;   // the same, left-anchored like draw()
 
 private:
     Label(const Label&);
@@ -161,6 +177,7 @@ private:
     // UI.2: a raster built at an older eden_ui_raster_generation() (the window changed monitor, the
     // drawable's density moved) is rebuilt from the kept arguments, once, before it is used.
     void refresh() const;
+    void build(const char* text, float pt, UITextAlignment align, float maxWidth, Face face, int keepLastLines);
     static std::string ellipsize(const char* text, float pt, Face face, float maxW);
 
     std::vector<Texture2D*> m_lines;
@@ -175,7 +192,8 @@ private:
     float m_boxW;                             // width the alignment was resolved against
     Face  m_face;
     float m_width;
-    float m_lead;
+    float m_lead;                             // line pitch, in m_pt
+    int   m_style;                            // the Txt it was set by; -1 = a stated size (the HUD)
 };
 
 // --- Toast (N.5.11) ------------------------------------------------------------------------
@@ -203,7 +221,6 @@ public:
     // UX.8-4: raise the pill by `pts` (point space) for as long as something sits on the bottom edge (the
     // desktop hotbar strip). 0 = as before. Hud sets it every frame it draws.
     static void setLift(float pts);
-    static float lift();                      // UX.10-3: what setLift last said (the hint card stacks above the pill)
 
 private:
     Toast(const Toast&);
@@ -220,24 +237,30 @@ private:
 // hit()/setPressed(), because who may claim a touch is a screen-level decision.
 class Button {
 public:
-    // `.eden-btn--positive` (Play: a green face) and `--danger` (a red one). Same bevel either way.
-    enum Tone { TONE_DEFAULT, TONE_POSITIVE, TONE_DANGER, TONE_INFO };
+    // The face colour; the bevel is the same. CANCEL is a dialog's safe button, INFO and WORLDS the home screen's
+    // Get Worlds and My Worlds.
+    enum Tone { TONE_DEFAULT, TONE_POSITIVE, TONE_DANGER, TONE_INFO, TONE_CANCEL, TONE_WORLDS };
 
     Button();
     ~Button();
 
-    void setLabel(const char* text, float pt = 15.0f);
-    void setPointSize(float pt);              // re-wraps in place; call before setRect()
+    void setLabel(const char* text, Txt style = TXT_BTN);
+    void setHudLabel(const char* text, float pt);   // Jersey at a stated size: the block picker's page arrows
     void setRect(CGRect r);                   // re-runs the label's wrap against the new width
     // U.1: `.eden-btn--sm` shrink-wrapping. From this call on the button's width is its content
-    // (icon + label, measured by Label::width()) plus `padX` design px a side, never under 64u, and
+    // (icon + label, measured by Label::width()) plus `padX` pt a side, never under 44 pt, and
     // setRect() keeps only the origin and height it is given. The label stops wrapping. fitWidth()
     // is that width, for a caller that right-aligns before it calls setRect().
     void sizeToFit(float padX = 9.0f);
     float fitWidth() const;
     // FT.9: cap a shrink-wrapped button's width; the label steps its size down (to 70%) to fit. 0 = none.
     void setMaxWidth(float w);
-    // U.1: an optional leading icon (UIIcons.h; -1 = none), 16u, gap 5u, tinted with the label.
+    // Large buttons side by side share one text size: when a label steps down in a button `w` wide, they all do.
+    bool stepsDown(float w) const;
+    void setSmallText(bool on);
+    void setMinWidth(float w);                // a shrink-wrapped button's floor over 44 pt (equal segments); 0 = none
+    void setDrop(int pt)     { m_drop = pt; } // the drop shadow: 2 pt, 1 for tiles 2 pt apart
+    // U.1: an optional leading icon (UIIcons.h; -1 = none), 14 pt, gap 4 pt, tinted with the label.
     // With no label the icon is centred and sized to the button (a tile).
     void setIcon(int id)     { m_icon = id; }
     CGRect rect() const { return m_rect; }
@@ -251,17 +274,17 @@ public:
     bool enabled() const     { return m_enabled; }
     // SX.2: display-only greying (label in kTextMuted, chrome unchanged); a muted button still hits.
     void setMuted(bool m)    { m_muted = m; }
-    // A tall tile (the home screen's My Worlds / Get Worlds) is as tall as its art needs: exempt from the chrome token cap.
-    void setTile(bool t)     { m_tile = t; }
     bool hit(float x, float y) const;
     // An optional larger box for hit(), so the art can stay compact while a touch target meets
     // touchFloor(). Zero-sized (the default) means "the drawn rect".
     void setHitRect(CGRect r) { m_hit = r; }
+    CGRect hitRect() const    { return m_hit; }
 
     void render() const;
 
 private:
     void rebuildLabel();
+    void putLabel(float maxW = 0.0f);
 
     Button(const Button&);
     Button& operator=(const Button&);
@@ -269,12 +292,14 @@ private:
     Label       m_label;
     std::string m_text;
     CGRect      m_rect, m_hit;
-    float       m_pt;
-    bool        m_tile, m_pressed, m_enabled, m_muted;
+    Txt         m_asked, m_style;             // the style set, and the one that fits
+    float       m_hudPt;                      // > 0: setHudLabel()'s size
+    bool        m_pressed, m_enabled, m_muted, m_small;
     Tone        m_tone;
     int         m_icon;
     float       m_fitPad;                     // < 0: fixed width (the default); else sizeToFit's padX
-    float       m_maxW;                       // sizeToFit's width cap (0 = none)
+    float       m_minW, m_maxW;               // sizeToFit's width limits (0 = none)
+    int         m_drop;
 };
 
 // The design system's 44pt touch floor (`pointer: coarse` in the CSS). It raises the HIT BOX,
@@ -285,15 +310,15 @@ private:
 extern const float kTouchFloor;
 float touchFloor();
 
-// --- UI.4b: size tokens (menus only; the HUD keeps its sizes) -------------------------------------
-// On touch every token is a fixed number of OS points on every device (iPad = phone); on a pointer it
-// is a design-unit size. Values and the reasoning: docs/ui.md "Density".
-enum Tok { TOK_BAR, TOK_BAR_BTN, TOK_BTN, TOK_FIELD, TOK_ROW, TOK_ROW2, TOK_GUTTER, TOK_MARGIN, TOK_INSET };
-enum Txt { TXT_BTN, TXT_TAB, TXT_TITLE, TXT_ROW, TXT_ROW_DETAIL, TXT_FIELD };
-float osPt(float pt);                  // OS points -> engine points (k > 1 ? pt / k : pt), as touchFloor()
+// --- Size tokens (menus only; the HUD keeps its sizes) --------------------------------------------
+// Every token is a fixed number of OS points on every device and window, times the UI scale setting on a
+// pointer. Only the list row differs by input: 36 on touch, 30 with a mouse. Values: docs/ui.md "Density".
+enum Tok { TOK_BAR, TOK_BAR_BTN, TOK_BTN, TOK_BTN_L, TOK_FIELD, TOK_ROW, TOK_GUTTER, TOK_MARGIN, TOK_INSET };
+float osPt(float pt);                  // OS points -> engine points, times the menu scale
+float keyline(float pt);               // osPt() rounded to whole device pixels, at least one: a border or shadow
 float tok(Tok t);                      // a control's drawn size, engine points
-float txt(Txt t);                      // a control label's size, engine points
-float textPt(float designU, int face); // free text: du(designU), floored at 12 (body) / 15 (display) OS pt
+float txt(Txt t);                      // a style's size (ascender to descender), engine points
+float textPt(float designU, int face); // HUD text: du(designU), floored at 12 (body) / 15 (display) OS pt
 CGRect hitFor(CGRect art);             // art grown, centred, to touchFloor() in both axes; art itself on a pointer
 void splitHits(CGRect* hits, int n);   // hit rects that overlap meet at the middle of the overlap
 
@@ -309,11 +334,11 @@ CGRect safeRect();
 void debugRecordControls(bool on);
 void debugDropRecorded();   // a modal scrim covers everything drawn so far: forget its controls and text
 int  debugControlsOutside(CGRect sr, char* buf, int cap, int* total, const std::vector<CGRect>& excused);
-// UX.2: the number of leaf-control pairs (button/toggle/slider/stepper/field) that overlap each other.
+// UX.2: the number of leaf-control pairs (button/toggle/slider/field) that overlap each other.
 int  debugControlsOverlap(char* buf, int cap, const std::vector<CGRect>& excused);
 // UI.4b: the density gates. While debugRecordControls is on, every Label::draw records face + asked
 // size, and every tappable control its art and hit rect.
-// Text lines asked below the floor (12 body / 15 display OS pt); `total` = lines recorded.
+// Text lines asked below the floor (textFloorOs); `total` = lines recorded.
 int  debugTextUnderFloor(char* buf, int cap, int* total);
 // Tappables whose hit is under touchFloor() on an axis or outside `safe`, or overlapping another hit
 // by more than 1 pt (one inside the other excused). Touch only (0 on a pointer).
@@ -325,7 +350,6 @@ int  debugChromeOverToken(char* buf, int cap, int* total);
 // the gate's mutant: stale labels keep their old raster.
 void debugRasterStats(int* rerasters, int* staleBlits, bool reset);
 void debugNoReraster(bool on);
-bool debugRerasterOff();   // statusbar honours the mutant too
 
 // --- Focus + hover (UX.7) -------------------------------------------------------------------
 // KEYBOARD FOCUS. One focused control per screen, with no per-screen list to maintain: every kit
@@ -338,15 +362,15 @@ bool debugRerasterOff();   // statusbar honours the mutant too
 //   Tab / Shift-Tab   next / previous stop. A list's rows, a TabRail and an IconRail are ONE stop each
 //                     (entered at the selected member).
 //   arrows            the nearest control that way. Inside a list, Up/Down also SELECT the row and
-//                     scroll at the edge; Left/Right on a Slider or Stepper change its value.
+//                     scroll at the edge; Left/Right on a Slider changes its value.
 //   Return            a focused button; otherwise the screen's default button (Play/Join/Save/OK).
 //   Space             the focused control.
 //   Escape            not Focus's: the back chain (Input_native.cpp) keeps it.
 //
 // ACTIVATION IS A SYNTHETIC TAP on the control's rect (eden_input_pointer_event, like the HUD keys in
 // Input_native.cpp), so a screen's own claim protocol runs unchanged and there is no second action
-// path to keep in step. Scrolling is a synthetic wheel notch (eden_ui_push_wheel), which every list
-// screen already turns into scrollBy().
+// path to keep in step. A list scrolls through its ScrollView; a control cut off by the list's edge is
+// scrolled into view before it takes the focus.
 //
 // The 2u ring (--eden-green-700, 2u outside the control; inside a list row) shows only after a
 // navigation key and goes at the next click or touch (`:focus-visible`). HOVER is a TINT wash drawn
@@ -379,7 +403,7 @@ namespace Focus {
 // The stock on/off art (media/menu_text/ipad~menu_on.png, ipad~menu_off.png): a split pill, lime
 // left half when on, grey right half when off. Same input contract as Button: the screen claims the
 // touch and calls hit(); the toggle never reads Input itself. designW()/designH() are its size in
-// points (115x34u, the PNG's aspect), for a screen that lays one out. MUTED is for a dependent row
+// points (85x25), for a screen that lays one out. MUTED is for a dependent row
 // whose parent is off: the pill is washed toward white, still opaque (a translucent ghost reads as
 // a rendering bug). Muting is display-only: a muted toggle still holds and reports its value, and
 // whether it still hits is the screen's call.
@@ -407,7 +431,7 @@ private:
 };
 
 // --- Slider (Stage 5.4) --------------------------------------------------------------------
-// `.eden-slider`: a SUNKEN track (10u, --eden-surface-track) with a RAISED thumb (16x24u). The rect
+// A SUNKEN 10 pt track, amber up to a RAISED 14x20 pt thumb with three grip lines. The rect
 // is the whole hit box — the track is centred in it vertically, so the box can sit at the touch
 // floor while the art stays the CSS size. The value snaps to `step` from `min`.
 //
@@ -427,6 +451,7 @@ public:
     CGRect rect() const      { return m_rect; }
     bool hit(float x, float y) const;
     void setHitRect(CGRect r) { m_hit = r; }  // as Button::setHitRect; drags still map on rect()
+    void setNotches(bool n)  { m_notches = n; }   // a mark on the track at each step
 
     bool beginDrag(float x);
     bool dragTo(float x);
@@ -442,62 +467,26 @@ private:
 
     CGRect m_rect, m_hit;
     float  m_min, m_max, m_step, m_value;
-    bool   m_dragging;
-};
-
-// --- Stepper (Stage 5.4) -------------------------------------------------------------------
-// [-] value [+] — two RAISED buttons around a SUNKEN value well. It is also the kit's Cycler: a
-// screen showing an enum passes "<" / ">" glyphs and wraps the index itself. The value text is
-// the caller's (it knows the units); the stepper only lays it out. hitDec()/hitInc() + the
-// buttons' pressed state are the whole input surface.
-class Stepper {
-public:
-    Stepper();
-
-    void setGlyphs(const char* dec, const char* inc);   // default "-" "+"
-    void setValueText(const char* text, float pt);
-    void setRect(CGRect r);
-    CGRect rect() const      { return m_rect; }
-    // Stretches both buttons' hit boxes to this box's y-span; each keeps its own x-span. Call after
-    // setRect(). Zero-sized = the drawn rects.
-    void setHitRect(CGRect r);
-
-    bool hitDec(float x, float y) const { return m_dec.hit(x, y); }
-    bool hitInc(float x, float y) const { return m_inc.hit(x, y); }
-    void setPressed(bool dec, bool inc) { m_dec.setPressed(dec); m_inc.setPressed(inc); }
-    void setMuted(bool m)    { m_muted = m; m_dec.setMuted(m); m_inc.setMuted(m); }   // SX.2
-
-    void render() const;
-
-private:
-    Stepper(const Stepper&);
-    Stepper& operator=(const Stepper&);
-
-    Button      m_dec, m_inc;
-    Label       m_value;
-    std::string m_decGlyph, m_incGlyph;
-    float       m_glyphPt;
-    bool        m_muted;
-    CGRect      m_rect;
+    bool   m_dragging, m_notches;
 };
 
 // --- ListRow (Stage 5.6) -------------------------------------------------------------------
 // `.eden-listrow--selectable`: one entry in a list that is itself the control (a world in the
-// main menu). Drawn on a CONTENT surface: no face of its own, a 1u hairline under it unless it
-// is the last row, and when selected the design system's TINT — a light lime wash plus a 4u lime
-// bar on the left edge (design-system.md, "Selection is a tint, not a fill"). The title is the
+// main menu). Drawn on a CONTENT surface: no face of its own, a 1 pt divider under it unless it
+// is the last row, and when selected the design system's TINT, a light lime wash
+// (design-system.md, "Selection is a tint, not a fill"). The title is the
 // display face, left-aligned and vertically centred. Same input contract as Button.
 class ListRow {
 public:
     ListRow();
 
-    void setTitle(const char* utf8, float pt);   // a texture upload: call on change, not per frame
+    void setTitle(const char* utf8);   // a texture upload: call on change, not per frame
     // I.5: a right-aligned body-face detail (a publish date), drawn only when it fits beside the
     // title. A texture upload like setTitle. Empty clears it.
-    void setDetail(const char* utf8, float pt);
-    // MB.9: small rounded chips at the row's right edge, drawn before the detail: "EXP" (orange) and/or "MOD" (blue).
+    void setDetail(const char* utf8);
+    // MB.9: badges at the row's right edge, drawn before the detail: "EXP" (orange) and/or "MOD" (blue).
     // A texture upload like setTitle: call on change.
-    void setBadges(bool exp, bool mod, float pt);
+    void setBadges(bool exp, bool mod);
     void setRect(CGRect r)   { m_rect = r; }
     CGRect rect() const      { return m_rect; }
     void setSelected(bool s) { m_selected = s; }
@@ -517,45 +506,53 @@ private:
     bool   m_selected, m_last;
 };
 
-// --- ScrollView (Stage 5.6) ----------------------------------------------------------------
-// A vertical list's scroll model plus its `.eden-scrollbar`. ROW-SNAPPED on purpose: the kit has
-// no clipping (no scissor through the GL translator's letterboxed, render-scaled FBO path), so a
-// partially visible row would draw outside its box. Scrolling therefore moves whole rows — first()
-// is the index of the top visible row — which also keeps a ListRow's label upload count bounded
-// by the visible rows rather than the list's length.
+// --- ScrollView (Stage 5.6, UI.23) ---------------------------------------------------------
+// A vertical list's scroll model, in points: offset() is how far the content has moved up, from 0 to
+// maxOffset(), where it stops dead. The screen draws rows shownFrom() up to shownTo(), each with its top
+// rowOffset(i) under the view's top edge, inside clipTo(the view): the first and the last may be cut off.
+// first() and visible() count only the rows that show whole.
 //
-// Three ways to scroll, each a pure function of pointer positions the screen hands it:
-//   - drag the CONTENT (touch): beginContentDrag(y) on the down edge, contentDragTo(y) while held;
-//     it reports true once the finger has travelled far enough to be a scroll rather than a tap,
-//     and from then on the screen should treat the touch as a scroll (no row selection on release);
-//   - drag the THUMB, or tap the TRACK to page (barBegin / barDragTo);
-//   - scrollBy(n) — the mouse wheel, arrow keys.
-// The bar is SUNKEN track + small RAISED thumb, the slider's parts stood on end. When everything
-// fits, the track stays and the thumb fills it (the CSS `.is-inert` state).
+// Ways to scroll, each a pure function of the pointer positions and times the screen hands it:
+//   - drag the CONTENT: beginContentDrag(y) on the down edge, contentDragTo(y) while held; it reports true
+//     once the finger has travelled far enough to be a scroll rather than a tap, and from then on the
+//     content follows it and the screen selects nothing on release. endDrag() lets it glide on: the speed of
+//     the last tenth of a second, dying away in update(). A touch that lands on a glide stops it and is a
+//     scroll from the start, so it presses nothing: test gliding() before beginContentDrag() where a press
+//     shows on the down edge;
+//   - drag the THUMB, or tap the TRACK to page (barBegin / barDragTo): with a mouse. On touch the bar's
+//     rect has no width (barColumn()) and render() draws a thin marker while the list moves instead;
+//   - scrollBy(n): n rows, whole or not (the mouse wheel); setFirst / ensureVisible.
+// Call update(etime) once a frame. The bar is SUNKEN track + small RAISED thumb, the slider's parts stood on
+// end; when everything fits, the track stays and the thumb fills it.
 //
-// U.1: VARIABLE ROW HEIGHTS. setRowHeights() hands it every row's real height (from built labels,
-// never estimates) and the view height; visible() is then how many rows from first() fit, so it
-// changes as the list scrolls, and a content drag moves by the real heights instead of setPitch().
-// A row taller than the view still counts as one visible row: it overflows downward rather than
-// leaving the list empty. setRows() puts the view back in the uniform mode the main menu and Get
-// Worlds use, unchanged.
+// Rows are all one height (setRows) or each its own (setRowHeights, from built labels, never estimates).
+// When the heights change under a scrolled list (a resize) the row at the top stays there.
 class ScrollView {
 public:
     ScrollView();
+    ~ScrollView();
 
-    void setRows(int total, int visible);    // clamps first()
-    void setRowHeights(const float* heights, int n, float viewH);   // clamps first()
-    float rowOffset(int index) const;        // variable mode: points from first()'s top to index's
-    int  total() const       { return m_total; }
-    int  visible() const     { return m_visible; }
-    int  first() const       { return m_first; }
-    void setFirst(int f);
-    bool scrollBy(int rows);                 // true if first() changed
-    void ensureVisible(int index);           // scrolls the least distance that shows `index`
+    void setRows(int total, float pitch, float viewH);
+    void setRowHeights(const float* heights, int n, float viewH);
+    int   total() const      { return m_total; }
+    float offset() const     { return m_off; }
+    float maxOffset() const;
+    bool  atEnd() const      { return m_off >= maxOffset() - 0.5f; }
+    int   shownFrom() const;                 // rows [shownFrom, shownTo) show, whole or in part
+    int   shownTo() const;
+    float rowOffset(int index) const;        // points from the view's top edge down to index's (< 0: above it)
+    int   first() const;                     // the top row that shows whole (the top row, when none does)
+    int   visible() const;                   // whole rows from there, at least 1
+    bool  wholeRow(int index) const;
+
+    bool setOffset(float points);            // these four clamp, end a glide, and say whether anything moved
+    bool scrollPoints(float points)          { return setOffset(m_off + points); }
+    bool scrollBy(float rows);
+    bool setFirst(int index);                // index at the top
+    void ensureVisible(int index);           // the least distance that shows all of `index`
 
     void setBarRect(CGRect r)  { m_bar = r; }
     CGRect barRect() const     { return m_bar; }
-    void setPitch(float p)     { m_pitch = p; }   // the content's row pitch, for content drags
 
     bool hitBar(float x, float y) const;
     bool barBegin(float y);                  // on the thumb: grab it; on the track: page toward y
@@ -563,45 +560,54 @@ public:
     void beginContentDrag(float y);
     bool contentDragTo(float y);             // true while the touch is a scroll (see above)
     bool scrolling() const   { return m_contentScrolling; }
-    void endDrag();
+    void endDrag();                          // the touch went up: glide
+    void stop();                             // no drag, no glide (the screen closed, its touches were cancelled)
+
+    void update(float etime);
+    bool gliding() const     { return m_vel != 0.0f; }
 
     void render() const;
 
 private:
-    CGRect thumbRect() const;
-    int    maxFirst() const;
-    int    visibleFrom(int first) const;     // variable mode: rows from `first` that fit m_viewH
-    float  dragPitch() const;
+    ScrollView(const ScrollView&);
+    ScrollView& operator=(const ScrollView&);
+    CGRect thumbIn(CGRect track, float minLen) const;
+    float  rowTop(int i) const { return m_tops.empty() ? i * m_pitch : m_tops[(size_t)i]; }
+    float  contentH() const    { return m_total > 0 ? rowTop(m_total) : 0.0f; }
+    bool   move(float to);                   // clamped; keeps the glide
 
+    struct Sample { float t, off; };
     CGRect m_bar;
-    float  m_pitch;
-    int    m_total, m_visible, m_first;
-    std::vector<float> m_heights;            // empty = the uniform mode
-    float  m_viewH;
-    // Drag state: the pointer y and first() at the down edge.
+    float  m_pitch, m_viewH, m_off, m_vel;   // m_vel: points a second, 0 = at rest
+    int    m_total;
+    std::vector<float> m_tops;               // total + 1 row tops; empty = every row is m_pitch tall
     bool   m_thumbDrag, m_contentDrag, m_contentScrolling;
-    float  m_dragY0;
-    int    m_dragFirst0;
+    float  m_dragY0, m_dragOff0;             // the pointer and the offset the drag counts from
+    float  m_clock;                          // seconds since the drag began
+    std::vector<Sample> m_samples;           // the drag's last tenth of a second
+    float  m_marker;                         // seconds the touch marker still shows
 };
 
 // --- TabRail (Stage 5.9) -------------------------------------------------------------------
 // A horizontal row of tab tiles: RAISED buttons, the selected one PRESSED (design-system.md:
 // "pressed == selected" is the whole segmented-control mechanic). The web's `.eden-tabrail` is the
 // settings screen's VERTICAL icon rail; this is its sibling for a screen whose tabs are a few words
-// (the world browser's sources). Equal-width tiles with the kit's 6u gap. Same input contract as
+// (the world browser's sources): a segmented control. Equal-width tiles 2 pt apart in a 1 pt frame, which is as wide
+// as the rect and stands 3 pt above and below it (the rect's height is the tiles'). Same input contract as
 // Button: the screen claims the touch, calls hit() on the down edge and setHeld() while it is down.
 #define GLW_MAX_TABS 8   // K.7-3a: a script menu has up to 8 tabs
 class TabRail {
 public:
     TabRail();
 
-    void setTabs(const char* const* labels, int n, float pt);   // texture uploads: call once
+    void setTabs(const char* const* labels, int n);   // texture uploads: call once
     void setRect(CGRect r);
     CGRect rect() const          { return m_rect; }
     int  count() const           { return m_n; }
     void setSelected(int i)      { m_sel = i; }       // -1 = none (e.g. a search is showing)
     int  selected() const        { return m_sel; }
     void setHeld(int i)          { m_held = i; }      // the tile under a held touch, -1 none
+    void setBarHits();                                // titlebarHit()
     int  hit(float x, float y) const;                 // tile index, or -1
     CGRect tabRect(int i) const;
 
@@ -617,11 +623,11 @@ private:
 };
 
 // --- IconRail (U.1) ------------------------------------------------------------------------
-// `.eden-tabrail`: the settings screen's VERTICAL rail of square icon tiles on the translucent rail
-// surface — RAISED tiles, the selected one PRESSED, 6u apart inside 4u padding. Tiles are as wide
-// as the rect less its padding (64u in a 72u rail). No count cap: a rail with more tiles than fit
-// scrolls by whole tiles of its own (wheel over it, a touch drag — no visible bar, as in the CSS),
-// because later screens (a block picker) will carry more entries than Settings' seven. A DISABLED
+// `.eden-tabrail`: the settings screen's VERTICAL rail of square icon tiles in a 1 pt
+// frame — RAISED tiles, the selected one PRESSED, 2 pt apart inside 3 pt padding. Tiles are as wide
+// as the rect less its padding (44 pt in a 50 pt rail). No count cap: a rail with more tiles than fit
+// scrolls (wheel over it, a touch drag — no visible bar, as in the CSS), and the tile cut off at its edge
+// says there are more. A DISABLED
 // tile draws a muted icon on its raised face and never hits (New World's not-yet-offered entries).
 // Same input contract as Button: the screen claims the touch, hit() on the down edge, setHeld()
 // while it is down; it starts a drag with beginDrag() and stops treating the touch as a tap once
@@ -636,23 +642,25 @@ public:
     bool enabled(int i) const;
     void setRect(CGRect r);
     CGRect rect() const          { return m_rect; }
-    static float designW();                           // 72u: one 64u tile + the padding
+    static float designW();                           // one tile + the padding
 
     void setSelected(int i)      { m_sel = i; }       // -1 = none
     int  selected() const        { return m_sel; }
     void setHeld(int i)          { m_held = i; }
-    int  hit(float x, float y) const;                 // a visible, enabled tile, or -1
+    int  hit(float x, float y) const;                 // an enabled tile where it shows, or -1
     bool hitRail(float x, float y) const;
-    CGRect tileRect(int i) const;                     // zero-size when i is scrolled out of view
+    CGRect tileRect(int i) const;                     // whole, even when cut off; zero-size when none of i shows
 
     int  first() const           { return m_scroll.first(); }
     int  visibleTiles() const    { return m_scroll.visible(); }
-    bool scrollBy(int tiles)     { return m_scroll.scrollBy(tiles); }
+    bool scrollBy(float tiles)   { return m_scroll.scrollBy(tiles); }
+    void update(float etime)     { m_scroll.update(etime); }   // the glide, once a frame
     void ensureVisible(int i)    { m_scroll.ensureVisible(i); }
     void beginDrag(float y)      { m_scroll.beginContentDrag(y); }
     bool dragTo(float y)         { return m_scroll.contentDragTo(y); }
     bool scrolling() const       { return m_scroll.scrolling(); }
     void endDrag()               { m_scroll.endDrag(); }
+    void stop()                  { m_scroll.stop(); }
 
     void render() const;
 
@@ -669,30 +677,31 @@ private:
 };
 
 // --- RailFrame (U.5) -----------------------------------------------------------------------
-// The fixed panel every rail screen shares (ui-rework-plan §3.1; Settings since U.3, New World
-// since U.5), so two screens can never drift apart by a pixel: the 783x587u design frame less a 12u
-// margin, centred, the same whatever the content; a 29u titlebar (7u from the top, 9u side
-// padding); then rail | content | 18u scrollbar, 6u apart, 9u under the titlebar and above the
-// bottom. Pure arithmetic from SCREEN_* — call it from a per-frame layout.
+// The panel every rail screen shares (Settings, New World, World Properties, the server form): the safe rect
+// less TOK_MARGIN, at most 900 pt wide and then centred; a TOK_BAR titlebar; then rail | content | scrollbar.
+// Pure arithmetic from SCREEN_*: call it from a per-frame layout.
 struct RailFrame {
     CGRect panel;
-    CGRect titlebar;     // the 29u strip: Back at its left, actions at its right
+    CGRect titlebar;     // the bar: Back at its left, actions at its right
     CGRect rail, content, bar;
     float  barBtnH;                            // a titlebar button's art height
     CGRect barButton(float x, float w = 0.0f) const;   // a titlebar button's art rect at x (w 0 = fit its label), centred on the bar
     float  titleY(const Label& title) const;   // the yTop that centres `title` on the titlebar
 };
 RailFrame railFrame();
+// A list's scrollbar column: `pt` wide with a mouse, nothing on touch (the thin marker lies over the list). Its
+// gap to the list goes through here too.
+float barColumn(float pt);
 // A titlebar button's touch target: on touch the hit box grows to the 44pt floor around the art
 // (design-system.md, "Touch floor"), on a pointer it is the art.
 void titlebarHit(Button& b);
+void titlebarHit(TabRail& t);
 
 // --- MenuFrame (UI.5) ----------------------------------------------------------------------
-// The one panel frame Mods, Get Worlds and Multiplayer share (audit H1): the safe rect less
-// TOK_MARGIN, at most 900u wide; a TOK_BAR titlebar at the top (Back at its left, tabs or title
-// centred, actions at its right: bar buttons are TOK_BAR_BTN tall, centred on the bar); the body
-// below it to the panel's inset. On touch the vertical inset is 4 pt, not 8, so Get Worlds fits
-// six 44 pt rows on an iPhone SE. Pure arithmetic: call it from a per-frame layout.
+// The panel every list screen shares (Mods, Get Worlds, Multiplayer): the safe rect less TOK_MARGIN, at any
+// size; a TOK_BAR titlebar at the top (Back at its left, tabs or title centred, actions at its right: bar
+// buttons are TOK_BAR_BTN tall, centred on the bar); the body below it to the panel's inset. Pure arithmetic:
+// call it from a per-frame layout.
 struct MenuFrame {
     CGRect panel, titlebar, body;
     float  barBtnH;
@@ -709,11 +718,12 @@ float tokGapBetween(float artH);
 // UI.5: one row of tappables (and optionally a text field beside them): each hit box grown to the touch
 // floor, neighbours' overlaps split at the middle (splitHits), then set. No-op on a pointer.
 class TextField;
-void spreadHits(const std::vector<Button*>& bs, TextField* field = NULL);
+// `row`: the list row they sit in; the hits are then exactly as tall as it.
+void spreadHits(const std::vector<Button*>& bs, TextField* field = 0, const CGRect* row = 0);
 
 // --- TwoLineRow (U.1) ----------------------------------------------------------------------
 // The reference's settings row on the one white CONTENT surface: a display-face title over a
-// body-face hint that wraps to as many lines as it needs, a 1u hairline under it unless it is the
+// body-face hint that wraps to as many lines as it needs, a hairline under it unless it is the
 // last row, an optional left indent (a dependent row), and a muted palette (its parent is off).
 // The CONTROL is the caller's: the row reserves a right-hand column `controlW` wide, never draws
 // into it, and hands back where a control of a given size sits (controlRect) — right-aligned and
@@ -727,14 +737,16 @@ public:
     TwoLineRow();
 
     // Points throughout. `width` is the row's full width (the content rect's); `ctlH` floors
-    // the height so the control fits inside the row's 4u padding. titlePt/hintPt 0 = 32u / 15u.
+    // the height so the control fits inside the row's padding. A row is at least TOK_ROW tall; a one-line
+    // hint fits in that, a wrapped one makes the row taller.
     void build(const char* title, const char* hint, float width, float controlW, float ctlH,
-               float indent = 0.0f, float titlePt = 0.0f, float hintPt = 0.0f);
+               float indent = 0.0f);
+    void setFixed(float width, float height);   // an empty row exactly this tall: its owner draws it
     float height() const     { return m_height; }
 
     void setOrigin(float x, float yTop) { m_x = x; m_yTop = yTop; }   // the row's top-left
     CGRect rect() const;
-    CGRect controlRect(float w, float h) const;
+    CGRect controlRect(float w, float h, float right = 8.0f) const;   // `right`: OS points to the row's right edge
     bool hit(float x, float y) const;
 
     void setMuted(bool m)    { m_muted = m; }
@@ -749,10 +761,11 @@ private:
     TwoLineRow(const TwoLineRow&);
     TwoLineRow& operator=(const TwoLineRow&);
     float titleHeight() const;
+    float textHeight() const;
 
     Label       m_title, m_hint;
     std::string m_titleText, m_hintText;
-    float       m_width, m_controlW, m_ctlH, m_indent, m_titlePt, m_hintPt;
+    float       m_width, m_controlW, m_ctlH, m_indent;
     float       m_height, m_x, m_yTop;
     bool        m_muted, m_last;
     Color       m_hintColor;
@@ -767,15 +780,17 @@ private:
 //
 // Touch protocol, from the screen's own touch loop (it owns usage ids): touchDown on the down edge (true =
 // the list took the touch), touchHeld every frame it is down, touchUp on release (a tap acts there, a drag
-// that scrolled or moved a slider does not). Tap = the row's control: toggle flips, the stepper's halves step
-// (wrapping), a segment picks its option, the text button reports EV_TEXT (the owner opens its prompt), a
+// that scrolled or moved a slider does not). Tap = the row's control: toggle flips,
+// a segment picks its option, the text button reports EV_TEXT (the owner opens its prompt), a
 // tap on a field row focuses it (on touch anywhere on the row) and any other release blurs the fields.
 //
-// Kinds. HEADING: the title muted. SECTION: a compact group heading (the Keys tab's). PARAGRAPH: the hint
-// alone. TOGGLE, SLIDER (+ readout), CHOICE (a < value > stepper), SEGMENT (one button per option, the
+// Kinds. HEADING: the title muted. SECTION: a category header (a grey strip). PARAGRAPH: the hint
+// alone. TOGGLE, SLIDER (its readout at the track's left), CHOICE (up to four options that fit are segments and report
+// EV_CHOICE; else an arrow row showing the choice, EV_ACTIVATE: the owner shows choicePage()), SEGMENT (one button per option, the
 // chosen one pressed), TEXT (a button labelled `text`, EV_TEXT), BUTTON (EV_ACTIVATE; TONE_DANGER when
 // `danger`), ITEM (the whole row is the control: an optional leading icon, a right-aligned `detail`;
-// EV_ACTIVATE), VALUE (read-only `value`, right-aligned, wrapped inside 45 % of the width), FIELD (a
+// `arrow` ends it in an arrow tile: the row opens a page; EV_ACTIVATE), RADIO (the whole row picks it: `on` moves
+// here from the other RADIO rows it touches in the list, then EV_CHOICE on this row; nothing when already on), VALUE (read-only `value`, right-aligned, wrapped inside 45 % of the width), FIELD (a
 // TextField holding `text`; `detail` non-empty adds a button beside it, EV_ACTIVATE; Return is EV_COMMIT),
 // CUSTOM (a reserved box `boxW` x `boxH` u that the owner draws over, through controlRect, after render()).
 // `fixedH` > 0 makes the row exactly that tall (u), with no title, hint or hairline: the owner draws it.
@@ -783,13 +798,14 @@ private:
 // `child` indents; `hidden` takes the row out of the layout without losing its widget state.
 class RowList {
 public:
-    enum Kind { HEADING, TOGGLE, SLIDER, CHOICE, TEXT, PARAGRAPH, ITEM, BUTTON, SECTION, VALUE, FIELD, SEGMENT, CUSTOM };
+    enum Kind { HEADING, TOGGLE, SLIDER, CHOICE, TEXT, PARAGRAPH, ITEM, BUTTON, SECTION, VALUE, FIELD, SEGMENT, CUSTOM, RADIO };
     struct Row {
         Kind kind;
         std::string title, hint;
-        bool on;                                // TOGGLE
+        Color hintColor;                        // the hint's ink: a form's error or warning
+        bool on;                                // TOGGLE, RADIO
         float min, max, step, value;            // SLIDER (value snapped to step)
-        std::string readout;                    // SLIDER: the text beside the track
+        std::string readout;                    // SLIDER: the text at the track's left
         std::vector<std::string> options;       // CHOICE, SEGMENT
         int choice;
         std::string text;                       // TEXT, BUTTON: the button's label; FIELD: the contents
@@ -797,21 +813,26 @@ public:
         std::string value_text;                 // VALUE
         std::string placeholder;                // FIELD
         int icon;                               // ITEM: a UIIcons.h id, -1 = none
+        bool arrow;                             // ITEM
         bool danger;                            // BUTTON
         bool enabled, muted, child, hidden, noRule;
         bool worldName;                         // FIELD: the world-name character rule
         int maxBytes;                           // FIELD
-        float trackW, readoutW;                 // SLIDER: u (200, 48)
+        float trackW, readoutW;                 // SLIDER: OS points (176, 48)
+        bool notched;                           // SLIDER over a list of choices: marks at the steps, one EV_SLIDER on release
         float boxW, boxH, fixedH;               // TEXT/BUTTON/CUSTOM width, CUSTOM height, fixedH: u (0 = the default)
-        float labelPt;                          // TEXT/BUTTON label size, u (18)
-        Row() : kind(HEADING), on(false), min(0), max(1), step(1), value(0), choice(0), icon(-1), danger(false),
+        Row() : kind(HEADING), hintColor(kText), on(false), min(0), max(1), step(1), value(0), choice(0), icon(-1), arrow(false), danger(false),
                 enabled(true), muted(false), child(false), hidden(false), noRule(false), worldName(false),
-                maxBytes(0), trackW(200), readoutW(48), boxW(0), boxH(0), fixedH(0), labelPt(18) {}
+                maxBytes(0), trackW(176), readoutW(48), notched(false), boxW(0), boxH(0), fixedH(0) {}
     };
     enum Event { EV_NONE, EV_TOGGLE, EV_SLIDER, EV_CHOICE, EV_TEXT, EV_ACTIVATE, EV_COMMIT };
 
     RowList();
     ~RowList();
+
+    // The page a CHOICE row opens: its hint, if any, over one RADIO row per option (option j is row j + rows.size()
+    // - options.size()).
+    static std::vector<Row> choicePage(const Row& choice);
 
     void setRows(const std::vector<Row>& rows);    // replaces the list; scrolls to the top
     int  count() const;
@@ -826,8 +847,10 @@ public:
     void setOn(int i, bool on);
     void setValue(int i, float v);
     void setChoice(int i, int c);
+    bool dragging(int i) const { return i >= 0 && i == m_dragSlot; }   // a slider under a held touch
     void setMuted(int i, bool m);
     void setHint(int i, const std::string& s);
+    void setHintColor(int i, Color c);
     void setHidden(int i, bool h);
     void setText(int i, const std::string& s);            // a FIELD's contents
     void setKeepVisible(CGRect r) { m_keep = r; }         // FIELD: what an on-screen keyboard must not cover
@@ -835,41 +858,40 @@ public:
     const TextField* field(int i) const;
     int  indexOf(const TextField* f) const;
     void blurFields();
-    bool fieldFocused() const;
 
     // Per frame, cheap when nothing changed. `content` is the white surface (its rows fill it), `bar` the
     // scrollbar's rect; draws nothing.
     void layout(CGRect content, CGRect bar);
     void render();
-    void update();                                        // FIELD rows: type, report Return as EV_COMMIT (every frame)
+    void update(float etime);                             // every frame: the glide; FIELD rows type and report Return as EV_COMMIT
 
     bool touchDown(int touch, float x, float y);
     void touchHeld(int touch, float x, float y);
     void touchUp(int touch, float x, float y);
     bool owns(int touch) const { return touch == m_scrollTouch || touch == m_dragTouch; }   // a touch this list took
     void cancelTouches();                                  // forget every touch and press (a screen reset)
-    bool scrollBy(int rows) { return m_scroll.scrollBy(rows); }
-    void setFirst(int k)    { m_scroll.setFirst(k); }
+    bool scrollBy(float rows) { return m_scroll.scrollBy(rows); }
+    void setFirst(int k)      { m_scroll.setFirst(k); }
     // The next change the player made since the last call (false = none).
     bool takeChange(int* row, Event* ev);
 
-    // Harness: where row i's control (or its row, for a heading) is; false = not on screen.
+    // Where row i's control (or its row, for a heading) is, whole even when the list's edge cuts it off; false =
+    // none of it shows. What an owner draws there itself goes inside clipTo(contentRect()).
+    CGRect contentRect() const { return m_content; }
     bool controlRect(int i, CGRect* r) const;
     bool optionRect(int i, int opt, CGRect* r) const;     // SEGMENT: option opt's button
     bool buttonRect(int i, CGRect* r) const;              // FIELD: the trailing button
     bool rowRect(int i, CGRect* r) const;
     void showRow(int i);                                  // scrolls row i into view (a hidden row does nothing)
-    int  firstRow() const { return m_scroll.first(); }
     int  visibleRows() const { return m_scroll.visible(); }
 
 private:
     RowList(const RowList&);
     RowList& operator=(const RowList&);
     struct Item;
-    bool shown(int i) const;                              // item i is inside the scroll window this frame
+    bool shown(int i) const;                              // some of item i shows this frame
     int  ord(int i) const { return i >= 0 && i < (int)m_ord.size() ? m_ord[(size_t)i] : -1; }
     void cancelPress();
-    void step(int k, int dir);
     void applyState(Item* it);
     void labelButtons(Item* it);
 
@@ -878,6 +900,7 @@ private:
     ScrollView m_scroll;
     CGRect     m_content, m_keep;
     float      m_builtU, m_builtW;
+    float      m_dragFrom;                                // a notched slider's value at the down edge
     int        m_dragSlot, m_dragTouch, m_scrollTouch, m_heldRow, m_heldOpt;
     bool       m_barDrag;
     std::vector<std::pair<int, int> > m_changes;
@@ -890,16 +913,14 @@ void progressBar(CGRect r, float frac, float phase = 0.0f);
 
 // --- TextField (N.4.5) ---------------------------------------------------------------------
 // `.eden-field`: a SUNKEN white well with left-aligned text. The engine's first text entry since
-// the iOS-only VKeyboard.mm (seam-excluded on every port target).
+// the stock game's iOS-only keyboard.
 //
 // INPUT comes from the platform text-input seam (eden_text_input_* below), not from Input's
 // touches: focus() starts the platform's text input (SDL_StartTextInput on native, which is what
 // raises the system keyboard on iOS), blur() stops it, and update() drains what was typed. One
 // field holds focus at a time; focusing another blurs the first.
 //
-// THE CARET IS A GLYPH. The raster seam has no measure call (see kAvgGlyph in the .mm), so a caret
-// drawn as a rectangle would sit at an estimated x and visibly drift off the end of real text. It
-// is rasterised as part of the label instead ("name|"), which puts it exactly after the last
+// THE CARET IS A GLYPH, rasterised as part of the label ("name|"), so it sits right after the last
 // glyph by construction. Editing is therefore at the end only — type and backspace — which is
 // the whole of what renaming a world needs.
 class TextField {
@@ -917,7 +938,6 @@ public:
     // a dialog passes its whole panel so its buttons stay reachable (T.B1, 2026-10-08). Zero-size
     // (the default) means just the field.
     void setKeepVisible(CGRect r);
-    void setPointSize(float pt);
     // D.4b: n > 1 makes the field multi-line -- the text wraps to the field's width, top-aligned,
     // and scrolls to keep the caret's line visible. Return still commits (a command-block script
     // separates statements with ';', not newlines). heightForLines() is the rect height n needs.
@@ -995,9 +1015,7 @@ void drawVersionTag(float xOffset = 0.0f);   // UX.3: xOffset (points) moves it 
 }  // namespace GLW
 
 // The platform text-input seam (N.4.5). Native: port/src/seam/Input_native.cpp (SDL text input,
-// the system keyboard on iOS). Web: stubs in web-port-final:web/src/seam/seam_link_stubs.mm returning 0 — the
-// DOM owns text entry there until Stage 5.10, so a GL screen must check available() before
-// offering an editable field. The rect is POINT space, y up, and only positions the IME / keyboard.
+// the system keyboard on iOS). A screen checks available() before offering an editable field. The rect is POINT space, y up, and only positions the IME / keyboard.
 // take() drains typed UTF-8; editing keys arrive inline as '\b' (backspace), '\r' (return/done)
 // and 0x1b (escape). C.4 adds three more for a hardware keyboard: Tab, Up and Down (below); a
 // field that is not in code mode drops them like any other control byte.
@@ -1013,10 +1031,10 @@ void drawVersionTag(float xOffset = 0.0f);   // UX.3: xOffset (points) moves it 
 extern "C" {
 // The raster seam's face switch (2026-10-05): 0 = body, 1 = display (Jersey 10). Sticky; Label
 // sets it around its own rasters and puts it back to 0. Native: TextRaster_native.cpp (bundled
-// Jersey10-Regular.ttf via stb_truetype, falling back to the body face); web: Texture2D.cpp.
+// Jersey10-Regular.ttf via stb_truetype, falling back to the body face).
 void eden_text_raster_set_face(int face);
 // N.5.11: the advance width of `utf8` in pixels at `fontPx`, in the face set above; 0 = can't
-// measure (no font / no canvas). Native: TextRaster_native.cpp; web: Texture2D.cpp.
+// measure (no font). In TextRaster_native.cpp.
 float eden_text_raster_measure(const char* utf8, float fontPx);
 int  eden_text_input_available(void);
 void eden_text_input_start(float x, float y, float w, float h);
@@ -1041,13 +1059,13 @@ void eden_text_input_start_kind(int kind, float x, float y, float w, float h);
 // can cover). Native iOS: a UIKeyboardWillChangeFrameNotification observer (IOSKeyboard_native.mm).
 float eden_text_input_keyboard_top(void);
 // Stage 5.6: mouse-wheel notches the platform saw while NOT in mouse-look, positive = away from
-// the user (scroll up), drained by the call. Native: Input_native.cpp. Web: 0 (the DOM scrolls).
+// the user (scroll up), drained by the call. In Input_native.cpp.
 int  eden_ui_take_wheel(void);
+// UI.23: the same, a trackpad's fraction of a notch included: what a ScrollView's scrollBy() takes.
+float eden_ui_take_scroll(void);
 // UX.7: the mouse pointer for hover, point space y up. 1 = a mouse is over the window with the cursor
 // free and no button down; 0 = no pointer (mouse-look, a finger was the last input, the cursor left).
 int  eden_ui_pointer(float* x, float* y);
-// UX.7: `notches` more for eden_ui_take_wheel() (Focus scrolls a list the way the wheel does).
-void eden_ui_push_wheel(int notches);
 // UX.7: Input_native.cpp's entry points to GLW::Focus (key() and frame()).
 int  eden_ui_focus_key(int key);
 void eden_ui_focus_frame(void);

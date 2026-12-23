@@ -1,5 +1,6 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "props".
 #include "harness.h"
+#include "../../../Classes/Horizon.h"       // RD.7f
 #include "../../../Classes/SkyCycle.h"
 #include "../../../Classes/Weather.h"
 
@@ -1323,6 +1324,7 @@ static std::string settings_dump() {
         {"touchControlsSoundEnabled", touchControlsSoundEnabled},
         {"nightAmbienceEnabled", nightAmbienceEnabled},
         {"g_autosave_seconds", g_autosave_seconds}, {"g_shadow_mode", (double)g_shadow_mode},
+        {"horizon::g_mode", (double)horizon::g_mode},
         {"crouch", (double)eden_get_crouch_enabled()}, {"block_preview", (double)eden_get_block_preview()},
         {"fly_allowed", (double)eden_get_fly_allowed()}, {"camera_view", (double)eden_get_camera_view()},
         {"sky.enabled", (double)SkyCycle::enabled()}, {"sky.daylength", SkyCycle::dayLengthSeconds()},
@@ -1454,6 +1456,30 @@ int run_settings_selftest() {
                   "SIM.6: Developer tools off stays off after a reload (not re-migrated)", "");
             check(after.find("debug_menu\tn:1000") != std::string::npos && after.find("dev_console\tn:0") != std::string::npos,
                   "SIM.6: the old dev keys are left as they were, never written", "");
+            std::remove(pf.c_str());
+        }
+        // leg 3c (RD.7f): a Low or High preset stored before the Horizon row existed brings its horizon (desktop:
+        // Off / Far), once; a stored horizon wins; no stored preset leaves the row's default (Near).
+        {
+            const int hi = eden_settings_index_of("horizon"), pi = eden_settings_index_of("graphics_preset");
+            struct Case { const char* prefs; int horizon, preset; };
+            const Case cases[] = {
+                {"fly\tn:0\n", 1, 2},
+                {"graphics_preset\tn:1000\nrender_radius\tn:1000\nrender_scale\tn:1000\n", 0, 1},
+                {"graphics_preset\tn:3000\nrender_radius\tn:8000\n", 2, 3},
+                {"graphics_preset\tn:1000\nhorizon\tn:2000\n", 2, 0},   // it no longer matches Low: Custom
+            };
+            const std::string pf = g_opt.docs + "/prefs-horizon";
+            for (const Case& c : cases) {
+                settings_write(pf, c.prefs);
+                eden_prefs_reset_for_test(pf.c_str());
+                eden_settings_test_reinit();
+                tick(2);
+                const int h = (int)eden_settings_get(hi), p = (int)eden_settings_get(pi);
+                std::snprintf(d, sizeof(d), "horizon=%d want %d, preset=%d want %d", h, c.horizon, p, c.preset);
+                check(h == c.horizon && p == c.preset && (int)horizon::g_mode == c.horizon,
+                      "RD.7f: a stored preset from before the Horizon row brings its horizon", d);
+            }
             std::remove(pf.c_str());
         }
         // leg 3b (SIM.T3): "view_distance" merged into "render_radius". A stored view 4..7 chunks caps the radius at

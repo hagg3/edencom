@@ -65,7 +65,7 @@ static const NWRow kRows[]={
     { "preview", "Preview",    "",                                                NW_PREVIEW, NULL,     0, 0,  NW_CLASSIC,   0 },
     { "height",  "Height",     "Original is the first game's; New Dawn is 4x taller.", NW_CHOICE, kHeights, 2, 0, NW_ALL_TYPES, 0 },
     { "scale",   "Scale",      "",                                                NW_SLIDER,  kScales,  5, 0,  NW_CLASSIC,   0 },
-    { "hills",   "Hilliness",  "How far the land rises and falls.",               NW_CHOICE,  kHills,   5, 0,  NW_CLASSIC,   2 },
+    { "hills",   "Hilliness",  "How far the land rises and falls.",               NW_SLIDER,  kHills,   5, 0,  NW_CLASSIC,   2 },
     { "caves",   "Caves",      "2011: the first caves, opening into hillsides. Deep: further down.", NW_CHOICE, kCaves, 3, 0, NW_CLASSIC, 0 },
     { "trees",   "Trees",      "How many trees grow.",                            NW_CHOICE,  kTrees,   4, 0,  NW_CLASSIC,   2 },
     { "flowers", "Flowers",    "The original blue flower patches.",               NW_TOGGLE,  NULL,     0, 0,  NW_CLASSIC,   1 },
@@ -121,10 +121,10 @@ NewWorldMenu::NewWorldMenu(){
             for(int j=0;j<R.nOpts;j++) row.options.push_back(R.opts[j].label);
             row.choice=R.def;
             break;
-        case NW_SLIDER:   // detented over `opts`, no readout: the hint names the level
+        case NW_SLIDER:   // more options than a segmented control takes: a notch each, the readout names the one set
             row.kind=GLW::RowList::SLIDER;
             row.min=0; row.max=(float)(R.nOpts-1); row.step=1; row.value=(float)R.def;
-            row.trackW=260; row.readoutW=0;
+            row.notched=true; row.readoutW=72;
             break;
         case NW_TOGGLE: row.kind=GLW::RowList::TOGGLE; row.on=R.def!=0; break;
         default:
@@ -268,9 +268,8 @@ const char* NewWorldMenu::hintFor(int r){
     const NWRow& R=kRows[r];
     char buf[160];
     if(!std::strcmp(R.key,"scale")){
-        const int v=choiceOf(r);
-        std::snprintf(buf,sizeof(buf),"%s: the landscape %s. New Dawn 256 only.",R.opts[v].label,
-                      v==0?"of the original game":"taller and wider");
+        std::snprintf(buf,sizeof(buf),"%s. New Dawn 256 only.",
+                      choiceOf(r)==0?"The original game's landscape":"The landscape, taller and wider");
         m_hint[r]=buf;
         return m_hint[r].c_str();
     }
@@ -331,13 +330,13 @@ void NewWorldMenu::selectType(int t){
 void NewWorldMenu::buildLabels(){
     using namespace GLW;
     m_builtType=m_type;
-    m_builtU=u();
+    m_builtU=osPt(1);
     char buf[64];
     std::snprintf(buf,sizeof(buf),"New %s World",kTypes[m_type].title);
-    m_title.set(buf,du(32),UITextAlignmentCenter);
-    m_back.setLabel("Back",du(20));
+    m_title.set(buf,TXT_TITLE, UITextAlignmentCenter);
+    m_back.setLabel("Back");
     m_back.sizeToFit();
-    m_play.setLabel("Play",du(20));
+    m_play.setLabel("Play");
     m_play.setIcon(UIICON_PLAY);
     m_play.setTone(GLW::Button::TONE_POSITIVE);
     m_play.sizeToFit();
@@ -345,7 +344,7 @@ void NewWorldMenu::buildLabels(){
 
 void NewWorldMenu::layout(){
     using namespace GLW;
-    if(m_builtType!=m_type||m_builtU!=u()) buildLabels();
+    if(m_builtType!=m_type||m_builtU!=osPt(1)) buildLabels();
     const RailFrame f=railFrame();
     m_panel=f.panel;
     const CGRect& T=f.titlebar;
@@ -361,6 +360,7 @@ void NewWorldMenu::layout(){
         m_rl.setHidden(r,!rowActive(r));
         const char* h=hintFor(r);
         if(m_rl.row(r).hint!=h) m_rl.setHint(r,h);
+        if(kRows[r].kind==NW_SLIDER) m_rl.setSliderReadout(r,kRows[r].opts[choiceOf(r)].label);
     }
     m_rl.setKeepVisible(m_panel);   // the iOS keyboard leaves Play and the rows visible
     m_rl.layout(m_content,f.bar);
@@ -403,13 +403,13 @@ void NewWorldMenu::play(){
 }
 
 void NewWorldMenu::update(float etime){
-    (void)etime;
     if(!m_open) return;
+    m_rail.update(etime);
     layout();
     using namespace GLW;
 
     // Return in a field is Play: the form's default action. Escape only leaves the field.
-    m_rl.update();
+    m_rl.update(etime);
     {
         int k; RowList::Event ev;
         while(m_rl.takeChange(&k,&ev)){
@@ -417,7 +417,7 @@ void NewWorldMenu::update(float etime){
             if(ev==RowList::EV_ACTIVATE&&!std::strcmp(kRows[k].key,"seed")) rollSeed();   // the Random button
         }
     }
-    if(int wheel=eden_ui_take_wheel()) m_rl.scrollBy(-wheel);
+    if(float wheel=eden_ui_take_scroll()) m_rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
@@ -493,14 +493,16 @@ void NewWorldMenu::render(){
     const int pr=rowOf("preview");
     if(pr>=0&&m_previewRect.size.width>0){
         updatePreview();
+        clipTo(m_rl.contentRect());
         bevel(m_previewRect,BEVEL_SUNKEN);
         if(m_preview){
-            const float in=du(3);
+            const float in=osPt(3);
             Pen::textured(true);
             Pen::color(1,1,1,1);
             m_preview->drawInRect(CGRectMake(m_previewRect.origin.x+in,m_previewRect.origin.y+in,
                                              m_previewRect.size.width-2*in,m_previewRect.size.height-2*in));
         }
+        clipOff();
     }
 
     GLW::end2D();

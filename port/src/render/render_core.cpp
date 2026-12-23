@@ -156,6 +156,9 @@ namespace {
 bool g_inFrame = false;
 int  g_frameDepth[3] = {0, 0, 0};
 int  g_open2D = 0, g_openScene = 0;
+float g_size2D[4][2];              // the open begin2D brackets' w and h (setClip's units)
+bool g_clip = false, g_clipLeak = false;
+bool g_depthLeak = false;
 bool g_contracts = false;
 bool g_originalLighting = true;   // Settings › Video › Original lighting (plan §7), default on
 
@@ -168,6 +171,9 @@ void fail(const char* what) {
     if (inv().firstFailure.empty()) inv().firstFailure = what;
 }
 bool inFrame() { return g_inFrame; }
+bool clipSet() { return g_clip; }
+void mutateClipLeak(bool on) { g_clipLeak = on; }
+void mutateDepthLeak(bool on) { g_depthLeak = on; }
 void setPassContracts(bool on) { g_contracts = on; }
 bool passContracts() { return g_contracts; }
 
@@ -223,6 +229,9 @@ static void traceLine(void* site, const char* body) {
 
 namespace R {
 
+static void clipMustBeOff(const char* what);   // below, with setClip
+static void depthMustBeWhole(const char* what);   // below, with depthRange
+
 void beginFrame() {
     if (g_inFrame) { if (inv().nestedFrames++ == 0) fail("beginFrame inside a frame"); }
     g_inFrame = true;
@@ -231,12 +240,15 @@ void beginFrame() {
     { float* w = ds().worldLight; w[0] = w[1] = w[2] = 1.0f; }   // DN.5: a frame starts unlit-by-the-clock
     ds().hfogOn = false;                                          // AT.5: and without height fog
     ds().wtOn = false;                                            // AT.8: or water tint
+    ds().depthNear = 0.0f; ds().depthFar = 1.0f;
     if (eden_gl_have_context()) rgl::beginFrame();
 }
 
 void endFrame() {
     if (!g_inFrame) { if (inv().endWithoutBegin++ == 0) fail("endFrame without beginFrame"); return; }
     ++inv().frames;
+    clipMustBeOff("endFrame with a clip still set");
+    depthMustBeWhole("endFrame with the depth range still split");
     bool stacks = true;
     for (int i = 0; i < 3; ++i) if (frame_mark_depth(i) != g_frameDepth[i]) stacks = false;
     if (!stacks) {
@@ -259,9 +271,23 @@ void endFrame() {
 extern "C" void eden_scene_pass_begin(void);
 extern "C" void eden_scene_pass_end(void);
 void beginScene() { eden_scene_pass_begin(); }
-void endScene()   { eden_scene_pass_end(); }
+void endScene()   { depthMustBeWhole("endScene with the depth range still split"); eden_scene_pass_end(); }
+
+void depthRange(float n, float f) {
+    if (g_depthLeak && g_inFrame && n == 0.0f && f == 1.0f) return;
+    ds().depthNear = n; ds().depthFar = f;
+}
+// The 2D passes and the next frame's sky would land in the split's part of the buffer.
+static void depthMustBeWhole(const char* what) {
+    DrawState& d = ds();
+    if (d.depthNear == 0.0f && d.depthFar == 1.0f) return;
+    if (inv().depthRangeLeft++ == 0) fail(what);
+    d.depthNear = 0.0f; d.depthFar = 1.0f;
+}
 
 void begin2D(float w, float h, float zfar) {
+    const int k = g_open2D < 4 ? g_open2D : 3;
+    g_size2D[k][0] = w; g_size2D[k][1] = h;
     ++g_open2D;
     proj().push(); proj().loadIdentity(); proj().ortho(0, w, 0, h, -zfar, zfar);
     mv().push();   mv().loadIdentity();
@@ -269,9 +295,30 @@ void begin2D(float w, float h, float zfar) {
 
 void end2D() {
     if (g_open2D <= 0) { if (inv().unbalanced2D++ == 0) fail("end2D without begin2D"); return; }
+    clipMustBeOff("end2D with a clip still set");
     --g_open2D;
     mv().pop();
     proj().pop();
+}
+
+void setClip(float x, float y, float w, float h) {
+    if (g_open2D <= 0) { if (inv().clipMisuse++ == 0) fail("setClip outside begin2D"); return; }
+    const float* s = g_size2D[g_open2D < 4 ? g_open2D - 1 : 3];
+    g_clip = true;
+    if (eden_gl_have_context()) rgl::setClip(x / s[0], y / s[1], (x + w) / s[0], (y + h) / s[1]);
+}
+
+void clearClip() {
+    if (g_clipLeak || !g_clip) return;
+    g_clip = false;
+    if (eden_gl_have_context()) rgl::clearClip();
+}
+
+// A bracket's end with the clip still on: the next screen would lose its pixels.
+static void clipMustBeOff(const char* what) {
+    if (!g_clip) return;
+    if (inv().clipMisuse++ == 0) fail(what);
+    clearClip();
 }
 
 // The clear (G.5b-7; was the shim's glClear/glClearColor). With a --scene-shot pass mask the sky may be
@@ -485,6 +532,10 @@ static void traceDraw(void* site, const char* prog, const Geometry& g, Tex t, co
         const size_t n = std::strlen(wlb);
         std::snprintf(wlb + n, sizeof wlb - n, " hfog=(%.1f,%.3f,%.4f,%.2f)", d.hfogParams[0], d.hfogParams[1],
                       d.hfogParams[2], d.hfogParams[3]);
+    }
+    if (d.depthNear != 0.0f || d.depthFar != 1.0f) {   // RD.7c: only while the horizon splits it
+        const size_t n = std::strlen(wlb);
+        std::snprintf(wlb + n, sizeof wlb - n, " range=%.3f..%.3f", d.depthNear, d.depthFar);
     }
     if (!std::strcmp(prog, "lit")) {
         const LightSet& L = d.lights;

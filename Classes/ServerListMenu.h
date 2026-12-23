@@ -2,11 +2,12 @@
 //  ServerListMenu.h
 //  Eden
 //
-//  MP.6 (WORKING/multiplayer-ui-plan-2026-10-17.md §1, §2, §5-§7): the Multiplayer screen, opened by
-//  the home screen's Multiplayer tile. A full screen over the menu background like Get Worlds:
-//  Back · "Multiplayer" · Add, the saved servers as two-line rows (label; MOTD, else host:port, else
-//  the status word; players, ping bars + ms, a lock), a detail pane where the screen is tall enough,
-//  and an action bar "Playing as Name" · Edit · Refresh · Join.
+//  The Multiplayer screen, opened by the home screen's Multiplayer tile. A full screen over the menu
+//  background: a bar of Back · Username · Join · + · refresh · three tabs, over a full-width list of
+//  two-line rows (name; players, ping, message; a lock) with a -> button on each for its details.
+//  Suggested = up to 10 listed servers with players, busiest first (none: the first 10 listed);
+//  Show all = every listed server; Custom = the saved servers. With no matchmaker set there is only
+//  Custom, and the title takes the tabs' place.
 //
 //  It also owns the join's UI: the password prompt (GLDialog::prompt, secure), the Connecting window
 //  (stage line, bar, the welcome/MOTD lines, Cancel) and the one error dialog (Retry · Edit/Save
@@ -22,10 +23,12 @@
 
 class ServerFormMenu;
 
-#define SL_MAX_VISIBLE 16
+#define SL_MAX_VISIBLE 80   // a 4K window at 1x shows about 70; row i is drawn by m_rowUi[i % SL_MAX_VISIBLE]
 
 class ServerListMenu {
 public:
+    enum Tab { TAB_SUGGESTED, TAB_ALL, TAB_CUSTOM };
+
     ServerListMenu();
     ~ServerListMenu();
 
@@ -40,17 +43,17 @@ public:
     void formClosed(int outcome, int row, bool thenJoin);
 
     // --- harness surface (--ui-selftest / --shot): point space, y up ---------------------------
-    // controlRect: "back", "add", "edit", "refresh", "join", "profile", "emptyadd", "list",
-    // "cancel" (Connecting). rowRect: a server's row (false when scrolled out of view).
+    // controlRect: "back", "add", "refresh", "join", "profile" (Username), "emptyadd", "list",
+    // "tabs", "tab0".."tab2", "info" (the selected row's -> button), "cancel" (Connecting).
+    // rowRect: a server's row (false when scrolled out of view).
     CGRect controlRect(const char* which);
     bool   rowRect(int index, CGRect* r);
     int    selected() const   { return m_sel; }
-    // MP.8: 0 = My servers, 1 = Matchmakers (exists only while Experiments > Matchmakers has addresses).
-    int    tab() const        { return m_tab; }
+    int    tab() const        { return m_tab; }      // a Tab
     void   showTab(int t);
     bool   tabsShown() const  { return m_mmOn; }
+    int    rowCount() const   { return count(); }    // rows on the shown tab
     void   select(int i);
-    bool   paneShown() const  { return m_pane; }
     bool   connecting() const { return m_connecting; }
     int    probesPending() const { return m_pending; }
     ServerFormMenu* form()    { return m_form; }
@@ -74,8 +77,9 @@ private:
     ServerListMenu& operator=(const ServerListMenu&);
 
     void layout();
-    void buildRow(int slot, int index);
-    void buildPane();
+    void buildRow(int index);
+    void openDetails(int index);   // the row's -> button: the server form
+    int  suggestedCount() const;
     void startJoin(const Pending& p);
     void continueJoin();      // after the profile / the password prompt
     void promptPassword(bool again);
@@ -93,42 +97,42 @@ private:
 
     std::vector<EdenMpServerRow> m_rows;
     int  m_sel, m_pending;
-    int  m_tab, m_mmPending, m_tabHeld;   // MP.8
+    int  m_tab, m_mmPending, m_tabHeld;
     bool m_mmOn;
     std::string m_mmEmptyKey;
-    bool m_pane, m_built;
+    bool m_built;
     float m_builtU;
 
-    GLW::Label  m_title, m_empty, m_profileCap, m_emptyMm;
+    GLW::Label  m_title, m_empty, m_emptyMm;
     GLW::TabRail m_tabs;
-    GLW::Button m_back, m_add, m_edit, m_refresh, m_join, m_profile, m_emptyAdd, m_save;
+    GLW::Button m_back, m_add, m_refresh, m_join, m_profile, m_emptyAdd;
     GLW::ScrollView m_scroll;
-    CGRect m_panel, m_list, m_paneRect, m_barRect;
+    CGRect m_panel, m_list;
     float  m_titleY, m_rowH, m_phase;
-    std::string m_profileName;
-    bool m_hasName=false;   // UX.4 (U10): Join waits for a profile name
+    int    m_hasName;          // what the Username button was labelled for: -1 nothing yet
 
     struct RowUi {
-        GLW::Label title, sub, players, ping, q;
+        GLW::Label title, sub;
         std::string key;      // what it was built from
         CGRect rect;
+        CGRect info;          // the -> button's art
     };
     RowUi m_rowUi[SL_MAX_VISIBLE];
-    GLW::Label m_paneLines[8];
-    std::string m_paneKey;
-    int m_paneN;
 
     int  m_listTouch, m_barTouch, m_downRow;
+    bool m_downInfo;          // the touch went down on m_downRow's -> button
+    char m_infoFocus;         // the selected row's -> as a keyboard focus stop (its address is the id)
 
     // The join.
     Pending m_join_;
     bool m_connecting, m_debugConn;
     EdenMpJoinState m_js;
-    GLW::Label m_cTitle, m_cStage, m_cLines[8];
+    GLW::Label m_cTitle, m_cStage;
     std::string m_cTitleKey, m_cStageKey, m_cLineKey[8];
     int m_cN;
     GLW::Button m_cancel;
     CGRect m_cPanel;
+    float  m_cInner=0;                     // the text width its labels were built for
     bool m_lockLearnt;
 };
 

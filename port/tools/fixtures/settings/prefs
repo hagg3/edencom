@@ -67,3 +67,4 @@ ui_scale	n:4000
 upgrade_256z	n:1000
 water_tint	n:0
 weather	n:0
+horizon	n:2000

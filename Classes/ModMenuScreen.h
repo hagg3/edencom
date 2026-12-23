@@ -65,6 +65,7 @@ CGRect controlRect(const char* which);   // "back", "panel", "content"
 CGRect tabRect(int t);                   // the tab's rail tile or TabRail tile; zero-size with one tab
 int    rowCount();                       // the shown tab's
 bool   rowControlRect(int row, CGRect* r);   // the row's control (the row for heading/text/row); false = off screen
+bool optionRect(int row, int opt, CGRect* r);   // a segmented choice row's option
 void   showRow(int row);
 std::string rowTitle(int row);           // what the shown tab's row says now (m:set's effect)
 bool   railShown();                      // IconRail

@@ -92,14 +92,18 @@ linear fog band: start `ZFAR-ZFAR/1.6`, end `ZFAR-30`). Fog color tracks sky col
 (`Terrain::update`). `setZFAR` ignores its argument: it picks a per-tier value (`LOW_MEM_DEVICE` 90,
 `LOW_GRAPHICS` 115, else 145; the port never sets either flag, so it is 145 on every device) and passes it
 through `Graphics::viewDistanceZFAR`, which follows the **Render distance** setting (`render_radius`,
-[world-and-terrain.md](world-and-terrain.md) "Runtime window radius"). The far plane is `ZFAR-25`, so ZFAR =
+[world-and-terrain.md](world-and-terrain.md) "Runtime window radius"). The far plane is `ZFAR-25` (the horizon's reach while [the horizon](#the-horizon) draws), so ZFAR =
 blocks + 25, and blocks are capped at the meshed radius `(R−1)·16−8` (120 at the default radius 9: the old
 `VIEW_DISTANCE_MAX_BLOCKS` literal, not the 144-block resident window). Above radius 9 the far plane follows the
 window out: ZFAR = meshed radius + 25 (161 / 193 / 257 at radius 10 / 12 / 16), so it sits on the meshed edge and
 the fog ends 5 blocks short of it, as 145 does at radius 9; at radius 9 it is the tier value; below 9 the meshed
 edge clamps it. `R` is the *setting*, read live, held to the current window `T_RADIUS`: a lower radius picked
 inside a world culls at once (the window itself shrinks at the next world entry), a higher one waits for that
-entry. The binding re-calls `setZFAR` on every change. **Draw-culling only**: meshing and streaming follow the
+entry. **Photo mode** (`MODE_CAMERA`) thins the fog: `Graphics::setCameraFog` uses `cameraZFAR` = the play value
+× 190/145, never under 190 (stock's fixed value, so radius 9 and below are stock), giving fog 71→160 / 95→223 / 126→307 at
+radius 9 / 12 / 16 (`--photo-selftest`). It is set by `Hud::render`, so it shows from the frame after: F2 and the Debug
+menu's shot enter the mode and capture in one frame, and keep the play fog.
+The binding re-calls `setZFAR` on every change. **Draw-culling only**: meshing and streaming follow the
 window, not this. (Until SIM.T3 a separate *View distance* knob, `view_distance`, Auto/4–9 chunks, set the cull;
 it was merged into *Render distance*: `eden_settings_init` reads a stored 4–7 once, marker
 `view_distance_merged`, and lowers the radius to chunks + 1 if it was larger. At radius 9 its Auto, 8 and 9
@@ -238,7 +242,8 @@ flowchart TD
     A1 --> A2[chunk render: directional face culling —<br/>camera-vs-bounds picks visible buckets,<br/>one glDrawElements over the visible span of the shared quad list]
     A2 --> A3[Doors: rebuilt as float verts per frame,<br/>swing animation by player proximity, GL_LIGHT0]
     A3 --> A4[Golden cubes: tessellated, rotating,<br/>spheremap texture + specular GL_LIGHT1]
-    A4 --> A5[Sky: ortho pass — colored skybox and/or BW skybox<br/>tinted skycolor, alpha-blended transitions]
+    A4 --> A7[Horizon, while on: far land in the back tenth of the depth buffer]
+    A7 --> A5[Sky: ortho pass — colored skybox and/or BW skybox<br/>tinted skycolor, alpha-blended transitions]
     A5 --> A6[Portal quads: swirl texture, rotating UVs]
     B[RenderModels — creatures] --> C
     A6 --> B
@@ -326,6 +331,35 @@ pass replaces the stock layers with `SkyLook`'s vertex-colour gradient, glow ban
 covers them; cycle off, no extra draw. Chunk, transparent, flower and door draws also set `R::setWorldLight`
 (`u_worldLight` on program 1, multiplied into the vertex colour; reset per frame). Detail:
 `docs/lighting-liquids-effects.md` › Day/night cycle.)*
+
+### The horizon
+
+`Classes/HorizonDraw.cpp` draws low-detail land past the voxels from the horizon grid
+([world-and-terrain.md](world-and-terrain.md) "The horizon grid"), called by `Terrain::render` between the opaque pass's
+objects and the sky. Settings > Video > *Horizon* turns it on. `horizon::drawn()` is the one switch, false
+until every patch has been built once since the horizon opened; while it is false a frame is exactly the one without a
+horizon. It stays true while the grid follows the player: a patch not built yet shows the sky through the fog.
+- **Mesh:** patches of 128×128 blocks, each one vertex buffer (12 bytes a vertex: `Vert`) drawn through the shared quad
+  index list. A patch's step is 4, 8 or 16 blocks by its distance (Far 256 / 512; Near 384, 4 and 8 only), and it coarsens only
+  32 blocks past an edge (`stepFor`); a change rebuilds it and its neighbours' walls. A coarser cell
+  shows its highest 4-block cell. A cell is a flat top (equal ones merge along x) and a wall down to each lower neighbour.
+  Across a patch edge the neighbour is sampled **at the neighbour's own step**, in pieces of the finer one, so the wall
+  meets what is drawn there. Vertex colours are the mesher's (`Palette::colour`: paint, `blockColor`, tile twins, the face
+  shade) times the tile's average, from the bundle's atlases or the mod packs'.
+- **The hole:** quads are grouped by chunk column, and a column the voxels draw is skipped. That is one inside
+  `voxelWindow()` (the window less its data-only ring, narrower under a lower Render distance setting) whose chunks have
+  all been through the mesher since they landed (`TerrainChunk::meshed`), so land still waiting to be meshed shows as
+  horizon. `renderTree` skips the chunks outside that window. An **apron** of walls down to y 0 round the hole closes
+  the gaps where the voxels beside it stand lower than the neighbouring cell's top.
+- **Depth:** `R::depthRange` splits the scene pass: the voxel passes draw in [0, 0.9), the horizon in [0.9, 0.997] with its
+  own projection (near 4, far 1.5 × the reach), the sky and clouds in the whole range at the back, so the clouds are behind
+  distant land. A voxel always wins over the horizon.
+- **Voxel far plane:** the reach. The fog no longer hides a cut at the voxels' edge, and the window's corners lie past it.
+- **Fog:** one for every pass (`Graphics::worldFogRange`): from half the voxels' edge, or from the edge in photo mode, to
+  the reach, × `Weather::fogScale()`. Patches past the mist's end are skipped, and all of them under water.
+- **Light:** the colours are day ones, times `SkyCycle::worldLight(false)`; at night with the cycle off, × 0.35.
+- Known: a pixel of sky can show at a T-junction between merged tops, as between voxel faces (4 to 10 in a 1700×940 frame).
+- Gates: `--horizon-selftest` (no slit at any pair of steps, the hole, the fog), `--render-selftest`; shots `--horizon-shot`.
 
 ### Scene-pass bracket (modified from stock, 2026-10-04, ROADMAP N.4.11)
 
@@ -438,12 +472,12 @@ time becomes an upper bound that includes its own GPU work.
   pass at a time for the Air 2 bisection legs. Mac numbers rank CPU cost only: macOS GL is Apple's GL-on-Metal
   translator, so most Mac CPU time is in the driver, not the engine.
 - **Passes nest.** `r_opaque` (all of `Terrain::render`) contains `r_cull`, `r_chunks`,
-  `r_objects` and `r_sky`; `r_transparent` contains `r_tchunks` and the flower part of
+  `r_objects`, `r_sky` and `r_horizon`; `r_transparent` contains `r_tchunks` and the flower part of
   `r_objects`; `r_cull` covers the single `renderTree` walk (P.7; was two) and the back-to-front `qsort`. Sum only the
   leaves. `render` is the play branch only, so a GL dialog drawn over it is not counted. On the update side `u_mesh`
   (all of `Terrain::prepareAndLoadGeometry`) contains `u_upload`, `u_stream` (`Terrain::landColumn`: evict-save,
   read, decode and publish one column; column streaming happens here, not in `u_terrain`, which is fire, liquids
-  and autosave) and `u_light` (`light_syncLandedColumns`).
+  and autosave) and `u_light` (`light_syncLandedColumns`). `u_horizon` is `horizon::update`, beside `u_mesh`.
 - **One draw per chunk per pass, not six.** The opaque loop draws one span of the shared quad list per chunk
   (the face buckets the camera can see, and any culled ones between them), so `r_chunks.draws` is the number of chunks drawn. On the Mac, at
   the three `--pass-probe` poses: 49–80 draws, 66k–110k vertices (`WORKING/low-end-perf-audit-2026-10-12.md` §4).

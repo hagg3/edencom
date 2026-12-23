@@ -57,13 +57,12 @@ void KeybindsMenu::build() {
         // not belong inside the control that changes bindings. It is the row's second line.
         const int sec = eden_keybind_secondary(i);
         if (sec != 0) r.hint = std::string("also ") + eden_keybind_code_label(sec);
-        r.boxW = 96;       // compact, like a settings stepper
-        r.labelPt = 20;
+        r.boxW = 96;
         rows.push_back(r);
         m_mi.push_back(i);
     }
     m_list.setRows(rows);
-    m_capture.set("Press a key -- Esc to cancel", du(24), UITextAlignmentCenter);
+    m_capture.set("Press a key -- Esc to cancel", TXT_BTN_L, UITextAlignmentCenter);
     refresh();
 }
 
@@ -126,7 +125,7 @@ void KeybindsMenu::renderCapture(CGRect panel) {
     using namespace GLW;
     if (!capturing()) return;
     fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
-    const float bh = du(56), bw = std::min<float>(panel.size.width - du(40), du(480));
+    const float bh = osPt(56), bw = std::min<float>(panel.size.width - osPt(40), osPt(480));
     const CGRect box = CGRectMake(panel.origin.x + (panel.size.width - bw) * 0.5f, (SCREEN_HEIGHT - bh) * 0.5f, bw, bh);
     bevel(box, BEVEL_WINDOW);
     m_capture.drawCentered(box.origin.x + box.size.width * 0.5f,

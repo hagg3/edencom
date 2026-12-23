@@ -74,28 +74,44 @@ float touchFloor() {
 
 extern "C" void eden_safe_rect(float* x, float* y, float* w, float* h);   // DisplayProfile.cpp (I.2)
 
-// --- UI.4b: tokens ------------------------------------------------------------------------------
-float osK() { const float k = eden_display_window_pt_per_point(); return k > 1.0f ? k : 1.0f; }
+// --- size tokens --------------------------------------------------------------------------------
+extern "C" float eden_display_menu_scale(void);   // DisplayProfile.cpp: UI scale, 1 on touch
+float osK() { const float k = eden_display_window_pt_per_point(); return (k > 1.0f ? k : 1.0f) / eden_display_menu_scale(); }
 float osPt(float pt) { return pt / osK(); }
 
+float keyline(float pt) {
+    const float px = eden_ui_raster_density() * uiScale();   // device pixels per engine point
+    return std::max(1.0f, std::round(osPt(pt) * px)) / px;
+}
+
 float tok(Tok t) {
-    //                       BAR BAR_BTN BTN FIELD ROW ROW2 GUTTER MARGIN INSET
-    static const float touch[] = { 32, 26, 30, 30, 44, 44, 8, 8, 8 };   // OS points
-    static const float desk[]  = { 29, 29, 30, 30, 28, 48, 8, 12, 9 };  // ROW2 48: a 20u title over a 14u subtitle needs it (40 overlapped)  // design units
-    // UI.13: a pointer's buttons, bars, fields and gutters are fixed points (osK() is 1 on a desktop), a notch taller than
-    // the Air 2's (the 30 pt buttons read small with a mouse); rows, margins and insets stay design units.
-    static const float ptr[] = { 36, 32, 36, 36, 44, 44, 8, 8, 8 };
-    if (touchFloor() > 0.0f) return osPt(touch[t]);
-    if (t <= TOK_FIELD || t == TOK_GUTTER) return osPt(ptr[t]);
-    return du(desk[t]);
+    //                       BAR BAR_BTN BTN BTN_L FIELD ROW GUTTER MARGIN INSET
+    static const float pt[] = { 35, 24,    24, 40,   24,   30, 6,     6,     6 };   // OS points
+    if (t == TOK_ROW && touchFloor() > 0.0f) return osPt(36.0f);
+    return osPt(pt[t]);
 }
 
-float txt(Txt t) {
-    static const float touch[] = { 17, 17, 22, 18, 13, 16 };   // OS points (TXT_FIELD: the field draws Rubik at /1.28, so 16 = 12.5 body)
-    return osPt(touch[t]);   // UI.13: the same on a pointer, so a label fits its 30 pt button
+// A style's face, size and line pitch. Sizes are written the way the designs give them (Rubik in em, Jersey in
+// points per font pixel) and turned into what Label and the raster count in: ascender to descender, which is
+// 1.185 em in Rubik and 20 font pixels in Jersey 10.
+struct TextStyle { Face face; float pt, lead; };
+static TextStyle textStyle(Txt t) {
+    const float rubik = 1.185f, jersey = 20.0f;
+    switch (t) {
+    case TXT_BTN:    return { FACE_STRONG,  12.0f * rubik, 1.0f };
+    case TXT_BTN_L:  return { FACE_STRONG,  18.0f * rubik, 1.0f };
+    case TXT_TITLE:  return { FACE_DISPLAY, 1.5f * jersey, 1.0f };
+    case TXT_ROW:
+    case TXT_BADGE:  return { FACE_DISPLAY, 1.0f * jersey, 1.0f };
+    case TXT_DIALOG: return { FACE_BODY,    16.0f * rubik, 1.0f };
+    case TXT_BODY:   break;
+    }
+    return { FACE_BODY, 12.0f * rubik, 1.0f };
 }
+float txt(Txt t) { return osPt(textStyle(t).pt); }
 
-// The D3 floor: body (Rubik) 12 OS pt, display (Jersey 10) 15 (it reads ~1.28x smaller per em).
+// The smallest text a menu may ask for, in OS points: 12 em of Rubik is 14.2, but the HUD's body text (chat,
+// 12) is recorded too; Jersey's is the HUD's 15.
 float textFloorOs(int face) { return face == FACE_DISPLAY ? 15.0f : 12.0f; }
 float textPt(float designU, int face) { return std::max(du(designU), osPt(textFloorOs(face))); }
 
@@ -149,19 +165,23 @@ const Color kScrim         = { 12/255.0f, 7/255.0f, 4/255.0f, 0.55f };  // --ede
 const Color kWindowFace    = { 0.788f, 0.788f, 0.788f, 0.90f };         // #c9c9c9 @ 90%
 const Color kContentFace   = { 1.0f, 1.0f, 1.0f, 1.0f };
 const Color kFaceTop       = { 1.0f, 1.0f, 1.0f, 1.0f };               // --eden-face-top
-const Color kFaceBottom    = { 0.788f, 0.788f, 0.788f, 1.0f };         // #c9c9c9
+const Color kFaceBottom    = { 0.8f, 0.8f, 0.8f, 1.0f };               // #cccccc
 const Color kFacePressed   = { 0.549f, 0.549f, 0.549f, 1.0f };         // #8c8c8c
 const Color kKeyline       = { 0.392f, 0.392f, 0.392f, 1.0f };         // #646464
+const Color kPanelLine     = { 0x90/255.0f, 0x90/255.0f, 0x90/255.0f, 1.0f };   // #909090: panels, dividers
+const Color kStripFace     = { 0xb9/255.0f, 0xb9/255.0f, 0xb9/255.0f, 1.0f };   // #b9b9b9: the title bar, a category header
 const Color kWindowKeyline = { 0.251f, 0.251f, 0.251f, 1.0f };         // #404040
 const Color kText          = { 0.0f, 0.0f, 0.0f, 1.0f };
 const Color kTextSecondary = { 0.392f, 0.392f, 0.392f, 1.0f };         // #646464
-const Color kTextPressed   = { 0.788f, 0.788f, 0.788f, 1.0f };         // #c9c9c9
+const Color kTextPressed   = { 1.0f, 1.0f, 1.0f, 1.0f };               // white on #8c8c8c
 const Color kTextMuted     = { 0x97/255.0f, 0x97/255.0f, 0x97/255.0f, 1.0f };   // --eden-gray-300
 // UX.4 (U5): hints, dates and headings: #6b6b6b on white is 5.3:1 (AA); kTextMuted stays for rows that are meant to look inert.
 const Color kTextHint      = { 0x6b/255.0f, 0x6b/255.0f, 0x6b/255.0f, 1.0f };
 const Color kWhite         = { 1.0f, 1.0f, 1.0f, 1.0f };
 const Color kBlack         = { 0.0f, 0.0f, 0.0f, 1.0f };
 const Color kTextError     = { 0xc0/255.0f, 0x39/255.0f, 0x2b/255.0f, 1.0f };   // --eden-red-500
+const Color kBadgeAmber    = { 0xed/255.0f, 0x9f/255.0f, 0x31/255.0f, 1.0f };   // BETA, EXP: black text
+const Color kBadgeBlue     = { 0x2f/255.0f, 0x64/255.0f, 0xa9/255.0f, 1.0f };   // MOD: white text
 const Color kTextWarn      = { 0xa8/255.0f, 0x62/255.0f, 0x00/255.0f, 1.0f };
 
 // --- primitives ----------------------------------------------------------------------------
@@ -170,6 +190,28 @@ void begin2D() {
     Graphics::kitBegin(SCREEN_WIDTH * s, SCREEN_HEIGHT * s);
 }
 void end2D() { Graphics::kitEnd(); }
+
+static bool s_clipOn = false;
+static CGRect s_clip;
+void clipTo(CGRect r) {
+    const float s = uiScale();
+    s_clipOn = true;
+    s_clip = r;
+    R::setClip(r.origin.x * s, r.origin.y * s, r.size.width * s, r.size.height * s);
+}
+void clipOff() {
+    s_clipOn = false;
+    R::clearClip();
+}
+bool clipCut(CGRect* r) {
+    if (!s_clipOn) return true;
+    const float x0 = std::max((float)r->origin.x, (float)s_clip.origin.x), y0 = std::max((float)r->origin.y, (float)s_clip.origin.y);
+    const float x1 = std::min((float)(r->origin.x + r->size.width), (float)(s_clip.origin.x + s_clip.size.width));
+    const float y1 = std::min((float)(r->origin.y + r->size.height), (float)(s_clip.origin.y + s_clip.size.height));
+    if (x1 - x0 < 1.0f || y1 - y0 < 1.0f) return false;
+    *r = CGRectMake(x0, y0, x1 - x0, y1 - y0);
+    return true;
+}
 
 void fill(float x, float y, float w, float h, Color c) {
     if (w <= 0.0f || h <= 0.0f) return;
@@ -211,7 +253,7 @@ void border(CGRect r, float t, Color c) {
 static void insetTopLeft(CGRect r, float t, Color c) {
     const float x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;
     fill(x, y + h - t, w, t, c);
-    fill(x, y, t, h, c);
+    fill(x, y, t, h - t, c);   // the corner once: these are translucent
 }
 
 // CSS `inset -a -a` — cast from the BOTTOM-RIGHT inward. The design system's fake top-left light
@@ -219,46 +261,101 @@ static void insetTopLeft(CGRect r, float t, Color c) {
 static void insetBottomRight(CGRect r, float t, Color c) {
     const float x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;
     fill(x, y, w, t, c);
-    fill(x + w - t, y, t, h, c);
+    fill(x + w - t, y + t, t, h - t, c);
 }
 
-// The 6% gradient: NOT a blend, a hard one-stop fake top-edge highlight. See design-system.md.
-static void buttonFace(CGRect r) {
-    const float band = r.size.height * 0.06f;
-    fill(r.origin.x, r.origin.y, r.size.width, r.size.height - band, kFaceBottom);
+// Not a gradient: a hard one-stop highlight along the top 9 %.
+static void buttonFace(CGRect r, Color face, float share) {
+    const float band = r.size.height * share;
+    fill(r.origin.x, r.origin.y, r.size.width, r.size.height - band, face);
     fill(r.origin.x, r.origin.y + r.size.height - band, r.size.width, band, kFaceTop);
 }
 
-void bevel(CGRect r, BevelStyle style) {
-    const float U = u();
+// `line(n)` is n points of keyline or shadow in the caller's unit; `face` and `band` are a raised or pressed
+// face's, `drop` a raised one's shadow. A menu's pressed shadow falls over the border too, the HUD's inside it.
+template <class Line> static void drawBevel(CGRect r, BevelStyle style, Color face, float band, int drop, bool hud, Line line) {
     switch (style) {
     case BEVEL_RAISED:
-        fill(r.origin.x + 2*U, r.origin.y - 2*U, r.size.width, r.size.height, C(0x000000, 0.25f));
-        buttonFace(r);
-        insetBottomRight(r, 3*U, C(0x646464, 0.47f));
-        border(r, 2*U, kKeyline);
+        fill(r.origin.x + line(drop), r.origin.y - line(drop), r.size.width, r.size.height, C(0x000000, 0.25f));
+        buttonFace(r, face, band);
+        insetBottomRight(r, line(3), C(0x646464, 0.47f));
+        border(r, line(2), kKeyline);
         break;
     case BEVEL_PRESSED:
-        fill(r, kFacePressed);
-        insetTopLeft(r, 4*U, C(0x000000, 0.50f));
-        border(r, 2*U, kKeyline);
+        fill(r, face);
+        if (!hud) border(r, line(2), kKeyline);
+        insetTopLeft(r, line(4), C(0x000000, 0.50f));
+        if (hud) border(r, line(2), kKeyline);
         break;
     case BEVEL_SUNKEN:
-        // Deliberately draws NO face — a sunken control is a hole in whatever is behind it, and
+        // Deliberately draws NO face: a sunken control is a hole in whatever is behind it, and
         // its fill (track colour, field colour) belongs to the caller.
-        insetTopLeft(r, 3*U, C(0x2c2b2b, 0.47f));
-        border(r, 1*U, kKeyline);
+        insetTopLeft(r, line(3), C(0x2c2b2b, 0.47f));
+        border(r, line(1), kKeyline);
         break;
     case BEVEL_WINDOW:
-        fill(r.origin.x + 4*U, r.origin.y - 4*U, r.size.width, r.size.height, C(0x000000, 0.50f));
+        fill(r.origin.x + line(4), r.origin.y - line(4), r.size.width, r.size.height, C(0x000000, 0.50f));
         fill(r, kWindowFace);
-        border(r, 3*U, kWindowKeyline);
+        border(r, line(3), kWindowKeyline);
         break;
     case BEVEL_CONTENT:
         fill(r, kContentFace);
-        border(r, 1*U, kKeyline);
+        border(r, line(1), kPanelLine);
         break;
     }
+}
+// A button's box: RAISED on `face` with a `drop` pt shadow, or PRESSED on it.
+static void buttonBevel(CGRect r, bool pressed, Color face, int drop) {
+    drawBevel(r, pressed ? BEVEL_PRESSED : BEVEL_RAISED, face, 0.09f, drop, false, [](int n) { return keyline((float)n); });
+}
+void bevel(CGRect r, BevelStyle style) {
+    drawBevel(r, style, style == BEVEL_PRESSED ? kFacePressed : kFaceBottom, 0.09f, 2, false, [](int n) { return keyline((float)n); });
+}
+void hudBevel(CGRect r, BevelStyle style) {
+    drawBevel(r, style, style == BEVEL_PRESSED ? kFacePressed : C(0xc9c9c9, 1.0f), 0.06f, 2, true, [](int n) { return n * u(); });
+}
+
+void titlebarFace(CGRect panel) {
+    const float l = keyline(3), h = tok(TOK_BAR);
+    const CGRect r = CGRectMake(panel.origin.x + l, panel.origin.y + panel.size.height - l - h, panel.size.width - 2.0f * l, h);
+    fill(r, kStripFace);
+    fill(r.origin.x, r.origin.y, r.size.width, keyline(1), kPanelLine);
+}
+
+void categoryHeader(CGRect r, const Label& title) {
+    fill(r, kStripFace);
+    fill(r.origin.x, r.origin.y, r.size.width, keyline(1), kPanelLine);
+    title.draw(r.origin.x + osPt(4), r.origin.y + (r.size.height + title.height()) * 0.5f, kText);
+}
+
+float badgeWidth(const Label& text) { return text.width() + osPt(12); }
+void badge(float x, float yMid, const Label& text, Color face) {
+    const bool dark = face.b > face.r;   // the blue one: white text
+    const CGRect r = CGRectMake(x, yMid - osPt(9), badgeWidth(text), osPt(18));
+    fill(r, face);
+    border(r, keyline(1), C(0x000000, 0.25f));
+    text.drawShadowed(x + osPt(6), yMid + text.height() * 0.5f, dark ? kWhite : kText, dark ? kBlack : kWhite);
+}
+
+void radio(CGRect r, bool on, bool muted) {
+    debugRecord("radio", r);
+    const float U = keyline(1);
+    fill(r, C(0xefefef, 1.0f));
+    insetTopLeft(r, 3*U, C(0x646464, 0.47f));
+    border(r, 2*U, muted ? kTextMuted : kKeyline);
+    if (on) {
+        const float sz = r.size.width * (8.0f / 17.0f), o = (r.size.width - sz) * 0.5f;
+        fill(r.origin.x + o, r.origin.y + o, sz, sz, muted ? kTextMuted : kKeyline);
+    }
+}
+
+void arrowTile(CGRect r, bool pressed, bool muted, const void* focus) {
+    debugRecord("arrow", r);
+    buttonBevel(r, pressed, pressed ? kFacePressed : kFaceBottom, 2);
+    const float sz = r.size.height * 0.75f;
+    icon(UIICON_ARROW_RIGHT, CGRectMake(r.origin.x + (r.size.width - sz) * 0.5f, r.origin.y + (r.size.height - sz) * 0.5f, sz, sz),
+         muted ? kTextMuted : pressed ? kTextPressed : kText);
+    if (focus) { focusAdd(focus, 0, FI_BUTTON, r); focusRing(focus, 0, r); }
 }
 
 // --- icons (U.1) ---------------------------------------------------------------------------
@@ -351,19 +448,22 @@ void icon(int id, CGRect r, Color c) {
 }
 
 // --- text ----------------------------------------------------------------------------------
-// The raster seam (eden_rasterize_text_rgba / the web canvas twin) exposes no measuring call, so
-// wrapping estimates a line's width as chars * kAvgGlyph * pt. 0.52 is a sans-serif average; it
-// over-estimates all-caps and under-estimates "iiii", which for dialog body copy costs at worst
-// one extra break. If a measure ever lands in the seam, use it here and delete this constant.
-// The display face's own figure: Jersey 10 measures 0.34 em on mixed-case labels (stb_truetype,
-// 2026-10-05; Arial measures 0.41 against the 0.52 above), so 0.42 keeps the same headroom.
+// Where no font loaded the seam measures 0, and a character counts as this much of the size.
 static const float kAvgGlyph = 0.52f;
-static const float kAvgGlyphDisplay = 0.42f;
 
-static int potAtLeast(int v) { int p = 32; while (p < v && p < 2048) p <<= 1; return p; }
+// `text`'s width in points at `pt`, measured at the pixel size the raster draws it at.
+static float textWidth(const std::string& text, float pt, Face face) {
+    const float k = uiScale() * eden_ui_raster_density();
+    eden_text_raster_set_face(face);
+    const float w = eden_text_raster_measure(text.c_str(), pt * k) / k;
+    eden_text_raster_set_face(FACE_BODY);
+    return w > 0.0f ? w : text.size() * kAvgGlyph * pt;
+}
+
+static int potAtLeast(int v) { int p = 32; while (p < v) p <<= 1; return p; }
 
 Label::Label() : m_keep(0), m_gen(0), m_density(1.0f), m_pt(15.0f), m_texW(512), m_texH(64),
-                 m_align(UITextAlignmentCenter), m_boxW(0), m_face(FACE_DISPLAY), m_width(0), m_lead(1.28f) {}
+                 m_align(UITextAlignmentCenter), m_boxW(0), m_face(FACE_DISPLAY), m_width(0), m_lead(1.28f), m_style(-1) {}
 Label::~Label() { clear(); }
 
 void Label::clear() {
@@ -381,16 +481,17 @@ void debugRasterStats(int* rerasters, int* staleBlits, bool reset) {
     if (reset) s_rerasters = s_staleBlits = 0;
 }
 void debugNoReraster(bool on) { s_noReraster = on; }
-bool debugRerasterOff() { return s_noReraster; }
 
 // UI.2 (S2): a label is rasterised at the density of the drawable it was built for. Moving the window
 // from a 1x to a 2x monitor keeps the point space (so no relayout re-sets it) but doubles the density:
 // without this the old raster was magnified 2x through NEAREST (or a 2x one minified on the 1x).
 // Re-set from the kept arguments; the text is copied first because set() clears m_text.
 void Label::refresh() const {
-    if (m_lines.empty() || s_noReraster || m_gen == eden_ui_raster_generation()) return;
+    if (m_lines.empty() || s_noReraster) return;
+    const bool rescaled = m_style >= 0 && txt((Txt)m_style) != m_pt;   // a style's label follows the menu scale
+    if (m_gen == eden_ui_raster_generation() && !rescaled) return;
     const std::string text = m_text;
-    const_cast<Label*>(this)->set(text.c_str(), m_pt, m_align, m_boxW, m_face, m_keep);
+    const_cast<Label*>(this)->build(text.c_str(), rescaled ? txt((Txt)m_style) : m_pt, m_align, m_boxW, m_face, m_keep);
     s_rerasters++;
 }
 
@@ -399,21 +500,17 @@ float Label::height() const     { return m_lines.size() * lineHeight(); }
 
 // UI.3: `text` cut at a UTF-8 boundary and "..." appended until it measures <= maxW points.
 std::string Label::ellipsize(const char* text, float pt, Face face, float maxW) {
-    const float s = uiScale(), d = eden_ui_raster_density();
-    eden_text_raster_set_face(face);
-    auto wid = [&](const std::string& t) { return eden_text_raster_measure(t.c_str(), pt * s * d) / (s * d); };
     std::string t = text;
-    if (wid(t) > maxW) {
+    if (textWidth(t, pt, face) > maxW) {
         while (!t.empty()) {
             size_t n = t.size() - 1;
             while (n > 0 && ((unsigned char)t[n] & 0xC0) == 0x80) --n;
             t.resize(n);
             while (!t.empty() && t.back() == ' ') t.pop_back();
-            if (wid(t + "...") <= maxW) break;
+            if (textWidth(t + "...", pt, face) <= maxW) break;
         }
         t += "...";
     }
-    eden_text_raster_set_face(FACE_BODY);
     return t;
 }
 
@@ -422,11 +519,24 @@ void Label::setClip(float maxW) {
     m_clip = maxW;
     if (m_text.empty()) return;
     const std::string text = m_text;
-    set(text.c_str(), m_pt, m_align, m_boxW, m_face, m_keep);
+    build(text.c_str(), m_pt, m_align, m_boxW, m_face, m_keep);
 }
 
-void Label::set(const char* text, float pt, UITextAlignment align, float maxWidth, Face face,
-                int keepLastLines) {
+void Label::set(const char* text, float pt, UITextAlignment align, float maxWidth, Face face, int keepLastLines) {
+    m_style = -1;
+    m_lead = 1.28f;
+    build(text, pt, align, maxWidth, face, keepLastLines);
+}
+
+void Label::set(const char* text, Txt style, UITextAlignment align, float maxWidth, int keepLastLines) {
+    const TextStyle st = textStyle(style);
+    m_style = style;
+    m_lead = st.lead;
+    build(text, osPt(st.pt), align, maxWidth, st.face, keepLastLines);
+}
+
+void Label::build(const char* text, float pt, UITextAlignment align, float maxWidth, Face face,
+                  int keepLastLines) {
     clear();
     m_pt = pt;
     m_align = align;
@@ -443,8 +553,7 @@ void Label::set(const char* text, float pt, UITextAlignment align, float maxWidt
         text = clipped.c_str();
     }
 
-    const float glyph = (face == FACE_DISPLAY ? kAvgGlyphDisplay : kAvgGlyph) * pt;
-    const int perLine = (maxWidth > 0.0f && glyph > 0.0f) ? (int)(maxWidth / glyph) : 1 << 20;
+    auto fits = [&](const std::string& t) { return maxWidth <= 0.0f || textWidth(t, pt, face) <= maxWidth; };
 
     // Greedy word wrap. A single word longer than the line is left long rather than hyphenated —
     // it is a world name or a button label, and clipping one is better than inventing a break.
@@ -456,23 +565,25 @@ void Label::set(const char* text, float pt, UITextAlignment align, float maxWidt
         while (*e && *e != ' ') e++;
         std::string word(p, e - p);
         // The field's mode: a word too long for any line is cut into line-sized pieces.
-        while (keepLastLines > 0 && perLine > 1 && (int)word.size() > perLine) {
-            int room = cur.empty() ? perLine : perLine - (int)cur.size() - 1;
-            while (room > 0 && ((unsigned char)word[(size_t)room] & 0xC0) == 0x80) room--;   // not inside a UTF-8 character
-            if (room <= 0) {
-                if (cur.empty()) {   // a character wider than the line: take it whole, never loop
-                    room = 1;
-                    while ((size_t)room < word.size() && ((unsigned char)word[(size_t)room] & 0xC0) == 0x80) room++;
+        while (keepLastLines > 0 && !fits(word)) {
+            const std::string head = cur.empty() ? "" : cur + " ";
+            size_t room = 0;
+            for (;;) {   // whole UTF-8 characters, as many as fit
+                size_t next = room + 1;
+                while (next < word.size() && ((unsigned char)word[next] & 0xC0) == 0x80) next++;
+                if (next > word.size() || !fits(head + word.substr(0, next))) {
+                    if (room == 0 && cur.empty()) room = std::min(next, word.size());   // one wider than the line: never loop
+                    break;
                 }
-                else { lines.push_back(cur); cur.clear(); continue; }
+                room = next;
             }
-            cur += (cur.empty() ? "" : " ") + word.substr(0, (size_t)room);
+            if (room > 0) cur = head + word.substr(0, room);
             lines.push_back(cur);
             cur.clear();
-            word = word.substr((size_t)room);
+            word = word.substr(room);
         }
-        if (cur.empty())                                       cur = word;
-        else if ((int)(cur.size() + 1 + word.size()) <= perLine) cur += " " + word;
+        if (cur.empty())                  cur = word;
+        else if (fits(cur + " " + word)) cur += " " + word;
         else { lines.push_back(cur); cur = word; }
         p = (*e == ' ') ? e + 1 : e;
     }
@@ -481,14 +592,12 @@ void Label::set(const char* text, float pt, UITextAlignment align, float maxWidt
     if (keepLastLines > 0 && (int)lines.size() > keepLastLines)
         lines.erase(lines.begin(), lines.end() - keepLastLines);
 
-    size_t widest = 0;
-    for (size_t i = 0; i < lines.size(); i++) if (lines[i].size() > widest) widest = lines[i].size();
-
     const float s = uiScale();
-    // POT on purpose: initFromString centres/aligns inside a POT buffer but drawText samples only
-    // the rect asked for, so a non-POT width silently offsets centred text (the trap SettingsMenu
-    // and GLDialog both carry a comment about). Sized in PIXELS, which is pt * scale.
-    m_texW = potAtLeast((int)std::ceil(widest * glyph * s) + 16);
+    // The raster box, in ortho units (pt * scale): as wide as the text, in steps of 32. A power of two would be up
+    // to twice that, and past the raster's cap a box loses density, which blurs the line.
+    float widest = 0.0f;
+    for (const std::string& l : lines) widest = std::max(widest, textWidth(l, pt, face));
+    m_texW = ((int)std::ceil(widest * s) + 16 + 31) / 32 * 32;
     m_texH = potAtLeast((int)std::ceil(pt * s * 1.6f));
     // N.4.8: rasterised at the drawable's real density (texels per ortho unit), so text is 1:1
     // on device pixels instead of magnified through NEAREST. Layout above stays in ortho units.
@@ -496,7 +605,7 @@ void Label::set(const char* text, float pt, UITextAlignment align, float maxWidt
     m_density = density;
 
     // The face is a sticky seam switch, so it is set for exactly these rasters and put back:
-    // every non-kit caller of the raster (statusbar.cpp, SharedList.mm) expects the body face.
+    // every non-kit caller of the raster (statusbar.cpp) expects the body face.
     eden_text_raster_set_face(face);
     for (size_t i = 0; i < lines.size(); i++) {
         m_lines.push_back(new Texture2D(lines[i],
@@ -507,7 +616,7 @@ void Label::set(const char* text, float pt, UITextAlignment align, float maxWidt
         // the two differ, so on the Air 2 (density 1.8) text drew wider than it was measured (X.36).
         const float d = m_lines.back()->density();
         float w = eden_text_raster_measure(lines[i].c_str(), pt * s * d) / (s * d);
-        if (w <= 0.0f) w = lines[i].size() * glyph;
+        if (w <= 0.0f) w = lines[i].size() * kAvgGlyph * pt;
         if (w > m_width) m_width = w;
     }
     eden_text_raster_set_face(FACE_BODY);
@@ -535,8 +644,15 @@ void Label::drawCentered(float cx, float yTop, Color c) const {
     draw(cx - m_texW / (2.0f * uiScale()), yTop, c);
 }
 
+void Label::drawShadowed(float x, float yTop, Color c, Color shadow) const {
+    refresh();
+    const float o = keyline(1);
+    draw(x + o, yTop - o, shadow);
+    draw(x, yTop, c);
+}
+
 void Label::drawChrome(float cx, float yTop, Color c, Color shadow) const {
-    const float o = u();          // the system's 1u text shadow, down-right => +x / -y
+    const float o = m_style >= 0 ? keyline(1) : u();   // down-right => +x / -y
     drawCentered(cx + o, yTop - o, shadow);
     drawCentered(cx, yTop, c);
 }
@@ -552,7 +668,6 @@ static float toastMaxTextWidth() { return safeRect().size.width - du(160); }
 
 static float g_toastLift = 0.0f;
 void Toast::setLift(float pts) { g_toastLift = pts; }
-float Toast::lift() { return g_toastLift; }
 
 Toast::Toast() : m_life(0), m_age(0), m_builtU(0) {}
 
@@ -610,55 +725,48 @@ void Toast::render() const {
 }
 
 // --- Button --------------------------------------------------------------------------------
-Button::Button() : m_pt(15.0f), m_tile(false), m_pressed(false), m_enabled(true), m_muted(false), m_tone(TONE_DEFAULT), m_icon(-1),
-                   m_fitPad(-1.0f), m_maxW(0.0f) {
+Button::Button() : m_asked(TXT_BTN), m_style(TXT_BTN), m_hudPt(0.0f), m_pressed(false), m_enabled(true), m_muted(false), m_small(false), m_tone(TONE_DEFAULT), m_icon(-1),
+                   m_fitPad(-1.0f), m_minW(0.0f), m_maxW(0.0f), m_drop(2) {
     m_rect = CGRectMake(0, 0, 0, 0);
     m_hit = CGRectMake(0, 0, 0, 0);
 }
 Button::~Button() {}
 
-static const float kBtnIcon = 16.0f, kBtnIconGap = 5.0f, kBtnMinW = 64.0f;
+static const float kBtnIcon = 14.0f, kBtnIconGap = 4.0f, kBtnMinW = 44.0f;
 
-// The label is only rasterised once the box is known — its wrap width is the box's. A caller
-// therefore sets text and point size first and the rect last, and every setter is idempotent.
-void Button::rebuildLabel() {
-    // FT.9: the one fit rule. A label that would be wider than its room steps its point size down
-    // (to 70%) until it fits on one line; only below that does a fixed-width button wrap again.
-    // UI.4b: the step stops at the display floor (15 OS pt) too, whichever is higher (never above the
-    // asked size): a shrink-wrapped button ends in "..." there, a fixed one wraps.
-    // A shrink-wrapped button's room is its maxWidth (0 = unbounded), a fixed one's is the rect less
-    // 16u. The step is a function of the text and the width alone, so it never flickers.
-    const float minPt = std::min(m_pt, std::max(m_pt * 0.7f, osPt(15.0f)));
-    const float padW = 2.0f * du(m_fitPad >= 0.0f ? m_fitPad : 9.0f);
-    const float iconW = m_icon >= 0 ? du(kBtnIcon) + du(kBtnIconGap) : 0.0f;
-    if (m_fitPad >= 0.0f) {
-        if (m_text.empty()) { m_label.clear(); m_rect.size.width = fitWidth(); return; }
-        const float room = m_maxW > 0.0f ? m_maxW - padW - iconW : 0.0f;
-        float pt = m_pt;
-        m_label.setClip(0.0f);
-        m_label.set(m_text.c_str(), pt, UITextAlignmentCenter);
-        while (room > 0.0f && m_label.width() > room && pt > minPt) {
-            pt = std::max(pt * 0.92f, minPt);
-            m_label.set(m_text.c_str(), pt, UITextAlignmentCenter);
-        }
-        if (room > 0.0f && m_label.width() > room) m_label.setClip(room);   // UI.3's "..." at the floor
-        m_rect.size.width = fitWidth();
-        if (m_maxW > 0.0f) m_rect.size.width = std::min((float)m_rect.size.width, m_maxW);
-        return;
-    }
-    if (m_text.empty() || m_rect.size.width <= 0.0f) { m_label.clear(); return; }
-    const float room = m_rect.size.width - du(16);
-    float pt = m_pt;
-    m_label.set(m_text.c_str(), pt, UITextAlignmentCenter);
-    if (m_label.width() <= room) return;
-    while (m_label.width() > room && pt > minPt) {
-        pt = std::max(pt * 0.92f, minPt);
-        m_label.set(m_text.c_str(), pt, UITextAlignmentCenter);
-    }
-    if (m_label.width() > room) m_label.set(m_text.c_str(), pt, UITextAlignmentCenter, room);
+// The label is only rasterised once the box is known: its wrap width is the box's. A caller
+// therefore sets the text first and the rect last, and every setter is idempotent.
+void Button::putLabel(float maxW) {
+    if (m_hudPt > 0.0f) m_label.set(m_text.c_str(), m_hudPt, UITextAlignmentCenter, maxW);
+    else m_label.set(m_text.c_str(), m_style, UITextAlignmentCenter, maxW);
 }
 
-// eden-ui.css `.eden-btn--sm`: 9u side padding, min-width 64u, a 16u icon 5u before the label.
+// The one fit rule: a label wider than its room steps down from the large size to the small one, then a
+// shrink-wrapped button ends in "..." and a fixed one wraps. A shrink-wrapped button's room is its maxWidth
+// (0 = unbounded), a fixed one's is the rect less 6 pt a side. Text and width alone decide, so it never flickers.
+void Button::rebuildLabel() {
+    const float padW = 2.0f * osPt(m_fitPad >= 0.0f ? m_fitPad : 6.0f);
+    const float iconW = m_icon >= 0 ? osPt(kBtnIcon) + osPt(kBtnIconGap) : 0.0f;
+    const bool fit = m_fitPad >= 0.0f;
+    if (m_text.empty() || (!fit && m_rect.size.width <= 0.0f)) m_label.clear();
+    else {
+        const float room = fit ? (m_maxW > 0.0f ? m_maxW - padW - iconW : 0.0f) : m_rect.size.width - padW;
+        m_label.setClip(0.0f);
+        m_style = m_asked;
+        putLabel();
+        if (m_style == TXT_BTN_L && (m_small || ((room > 0.0f || !fit) && m_label.width() > room))) { m_style = TXT_BTN; putLabel(); }
+        if (fit && room > 0.0f && m_label.width() > room) m_label.setClip(room);
+        if (!fit && m_label.width() > room) putLabel(room);
+    }
+    if (!fit) return;
+    m_rect.size.width = fitWidth();
+    if (m_maxW > 0.0f) m_rect.size.width = std::min((float)m_rect.size.width, m_maxW);
+}
+
+bool Button::stepsDown(float w) const {
+    return m_asked == TXT_BTN_L && textWidth(m_text, txt(TXT_BTN_L), FACE_STRONG) > w - 2.0f * osPt(6);
+}
+void Button::setSmallText(bool on) { if (on != m_small) { m_small = on; rebuildLabel(); } }
 
 void Button::sizeToFit(float padX) {
     m_fitPad = padX < 0.0f ? 0.0f : padX;
@@ -667,19 +775,25 @@ void Button::sizeToFit(float padX) {
 
 float Button::fitWidth() const {
     float w = m_label.empty() ? 0.0f : m_label.width();
-    if (m_icon >= 0) w += du(kBtnIcon) + (m_label.empty() ? 0.0f : du(kBtnIconGap));
-    w += 2.0f * du(m_fitPad >= 0.0f ? m_fitPad : 9.0f);
-    return std::max(w, du(kBtnMinW));
+    if (m_icon >= 0) w += osPt(kBtnIcon) + (m_label.empty() ? 0.0f : osPt(kBtnIconGap));
+    w += 2.0f * osPt(m_fitPad >= 0.0f ? m_fitPad : 9.0f);
+    return std::max(w, std::max(osPt(kBtnMinW), m_minW));
 }
 
-void Button::setLabel(const char* text, float pt) {
-    m_pt = pt;
+void Button::setLabel(const char* text, Txt style) {
+    m_asked = style;
+    m_hudPt = 0.0f;
+    m_text = text ? text : "";
+    rebuildLabel();
+}
+void Button::setHudLabel(const char* text, float pt) {
+    m_hudPt = pt;
     m_text = text ? text : "";
     rebuildLabel();
 }
 
+void Button::setMinWidth(float w) { if (w != m_minW) { m_minW = w; rebuildLabel(); } }
 void Button::setMaxWidth(float w) { if (w != m_maxW) { m_maxW = w; rebuildLabel(); } }
-void Button::setPointSize(float pt) { m_pt = pt; rebuildLabel(); }
 
 // Only a WIDTH change re-wraps. Screens call setRect() from a per-frame layout(), and until 5.4
 // this rebuilt the label every time — a texture upload (and, since N.4.9, a glFlush) per button
@@ -699,45 +813,32 @@ void Button::setRect(CGRect r) {
 
 bool Button::hit(float x, float y) const { return m_enabled && inBox(m_rect, m_hit, x, y); }
 
-// eden-ui.css tones: positive is --eden-green-play under the 6% white band and --eden-green-500
-// pressed; danger is --eden-red-100 / --eden-red-500 (whose pressed label goes white).
-static const Color kPlayFace   = { 0xa9/255.0f, 0xe4/255.0f, 0xb0/255.0f, 1.0f };
-static const Color kGreen500   = { 0x89/255.0f, 0xc3/255.0f, 0x1f/255.0f, 1.0f };
-static const Color kRed100     = { 0xe8/255.0f, 0xa4/255.0f, 0x9b/255.0f, 1.0f };
-static const Color kCyan100    = { 0xa6/255.0f, 0xe3/255.0f, 0xf0/255.0f, 1.0f };   // TONE_INFO (Get Worlds)
-static const Color kCyan500    = { 0x2a/255.0f, 0xa8/255.0f, 0xc4/255.0f, 1.0f };
-static const Color kRed500     = { 0xc0/255.0f, 0x39/255.0f, 0x2b/255.0f, 1.0f };
+// A tone's face, and its face while pressed (Button::Tone order).
+static const Color kToneFace[][2] = {
+    { rgb(0xcccccc), rgb(0x8c8c8c) },   // DEFAULT
+    { rgb(0xb4dda8), rgb(0x89c31f) },   // POSITIVE
+    { rgb(0xd2aaaa), rgb(0xc0392b) },   // DANGER
+    { rgb(0xa3dded), rgb(0x2aa8c4) },   // INFO
+    { rgb(0xa7a7a7), rgb(0x8c8c8c) },   // CANCEL
+    { rgb(0xa8deaa), rgb(0x89c31f) },   // WORLDS
+};
+static const Color kRedInk = { 0x7a/255.0f, 0x02/255.0f, 0x05/255.0f, 1.0f };   // a destructive label
 
 void Button::render() const {
     debugRecord(m_text.empty() ? "button" : m_text.c_str(), m_rect);
-    debugRecordHit(m_tile ? "tile" : m_text.empty() ? "button" : m_text.c_str(), m_rect, m_hit);
-    bevel(m_rect, m_pressed ? BEVEL_PRESSED : BEVEL_RAISED);
-    if (m_tone != TONE_DEFAULT) {
-        // Re-face inside the keyline (2u) — the bevel's shadow, keyline and far-corner inset stay.
-        const float U = u();
-        const CGRect in = CGRectMake(m_rect.origin.x + 2*U, m_rect.origin.y + 2*U,
-                                     m_rect.size.width - 4*U, m_rect.size.height - 4*U);
-        if (m_pressed) {
-            fill(in, m_tone == TONE_POSITIVE ? kGreen500 : m_tone == TONE_INFO ? kCyan500 : kRed500);
-            insetTopLeft(in, 2*U, C(0x000000, 0.50f));
-        } else {
-            const float band = m_rect.size.height * 0.06f;
-            fill(in.origin.x, in.origin.y, in.size.width, in.size.height - band,
-                 m_tone == TONE_POSITIVE ? kPlayFace : m_tone == TONE_INFO ? kCyan100 : kRed100);
-            insetBottomRight(in, 1*U, C(0x646464, 0.47f));
-        }
-    }
-    // UX.7: hover is a wash inside the keyline (lime on the grey face, white on a toned one).
-    if (m_enabled && !m_pressed && hoverAt(m_rect, m_hit)) {
-        const float U = u();
-        fill(m_rect.origin.x + 2*U, m_rect.origin.y + 2*U, m_rect.size.width - 4*U, m_rect.size.height - 4*U,
-             m_tone == TONE_DEFAULT ? C(0xc6f175, 0.40f) : C(0xffffff, 0.35f));
-    }
+    debugRecordHit(m_hudPt > 0.0f ? "hud" : m_text.empty() ? "button" : m_text.c_str(), m_rect, m_hit, m_asked == TXT_BTN_L ? tok(TOK_BTN_L) : 0.0f);
+    if (m_hudPt > 0.0f) hudBevel(m_rect, m_pressed ? BEVEL_PRESSED : BEVEL_RAISED);
+    else buttonBevel(m_rect, m_pressed, kToneFace[m_tone][m_pressed ? 1 : 0], m_drop);
+    const float k2 = keyline(2);
+    const CGRect in = CGRectMake(m_rect.origin.x + k2, m_rect.origin.y + k2, m_rect.size.width - 2*k2, m_rect.size.height - 2*k2);
+    // UX.7: hover is a wash inside the keyline (lime on a grey face, white on a coloured one).
+    if (m_enabled && !m_pressed && hoverAt(m_rect, m_hit))
+        fill(in, m_tone == TONE_DEFAULT || m_tone == TONE_CANCEL ? C(0xc6f175, 0.40f) : C(0xffffff, 0.35f));
     if (m_enabled) focusAdd(this, 0, s_focusGroup ? FI_TAB : FI_BUTTON, m_rect, m_pressed);
     focusRing(this, 0, m_rect);
     // The icon takes the label's colour, so a press inverts it the way `currentColor` did.
     const Color ink = !m_enabled ? kKeyline
-                    : m_pressed ? (m_tone == TONE_DANGER ? kWhite : kTextPressed) : kText;
+                    : m_pressed ? kTextPressed : m_tone == TONE_DANGER ? kRedInk : kText;
     float cx = m_rect.origin.x + m_rect.size.width * 0.5f;
     if (m_icon >= 0) {
         if (m_label.empty()) {                // an icon tile: the icon IS the content
@@ -747,7 +848,7 @@ void Button::render() const {
             return;
         }
         // Icon + label centred as one group; the label centres on what is left after the icon.
-        const float isz = du(kBtnIcon), gap = du(kBtnIconGap);
+        const float isz = osPt(kBtnIcon), gap = osPt(kBtnIconGap);
         const float group = isz + gap + m_label.width();
         const float gx = cx - group * 0.5f;
         icon(m_icon, CGRectMake(gx, m_rect.origin.y + (m_rect.size.height - isz) * 0.5f, isz, isz), ink);
@@ -757,14 +858,14 @@ void Button::render() const {
     const float yTop = m_rect.origin.y + (m_rect.size.height + m_label.height()) * 0.5f;
     // "Pressed == selected" inverts BOTH the label and its shadow — that inversion is the cue.
     if (!m_enabled) m_label.drawCentered(cx, yTop, kKeyline);
-    else if (m_pressed) m_label.drawChrome(cx, yTop, m_tone == TONE_DANGER ? kWhite : kTextPressed, kBlack);
-    else           m_label.drawChrome(cx, yTop, m_muted ? kTextMuted : kText, kWhite);
+    else if (m_pressed) m_label.drawChrome(cx, yTop, kTextPressed, kBlack);
+    else           m_label.drawChrome(cx, yTop, m_muted ? kTextMuted : ink, kWhite);
 }
 
 // --- Toggle --------------------------------------------------------------------------------
 // The stock art: media/menu_text/ipad~menu_on.png / ipad~menu_off.png (169x50 px, a split pill with
 // its own keyline and bottom-right drop shadow, transparent outside it). The box keeps the PNG's
-// aspect at the 34u design height. Muted (a dependent row whose parent is off) washes the pill, not
+// aspect, 25 pt tall. Muted (a dependent row whose parent is off) washes the pill, not
 // the shadow corners, 55% toward the white content face: lighter but still opaque.
 static const Color kLimeTop    = { 0xc6/255.0f, 0xf1/255.0f, 0x75/255.0f, 1.0f };   // --eden-green-100
 static const Color kLime       = { 0x89/255.0f, 0xc3/255.0f, 0x1f/255.0f, 1.0f };   // --eden-green-500
@@ -779,13 +880,13 @@ bool inRect(CGRect r, float x, float y) {
 
 Toggle::Toggle() : m_on(false), m_muted(false) { m_rect = m_hit = CGRectMake(0, 0, 0, 0); }
 
-float Toggle::designW() { return du(34.0f * kTogglePxW / kTogglePxH); }
-float Toggle::designH() { return du(34); }
+float Toggle::designW() { return osPt(25.0f * kTogglePxW / kTogglePxH); }
+float Toggle::designH() { return osPt(25); }
 
 bool Toggle::hit(float x, float y) const { return inBox(m_rect, m_hit, x, y); }
 
 // Loaded once, on first use, never freed. Not sizeToFit: the PNG sits top-left in a POT texture, so
-// the quad samples only the image's (169/w, 50/h) corner. LINEAR + mips: drawn at ~34u on every
+// the quad samples only the image's (169/w, 50/h) corner. LINEAR + mips: drawn at 25 pt on every
 // screen, minified on some and magnified on others.
 static Texture2D* toggleArt(bool on) {
     static Texture2D* s_art[2] = { NULL, NULL };
@@ -826,7 +927,7 @@ void Toggle::render() const {
 }
 
 // --- Slider --------------------------------------------------------------------------------
-Slider::Slider() : m_min(0), m_max(1), m_step(0), m_value(0), m_dragging(false) {
+Slider::Slider() : m_min(0), m_max(1), m_step(0), m_value(0), m_dragging(false), m_notches(false) {
     m_rect = m_hit = CGRectMake(0, 0, 0, 0);
 }
 
@@ -853,10 +954,10 @@ void Slider::setValue(float v) { m_value = snap(v); }
 
 // The thumb's CENTRE travels the track inset by half a thumb at each end, so min and max put the
 // thumb flush with the track's ends rather than half off them (what a native range input does).
-// The CSS thumb is 16x24u on a 10u track. Those are CAPS here, not sizes: a compact row hands the
+// The thumb is 14x20 pt on a 10 pt track. Those are CAPS here, not sizes: a compact row hands the
 // slider a shorter box, and the thumb and track shrink with it in the same proportions.
-static float thumbH(CGRect r) { return std::min(du(24), (float)r.size.height); }
-static float thumbW(CGRect r) { return thumbH(r) * (16.0f / 24.0f); }
+static float thumbH(CGRect r) { return std::min(osPt(20), (float)r.size.height); }
+static float thumbW(CGRect r) { return thumbH(r) * (14.0f / 20.0f); }
 
 float Slider::valueAt(float x) const {
     const float tw = thumbW(m_rect);
@@ -895,22 +996,36 @@ bool Slider::dragTo(float x) {
 void Slider::render() const {
     debugRecord("slider", m_rect);
     debugRecordHit("slider", m_rect, m_hit);
-    const float th = thumbH(m_rect) * (10.0f / 24.0f);
-    const CGRect track = CGRectMake(m_rect.origin.x, m_rect.origin.y + (m_rect.size.height - th) * 0.5f,
-                                    m_rect.size.width, th);
+    const float th = thumbH(m_rect) * (10.0f / 20.0f);
+    const float U = keyline(1);
+    const CGRect t = thumbRect();
+    const CGRect track = CGRectMake(m_rect.origin.x, m_rect.origin.y + (m_rect.size.height - th) * 0.5f - U,
+                                    m_rect.size.width, th);   // a point below the thumb's centre
     fill(track, kTrack);
     bevel(track, BEVEL_SUNKEN);
-    // The thumb is the small raised bevel (--bevel-raised-sm: 2u keyline, 2u drop, 2u highlight)
-    // on its own 8% face, NOT BEVEL_RAISED's 3u highlight — at 16u wide the full one eats the face.
-    const CGRect t = thumbRect();
-    const float U = u();
+    // The part behind the thumb: amber under a pale lip.
+    const CGRect amber = CGRectMake(track.origin.x + U, track.origin.y + 2*U, t.origin.x - track.origin.x, th - 4*U);
+    fill(amber, C(0xb99d0e, 1.0f));
+    insetTopLeft(amber, 3*U, C(0xf6edc0, 1.0f));
+    insetTopLeft(amber, U, C(0x97917a, 1.0f));
+    if (m_notches && m_step > 0.0f && m_max > m_min) {
+        const float tw = t.size.width, span = m_rect.size.width - tw;
+        const int n = (int)std::lround((m_max - m_min) / m_step);
+        for (int i = 0; i <= n; i++)
+            fill(m_rect.origin.x + tw * 0.5f + span * i / n - U, track.origin.y + 3*U, 2*U, th - 6*U, C(0xffffff, 0.55f));
+    }
+    // The thumb: a 1 pt border, a 2 pt highlight inside it, the far corner dark, three grip lines.
     fill(t.origin.x + 2*U, t.origin.y - 2*U, t.size.width, t.size.height, C(0x000000, 0.25f));
-    const float band = 2*U;   // FT.12: a fixed thin strip, not a share of the thumb's height
-    fill(t.origin.x, t.origin.y, t.size.width, t.size.height - band, kFaceBottom);
-    fill(t.origin.x, t.origin.y + t.size.height - band, t.size.width, band, kFaceTop);
-    insetBottomRight(t, 2*U, C(0x646464, 0.47f));
-    border(t, 2*U, kKeyline);
-    if (!m_dragging && hoverAt(m_rect, m_hit)) fill(t.origin.x + 2*U, t.origin.y + 2*U, t.size.width - 4*U, t.size.height - 4*U, C(0xc6f175, 0.55f));
+    fill(t, m_dragging ? kFacePressed : kFaceBottom);
+    if (!m_dragging) fill(t.origin.x, t.origin.y + t.size.height - 3*U, t.size.width, 3*U, kFaceTop);
+    insetBottomRight(t, 3*U, C(0x646464, 0.47f));
+    border(t, U, kKeyline);
+    for (int i = 0; i < 3; i++) {
+        const float gx = t.origin.x + 4*U, gw = t.size.width - 8*U, gy = t.origin.y + t.size.height - (8 + 2*i) * U;
+        fill(gx, gy, gw, U, kWhite);
+        fill(gx, gy - U, gw, U, C(0x000000, 0.50f));
+    }
+    if (!m_dragging && hoverAt(m_rect, m_hit)) fill(t.origin.x + U, t.origin.y + U, t.size.width - 2*U, t.size.height - 2*U, C(0xc6f175, 0.55f));
     // UX.7: Left / Right are taps one step either side of the thumb (a tap jumps the thumb: beginDrag).
     {
         const float tw = thumbW(m_rect), span = m_rect.size.width - tw, range = m_max - m_min;
@@ -923,91 +1038,25 @@ void Slider::render() const {
     focusRing(this, 0, m_rect);
 }
 
-// --- Stepper -------------------------------------------------------------------------------
-Stepper::Stepper() : m_decGlyph("-"), m_incGlyph("+"), m_glyphPt(0.0f), m_muted(false) { m_rect = CGRectMake(0, 0, 0, 0); }
-
-// The glyphs are sized from the buttons (setRect), so a compact stepper gets compact glyphs.
-void Stepper::setGlyphs(const char* dec, const char* inc) {
-    m_decGlyph = dec ? dec : "-";
-    m_incGlyph = inc ? inc : "+";
-    m_glyphPt = 0.0f;                     // re-rasterise at the next setRect()
-}
-
-void Stepper::setValueText(const char* text, float pt) {
-    m_value.set(text, pt, UITextAlignmentCenter);
-}
-
-// Buttons are square at the rect's height; the well takes what is left between them, with a 4u
-// gap each side so the buttons' drop shadows do not land on the well's keyline.
-void Stepper::setRect(CGRect r) {
-    m_rect = r;
-    const float b = r.size.height;
-    m_dec.setRect(CGRectMake(r.origin.x, r.origin.y, b, b));
-    m_inc.setRect(CGRectMake(r.origin.x + r.size.width - b, r.origin.y, b, b));
-    // Only on a size change: setRect() runs every frame, and a label is a texture upload.
-    const float pt = std::min(du(22), b * 0.9f);
-    if (pt != m_glyphPt) {
-        m_glyphPt = pt;
-        m_dec.setLabel(m_decGlyph.c_str(), pt);
-        m_inc.setLabel(m_incGlyph.c_str(), pt);
-    }
-}
-
-void Stepper::setHitRect(CGRect h) {
-    if (h.size.width <= 0.0f || h.size.height <= 0.0f) {
-        m_dec.setHitRect(CGRectMake(0, 0, 0, 0));
-        m_inc.setHitRect(CGRectMake(0, 0, 0, 0));
-        return;
-    }
-    // Each button keeps its own x-span, grown toward the well to the touch floor (UI.7): the buttons are
-    // token-sized art, and the well between them is not a target.
-    const CGRect d = m_dec.rect(), i = m_inc.rect();
-    const float tf = touchFloor();
-    const float dw = std::max((float)d.size.width, tf), iw = std::max((float)i.size.width, tf);
-    m_dec.setHitRect(CGRectMake(d.origin.x, h.origin.y, dw, h.size.height));
-    m_inc.setHitRect(CGRectMake(i.origin.x + i.size.width - iw, h.origin.y, iw, h.size.height));
-}
-
-void Stepper::render() const {
-    debugRecord("stepper", m_rect);
-    const float b = m_rect.size.height, g = du(4);
-    const CGRect well = CGRectMake(m_rect.origin.x + b + g, m_rect.origin.y,
-                                   m_rect.size.width - 2*b - 2*g, m_rect.size.height);
-    fill(well, kContentFace);
-    bevel(well, BEVEL_SUNKEN);
-    if (!m_value.empty())
-        m_value.drawCentered(well.origin.x + well.size.width * 0.5f,
-                             well.origin.y + (well.size.height + m_value.height()) * 0.5f, m_muted ? kTextMuted : kText);
-    s_focusSuppress++;
-    m_dec.render();
-    m_inc.render();
-    s_focusSuppress--;
-    const CGRect d = m_dec.rect(), i = m_inc.rect();
-    focusAdd(this, 0, FI_STEPPER, m_rect, false, d.origin.x + d.size.width * 0.5f, i.origin.x + i.size.width * 0.5f);
-    focusRing(this, 0, m_rect);
-}
-
 // --- ListRow -------------------------------------------------------------------------------
-// color-mix(in srgb, --eden-green-100 45%, white): the CSS selection tint, resolved.
-static const Color kSelectTint = { 0.45f*0xc6/255.0f + 0.55f, 0.45f*0xf1/255.0f + 0.55f,
-                                   0.45f*0x75/255.0f + 0.55f, 1.0f };
+static const Color kSelectTint = { 0xe4/255.0f, 0xf7/255.0f, 0xbd/255.0f, 1.0f };
 
 ListRow::ListRow() : m_selected(false), m_last(false) { m_chipOn[0] = m_chipOn[1] = false; m_rect = CGRectMake(0, 0, 0, 0); }
 
-void ListRow::setBadges(bool exp, bool mod, float pt) {
+void ListRow::setBadges(bool exp, bool mod) {
     const bool on[2] = { exp, mod };
     static const char* const kName[2] = { "EXP", "MOD" };
     for (int i = 0; i < 2; i++) {
         m_chipOn[i] = on[i];
-        if (on[i]) m_chip[i].set(kName[i], pt, UITextAlignmentLeft, 0.0f, FACE_BODY);
+        if (on[i]) m_chip[i].set(kName[i], TXT_BADGE, UITextAlignmentLeft);
         else m_chip[i].clear();
     }
 }
 
-void ListRow::setTitle(const char* utf8, float pt) { m_title.set(utf8, pt, UITextAlignmentLeft); }
+void ListRow::setTitle(const char* utf8) { m_title.set(utf8, TXT_ROW, UITextAlignmentLeft); }
 
-void ListRow::setDetail(const char* utf8, float pt) {
-    if (utf8 && *utf8) m_detail.set(utf8, pt, UITextAlignmentLeft, 0.0f, FACE_BODY);
+void ListRow::setDetail(const char* utf8) {
+    if (utf8 && *utf8) m_detail.set(utf8, TXT_BODY, UITextAlignmentLeft);
     else m_detail.clear();
 }
 
@@ -1016,227 +1065,263 @@ bool ListRow::hit(float x, float y) const { return inRect(m_rect, x, y); }
 void ListRow::render() const {
     debugRecord("row", m_rect);
     debugRecordHit("row", m_rect, m_rect);
-    const float U = u();
+    debugRecordRow(m_rect);
     const CGRect r = m_rect;
     if (m_selected) {
         fill(r, kSelectTint);
-        fill(r.origin.x, r.origin.y, 4*U, r.size.height, kLime);
     } else if (hoverAt(r, r)) {
         fill(r, C(0xc6f175, 0.22f));           // UX.7: half the selection tint
     }
     focusAdd(this, 0, FI_ROW, r, m_selected);
     focusRing(this, 0, r, true);
-    if (!m_last) fill(r.origin.x, r.origin.y, r.size.width, 1*U, C(0x000000, 0.28f));
+    if (!m_last) fill(r.origin.x, r.origin.y, r.size.width, keyline(1), kPanelLine);
     // UI.3: the title yields to the detail when both are present, and ends in "..." when cut.
     // MB.9: the chips, right-aligned, EXP then MOD; the detail and the title yield to them.
     float chipsW = 0.0f;
     for (int i = 0; i < 2; i++)
         if (m_chipOn[i]) {
-            const float w = m_chip[i].width() + du(12);
-            const float x = r.origin.x + r.size.width - du(10) - chipsW - w;
-            const float h = m_chip[i].height() + du(6);
-            const float y = r.origin.y + (r.size.height - h) * 0.5f;
-            fill(x, y, w, h, i == 0 ? C(0xe8790c, 1.0f) : C(0x2f6fb5, 1.0f));
-            m_chip[i].draw(x + du(6), y + (h + m_chip[i].height()) * 0.5f - du(0.5f), kWhite);
-            chipsW += w + du(6);
+            const float w = badgeWidth(m_chip[i]);
+            badge(r.origin.x + r.size.width - osPt(8) - chipsW - w, r.origin.y + r.size.height * 0.5f, m_chip[i], i == 0 ? kBadgeAmber : kBadgeBlue);
+            chipsW += w + osPt(6);
         }
-    const_cast<Label&>(m_title).setClip(std::max<float>(0.0f, r.size.width - du(20) - chipsW -
-        (m_detail.empty() ? 0.0f : std::min<float>(m_detail.width() + du(14), r.size.width * 0.4f))));
+    const_cast<Label&>(m_title).setClip(std::max<float>(0.0f, r.size.width - osPt(16) - chipsW -
+        (m_detail.empty() ? 0.0f : std::min<float>(m_detail.width() + osPt(14), r.size.width * 0.4f))));
     if (!m_title.empty())
-        m_title.draw(r.origin.x + du(10), r.origin.y + (r.size.height + m_title.height()) * 0.5f, kText);
-    if (!m_detail.empty() && m_title.width() + m_detail.width() + du(34) <= r.size.width + du(14))
-        m_detail.draw(r.origin.x + r.size.width - du(10) - chipsW - m_detail.width(),
+        m_title.drawShadowed(r.origin.x + osPt(8), r.origin.y + (r.size.height + m_title.height()) * 0.5f, kText, kWhite);
+    if (!m_detail.empty() && m_title.width() + m_detail.width() + osPt(34) <= r.size.width + osPt(14))
+        m_detail.draw(r.origin.x + r.size.width - osPt(8) - chipsW - m_detail.width(),
                       r.origin.y + (r.size.height + m_detail.height()) * 0.5f, kTextHint);
 }
 
 // --- ScrollView ----------------------------------------------------------------------------
-ScrollView::ScrollView() : m_pitch(30.0f), m_total(0), m_visible(1), m_first(0), m_viewH(0), m_thumbDrag(false),
-                           m_contentDrag(false), m_contentScrolling(false), m_dragY0(0), m_dragFirst0(0) {
+static const float kRowSliver = 0.05f;                    // points of a row that do not count as showing
+static const float kWholeSlop = 0.6f;                     // points a whole row may lack: under a pixel or so, and nothing of its text
+static const float kGlideTau = 0.325f;                    // seconds for a glide to lose 63 % of its speed
+static const float kGlideMin = 20.0f, kGlideMax = 5000.0f;   // OS points a second: a glide's end, a flick's cap
+static const float kFlickTime = 0.1f;                     // a release's speed is over this long
+static const float kMarkerHold = 0.8f, kMarkerFade = 0.3f;
+
+ScrollView::ScrollView() : m_pitch(30.0f), m_viewH(0), m_off(0), m_vel(0), m_total(0), m_thumbDrag(false), m_contentDrag(false),
+                           m_contentScrolling(false), m_dragY0(0), m_dragOff0(0), m_clock(0), m_marker(0) {
     m_bar = CGRectMake(0, 0, 0, 0);
 }
+ScrollView::~ScrollView() { focusForget(this); }
 
-void ScrollView::setRows(int total, int visible) {
-    m_heights.clear();
+void ScrollView::setRows(int total, float pitch, float viewH) {
+    const float was = m_off;
+    if (m_tops.empty() && m_pitch > 0.0f && pitch != m_pitch) m_off *= pitch / m_pitch;
+    m_tops.clear();
     m_total = total > 0 ? total : 0;
-    m_visible = visible > 0 ? visible : 1;
-    setFirst(m_first);
+    m_pitch = pitch;
+    m_viewH = viewH;
+    move(m_off);
+    m_dragOff0 += m_off - was;
 }
 
 void ScrollView::setRowHeights(const float* heights, int n, float viewH) {
-    m_total = (n > 0 && heights) ? n : 0;
-    m_heights.assign(heights, heights + m_total);
+    if (!heights || n < 0) n = 0;
+    const float was = m_off;
+    std::vector<float> tops((size_t)n + 1, 0.0f);
+    for (int i = 0; i < n; i++) tops[(size_t)i + 1] = tops[(size_t)i] + heights[i];
+    const int at = shownFrom();
+    if (n == m_total && at < n && !m_tops.empty()) {      // the same rows at other heights
+        const float h = m_tops[(size_t)at + 1] - m_tops[(size_t)at];
+        m_off = tops[(size_t)at] + (h > 0.0f ? (m_off - m_tops[(size_t)at]) / h : 0.0f) * heights[at];
+    }
+    m_tops.swap(tops);
+    m_total = n;
     m_viewH = viewH;
-    if (m_heights.empty()) m_visible = 1;
-    setFirst(m_first);
+    move(m_off);
+    m_dragOff0 += m_off - was;
 }
 
-// Whole rows from `first` whose summed height fits the view; at least one, so a row taller than
-// the view still shows (and overflows) instead of the list going blank.
-int ScrollView::visibleFrom(int first) const {
-    int n = 0;
-    float used = 0.0f;
-    for (int i = first; i < m_total; i++) {
-        if (n > 0 && used + m_heights[i] > m_viewH + 0.01f) break;
-        used += m_heights[i];
-        n++;
-    }
-    return n > 0 ? n : 1;
+float ScrollView::maxOffset() const { return std::max(0.0f, contentH() - m_viewH); }
+
+int ScrollView::shownFrom() const {
+    int lo = 0, hi = m_total;                 // the last row whose top is at or above the view's
+    while (hi - lo > 1) { const int mid = (lo + hi) / 2; if (rowTop(mid) <= m_off + kRowSliver) lo = mid; else hi = mid; }
+    return lo;
+}
+int ScrollView::shownTo() const {
+    int i = shownFrom();
+    while (i < m_total && rowTop(i) < m_off + m_viewH - kRowSliver) i++;
+    return i;
 }
 
-// Variable mode: the first row from which everything to the end fits — scrolling stops with the
-// last row at the bottom, not with it alone at the top.
-int ScrollView::maxFirst() const {
-    if (m_heights.empty()) return m_total > m_visible ? m_total - m_visible : 0;
-    float used = 0.0f;
-    int f = m_total;
-    while (f > 0 && (f == m_total || used + m_heights[f - 1] <= m_viewH + 0.01f)) {
-        used += m_heights[f - 1];
-        f--;
-    }
-    return f;
-}
-
+// The drawn offset is whole device pixels, or the text blurs while the list moves.
 float ScrollView::rowOffset(int index) const {
-    if (m_heights.empty()) return (index - m_first) * m_pitch;
-    float y = 0.0f;
-    for (int i = m_first; i < index && i < m_total; i++) y += m_heights[i];
-    return y;
+    const float px = eden_ui_raster_density() * uiScale();
+    return rowTop(std::max(0, std::min(index, m_total))) - std::round(m_off * px) / px;
 }
 
-void ScrollView::setFirst(int f) {
-    if (f > maxFirst()) f = maxFirst();
-    if (f < 0) f = 0;
-    m_first = f;
-    if (!m_heights.empty()) m_visible = visibleFrom(m_first);
+bool ScrollView::wholeRow(int i) const {
+    return i >= 0 && i < m_total && rowTop(i) >= m_off - kWholeSlop && rowTop(i + 1) <= m_off + m_viewH + kWholeSlop;
+}
+int ScrollView::first() const {
+    const int from = shownFrom();
+    return !wholeRow(from) && wholeRow(from + 1) ? from + 1 : from;
+}
+int ScrollView::visible() const {
+    int n = 0;
+    for (int i = first(); wholeRow(i); i++) n++;
+    return std::max(n, 1);
 }
 
-bool ScrollView::scrollBy(int rows) {
-    const int before = m_first;
-    setFirst(m_first + rows);
-    return m_first != before;
+bool ScrollView::move(float to) {
+    const float before = m_off;
+    m_off = std::max(0.0f, std::min(to, maxOffset()));
+    return m_off != before;
 }
+bool ScrollView::setOffset(float points) {
+    m_vel = 0.0f;
+    const bool moved = move(points);
+    if (moved) m_marker = kMarkerHold;
+    return moved;
+}
+bool ScrollView::scrollBy(float rows) { return scrollPoints(rows * (m_tops.empty() ? m_pitch : tok(TOK_ROW))); }
+bool ScrollView::setFirst(int index) { return setOffset(m_total > 0 ? rowTop(std::max(0, std::min(index, m_total))) : 0.0f); }
 
 void ScrollView::ensureVisible(int index) {
-    if (index < 0) return;
-    if (index < m_first) setFirst(index);
-    else if (m_heights.empty()) { if (index >= m_first + m_visible) setFirst(index - m_visible + 1); }
-    else {
-        int f = m_first;                      // the least scroll: advance until index is in view
-        while (f < index && index >= f + visibleFrom(f)) f++;
-        setFirst(f);
-    }
+    if (index < 0 || index >= m_total || wholeRow(index)) return;
+    const float top = rowTop(index), bottom = rowTop(index + 1);
+    setOffset(top < m_off || bottom - top > m_viewH ? top : bottom - m_viewH);
 }
 
-// The thumb's length is the visible fraction, floored at the CSS's 24u min-height; it travels the
-// track in maxFirst() discrete stops. y is UP, so first()==0 puts the thumb at the TOP.
-CGRect ScrollView::thumbRect() const {
-    const float U = u();
-    const CGRect t = CGRectMake(m_bar.origin.x + 2*U, m_bar.origin.y + 2*U,
-                                m_bar.size.width - 4*U, m_bar.size.height - 4*U);
-    if (m_total <= m_visible || t.size.height <= 0.0f) return t;
-    float h = t.size.height * (float)m_visible / (float)m_total;
-    if (h < du(24)) h = std::min(du(24), (float)t.size.height);
-    const float travel = t.size.height - h;
-    const float frac = (float)m_first / (float)maxFirst();
-    return CGRectMake(t.origin.x, t.origin.y + travel * (1.0f - frac), t.size.width, h);
+// The thumb in a track: as long as the share of the content in view, at least `minLen`. y is UP, so offset 0
+// puts it at the TOP.
+CGRect ScrollView::thumbIn(CGRect t, float minLen) const {
+    const float range = maxOffset();
+    if (range <= 0.0f || t.size.height <= 0.0f) return t;
+    const float h = std::min(std::max((float)t.size.height * m_viewH / contentH(), minLen), (float)t.size.height);
+    return CGRectMake(t.origin.x, t.origin.y + (t.size.height - h) * (1.0f - m_off / range), t.size.width, h);
 }
+static CGRect barTrack(CGRect bar) {
+    const float in = keyline(2);
+    return CGRectMake(bar.origin.x + in, bar.origin.y + in, bar.size.width - 2 * in, bar.size.height - 2 * in);
+}
+static const float kThumbMin = 24.0f;
 
-bool ScrollView::hitBar(float x, float y) const { return inRect(m_bar, x, y); }
+bool ScrollView::hitBar(float x, float y) const { return m_bar.size.width > 0.0f && inRect(m_bar, x, y); }
 
 bool ScrollView::barBegin(float y) {
-    const CGRect th = thumbRect();
+    const CGRect th = thumbIn(barTrack(m_bar), osPt(kThumbMin));
     if (y >= th.origin.y && y <= th.origin.y + th.size.height) {
+        m_vel = 0.0f;
         m_thumbDrag = true;
         m_dragY0 = y;
-        m_dragFirst0 = m_first;
+        m_dragOff0 = m_off;
         return false;
     }
-    // On the track: one page toward the pointer, as a native scrollbar's track click does.
-    return scrollBy(y > th.origin.y ? -m_visible : m_visible);
+    // On the track: one page of whole rows toward the pointer, as a native scrollbar's track click does.
+    const float row = m_tops.empty() ? m_pitch : tok(TOK_ROW);
+    const float page = row > 0.0f ? std::max(row, std::floor(m_viewH / row + 0.01f) * row) : m_viewH;
+    return scrollPoints(y > th.origin.y ? -page : page);
 }
 
 bool ScrollView::barDragTo(float y) {
-    if (!m_thumbDrag || maxFirst() <= 0) return false;
-    const CGRect th = thumbRect();
-    const float travel = (m_bar.size.height - 4*u()) - th.size.height;
-    if (travel <= 0.0f) return false;
-    const float rowsPerUnit = (float)maxFirst() / travel;
-    const int before = m_first;
-    setFirst(m_dragFirst0 + (int)lroundf((m_dragY0 - y) * rowsPerUnit));   // finger down = later rows
-    return m_first != before;
+    const CGRect track = barTrack(m_bar);
+    const float travel = track.size.height - thumbIn(track, osPt(kThumbMin)).size.height;
+    if (!m_thumbDrag || travel <= 0.0f) return false;
+    return setOffset(m_dragOff0 + (m_dragY0 - y) * maxOffset() / travel);   // pointer down = later rows
 }
 
 void ScrollView::beginContentDrag(float y) {
     m_contentDrag = true;
-    m_contentScrolling = false;
+    m_contentScrolling = gliding();           // caught: this touch only stops the list, or drags it on
+    m_vel = 0.0f;
     m_dragY0 = y;
-    m_dragFirst0 = m_first;
+    m_dragOff0 = m_off;
+    m_clock = 0.0f;
+    m_samples.assign(1, Sample{ 0.0f, m_off });
 }
 
-// A finger moving UP pulls later rows into view, as a touch list does. Below the slop it is still
-// a tap; once past it, it is a scroll for the rest of the touch even if it comes back.
-// The slop is a third of a row; with variable heights that is the row the drag started on.
-float ScrollView::dragPitch() const {
-    if (m_heights.empty()) return m_pitch;
-    if (m_dragFirst0 >= 0 && m_dragFirst0 < m_total) return m_heights[m_dragFirst0];
-    return m_pitch;
-}
-
+// A finger moving UP pulls later rows into view, as a touch list does. Below the slop it is still a tap; past it
+// it is a scroll for the rest of the touch even if it comes back. The slop itself is not scrolled, or the
+// content would jump by it.
 bool ScrollView::contentDragTo(float y) {
     if (!m_contentDrag) return false;
-    const float dy = y - m_dragY0;
-    if (!m_contentScrolling && std::fabs(dy) < std::max(du(8), dragPitch() * 0.35f)) return false;
-    m_contentScrolling = true;
-    if (m_heights.empty()) {
-        if (m_pitch > 0.0f) setFirst(m_dragFirst0 + (int)lroundf(dy / m_pitch));
-        return true;
+    if (!m_contentScrolling) {
+        const float slop = osPt(8), dy = y - m_dragY0;
+        if (std::fabs(dy) < slop) return false;
+        m_contentScrolling = true;
+        m_dragY0 += dy > 0.0f ? slop : -slop;
     }
-    // Variable mode: walk the real heights from the row the drag started on, moving one row each
-    // time the finger has covered more than half of the next one (what lroundf does above).
-    int f = m_dragFirst0;
-    float left = std::fabs(dy);
-    if (dy > 0.0f) {                          // finger up: later rows
-        while (f < m_total && left > m_heights[f] * 0.5f) { left -= m_heights[f]; f++; }
-    } else {
-        while (f > 0 && left > m_heights[f - 1] * 0.5f) { left -= m_heights[f - 1]; f--; }
-    }
-    setFirst(f);
+    if (move(m_dragOff0 + y - m_dragY0)) m_marker = kMarkerHold;
     return true;
 }
 
-void ScrollView::endDrag() { m_thumbDrag = m_contentDrag = m_contentScrolling = false; }
+void ScrollView::endDrag() {
+    if (m_contentScrolling && !m_samples.empty()) {
+        const float t = m_clock - m_samples[0].t;
+        float v = t > 0.0f ? (m_off - m_samples[0].off) / t : 0.0f;
+        v = std::max(-osPt(kGlideMax), std::min(v, osPt(kGlideMax)));
+        if (std::fabs(v) > 2.0f * osPt(kGlideMin)) m_vel = v;
+    }
+    m_thumbDrag = m_contentDrag = m_contentScrolling = false;
+    m_samples.clear();
+}
+
+void ScrollView::stop() {
+    m_thumbDrag = m_contentDrag = m_contentScrolling = false;
+    m_samples.clear();
+    m_vel = 0.0f;
+}
+
+void ScrollView::update(float etime) {
+    if (etime <= 0.0f) return;
+    m_marker = std::max(0.0f, m_marker - etime);
+    if (m_contentDrag) {
+        m_clock += etime;
+        m_samples.push_back(Sample{ m_clock, m_off });
+        while (m_samples.size() > 2 && m_samples[1].t <= m_clock - kFlickTime) m_samples.erase(m_samples.begin());
+        if (m_contentScrolling) m_marker = kMarkerHold;
+    }
+    if (m_vel == 0.0f) return;
+    const float left = std::exp(-etime / kGlideTau);
+    const float want = m_off + m_vel * kGlideTau * (1.0f - left);   // the decay integrated: the same path at any frame rate
+    m_vel *= left;
+    m_marker = kMarkerHold;
+    move(want);
+    if (m_off != want || std::fabs(m_vel) < osPt(kGlideMin)) m_vel = 0.0f;   // an end, or as good as still
+}
 
 void ScrollView::render() const {
-    if (m_bar.size.width <= 0.0f || m_bar.size.height <= 0.0f) return;
-    debugRecord("scrollbar", m_bar);
-    fill(m_bar, kTrack);
-    bevel(m_bar, BEVEL_SUNKEN);
-    // The thumb: --bevel-raised-sm, the slider thumb's recipe.
-    const CGRect t = thumbRect();
-    const float U = u();
-    fill(t.origin.x + 2*U, t.origin.y - 2*U, t.size.width, t.size.height, C(0x000000, 0.25f));
-    const float band = 2*U;   // FT.12: a fixed thin strip, not a share of the thumb's height
-    fill(t.origin.x, t.origin.y, t.size.width, t.size.height - band, m_thumbDrag ? kFacePressed : kFaceBottom);
-    fill(t.origin.x, t.origin.y + t.size.height - band, t.size.width, band, m_thumbDrag ? kFacePressed : kFaceTop);
-    insetBottomRight(t, 2*U, C(0x646464, 0.47f));
-    border(t, 2*U, kKeyline);
-    if (!m_thumbDrag && maxFirst() > 0 && hoverAt(t, t)) fill(t.origin.x + 2*U, t.origin.y + 2*U, t.size.width - 4*U, t.size.height - 4*U, C(0xc6f175, 0.55f));
-    focusScroll(this, m_bar, m_first > 0, m_first < maxFirst());
+    if (m_bar.size.height <= 0.0f) return;
+    if (m_bar.size.width > 0.0f) {
+        debugRecord("scrollbar", m_bar);
+        fill(m_bar, kTrack);
+        bevel(m_bar, BEVEL_SUNKEN);
+        // The thumb: --bevel-raised-sm, the slider thumb's recipe.
+        const CGRect t = thumbIn(barTrack(m_bar), osPt(kThumbMin));
+        const float U = keyline(1);
+        fill(t.origin.x + 2*U, t.origin.y - 2*U, t.size.width, t.size.height, C(0x000000, 0.25f));
+        const float band = 2*U;   // FT.12: a fixed thin strip, not a share of the thumb's height
+        fill(t.origin.x, t.origin.y, t.size.width, t.size.height - band, m_thumbDrag ? kFacePressed : kFaceBottom);
+        fill(t.origin.x, t.origin.y + t.size.height - band, t.size.width, band, m_thumbDrag ? kFacePressed : kFaceTop);
+        insetBottomRight(t, 2*U, C(0x646464, 0.47f));
+        border(t, 2*U, kKeyline);
+        if (!m_thumbDrag && maxOffset() > 0.0f && hoverAt(t, t)) fill(t.origin.x + 2*U, t.origin.y + 2*U, t.size.width - 4*U, t.size.height - 4*U, C(0xc6f175, 0.55f));
+    } else if (m_marker > 0.0f && maxOffset() > 0.0f) {
+        const float w = osPt(3), in = osPt(3);
+        const CGRect track = CGRectMake(m_bar.origin.x - in - w, m_bar.origin.y + in, w, m_bar.size.height - 2 * in);
+        fill(thumbIn(track, osPt(kThumbMin)), C(0x000000, 0.45f * std::min(1.0f, m_marker / kMarkerFade)));
+    }
+    focusScroll(const_cast<ScrollView*>(this), m_bar, m_off > 0.5f, !atEnd());
 }
 
 // --- TabRail -------------------------------------------------------------------------------
 TabRail::TabRail() : m_n(0), m_sel(0), m_held(-1) { m_rect = CGRectMake(0, 0, 0, 0); }
 
-void TabRail::setTabs(const char* const* labels, int n, float pt) {
+void TabRail::setTabs(const char* const* labels, int n) {
     m_n = n < 0 ? 0 : (n > GLW_MAX_TABS ? GLW_MAX_TABS : n);
-    for (int i = 0; i < m_n; i++) m_tabs[i].setLabel(labels[i], pt);
+    for (int i = 0; i < m_n; i++) { m_tabs[i].setLabel(labels[i]); m_tabs[i].setDrop(1); }
 }
 
 CGRect TabRail::tabRect(int i) const {
     if (i < 0 || i >= m_n) return CGRectMake(0, 0, 0, 0);
-    const float g = du(6);
-    const float w = (m_rect.size.width - g * (m_n - 1)) / (float)m_n;
-    return CGRectMake(m_rect.origin.x + i * (w + g), m_rect.origin.y, w, m_rect.size.height);
+    const float in = keyline(1) + osPt(2), g = osPt(2);   // the frame and its padding, then the gap
+    const float w = (m_rect.size.width - 2.0f * in - g * (m_n - 1)) / (float)m_n;
+    return CGRectMake(m_rect.origin.x + in + i * (w + g), m_rect.origin.y, w, m_rect.size.height);
 }
 
 void TabRail::setRect(CGRect r) {
@@ -1247,12 +1332,25 @@ void TabRail::setRect(CGRect r) {
     for (int i = 0; i < m_n; i++) m_tabs[i].setHitRect(hits[i]);
 }
 
+static CGRect barHit(CGRect art);
+void TabRail::setBarHits() {
+    for (int i = 0; i < m_n; i++) {
+        CGRect h = barHit(tabRect(i));
+        const CGRect had = m_tabs[i].hitRect();   // keep the split between neighbours
+        h.origin.x = had.origin.x;
+        h.size.width = had.size.width;
+        m_tabs[i].setHitRect(h);
+    }
+}
+
 int TabRail::hit(float x, float y) const {
     for (int i = 0; i < m_n; i++) if (m_tabs[i].hit(x, y)) return i;
     return -1;
 }
 
 void TabRail::render() const {
+    const float in = keyline(1) + osPt(2);
+    border(CGRectMake(m_rect.origin.x, m_rect.origin.y - in, m_rect.size.width, m_rect.size.height + 2.0f * in), keyline(1), kPanelLine);
     s_focusGroup = this;                              // UX.7: the rail is one Tab stop
     for (int i = 0; i < m_n; i++) {
         Button& b = const_cast<Button&>(m_tabs[i]);   // pressed is presentation state only
@@ -1263,33 +1361,32 @@ void TabRail::render() const {
 }
 
 // --- RailFrame (U.5) -----------------------------------------------------------------------
-// Lifted unchanged out of SettingsMenu::layout() (U.3), so New World shares it.
+// A frame's bar and what is under it, shared by both frames: the window's 3 pt border, the bar, a gutter.
+static CGRect windowRect(float maxW) {
+    const CGRect sr = safeRect();
+    const float m = tok(TOK_MARGIN), W = std::min((float)sr.size.width - 2.0f * m, maxW);
+    return CGRectMake(sr.origin.x + (sr.size.width - W) * 0.5f, sr.origin.y + m, W, (float)sr.size.height - 2.0f * m);
+}
+static CGRect windowBar(CGRect panel) {
+    const float line = osPt(3), pad = line + osPt(6), barH = tok(TOK_BAR);   // the end buttons sit 6 pt inside the border
+    return CGRectMake(panel.origin.x + pad, panel.origin.y + panel.size.height - line - barH, panel.size.width - 2.0f * pad, barH);
+}
+
 RailFrame railFrame() {
     RailFrame f;
-    // THE PANEL IS FIXED (plan D3): on the constraining axis it is exactly the design frame, since
-    // u() = min(W/783, H/587). UI.7: the margin, the titlebar and its buttons, and the inset are the density
-    // tokens (a pointer keeps the design units: 12u, 29u, 29u, 9u), so a phone gets the same chrome as every
-    // other screen and the rows get the room.
-    // I.2: framed by the safe rect, which is the screen wherever there are no insets.
-    const CGRect sr = safeRect();
-    const float m = tok(TOK_MARGIN);
-    const float W = std::min((float)sr.size.width - 2.0f * m, du(783));
-    const float H = std::min((float)sr.size.height - 2.0f * m, du(587));
-    f.panel = CGRectMake(sr.origin.x + (sr.size.width - W) * 0.5f, sr.origin.y + (sr.size.height - H) * 0.5f, W, H);
-    const bool touch = touchFloor() > 0.0f;
-    const float pad = tok(TOK_INSET), gap = du(6);
-    const float left = f.panel.origin.x + pad, right = f.panel.origin.x + W - pad;
-    const float barH = tok(TOK_BAR), barTop = f.panel.origin.y + H - (touch ? osPt(4) : du(7));
+    f.panel = windowRect(osPt(900));
+    f.titlebar = windowBar(f.panel);
     f.barBtnH = tok(TOK_BAR_BTN);
-    f.titlebar = CGRectMake(left, barTop - barH, right - left - du(6), barH);   // UX.2 (B7): the right-hand action keeps a margin like Back's
-    const float bodyTop = barTop - barH - pad, bodyBot = f.panel.origin.y + pad;
-    f.rail = CGRectMake(left, bodyBot, IconRail::designW(), bodyTop - bodyBot);
-    const float barW = du(18);
-    f.bar = CGRectMake(right - barW, bodyBot, barW, bodyTop - bodyBot);
+    const float pad = tok(TOK_INSET), gap = osPt(4), barW = barColumn(18);
+    const float left = f.panel.origin.x + pad, right = f.panel.origin.x + f.panel.size.width - pad;
+    const float bodyBot = f.panel.origin.y + pad, bodyH = f.titlebar.origin.y - osPt(3) - bodyBot;
+    f.rail = CGRectMake(left, bodyBot, IconRail::designW(), bodyH);
+    f.bar = CGRectMake(right - barW, bodyBot, barW, bodyH);
     const float cx0 = left + IconRail::designW() + gap;
-    f.content = CGRectMake(cx0, bodyBot, right - barW - gap - cx0, bodyTop - bodyBot);
+    f.content = CGRectMake(cx0, bodyBot, right - barW - barColumn(4) - cx0, bodyH);
     return f;
 }
+float barColumn(float pt) { return touchFloor() > 0.0f ? 0.0f : osPt(pt); }
 
 CGRect RailFrame::barButton(float x, float w) const {
     return CGRectMake(x, titlebar.origin.y + (titlebar.size.height - barBtnH) * 0.5f, w, barBtnH);
@@ -1299,7 +1396,16 @@ float RailFrame::titleY(const Label& title) const {
     return titlebar.origin.y + titlebar.size.height - (titlebar.size.height - title.height()) * 0.5f;
 }
 
-void titlebarHit(Button& b) { b.setHitRect(hitFor(b.rect())); }
+// The bar is 35 pt and what is under it starts 3 pt below, so a 44 pt box centred on a button would reach into
+// that: it is moved up, into the window's border, instead.
+static CGRect barHit(CGRect art) {
+    CGRect h = hitFor(art);
+    const float floorY = art.origin.y - (tok(TOK_BAR) - tok(TOK_BAR_BTN)) * 0.5f - osPt(3);
+    if (h.origin.y < floorY) h.origin.y = floorY;
+    return h;
+}
+void titlebarHit(Button& b) { b.setHitRect(barHit(b.rect())); }
+void titlebarHit(TabRail& t) { t.setBarHits(); }
 
 // --- MenuFrame (UI.5) ---------------------------------------------------------------------
 float tokGapBelow(float artH) {
@@ -1312,11 +1418,12 @@ float tokGapBetween(float artH) {
     return std::max(tok(TOK_GUTTER), tf > 0.0f ? tf - artH : 0.0f);
 }
 
-void spreadHits(const std::vector<Button*>& bs, TextField* field) {
+void spreadHits(const std::vector<Button*>& bs, TextField* field, const CGRect* row) {
     if (touchFloor() <= 0.0f) return;
     std::vector<CGRect> h;
     for (size_t i = 0; i < bs.size(); i++) h.push_back(hitFor(bs[i]->rect()));
     if (field) h.push_back(hitFor(field->rect()));
+    if (row) for (CGRect& r : h) { r.origin.y = row->origin.y; r.size.height = row->size.height; }
     if (!h.empty()) splitHits(&h[0], (int)h.size());
     for (size_t i = 0; i < bs.size(); i++) bs[i]->setHitRect(h[i]);
     if (field) field->setHitRect(h[bs.size()]);
@@ -1324,18 +1431,11 @@ void spreadHits(const std::vector<Button*>& bs, TextField* field) {
 
 MenuFrame menuFrame() {
     MenuFrame f;
-    const CGRect sr = safeRect();
-    const float m = tok(TOK_MARGIN);
-    const float W = std::min((float)sr.size.width - 2.0f * m, du(900));
-    const float H = (float)sr.size.height - 2.0f * m;
-    f.panel = CGRectMake(sr.origin.x + (sr.size.width - W) * 0.5f, sr.origin.y + m, W, H);
-    const bool touch = touchFloor() > 0.0f;
-    const float padX = tok(TOK_INSET), padY = touch ? osPt(4) : du(9);
-    const float barH = tok(TOK_BAR);
+    f.panel = windowRect(SCREEN_WIDTH);
+    f.titlebar = windowBar(f.panel);
     f.barBtnH = tok(TOK_BAR_BTN);
-    f.titlebar = CGRectMake(f.panel.origin.x + padX, f.panel.origin.y + H - padY - barH, W - 2.0f * padX, barH);
-    const float bottom = f.panel.origin.y + padY;
-    f.body = CGRectMake(f.titlebar.origin.x, bottom, f.titlebar.size.width, f.titlebar.origin.y - tok(TOK_GUTTER) - bottom);
+    const float pad = tok(TOK_INSET), bottom = f.panel.origin.y + pad;
+    f.body = CGRectMake(f.panel.origin.x + pad, bottom, f.panel.size.width - 2.0f * pad, f.titlebar.origin.y - osPt(3) - bottom);
     return f;
 }
 
@@ -1348,14 +1448,13 @@ float MenuFrame::titleY(const Label& title) const {
 }
 
 // --- IconRail (U.1) ------------------------------------------------------------------------
-// eden-ui.css `.eden-tabrail` + `.eden-btn--tab`: 64u tiles, 6u gap, 4u padding, a 38u icon, the
-// rgba(150,150,150,.55) rail surface under a 1u gray-500 keyline (--bevel-content's inset).
-static const float kRailPad = 4.0f, kRailGap = 6.0f, kRailTile = 64.0f, kRailIcon = 38.0f;
-static const Color kRailFace = { 150/255.0f, 150/255.0f, 150/255.0f, 0.55f };   // --eden-surface-rail
+// 44 pt tiles, 2 pt gap, 3 pt padding, a 30 pt icon cell (its art is 5/6 of that), a 1 pt panel line round them
+// on the window's own face.
+static const float kRailPad = 3.0f, kRailGap = 2.0f, kRailTile = 44.0f, kRailIcon = 30.0f;
 
 IconRail::IconRail() : m_sel(0), m_held(-1) { m_rect = CGRectMake(0, 0, 0, 0); }
 
-float IconRail::designW() { return du(kRailTile + 2 * kRailPad); }
+float IconRail::designW() { return osPt(kRailTile + 2 * kRailPad); }
 
 void IconRail::setTiles(const int* icons, int n) {
     m_icons.assign(icons, icons + (n > 0 && icons ? n : 0));
@@ -1367,69 +1466,42 @@ void IconRail::setTiles(const int* icons, int n) {
 void IconRail::setEnabled(int i, bool e) { if (i >= 0 && i < count()) m_enabled[i] = e ? 1 : 0; }
 bool IconRail::enabled(int i) const      { return i >= 0 && i < count() && m_enabled[i]; }
 
-float IconRail::tileSize() const { return std::max(0.0f, (float)m_rect.size.width - 2 * du(kRailPad)); }
+float IconRail::tileSize() const { return std::max(0.0f, (float)m_rect.size.width - 2 * osPt(kRailPad)); }
 
-// The scroll model is the ScrollView's uniform mode with the tile pitch: a tile "row" is a tile
-// plus its gap, and the last tile's missing gap is what the +gap in the visible count pays for.
+// A tile "row" is a tile plus its gap; the last tile's missing gap is what the +gap in the view height pays for.
 void IconRail::setRect(CGRect r) {
     m_rect = r;
-    const float pitch = tileSize() + du(kRailGap);
-    const float inner = r.size.height - 2 * du(kRailPad) + du(kRailGap);
-    m_scroll.setPitch(pitch);
-    m_scroll.setRows(count(), pitch > 0.0f ? (int)std::floor(inner / pitch + 0.001f) : 1);
+    m_scroll.setRows(count(), tileSize() + osPt(kRailGap), r.size.height - 2 * osPt(kRailPad) + osPt(kRailGap));
 }
 
 CGRect IconRail::tileRect(int i) const {
-    const int k = i - m_scroll.first();
-    if (i < 0 || i >= count() || k < 0 || k >= m_scroll.visible()) return CGRectMake(0, 0, 0, 0);
-    const float t = tileSize(), p = du(kRailPad);
-    const float yTop = m_rect.origin.y + m_rect.size.height - p - k * (t + du(kRailGap));
-    return CGRectMake(m_rect.origin.x + p, yTop - t, t, t);
+    if (i < m_scroll.shownFrom() || i >= m_scroll.shownTo()) return CGRectMake(0, 0, 0, 0);
+    const float t = tileSize(), p = osPt(kRailPad);
+    return CGRectMake(m_rect.origin.x + p, m_rect.origin.y + m_rect.size.height - p - m_scroll.rowOffset(i) - t, t, t);
 }
 
 bool IconRail::hitRail(float x, float y) const { return inRect(m_rect, x, y); }
 
 int IconRail::hit(float x, float y) const {
-    for (int i = m_scroll.first(); i < count() && i < m_scroll.first() + m_scroll.visible(); i++)
+    if (!hitRail(x, y)) return -1;
+    for (int i = m_scroll.shownFrom(); i < m_scroll.shownTo(); i++)
         if (m_enabled[i] && inRect(tileRect(i), x, y)) return i;
     return -1;
 }
 
-// I.6: the rail scrolls by whole tiles with no bar, so on a short screen the last tabs are simply
-// missing. A dark fade over the clipped end of the last/first visible tile plus a chevron says
-// "more this way". The kit has no clipping, so the fade is stacked bands, not a half-cut tile.
-static void railScrollCue(const CGRect& rail, const CGRect& tile, bool down, float inset) {
-    const float U = u();
-    const float fadeH = tile.size.height * 0.38f;
-    const int bands = 6;
-    const float bh = fadeH / bands;
-    for (int i = 0; i < bands; i++) {   // i = 0 innermost; the rail's edge is darkest
-        const float y = down ? tile.origin.y + (bands - 1 - i) * bh : tile.origin.y + tile.size.height - (bands - i) * bh;
-        fill(tile.origin.x, y, tile.size.width, bh + 0.5f, C(0x000000, 0.10f + 0.09f * i));
-    }
-    // The chevron: stacked 2u bars narrowing toward the tip, centred on the rail.
-    const float cx = rail.origin.x + rail.size.width * 0.5f;
-    const float bar = std::max(1.0f, 2.0f * U), w0 = std::max(10.0f * U, inset * 4.0f);
-    const float yEdge = down ? rail.origin.y + inset : rail.origin.y + rail.size.height - inset;
-    for (int k = 0; k < 4; k++) {
-        const float w = w0 - k * 2.0f * bar;
-        if (w <= 0) break;
-        const float y = down ? yEdge + (3 - k) * bar : yEdge - (3 - k) * bar - bar;
-        fill(cx - w * 0.5f, y, w, bar, kText);
-    }
-}
-
 void IconRail::render() const {
     debugRecord("rail", m_rect);
-    fill(m_rect, kRailFace);
-    border(m_rect, 1 * u(), kKeyline);
-    const float isz = du(kRailIcon) * (tileSize() / du(kRailTile));   // the icon scales with the tile
-    for (int i = m_scroll.first(); i < count() && i < m_scroll.first() + m_scroll.visible(); i++) {
+    border(m_rect, keyline(1), kPanelLine);
+    const float isz = osPt(kRailIcon) * (tileSize() / osPt(kRailTile));   // the icon scales with the tile
+    // Clipped at the frame's top and bottom only: a focus ring stands out at the sides.
+    const float line = keyline(1), side = osPt(4);
+    clipTo(CGRectMake(m_rect.origin.x - side, m_rect.origin.y + line, m_rect.size.width + 2 * side, m_rect.size.height - 2 * line));
+    for (int i = m_scroll.shownFrom(); i < m_scroll.shownTo(); i++) {
         const CGRect t = tileRect(i);
         const bool down = m_enabled[i] && (i == m_sel || i == m_held);
-        bevel(t, down ? BEVEL_PRESSED : BEVEL_RAISED);
+        buttonBevel(t, down, down ? kFacePressed : kFaceBottom, 1);
         if (m_enabled[i]) {                           // UX.7
-            if (!down && hoverAt(t, t)) fill(t.origin.x + 2*u(), t.origin.y + 2*u(), t.size.width - 4*u(), t.size.height - 4*u(), C(0xc6f175, 0.40f));
+            if (!down && hoverAt(t, t)) fill(t.origin.x + keyline(2), t.origin.y + keyline(2), t.size.width - keyline(4), t.size.height - keyline(4), C(0xc6f175, 0.40f));
             s_focusGroup = this;
             focusAdd(this, i, FI_TAB, t, i == m_sel);
             s_focusGroup = NULL;
@@ -1437,20 +1509,16 @@ void IconRail::render() const {
         }
         // Disabled is design-system.md's "solid chrome, grey ink": the CSS's grayscale(1) of an
         // already grey tile is exactly a muted icon.
-        const Color ink = !m_enabled[i] ? kTextMuted : down ? kTextPressed : kText;
+        const Color ink = !m_enabled[i] ? kTextMuted : down ? kTextPressed : kKeyline;
         icon(m_icons[i], CGRectMake(t.origin.x + (t.size.width - isz) * 0.5f,
                                     t.origin.y + (t.size.height - isz) * 0.5f, isz, isz), ink);
     }
-    const int last = m_scroll.first() + m_scroll.visible() - 1;
-    if (count() > m_scroll.visible()) {   // I.6
-        if (last < count() - 1) railScrollCue(m_rect, tileRect(last), true, du(kRailPad) * 0.5f);
-        if (m_scroll.first() > 0) railScrollCue(m_rect, tileRect(m_scroll.first()), false, du(kRailPad) * 0.5f);
-    }
+    clipOff();
 }
 
 void progressBar(CGRect r, float frac, float phase) {
     fill(r, kTrack);
-    const float U = u();
+    const float U = keyline(1);
     const CGRect in = CGRectMake(r.origin.x + 2*U, r.origin.y + 2*U, r.size.width - 4*U, r.size.height - 4*U);
     float x = in.origin.x, w;
     if (frac < 0.0f) {                       // indeterminate: a third-width block ping-pongs

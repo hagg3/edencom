@@ -912,6 +912,44 @@ int run_evict_selftest() {
         g_autosave_seconds = 60;
     }
 
+    // ---- OPT.F12: a jump's frame stops reading columns when its time is up, but never short of the 3x3
+    // the player stands in. A cap of ~0 makes that exact: 9 columns land in the first frame, no more.
+    {
+        const double cap0 = Terrain::streamFrameMs;
+        auto resident = [&](float px, float pz, bool nearOnly) {
+            const int ox = windowOriginChunk(px), oz = windowOriginChunk(pz);
+            const int pcx = (int)px / CHUNK_SIZE, pcz = (int)pz / CHUNK_SIZE;
+            int n = 0;
+            for (int x = 0; x < CHUNKS_PER_SIDE; ++x)
+                for (int z = 0; z < CHUNKS_PER_SIDE; ++z) {
+                    const int cx = ox + x, cz = oz + z;
+                    if (nearOnly && (std::abs(cx - pcx) > 1 || std::abs(cz - pcz) > 1)) continue;
+                    const TerrainChunk* c = t->chunkTable[threeToOne(cx, 0, cz)];
+                    n += c && c->pbounds[0] == cx * CHUNK_SIZE && c->pbounds[2] == cz * CHUNK_SIZE;
+                }
+            return n;
+        };
+        eden_console_teleport(X0, Y0, Z0);
+        tick(300);
+        const float J = (float)(CHUNK_SIZE * CHUNKS_PER_SIDE * 2);   // shares no column; 3 windows leaves the map at radius 16
+        const int bulk0 = g_bulk_reloads, cuts0 = g_stream_time_cuts;
+        Terrain::streamFrameMs = 1e-6;
+        eden_console_teleport(X0 + J, Y0, Z0);
+        tick(1);
+        const int first = resident(X0 + J, Z0, false), nearby = resident(X0 + J, Z0, true);
+        tick(1);
+        const int second = resident(X0 + J, Z0, false);
+        Terrain::streamFrameMs = cap0;
+        const int cuts = g_stream_time_cuts - cuts0;
+        tick(300);
+        const int all = resident(X0 + J, Z0, false);
+        std::snprintf(d, sizeof(d), "bulk +%d, frame 1: %d columns (%d of the 3x3), frame 2: %d, cuts %d; then %d of %d",
+                      g_bulk_reloads - bulk0, first, nearby, second, cuts, all, CHUNKS_PER_SIDE * CHUNKS_PER_SIDE);
+        check(g_bulk_reloads == bulk0 + 1 && first == 9 && nearby == 9 && second == 10 && cuts == 2 &&
+                  all == CHUNKS_PER_SIDE * CHUNKS_PER_SIDE,
+              "OPT.F12: a jump's frame is time-capped, the 3x3 around the player always lands", d);
+    }
+
     std::printf("[eden-evict] %s (%d failure(s))%s\n", g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures,
                 g_opt.evictMutate.empty() ? "" : (" [mutation " + g_opt.evictMutate + "]").c_str());
     return g_selftestFailures ? 1 : 0;

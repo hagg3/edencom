@@ -2,18 +2,8 @@
 //  GLDialog.h
 //  Eden
 //
-//  A centred modal drawn in the engine's own GL UI. It replaces the five UIAlertViews the original
-//  game used (Classes/Alert.mm) for hosts that have no native dialog layer — i.e. the native
-//  SDL build, iOS/Android, and the web build's `legacy_menu` fallback.
-//
-//  Phase N Stage 5.1: the hand-rolled dark panel is gone; this is now the FIRST consumer of the
-//  GL widget kit (Classes/GLWidgets.h) and it renders the design system's "Alert-2Stack" —
-//  a light beveled window with a display-face title, an optional wrapped body sentence, and a
-//  TWO-COLUMN button grid whose odd last button (in practice "Cancel") spans the full width.
-//
-//  The web build's DEFAULT UI does not use this: web-port-final:web/src/seam/seam_link_stubs.mm overrides
-//  showAlertWorldType()/showAlertWarpHome() with DOM overlays and never calls GLDialog::show(),
-//  so GLDialog::active() is permanently false there and World::render/update skip it.
+//  A centred modal in the widget kit (Classes/GLWidgets.h): a light beveled window with a title, an optional
+//  wrapped body and large buttons. The last button is the safe one ("Cancel"): grey, and what Escape picks.
 //
 //  Not a general modal stack: one dialog at a time, a C-function callback. The callback fires
 //  AFTER the dialog closes and MAY call show() again (the native world-type -> world-height flow
@@ -31,8 +21,9 @@ public:
     static GLDialog* getDialog();
     static bool active();
 
-    // `buttons` is an array of `n` (1..GLDIALOG_MAX_BUTTONS) NUL-terminated ASCII strings, laid
-    // out left-to-right in two columns, top-to-bottom; an odd final button spans both columns.
+    // `buttons` is an array of `n` (1..GLDIALOG_MAX_BUTTONS) NUL-terminated ASCII strings. Where each is
+    // drawn: one fills the width; two sit side by side, the LAST on the left; three or more stack top to
+    // bottom, or make two columns (an odd last one spanning both) when a stack would not fit.
     // `body` may be NULL — one or two plain sentences explaining the choice, wrapped to the panel.
     // `cb` is invoked once, with the chosen button index [0, n), after the dialog has closed.
     static void show(const char* title, const char* body,
@@ -42,8 +33,7 @@ public:
     // show (on iOS that raises the system keyboard). Return chooses button 0, Escape the LAST
     // button — so pass the confirm first and "Cancel" last, which the grid already wants. `cb`
     // gets the chosen index and the field's UTF-8 text (valid only during the call). Check
-    // textEntryAvailable() first: on a host without GL text input (web) the field cannot be typed
-    // into, and the caller should not offer the action at all.
+    // textEntryAvailable() first: on a host without text input the caller should not offer the action.
     // `lines` > 1 (D.4b) makes the field multi-line: it wraps, shows that many lines, and scrolls
     // with the caret -- for texts longer than a line (a sign's 95 bytes, a script's 511).
     static void prompt(const char* title, const char* body, const char* initialText, int maxBytes,
@@ -86,9 +76,8 @@ private:
     GLDialog();
     void reset();
     void layout();
-    float m_layoutU;                                // u() the last layout ran at: a point-space change re-lays out
+    float m_layoutU;                                // osPt(1) the last layout ran at: a menu scale change re-lays out
     void choose(int j);
-    void layoutFooter(float px, float pad, float innerW, float py);
     void endOwned(int why);
 
     bool  m_active;

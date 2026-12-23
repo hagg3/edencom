@@ -63,7 +63,8 @@ enum UIIcon {
     UIICON_MUSIC = 55,
     UIICON_BOOK = 56,
     UIICON_COINS = 57,
-    UIICON_COUNT = 58,
+    UIICON_ROTATE_CW = 58,
+    UIICON_COUNT = 59,
     UIICON_FALLBACK = UIICON_SETTINGS
 };
 
@@ -132,6 +133,7 @@ static const char* const kUIIconNames[UIICON_COUNT] = {
     "music",
     "book",
     "coins",
+    "rotate-cw",
 };
 static inline int uiIconByName(const char* name) {   // -1 = no such icon in this build
     for (int i = 0; i < UIICON_COUNT; ++i) {

@@ -5,7 +5,7 @@
 // but the timers off (the default -- only a harness turns them on) a hook is one branch on a bool.
 // With g_pass.finish set, each pass boundary calls glFinish first, so a pass's time is an UPPER
 // BOUND that includes its GPU work; the frame it measures is no longer a normal frame.
-// Passes nest (P_R_OPAQUE contains P_R_CULL, P_R_CHUNKS, P_R_OBJECTS, P_R_SKY): a parent's time
+// Passes nest (P_R_OPAQUE contains P_R_CULL, P_R_CHUNKS, P_R_OBJECTS, P_R_SKY, P_R_HORIZON): a parent's time
 // includes its children's. Usage: native/README.md "--pass-probe"; doc: docs/rendering.md
 // "Per-pass instruments". Header-only (C++17 inline variable), like F3Timing.h.
 #ifndef PASS_TIMERS_H
@@ -37,6 +37,8 @@ enum EdenPass {
     P_PRESENT,       // the native seam's present/swap -- with vsync off, time blocked here is the GPU proxy
     P_U_STREAM,      //   OPT.0, inside P_U_MESH: Terrain::landColumn (evict-save, read + decode + publish a column)
     P_U_LIGHT,       //   OPT.0, inside P_U_MESH: light_syncLandedColumns (re-light around landed columns)
+    P_U_HORIZON,     //   RD.7: horizon::update (grid fill, patch meshes, uploads)
+    P_R_HORIZON,     //     RD.7: horizon::render, inside P_R_OPAQUE
     P_COUNT
 };
 
@@ -67,7 +69,7 @@ static inline bool pexp(int bit) { return eden_power_exp(bit) != 0; }
 static const char* const kEdenPassNames[P_COUNT] = {
     "update", "u_terrain", "u_hud", "u_creatures", "u_player", "u_effects", "u_mesh", "u_upload",
     "render", "r_setup", "r_opaque", "r_cull", "r_chunks", "r_objects", "r_sky", "r_models",
-    "r_signs", "r_transparent", "r_tchunks", "r_effects", "r_upscale", "r_hud", "present", "u_stream", "u_light",
+    "r_signs", "r_transparent", "r_tchunks", "r_effects", "r_upscale", "r_hud", "present", "u_stream", "u_light", "u_horizon", "r_horizon",
 };
 
 struct PassState {

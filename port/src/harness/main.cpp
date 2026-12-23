@@ -25,7 +25,7 @@
 //                        someone sitting at the keyboard, and that is not a regression test.
 //   --shot[=PREFIX]      opens a REAL WINDOW and writes BMP captures of three screens — the main
 //                        menu, the in-world HUD and the in-game (ESC) panel — as
-//                        PREFIX-menu.bmp / -kit.bmp (U.1: every GL kit control, every state) /
+//                        PREFIX-menu.bmp / -kit.bmp + -kit-parts.bmp (every GL kit control, every state) /
 //                        -settings.bmp (+ -settings-pN.bmp per page) /
 //                        -keybinds.bmp / -hud.bmp / -pausemenu.bmp / -dialog.bmp /
 //                        -menu-world.bmp / -rename.bmp (default prefix eden-shot), -hud-sign.bmp / -sign-prompt.bmp,
@@ -45,7 +45,7 @@
 //                        double-binding still fires both of its actions, and that reset restores.
 //                        Headless.
 //   --ui-selftest        Stage 5.4 + N.4.5: the GL settings widgets (toggle tap, slider drag,
-//                        enum stepper) through real pointer events at the rects the screen
+//                        radio page) through real pointer events at the rects the screen
 //                        reports; GLW::TextField through pushed SDL text/key events (UTF-8
 //                        backspace, the byte cap, Return, Escape); and the world rename, checked
 //                        on disk — only WorldFileHeader::name may change; the N.5.11 toast's
@@ -88,7 +88,8 @@
 //                        20 s run streaming keeps up with (run at --radius=9 and --radius=16).
 //   --gamepad-selftest   Stage 2: attaches an SDL VIRTUAL gamepad, drives its sticks/buttons, and
 //                        asserts the engine moved — so it needs no physical controller and runs
-//                        headless. Native counterpart of web-port-final:web/tools/headless-gamepad-test.js.
+//                        headless. Also: menu and picker buttons, held buttons on unplug, a second pad
+//                        taking over; gates.sh runs it again with --touch-profile. Native counterpart of web-port-final:web/tools/headless-gamepad-test.js.
 //   --load-fail-selftest QA.6: a world whose file-header CRC is flipped is refused (status bar says why), and
 //                        the next, good world in the same process reaches PLAY.
 //   --save-fail-selftest QA.5: a save that fails (RLIMIT_FSIZE at the file's size, SIGXFSZ ignored: EFBIG,
@@ -123,6 +124,7 @@
 //                        OPT.4: --perf-scenario=load (the world opened three times, every frame of the load kept) and
 //                        =tour (one tagged play session) end with the worst 1 % of frames and the pass that owns each
 //                        (port/tools/perf-tour-table.py); EDEN_PERF_ALLOC=1 adds malloc counts per frame (macOS).
+//                        RD.7e: --perf-scenario=horizon --horizon=near|far times the horizon's fill and backfill.
 //   --rejoin-selftest[=N] X.32: N (default 8) enter/leave cycles of one world (weather + atmosphere on), then
 //                        at the menu each time: R::'s texture ledger saw no STALE texDestroy, and the UI icon
 //                        atlas's name is still live and owned by ui_icons.png. Headless (the null backend never
@@ -149,6 +151,8 @@
 //   --empty-shortcut=0   Stage R / R.2's A/B lever: 0 restores the pre-R.2 mesh scheduling (all-air
 //                        chunks scanned and counted against the bulk-reload budget). Default 1.
 //   --mesh-frame-ms=MS   OPT.F1: the mesh pass's time cap a frame (default 6; 0 = only the chunk budget).
+//   --stream-frame-ms=MS OPT.F12: a bulk reload's column-read time cap a frame, counted from before its save
+//                        (default 4; 0 = only the chunk budget, and the mesh pass keeps its whole cap).
 //   --read-budget-bands=0  Stage R / R.2b's A/B lever: 0 restores the stock column-read budget
 //                        (BULK_RELOAD_CHUNK_BUDGET/CHUNKS_PER_COLUMN columns a frame) instead of
 //                        counting a landed column by its occupied bands. Default 1.
@@ -260,6 +264,8 @@
 //                        FIX.2: a chunk filled with a 3-D
 //                        checkerboard + 1/4 small-block hosts (> 65,536 opaque vertices) draws every visible
 //                        face through the u32 quad list; --render-mutate=u16cap (the u16 list) must FAIL it.
+//                        UI.23: --render-mutate=clipleak (R::clearClip does nothing) must FAIL the invariants.
+//                        RD.7c: so must --render-mutate=depthleak (R::depthRange(0, 1) does nothing) with the horizon on.
 //   --lit-oracle[=DIR]   G.5b-4, macOS window: the lit program vs real fixed-function GL (a CGL legacy
 //                        context), seven scenes, max delta 2/255; DIR gets each scene's two BMPs.
 //   --light-selftest     R.3: lightbox place/repaint/break (incl. saturation, the y clip and the
@@ -282,6 +288,16 @@
 //                        back (each must FAIL).
 //   --smallblocks-selftest=budget MB.3: writes the vertex-budget fixture (A street, A' its full-block twin, B
 //                        the worst chunk) to ../TESTERS/mb/budget/ and prints their counts and B's rebuild ms.
+//   --horizon-selftest   RD.7b: the horizon's cells (Classes/Horizon). The cell rule on made-up columns and against
+//                        the baked asset, the generators, the toroidal grid, then worlds in --docs: Off holds
+//                        nothing, a save updates exactly its columns, a reopen reads them back, the `.emod` is
+//                        byte-identical with the horizon on and off, a multiplayer session turns it off. RD.7c: the
+//                        patch meshes leave no slit at any LOD seam, the hole is the meshed columns, photo mode's fog.
+//   --horizon=off|near|far  RD.7c: draw the land past the voxels, to 512 or 1024 blocks round where the world was
+//                        entered (it does not follow the player yet). NOT stored; off in multiplayer.
+//   --horizon-shot[=PREFIX]  RD.7c, a REAL WINDOW: the default map from --at looking --look, at that height and from the
+//                        ground, in play and photo mode, with the horizon off, near and far: PREFIX-<off|near|far>-
+//                        <high|low>-<play|photo>.bmp (12). --radius= is the voxels' render distance.
 //   --ring-light-selftest B.5b-1c: per-column light under ring streaming, in one process (the CI form
 //                        of port/tools/ring-light-gate.sh). Lightbox lattice + night sky (as
 //                        --light-lattice), then a +x and a +z 160-block walk; the walked window's light
@@ -326,6 +342,7 @@
 //                        skip and counts any that were not empty. Reported on `.chunkstate`.
 //   --bundled-map-selftest  Stage S / S.6: every column of the bundled map `Eden.emod` read back
 //                        through the store (--bundled-emod=PATH; default: beside the executable). 0 damaged.
+//                        Also loads the horizon's `eden-4.png` from the bundle.
 //   --net-selftest       MP.1: the multiplayer TCP seam (port/src/net): the `\n` framer (8 KB cap, 64 MB for
 //                        `SNAPZ:`), base64, the SNAPZ codec and a loopback socket round trip against an in-process
 //                        mock. --server=host:port adds a live leg on a local `edenserver`.
@@ -435,6 +452,7 @@
 #endif
 #include <SDL3/SDL_messagebox.h>
 #include "../../../Classes/ContentPack.h"   // K.2-3: the stock pack, loaded before any mode
+#include "../../../Classes/Horizon.h"       // RD.7a: --bundled-map-selftest loads the horizon asset
 
 
 using namespace harness;
@@ -616,7 +634,7 @@ static const char* const kModeHelp[][2] = {
     {"--newblocks-selftest", "the 2026 block ids build and draw"},
     {"--packs-selftest", "mod packs at run time"},
     {"--pack-selftest=DIR", "the stock pack equals a fresh compile; bad packs in DIR are refused"},
-    {"--photo-selftest", "the in-game photo PNG encoder"},
+    {"--photo-selftest", "the in-game photo PNG encoder and photo mode's fog"},
     {"--props-selftest", "World Properties"},
     {"--recolor-selftest", "block recolouring"},
     {"--registry-selftest", "the block registry and per-world palette"},
@@ -626,6 +644,8 @@ static const char* const kModeHelp[][2] = {
     {"--settings-selftest", "every settings row and what it writes"},
     {"--shadow-selftest", "baked top-face shadows"},
     {"--signs-selftest", "signs: model, rendering, tool"},
+    {"--horizon-selftest", "the horizon: cell rule, generators, save hook, backfill, same save bytes, meshes, hole"},
+    {"--horizon-shot", "the horizon off/near/far, high/low, play/photo"},
     {"--smallblocks-selftest", "small blocks: host store, save and reload, every .eden output drops them"},
     {"--touch-selftest", "touch events reach the HUD"},
     {"--trailer-selftest", "the sign and command-block trailer model"},
@@ -770,6 +790,16 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--light-selftest")) { g_opt.mode = "light-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--light-selftest=modes")) { g_opt.mode = "light-modes-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--evict-selftest")) { g_opt.mode = "evict-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--horizon-selftest")) { g_opt.mode = "horizon-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--horizon-shot"))   g_opt.mode = "horizon-shot";
+        else if (starts_with(a, "--horizon-shot="))   { g_opt.mode = "horizon-shot"; g_opt.shot = a + 15; }
+        else if (starts_with(a, "--horizon=")) {
+            const char* m = a + 10;
+            if (!std::strcmp(m, "off")) eden_horizon_set_override(0);
+            else if (!std::strcmp(m, "near")) eden_horizon_set_override(1);
+            else if (!std::strcmp(m, "far")) eden_horizon_set_override(2);
+            else { std::fprintf(stderr, "[eden] --horizon= takes off|near|far\n"); return 2; }
+        }
         else if (!std::strcmp(a, "--smallblocks-selftest")) { g_opt.mode = "smallblocks-selftest"; g_opt.headless = true; }
         else if (starts_with(a, "--smallblocks-selftest=")) { g_opt.mode = "smallblocks-selftest"; g_opt.headless = true; g_opt.smallSub = a + 23; }
         else if (starts_with(a, "--mesh-mutate="))   g_opt.meshMutate = a + 14;
@@ -851,6 +881,7 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--world-format="))   { /* S.8: ignored -- every world is an .emod */ }
         else if (starts_with(a, "--radius="))         eden_setenv("EDEN_WINDOW_RADIUS", a + 9);
         else if (starts_with(a, "--upgrade-256z="))   eden_setenv("EDEN_UPGRADE_256Z", atoi(a + 15) ? "1" : "0");
+        else if (starts_with(a, "--stream-frame-ms=")) Terrain::streamFrameMs = atof(a + 18);
         else if (starts_with(a, "--mesh-frame-ms=")) Terrain::meshFrameMs = atof(a + 16);
         else if (starts_with(a, "--empty-shortcut=")) { extern bool g_empty_shortcut; g_empty_shortcut = atoi(a + 17) != 0; }
         else if (std::strcmp(a, "--empty-selfcheck") == 0) eden_debug_set_empty_selfcheck(1);
@@ -873,7 +904,8 @@ static int parse_one_arg(const char* a) {
             struct Dev { const char* n; int w, h; float l, t, r, b; };
             static const Dev kDev[] = {
                 {"iphone16", 852, 393, 59, 0, 59, 21}, {"iphone16promax", 932, 430, 59, 0, 59, 21},
-                {"iphonese", 667, 375, 0, 0, 0, 0},    {"ipadair2", 1024, 768, 0, 0, 0, 0},
+                {"iphonese", 667, 375, 0, 0, 0, 0},    {"iphonese1", 568, 320, 0, 0, 0, 0},
+                {"ipadair2", 1024, 768, 0, 0, 0, 0},
                 {"ipadpro11", 1194, 834, 0, 0, 0, 20},
             };
             bool found = false;
@@ -882,7 +914,7 @@ static int parse_one_arg(const char* a) {
                 g_opt.safeL = d.l; g_opt.safeT = d.t; g_opt.safeR = d.r; g_opt.safeB = d.b; found = true;
                 eden_native_set_safe_area_override(d.l, d.t, d.r, d.b);
             }
-            if (!found) std::fprintf(stderr, "[eden] unknown --device=%s (iphone16 iphone16promax iphonese ipadair2 ipadpro11)\n", a + 9);
+            if (!found) std::fprintf(stderr, "[eden] unknown --device=%s (iphone16 iphone16promax iphonese iphonese1 ipadair2 ipadpro11)\n", a + 9);
         }
         else if (starts_with(a, "--window=")) {
             // Phase N Stage 4.3. The letterbox fit can only be exercised where the window's aspect
@@ -964,7 +996,10 @@ static int eden_main_after_args(int argc, char** argv) {
                        !std::strcmp(g_opt.mode, "sky-shot"))) {
         if (eden_atmo_override() < 0) eden_atmo_set_override(0);
         if (eden_weather_override() < 0) eden_weather_set_override(0);
+        if (eden_horizon_override() < 0) eden_horizon_set_override(0);   // RD.7f: nor the horizon (--horizon=)
     }
+    // RD.7f: its mist leg counts chunks culled past the voxels' own fog end.
+    if (g_opt.mode && !std::strcmp(g_opt.mode, "weather-selftest") && eden_horizon_override() < 0) eden_horizon_set_override(0);
     // LM.1: the lamp light profile for this run (no world is loaded yet, so this only sets it). r18 is
     // New Dawn at radius 18, one past the cap; --lamp-radius= sets New Dawn's radius (clamped to 17).
     // Forced, not set: a world load's light_setWorldProfile (LM.3) would otherwise put Legacy back and the leg would pass.
@@ -1200,7 +1235,26 @@ static int eden_main_after_args(int argc, char** argv) {
             int n = 0;
             int bad = fmh_selftestReadAll(g_opt.bundledEmod.c_str(), &n);
             std::printf("[bundled-map] %d columns compared, %d differ -> %s\n", n, bad, bad == 0 ? "ALL PASS" : "FAILURES");
-            rc = bad == 0 ? 0 : 1;
+            // RD.7a: the horizon's baked cells load from the bundle. Fixed cells off the diagonal pin the
+            // channel order and x/z orientation (`emod.py verify-horizon` checks every cell of the bake).
+            horizon::DefaultMap hm;
+            std::string err;
+            int hbad = 0;
+            if (!hm.load(eden_bundle_path("eden-4.png"), &err)) {
+                std::printf("[bundled-map] FAIL horizon asset: %s\n", err.c_str());
+                hbad = 1;
+            } else {
+                static const int want[][5] = {{10, 200, 47, 2, 36}, {200, 10, 20, 2, 36}, {360, 360, 18, 20, 15}};
+                for (const auto& w : want) {
+                    const horizon::Cell& c = hm.at(w[0], w[1]);
+                    if (c.top != w[2] || c.type != w[3] || c.paint != w[4]) {
+                        std::printf("[bundled-map] FAIL horizon cell (%d, %d) = %d/%d/%d\n", w[0], w[1], c.top, c.type, c.paint);
+                        hbad++;
+                    }
+                }
+                std::printf("[bundled-map] horizon asset: %d cells off\n", hbad);
+            }
+            rc = bad == 0 && hbad == 0 ? 0 : 1;
         }
         else if (!std::strcmp(g_opt.mode, "browser-selftest")) rc = run_browser_selftest(false);
         else if (!std::strcmp(g_opt.mode, "net-live-selftest")) rc = run_browser_selftest(true);
@@ -1240,6 +1294,8 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "light-selftest")) rc = run_light_selftest();
         else if (!std::strcmp(g_opt.mode, "light-modes-selftest")) rc = run_light_modes_selftest();
         else if (!std::strcmp(g_opt.mode, "evict-selftest")) rc = run_evict_selftest();
+        else if (!std::strcmp(g_opt.mode, "horizon-selftest")) rc = run_horizon_selftest();
+        else if (!std::strcmp(g_opt.mode, "horizon-shot")) rc = run_horizon_shot();
         else if (!std::strcmp(g_opt.mode, "smallblocks-selftest")) rc = run_smallblocks_selftest();
         else if (!std::strcmp(g_opt.mode, "ring-light-selftest")) rc = run_ring_light_selftest();
         else if (!std::strcmp(g_opt.mode, "shadow-selftest")) rc = run_shadow_selftest();

@@ -33,8 +33,6 @@ class ServerListMenu;
 class Menu{
     
 public:
-		CGRect rect_name;
-	
 	WorldNode* world_list;
 	WorldNode* world_list_end;
 	WorldNode* selected_world;
@@ -71,16 +69,14 @@ public:
     bool renameSelected(const char* utf8);
     // Stage S / S.5: "Share" beside Rename — Export / Upload / Remove original (Classes/WorldShare.h).
     GLW::Button kit_share;      // (the stock carousel's share corner is gone)
-    bool shareShown();
 
-    // Stage 5.6: the main menu on the GL widget kit — a WINDOW under the logo holding a titlebar
-    // (Settings · Worlds · New; since I.7 Back · My Worlds · New, and no logo), the world list (GLW::ListRow in a row-snapped GLW::ScrollView)
-    // and an action bar (Delete · Rename · Play), with the status line under it. The stock
-    // carousel's rects (options, create, the arrows, ...) are deleted. The kit's state lives in Menu.cpp.
+    // Stage 5.6, rebuilt UI.28: "My Worlds", a bar (Back · title · +), the world list and the selected
+    // world's pane (photo, facts, Play, Properties / Share / Delete). The kit's state lives in Menu.cpp.
     struct MenuKit* kit;
     void layoutKit();
     void renderKit();
     void tapRow(int index);
+    void forgetDetail();   // the pane re-reads the selected world on the next layout
     // --ui-selftest / --shot: where a control is, in point space (y up). `which` is one of
     // "settings", "new", "play", "delete", "rename", "list", "scrollbar"; rowRect() answers for a
     // world index, and false if that row is scrolled out of view. "getworlds" since 5.9; "properties"
@@ -115,6 +111,7 @@ public:
     static int testBackSkip;
     int    firstVisibleRow();
     int    visibleRows();
+    const GLW::ScrollView& listScroll();
 
     // Stage 5.9: "Get Worlds" — the online browser (archive + the current and legacy Eden
     // servers), a full screen over the menu background like settings. Offered only where the host

@@ -16,9 +16,9 @@
 #include "Weather.h"     // AT.2a: overcast greys the stock fog colour
 #include "World.h"       // AT.8: the camera in a liquid (Hud::underLiquid)
 #include "Hud.h"
+#include "Horizon.h"
 
 #define M_SQRT3 1.732050808
-//static UIFont* thefont=NULL;//move this to resources sometime
 
 #define CUBE_VERTICES 36
 extern float SCREEN_WIDTH; 
@@ -28,127 +28,9 @@ extern float P_ASPECT_RATIO;
 extern const int16_t cubeTexture[CUBE_VERTICES*2] ;
 
 extern const int16_t cubeShortVertices[CUBE_VERTICES*3] ;
-/*
-const static float skyboxVertices[]={
-	// Render the front quad	
-	0, 0,   0.5f, -0.5f, -0.5f ,
-	1, 0,  -0.5f, -0.5f, -0.5f ,
-	1, 1,  -0.5f,  0.5f, -0.5f ,
-	0, 1,   0.5f,  0.5f, -0.5f ,
-	
-	
-	// Render the left quad	
-	0, 0,   0.5f, -0.5f,  0.5f ,
-	1, 0,   0.5f, -0.5f, -0.5f ,
-	1, 1,   0.5f,  0.5f, -0.5f ,
-	0, 1,   0.5f,  0.5f,  0.5f ,
-	
-	
-	// Render the back quad	
-	0, 0,  -0.5f, -0.5f,  0.5f ,
-	1, 0,   0.5f, -0.5f,  0.5f ,
-	1, 1,   0.5f,  0.5f,  0.5f ,
-	0, 1,  -0.5f,  0.5f,  0.5f ,
-	
-	
-	// Render the right quad	
-	0, 0,  -0.5f, -0.5f, -0.5f ,
-	1, 0,  -0.5f, -0.5f,  0.5f ,
-	1, 1,  -0.5f,  0.5f,  0.5f ,
-	0, 1,  -0.5f,  0.5f, -0.5f ,
-	
-	
-	// Render the top quad	
-	0, 1,  -0.5f,  0.5f, -0.5f ,
-	0, 0,  -0.5f,  0.5f,  0.5f ,
-	1, 0,   0.5f,  0.5f,  0.5f ,
-	1, 1,   0.5f,  0.5f, -0.5f ,
-	
-	
-	// Render the bottom quad	
-	0, 0,  -0.5f, -0.5f, -0.5f ,
-	0, 1,  -0.5f, -0.5f,  0.5f ,
-	1, 1,   0.5f, -0.5f,  0.5f ,
-	1, 0,   0.5f, -0.5f, -0.5f ,
-	
-	
-};
-
-
-const static float cubeTexture12[] = {
-	1, 1, 	//4
-	0, 1, 	//3
-	1,0,	//7  A front
-	0,0, 	//8  B front
-	1,1,	//5  C bottom
-	0, 1, 	//3  D right
-	1, 0,	//1  E right
-	1, 1, 	//4  F top
-	0, 0,	//2  G top
-	1,0, 	//7  H left
-	0,1,	//6  I left
-	1,1,	//5  J bottom
-	0, 0,	//2  K back
-	1, 0 	//1  L back
-	
-};
-// 1-------3-------4-------2   Cube = 8 vertices
-// |  E __/|\__ A  |  H __/|   =================
-// | __/   |   \__ | __/   |   Single Strip: 4 3 7 8 5 3 1 4 2 7 6 5 2 1
-// |/   D  |  B   \|/   I  |   12 triangles:     A B C D E F G H I J K L
-// 5-------8-------7-------6
-//         |  C __/|
-//         | __/   |
-//         |/   J  |
-//         5-------6
-//         |\__ K  |
-//         |   \__ |
-//         |  L   \|         Left  D+E
-//         1-------2        Right  H+I
-//         |\__ G  |         Back  K+L
-//         |   \__ |        Front  A+B
-//         |  F   \|          Top  F+G
-//         3-------4       Bottom  C+J
-//
-const static float cubeVertices12[] = {
-	0.5, 0.5, 0.5 ,	//4
-	-0.5, 0.5, 0.5 ,	//3
-	0.5,-0.5, 0.5 ,	//7  A front
-	-0.5,-0.5, 0.5 ,	//8  B front
-	-0.5,-0.5,-0.5 ,	//5  C bottom
-	-0.5, 0.5, 0.5 ,	//3  D right
-	-0.5, 0.5,-0.5 ,	//1  E right
-	0.5, 0.5, 0.5 ,	//4  F top
-	0.5, 0.5,-0.5 ,	//2  G top
-	0.5,-0.5, 0.5 ,	//7  H left
-	0.5,-0.5,-0.5 ,	//6  I left
-	-0.5,-0.5,-0.5 ,	//5  J bottom
-	0.5, 0.5,-0.5 ,	//2  K back
-	-0.5, 0.5,-0.5 	//1  L back
-	
-};
-
-const static float cubeNormals12[] = {
-	0, 0, 0 ,		//4
-	0, 0, 0 ,	//3
-	0, 0, 1 ,		//7  A front
-	0, 0, 1 ,	//8  B front
-	0, -1, 0 ,	//5  C bottom
-	1, 0, 0 ,	//3  D right
-	1, 0, 0 ,	//1  E right
-	0, 1, 0 ,		//4  F top
-	0, 1, 0 ,		//2  G top
-	-1, 0, 0 ,		//7  H left
-	-1, 0, 0 ,		//6  I left
-	0, -1, 0 ,	//5  J bottom
-	0, 0, -1 ,		//2  K back
-	0, 0, -1		//1  L back
-	
-};*/
 static vertexStruct vertices[CUBE_VERTICES];   // drawFirework/drawCube's scratch (filled once below)
 // G.5b-6: the two cube VBOs initGraphics built only fed drawTexCube/drawTexCubep (no callers) and
 // drawSkybox's commented-out faces, so they went with those functions.
-bool changedFog=false;
 // The world fog colour (G.5b-6): Terrain sets it through setFogColor, the terrain passes state it with
 // applyWorldFog. GL's default fog colour until initGraphics sets the first one.
 static R::Rgba s_fogColor = { 0, 0, 0, 0 };
@@ -233,7 +115,6 @@ void Graphics::initGraphics()
 			vertices[v_idx].texs[1]=cubeTexture[v_idx*2+1];
 		}
 	} 
-   // glEnable(GL_LIGHTING);
 	
 	Pen::cull(true);
 	Pen::depthTest(true);
@@ -242,9 +123,6 @@ void Graphics::initGraphics()
 	// G.5b-7: GL_COLOR_MATERIAL, glLineWidth(6.6f), glShadeModel(GL_FLAT), the two client arrays and
 	// GL_FOG_MODE GL_LINEAR fed only the shim (the renderer's programs are colour-material, smooth
 	// (G.5b-6) and linear-fog by construction; nothing draws lines), so they went with it.
-	//glEnableClientState(GL_NORMAL_ARRAY);
-    //if(!SUPPORTS_OGL2){
-	//glFogf(GL_FOG_DENSITY,.3);
 	
     Vector v=MakeVector(0.6,0.6,0.9);
     
@@ -256,15 +134,12 @@ void Graphics::initGraphics()
         
         P_ZFAR--;
     Graphics::setZFAR(P_ZFAR+1);
-        //glHint(GL_FOG_HINT,GL_NICEST);
         applyWorldFog();
         R::fogOff();
-   // }
     
    
    
   
-	//changedFog=TRUE:
    
 	
 }
@@ -276,12 +151,21 @@ extern "C" int eden_atmo_tier(void);      // port/src/seam/Settings.cpp (AT.1a):
 extern "C" int eden_atmo_element(int e);  // AT_HEIGHT_FOG, AT_WATER_TINT (Weather.h)
 // AT.8: the camera is in a liquid and Video > Atmosphere is on (Off = the stock look: only the HUD fill).
 static const float UNDERWATER_FOG_END=24.0f;   // AT.11: 24 (was 28)
-static bool underwaterFog(){
+bool Graphics::underwaterFog(){
     World* w=World::getWorld;
     return eden_atmo_tier()>0&&w&&w->hud&&w->hud->underLiquid;
 }
+static bool s_photo=false;   // setCameraFog's P_ZFAR is in force, not play's
+static float playZFAR();     // below
 void Graphics::worldFogRange(float* start,float* end){
     float s0=P_ZFAR-P_ZFAR/1.6f, e0=P_ZFAR-30;
+    if(horizon::drawn()){
+        // RD.7c: one fog from the voxels to the horizon's reach. Photo mode is already clear to the reach, so it is the
+        // start that stands farther back: the voxels' edge, not half of it.
+        const float edge=playZFAR()-25;
+        s0=s_photo?edge:edge*0.5f;
+        e0=(float)horizon::reach();
+    }
     if(underwaterFog()){ *start=1.0f; *end=UNDERWATER_FOG_END<e0?UNDERWATER_FOG_END:e0; return; }
     const float s=Weather::fogScale();
     if(s!=1.0f){ s0*=s; e0*=s; }
@@ -338,12 +222,7 @@ void Graphics::applyWaterTint(){
 float Graphics::mistCullDistance(){
     const float s=Weather::fogScale();
     if(!(s<1.0f))return 0.0f;
-    return (P_ZFAR-30)*s;
-}
-void Graphics::setCameraFog(float zfar){
-     zfar=190;
-     changedFog=true;
-     P_ZFAR=zfar;
+    return (horizon::drawn()?(float)horizon::reach():P_ZFAR-30)*s;
 }
 // The far plane follows Settings > Video > Render distance (SIM.T3 merged the old B.5a View distance
 // knob into it). At radius R the cap is the meshed edge, (R-1)*CHUNK_SIZE-CHUNK_SIZE/2 (120 at the
@@ -359,23 +238,22 @@ float Graphics::viewDistanceZFAR(float tierZfar){
     if(r>T_RADIUS_DEFAULT)return cap+25>tierZfar?cap+25:tierZfar;
     return cap+25<tierZfar?cap+25:tierZfar;
 }
-void Graphics::setZFAR(float zfar){
-
-    
-    if(LOW_MEM_DEVICE){
-        zfar=90;
-    }else if(LOW_GRAPHICS){
-        zfar=115;
-    }else{
-        zfar=145;
-    }
-    zfar=viewDistanceZFAR(zfar);
-    changedFog=true;
-    if(zfar!=P_ZFAR){
-        
-        P_ZFAR=zfar;
-        
-    }
+static float playZFAR(){
+    return Graphics::viewDistanceZFAR(LOW_MEM_DEVICE?90:LOW_GRAPHICS?115:145);
+}
+void Graphics::setZFAR(float){
+    s_photo=false;
+    P_ZFAR=playZFAR();
+}
+// Photo mode sees through more of the haze than play does. Stock's 190 against its 145, and that same ratio past
+// radius 9: a fixed 190 is nearer than play's own 193 / 257 at radius 12 / 16, so there it thickened the fog.
+float Graphics::cameraZFAR(float playZfar){
+    const float z=playZfar*(190.0f/145.0f);
+    return z>190.0f?z:190.0f;
+}
+void Graphics::setCameraFog(){
+    s_photo=true;
+    P_ZFAR=cameraZFAR(playZFAR());
 }
 // The 2D brackets: the matrix stacks are R::'s, the blend/depth state the pen's (Texture2D's text and
 // icons read it). R:: draws state their own (fillRect). The stock buffer unbinds and client-array
@@ -397,23 +275,18 @@ void Graphics::kitEnd(){
 void Graphics::prepareMenu(){
 	R::setClearColor(R::Rgba{0.0f, 0.0f, 0.0f, 1.0f});
 	R::clear(true, true);
-    // The old code did glLoadIdentity on the projection, then the ortho: not a push, so the caller's
-    // projection is replaced (the menu frame owns the whole screen).
     float w = SCREEN_WIDTH, h = SCREEN_HEIGHT;
     if(IS_IPAD){
         if(IS_RETINA){ w = SCREEN_WIDTH*2; h = SCREEN_HEIGHT*2; }
         else { w = IPAD_WIDTH; h = IPAD_HEIGHT; }
     }
-    R::proj().loadIdentity();
-    R::proj().ortho(0, w, 0, h, -1, 1);
-    R::mv().loadIdentity();
-	Pen::depthTest(false);   
+    R::begin2D(w, h, 1.0f);
+	Pen::depthTest(false);
     Pen::blend(true);
     Pen::blendFunc(R::B_ALPHA);
 }
-// (Stock ended with glMatrixMode(GL_PROJECTION); the engine has no current matrix mode since G.5b-7.)
 void Graphics::endMenu(){
-
+	R::end2D();
 	Pen::blend(false);
     Pen::depthTest(true);
 }
@@ -424,13 +297,10 @@ void Graphics::endMenu(){
 void Graphics::beginTerrain(){
     const R::State st = { R::B_OFF, true, true, true, 0.0f, 0.0f };
     R::setState(st);
-    changedFog=false;
     applyWorldFog();
     applyHeightFog();   // AT.5: before the x0.25 below (the plane is the camera's view)
 	R::mv().push();
 	R::mv().scale(.25f,.25f,.25f);
-    //glDisable(GL_DEPTH_TEST); 
-	//glScalef(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
 	//glEnable(GL_ALPHA_TEST);
 	//glAlphaFunc(GL_GREATER, 0.50f);
 	
@@ -456,7 +326,6 @@ void Graphics::endHud(){
     
 	//glEnable(GL_LIGHTING);	
 	R::end2D();
-	//glEnableClientState(GL_NORMAL_ARRAY);
 	
 }
 
@@ -493,7 +362,8 @@ void Graphics::prepareScene(){
     R::proj().loadIdentity();
     {
         const double fovy=eden_fov_degrees>0.0f?eden_fov_degrees:80, aspect=P_ASPECT_RATIO;
-        const double zNear=P_ZNEAR, zFar=P_ZFAR-25;
+        // With the horizon on nothing is cut at the voxels' edge: the window's corners reach past it, and past them is land.
+        const double zNear=P_ZNEAR, zFar=horizon::drawn()?horizon::reach():P_ZFAR-25;
         const double radians=fovy/2*M_PI/180, deltaZ=zFar-zNear, sine=sin(radians);
         if(deltaZ!=0&&sine!=0&&aspect!=0){
             const double cotangent=cos(radians)/sine;
@@ -507,37 +377,12 @@ void Graphics::prepareScene(){
             R::proj().mult(m);
         }
     }
-	//static int c=0;
-    //if(c==0){c++;
-       // printg("ar: %f, fovy:%f\n",P_ASPECT_RATIO,P_FOVY);}
 	
 	R::mv().loadIdentity();   // Camera::render's gluLookAt multiplies onto it (eden_glu_mult)
-/*	if(World::getWorld->FLIPPED)
-		glRotatef(90,0,0,1);
-	else
-		glRotatef(270,0,0,1);	*/
 	
 	
 	
 }
-/*void Graphics::drawText(NSString* text,float x,float y){
-	
-	
-		
-	if(!thefont){
-		thefont=[UIFont systemFontOfSize:12.0]	;
-		[thefont retain];
-	}
-	
-
-    Texture2D *textTex = new Texture2D(text,CGSizeMake(200,15.0),UITextAlignmentCenter,thefont);
-	///NSLog(@"%@",textTex);
-	textTex->drawAtPoint(CGPointMake(x, y),0 ,FALSE);
-	
-    delete textTex;
-	
-	
-}*/
 // Untextured filled rect on R::draw2D, stating everything it needs (R4): alpha blend, no depth, no cull.
 // z -.5, strip order; the colour is the tint, not the shim's current colour.
 void Graphics::fillRect(float x1,float y1,float x2,float y2,float r,float g,float b,float a){
@@ -581,7 +426,6 @@ void Graphics::endPreview(){
 extern uint8_t blockColor[BLOCK_IDS][3];
 extern int blockTypeFaces[BLOCK_IDS][6];
 extern Vector colorTable[256];
-//extern int16_t cubeShortVertices[];
 extern int16_t ramp2ShortVertices[3*6*6];
 extern int16_t ramp3ShortVertices[3*6*6];
 extern int16_t ramp4ShortVertices[3*6*6];
@@ -654,7 +498,6 @@ void Graphics::drawFirework(float x,float y,float z, int color, float scale, flo
 	
 	
 	
-    //glScalef(scale,scale,scale);
 
 	R::mv().translate(x,y,z); 
     
@@ -666,7 +509,6 @@ void Graphics::drawFirework(float x,float y,float z, int color, float scale, flo
 }
 // size: the box's grid divisor (1 whole voxel, 2 or 4 a small cell; x, y, z is its corner); -1 is Player::render's fallback body.
 void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
-    // printg("drawCube: %f, %f, %f\n",x,y,z);
     // G.5b-4: an R::drawWorld inside Graphics::startPreview's state (the caller may turn culling off).
     // The texture and colour also go to the pen, as 2.1 left them for the HUD (G.5b-7).
     const R::Tex cubeTex = !(blockinfo[type]&IS_ATLAS2) ? Resources::getResources->atlas->name
@@ -683,20 +525,6 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
         
     }
  
-/*	1, 1, 	//4
-	0, 1, 	//3
-	1,0,	//7  A front
-	0,0, 	//8  B front
-	1,1,	//5  C bottom
-	0, 1, 	//3  D right
-	1, 0,	//1  E right
-	1, 1, 	//4  F top
-	0, 0,	//2  G top
-	1,0, 	//7  H left
-	0,1,	//6  I left
-	1,1,	//5  J bottom
-	0, 0,	//2  K back
-	1, 0 	//1  L back*/
     Resources* res=Resources::getResources;
 	bool coloring=false;
     if(trait_paintArtCursor(type)){   // K.2-1
@@ -704,23 +532,11 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
         coloring=true;
     }
     int btype=World::getWorld->terrain->getLand(x,z,y);
-    if(btype!=TYPE_NONE){
-       
-       // type=btype;
-       // coloring=FALSE;
-    }else{
-        btype=type;
-        
-    }
-   // int cc=World::getWorld->hud.paintColor;
-  //  Vector clr=colorTable[cc];
+    if(btype==TYPE_NONE)btype=type;
     Vector center=MakeVector(0,0,0);
     int count=0;
 	for(int f=0;f<6;f++){	
         int bf=blockTypeFaces[type][f];
-        //if(btype!=TYPE_NONE){
-        //    bf=blockTypeFaces[TYPE_CLOUD][f];
-       // }
         if(coloring){
             
             
@@ -776,16 +592,12 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
     center.x/=count;
     center.y/=count;
     center.z/=count; 
-    //NSLog(@"count:%d",count);
      if(btype>=TYPE_STONE_RAMP1&&btype<=TYPE_ICE_SIDE4)
     for(int i=0;i<CUBE_VERTICES;i++){
         vertices[i].position[0]-=center.x;
         vertices[i].position[1]-=center.y;
         vertices[i].position[2]-=center.z;
     }
-        //if(type>=TYPE_BLANK_RED&&type<=TYPE_BLANK_PINK){
-        //	glColor4ub(blockColor[type][0], blockColor[type][1], blockColor[type][2], 255/2);
-        //}else{
     R::mv().push();
     if(!coloring){
         if(World::getWorld->hud->block_paintcolor&&(World::getWorld->hud->mode==MODE_BUILD)){
@@ -813,8 +625,6 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
             Pen::color(1.0f,1.0f,1.0f,0.5f);
         }
     }
-   // glColor4f(1.0f,0.0f,0.0f,1.0f);
-	//}
     const R::Rgba tint = Pen::rgba();   // the colour just set (the pen converts glColor4ub as the shim did)
     // G.5b-4: streamed from `vertices` (was glBufferSubData into vertexBuffer + pointers).
     const R::Geometry g = { &R::kFmtCube, 0, vertices, 0, nullptr, R::I_NONE, 0, CUBE_VERTICES, R::TRIANGLES };
@@ -843,7 +653,6 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
     }else{
         R::mv().scale(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
         if(btype!=TYPE_NONE){
-            // NSLog(@"drawing on something");
             if(btype>=TYPE_STONE_RAMP1&&btype<=TYPE_ICE_SIDE4){
                 R::mv().translate(center.x,center.y,center.z);
                 R::mv().scale(1.01f,1.01f,1.01f);
@@ -855,7 +664,6 @@ void Graphics::drawCube(float x,float y,float z,int type,int buildsize){
                 R::mv().translate(-.005f,-.005f,-.005f);
                 R::mv().scale(1.01f,1.01f,1.01f);
             }
-            //glDisable(GL_DEPTH_TEST); 
         }
     }
     R::drawWorld(g, cubeTex, tint);	

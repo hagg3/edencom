@@ -4,6 +4,8 @@ Classes/BlockTraits.cpp
 Classes/Camera.cpp
 Classes/ColorUtil.cpp
 Classes/ContentPack.cpp
+Classes/Horizon.cpp
+Classes/HorizonDraw.cpp
 Classes/ModsMenu.cpp
 Classes/PackInstall.cpp
 Classes/FileManager.cpp

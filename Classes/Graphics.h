@@ -45,9 +45,9 @@ class Graphics{
 public:
     static void setZFAR(float zfar);
     static float viewDistanceZFAR(float tierZfar);
-    static void setCameraFog(float zfar);
+    static float cameraZFAR(float playZfar);   // photo mode's ZFAR for a play ZFAR: never nearer
+    static void setCameraFog();
     static void initGraphics();
-    //static void drawText(NSString* text,float x,float y);
     // G.5b-1: the 2D screen bracket and an untextured filled rect on R:: (Renderer.h). `kitBegin` is
     // GLW::begin2D's body: ortho (0..w, 0..h, -1..1) over an identity modelview, depth off, alpha blend.
     static void fillRect(float x1,float y1,float x2,float y2,float r,float g,float b,float a);
@@ -71,6 +71,7 @@ public:
     // AT.11: the start/end applyWorldFog states (under water, mist), for an additive draw that fades itself on the
     // CPU instead of taking the fog colour (Ambient's glows).
     static void worldFogRange(float* start,float* end);
+    static bool underwaterFog();   // the fog is the liquid's, total at 24 blocks
     // AT.5: the High tier's valley mist on the terrain passes (R::setHeightFog from the current modelview, the
     // camera's view: call before the blocks' x0.25 push), or off. endTerrain turns it off.
     static void applyHeightFog();

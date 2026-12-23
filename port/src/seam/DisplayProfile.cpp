@@ -84,8 +84,8 @@ extern float eden_display_layout;
 static const EdenProfile kProfiles[3] = {
     // name       ui_scale  layout  fps_cap  dpr_cap  render_scale  touch_chrome
     {  "desktop",        2,      2,       0,       2,            2,            0 },
-    {  "touch",          4,      2,       3,       1,            2,            1 },
-    {  "low-mem",        4,      1,       2,       0,            1,            1 },
+    {  "touch",          5,      2,       3,       1,            2,            1 },
+    {  "low-mem",        5,      1,       2,       0,            1,            1 },
 };
 
 // ROADMAP Phase M / M5.2 — the low-memory overlay flag. Plain mutable global in the same style as
@@ -95,7 +95,7 @@ static bool g_low_memory = false;
 // Option-list indexes, spelled out so the arithmetic below never contains a bare literal that has
 // to be cross-referenced against Settings.cpp's schema strings.
 enum { UI_SCALE_AUTO = 0 };
-static const int kUiScalePct[] = { 0 /*Auto*/, 100, 125, 150, 200 };
+static const int kUiScalePct[] = { 0 /*Auto*/, 100, 125, 150, 175, 200 };
 enum { LAYOUT_AUTO = 0, LAYOUT_CLASSIC = 1, LAYOUT_ADAPTIVE = 2 };
 
 // The point space at ui_scale 100%. 640 rather than 320 so that 200% — the profile the engine was
@@ -111,6 +111,9 @@ static const float kMinAspect = 1.20f;
 static const float kMaxAspect = 2.40f;
 static const int   kMinPointW = 320,  kMaxPointW = 1600;
 static const int   kMinPointH = 240,  kMaxPointH = 800;
+
+// UI scale Auto's menu steps (eden_display_menu_pct): window heights in window points.
+static const int kAutoMenuSmallH = 600, kAutoMenuLargeH = 1200;
 
 // THE DENSITY FLOOR — one engine point may never be smaller than one CSS pixel.
 //
@@ -392,6 +395,12 @@ static void eden_display_apply(void) {
         const int shortSide = g_cssW < g_cssH ? g_cssW : g_cssH;
         TOUCH_LOOK_DEG_PER_PT = (shortSide > 0 && shortSide < 500) ? 0.65f : 0.5f;
     }
+    // The touch floor (touch) and the menu scale (desktop) are in window points, so rects built from them can
+    // move while the point space stays: re-layout on either alone too.
+    static float floorKey = 0;
+    const float key = eden_effective_input_is_touch() ? TOUCH_PT_SCALE : -eden_display_menu_scale();   // sign: the mode itself
+    if (!changed && key != floorKey) eden_display_relayout();
+    floorKey = key;
     if (!changed && !snapChanged) return;
 
     std::fprintf(stderr, "[eden-display] profile=%s ui_scale=%d%% layout=%s -> %dx%d points"
@@ -472,6 +481,27 @@ float eden_display_window_pt_per_point(void) {
     float bh = (float)g_cssW / aspect;
     if (bh > (float)g_cssH) bh = (float)g_cssH;
     return bh / H;
+}
+
+// The menus' size as a UI scale percentage (desktop; 0 on touch, whose menus are finger-sized already). Auto
+// follows the window's height in window points: the menus are sized in those points, so they would otherwise look
+// small on a big window. The HUD does not follow this: it already scales with the window.
+int eden_display_menu_pct(void) {
+    if (eden_active_profile() != EDEN_PROFILE_DESKTOP) return 0;
+    if ((int)lroundf(eden_ui_scale) != UI_SCALE_AUTO) return eden_resolved_ui_scale_pct();
+    if (g_cssH < kAutoMenuSmallH) return 125;   // no box known (headless) lands here too
+    return g_cssH < kAutoMenuLargeH ? 150 : 175;
+}
+
+// That size over 125% (which is 1: one menu point is one window point). Never so large that the window holds less
+// than a 568x320 point menu, the smallest the screens are laid out for.
+float eden_display_menu_scale(void) {
+    const int pct = eden_display_menu_pct();
+    if (pct == 0) return 1.0f;
+    const float want = (float)pct / (float)kUiScalePct[kProfiles[EDEN_PROFILE_DESKTOP].ui_scale];
+    const float k = eden_display_window_pt_per_point();
+    const float fit = std::fmin(SCREEN_WIDTH * k / (float)IPHONE5_WIDTH, SCREEN_HEIGHT * k / (float)IPHONE_HEIGHT);
+    return want <= 1.0f ? want : std::fmax(1.0f, std::fmin(want, fit));
 }
 
 void eden_display_set_safe_insets(float l, float t, float r, float b) {

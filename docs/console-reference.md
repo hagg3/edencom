@@ -248,8 +248,9 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, render scale and atmosphere. |
+| `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, horizon, scale and atmosphere. |
 | `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 12 | when a world opens | Render distance |
+| `video.horizon` | Off, Near, Far | Near | at once | Horizon |
 | `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Render scale |
 | `video.shadows` | Off, Classic, Smooth | Classic | at once | Shadows |
 | `video.shadow_lamp_tint` | on / off | off | at once | Lamp light colours shadows, even by day. |
@@ -257,7 +258,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `video.fps_cap` | Uncapped, 30, 45, 60 | Uncapped | at once | Frame rate cap |
 | `video.original_lighting` | on / off | on | at once | Original lighting |
 | `video.fov` | 60 to 110 | 80 | at once | 80 is the original. |
-| `video.ui_scale` | Auto, 100%, 125%, 150%, 200% | Auto | at once | UI scale |
+| `video.ui_scale` | Auto, 100%, 125%, 150%, 175%, 200% | Auto | at once | UI scale |
 | `video.reduce_flashing` | on / off | off | at once | Reduce flashing |
 | `video.fullscreen` | on / off | off | at once | Fill the screen. F11 toggles it. |
 | `video.display_layout` | Auto, Classic 16:9, Adaptive | Auto | at once | Layout aspect (diagnostics builds) |

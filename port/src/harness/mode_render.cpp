@@ -15,6 +15,7 @@
 #include "../../../Classes/Precip.h"
 #include "../../../Classes/Clouds.h"
 #include "../../../Classes/Ambient.h"
+#include "../../../Classes/Horizon.h"
 
 extern "C" void eden_gl_trace_begin(FILE* f);   // render_core.cpp
 extern "C" void eden_gl_trace_end(void);
@@ -534,13 +535,13 @@ void invariants_clean(const char* phase) {
     const rcore::Invariants& v = rcore::inv();
     char d[400];
     std::snprintf(d, sizeof d, "frames %ld draws %ld outside %ld nested %ld unmatched %ld stacks %ld 2d %ld scene %ld "
-                  "passes %ld contracts %ld/%ld%s%s", v.frames, v.draws, v.drawsOutsideFrame, v.nestedFrames,
-                  v.endWithoutBegin, v.stackUnbalancedFrames, v.unbalanced2D, v.unbalancedScene, v.passUnbalancedFrames,
+                  "clip %ld passes %ld contracts %ld/%ld%s%s", v.frames, v.draws, v.drawsOutsideFrame, v.nestedFrames,
+                  v.endWithoutBegin, v.stackUnbalancedFrames, v.unbalanced2D, v.unbalancedScene, v.clipMisuse, v.passUnbalancedFrames,
                   v.contractFails, v.contractChecks, v.firstFailure.empty() ? "" : "; first: ",
                   v.firstFailure.c_str());
     const bool ok = v.frames > 0 && v.draws > 0 && v.drawsOutsideFrame == 0 && v.nestedFrames == 0 &&
                     v.endWithoutBegin == 0 && v.stackUnbalancedFrames == 0 && v.unbalanced2D == 0 &&
-                    v.unbalancedScene == 0 && v.passUnbalancedFrames == 0 && v.contractFails == 0;
+                    v.unbalancedScene == 0 && v.clipMisuse == 0 && v.depthRangeLeft == 0 && v.passUnbalancedFrames == 0 && v.contractFails == 0;
     char what[80];
     std::snprintf(what, sizeof what, "invariants hold: %s", phase);
     check(ok, what, d);
@@ -550,7 +551,9 @@ void invariants_clean(const char* phase) {
 // --render-selftest (headless, CI) / --render-selftest-gl (a window: also the GL unit checks).
 int run_render_selftest() {
     g_selftestTag = "eden-render";
-    if (!mutation_known("eden-render", "--render-mutate", g_opt.renderMutate, {"u16cap"})) return 2;
+    if (!mutation_known("eden-render", "--render-mutate", g_opt.renderMutate, {"u16cap", "clipleak", "depthleak"})) return 2;
+    rcore::mutateClipLeak(g_opt.renderMutate == "clipleak");
+    rcore::mutateDepthLeak(g_opt.renderMutate == "depthleak");
     ::g_test_idx_cap = g_opt.renderMutate == "u16cap";
     const bool gl = eden_gl_have_context() != 0;
     char d[200];
@@ -613,12 +616,20 @@ int run_render_selftest() {
         R::beginFrame(); R::mv().push(); R::endFrame(); R::mv().pop(); // unbalanced stack
         R::beginFrame(); R::begin2D(10, 10, 1); R::endFrame(); R::end2D();   // 2D left open (+ end2D unmatched)
         R::beginFrame(); R::beginFrame(); R::endFrame();              // nested
+        R::beginFrame(); R::setClip(0, 0, 1, 1); R::endFrame();       // a clip outside 2D
+        R::beginFrame(); R::begin2D(10, 10, 1); R::setClip(1, 1, 2, 2); R::end2D(); R::endFrame();   // a clip left on
+        rcore::mutateDepthLeak(false);
+        R::beginFrame(); R::depthRange(0, 0.5f); R::endFrame();       // the depth range left split
+        const bool whole = rcore::ds().depthNear == 0.0f && rcore::ds().depthFar == 1.0f;
+        R::beginFrame(); R::depthRange(0.5f, 1); R::depthRange(0, 1); R::endFrame();   // put back: no violation
+        rcore::mutateDepthLeak(g_opt.renderMutate == "depthleak");
         const rcore::Invariants& n = rcore::inv();
-        std::snprintf(d, sizeof d, "outside %ld unmatched %ld stacks %ld 2d %ld nested %ld", n.drawsOutsideFrame,
-                      n.endWithoutBegin, n.stackUnbalancedFrames, n.unbalanced2D, n.nestedFrames);
+        std::snprintf(d, sizeof d, "outside %ld unmatched %ld stacks %ld 2d %ld nested %ld clip %ld depth %ld", n.drawsOutsideFrame,
+                      n.endWithoutBegin, n.stackUnbalancedFrames, n.unbalanced2D, n.nestedFrames, n.clipMisuse, n.depthRangeLeft);
         // The 2D frame left its ortho pushed, so it counts as a stack imbalance too (2).
         check(n.drawsOutsideFrame == 1 && n.endWithoutBegin == 1 && n.stackUnbalancedFrames == 2 &&
-              n.unbalanced2D == 2 && n.nestedFrames == 1, "negative checks: every invariant fires", d);
+              n.unbalanced2D == 2 && n.nestedFrames == 1 && n.clipMisuse == 2 && !rcore::clipSet() &&
+              n.depthRangeLeft == 1 && whole, "negative checks: every invariant fires", d);
         rcore::inv() = rcore::Invariants();
     }
 
@@ -637,6 +648,16 @@ int run_render_selftest() {
     const long checks = rcore::inv().contractChecks;
     std::snprintf(d, sizeof d, "%ld checks", checks);
     check(checks > 0, "the signs pass contract was checked in play", d);
+
+    // RD.7c: the horizon splits the depth range inside the scene pass, and every frame puts it back.
+    horizon::g_budget_ms = 1e9;
+    horizon::g_mode = horizon::MODE_NEAR;
+    tick_until([] { return horizon::settled(); }, 1000, "the horizon's patches");
+    std::snprintf(d, sizeof d, "%d patches in %d draws, %ld quads", horizon::stats().patches, horizon::stats().draws, horizon::stats().quads);
+    check(horizon::drawn() && horizon::stats().patches > 0, "the horizon draws", d);
+    invariants_clean("the horizon on");
+    horizon::g_mode = horizon::MODE_OFF;
+    tick(2);
 
     // FIX.2 (FX-2): a chunk with more opaque vertices than u16 indices address. The chunk holding the eye becomes a
     // 3-D checkerboard (2,048 cubes, up to 12,288 faces) with a 1/4 checkerboard host (MB.3: up to 192 faces) in as many

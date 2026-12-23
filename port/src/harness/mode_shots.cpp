@@ -3,6 +3,7 @@
 #include <cmath>
 #include "eden_fs.h"
 #include "eden_text_raster.h"
+#include "../render/render_internal.h"
 #include "../seam/DisplayProfile.h"
 #include "../../../Classes/BlockIcon.h"
 #include "../../../Classes/BlockRegistry.h"
@@ -117,129 +118,159 @@ bool capture(const char* label, void (*overlay)()) {
 }
 
 
-// --shot's `kit` page (U.1): every GL kit control in every state, laid out in the Stage U panel
-// (WORKING/ui-rework-plan-2026-10-11.md §3.1) so the geometry can be judged against the reference
-// screenshots. It is drawn by the harness over the main-menu frame, not by a screen: the controls
-// are the subject, and no screen uses all of them yet. Built once (labels are texture uploads).
+// --shot's `kit` pages, drawn by the harness over the main-menu frame: the controls are the subject, not a screen.
+// `kit` is a settings-shaped window with one row of each kind, laid out as the design's example window (so at
+// 568x320 the two can be laid side by side); `kit-parts` is every loose part in every state. Built once (labels
+// are texture uploads).
+static void kit_window(const char* title, GLW::Label& label, GLW::Button& back, const GLW::RailFrame& f) {
+    using namespace GLW;
+    if (label.empty()) {
+        label.set(title, TXT_TITLE, UITextAlignmentCenter);
+        back.setLabel("Back");
+        back.sizeToFit();
+    }
+    fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
+    bevel(f.panel, BEVEL_WINDOW);
+    titlebarFace(f.panel);
+    back.setRect(f.barButton(f.titlebar.origin.x));
+    back.render();
+    label.drawChrome(f.panel.origin.x + f.panel.size.width * 0.5f, f.titleY(label), kText, kWhite);
+}
+
 void render_kit_page() {
     using namespace GLW;
-    struct Kit {
-        IconRail rail;
-        GLW::Button back, play, defaults, share, tile;
-        Label title;
-        TwoLineRow rows[9];
-        Toggle toggles[9];
-        Slider slider;
-        Stepper stepper;
-        ScrollView scroll;
-        CGRect panel, content;
-    };
+    struct Kit { IconRail rail; GLW::Button back; Label title; RowList rows; };
     static Kit* k = nullptr;
-    const float pad = du(9), gap = du(6);
     if (!k) {
         k = new Kit;
         const int icons[] = { UIICON_WRENCH, UIICON_VOLUME_2, UIICON_GAMEPAD_2, UIICON_KEYBOARD,
                               UIICON_MONITOR, UIICON_FLASK_CONICAL, UIICON_HARD_DRIVE, UIICON_SETTINGS,
                               UIICON_SQUARE, UIICON_MOUNTAIN, UIICON_PLAY, UIICON_INFO };
         k->rail.setTiles(icons, 12);              // 12 > what fits: the rail scrolls
-        k->rail.setEnabled(5, false);
+        k->rail.setEnabled(3, false);
         k->rail.setSelected(0);
-        k->rail.setHeld(2);
-        k->back.setLabel("Back", du(20));     k->back.sizeToFit();
-        k->play.setLabel("Play", du(20));     k->play.setIcon(UIICON_PLAY);
-        k->play.setTone(GLW::Button::TONE_POSITIVE); k->play.sizeToFit();
-        k->defaults.setLabel("Defaults", du(20)); k->defaults.sizeToFit(); k->defaults.setPressed(true);
-        k->share.setLabel("Share", du(20));   k->share.sizeToFit(); k->share.setEnabled(false);
-        k->tile.setIcon(UIICON_INFO);         k->tile.sizeToFit();
-        k->title.set("Kit Settings", du(32), UITextAlignmentCenter);
+        std::vector<RowList::Row> rows;
+        auto add = [&](RowList::Kind kind, const char* t, const char* h) -> RowList::Row& {
+            rows.push_back(RowList::Row());
+            rows.back().kind = kind; rows.back().title = t; rows.back().hint = h;
+            return rows.back();
+        };
+        add(RowList::SECTION, "Category Title", "");
+        add(RowList::TOGGLE, "Label toggle", "").on = true;
+        { RowList::Row& r = add(RowList::ITEM, "Label link to separate page", ""); r.arrow = true; r.detail = "Contextual label"; }
+        add(RowList::SECTION, "List of mutually exclusive options with radio buttons", "");
+        add(RowList::RADIO, "Item 1", "");
+        add(RowList::RADIO, "Item 2", "Some items have short additional copy like this.").on = true;
+        add(RowList::SECTION, "Other controls", "");
+        add(RowList::SEGMENT, "Segmented control", "").options = { "Off", "Classic", "Smooth" };
+        { RowList::Row& r = add(RowList::SLIDER, "Slider example", ""); r.step = 0.01f; r.value = 0.26f; r.readout = "35%"; }
+        add(RowList::SECTION, "The rest", "");
+        { RowList::Row& r = add(RowList::CHOICE, "Graphics preset", "Low, Default or High."); r.options = { "Default" }; }
+        { RowList::Row& r = add(RowList::TOGGLE, "Hostile creatures", "Muted: its parent is off."); r.on = true; r.muted = true; r.child = true; }
+        { RowList::Row& r = add(RowList::ITEM, "Disabled link", ""); r.arrow = true; r.enabled = false; }
+        { RowList::Row& r = add(RowList::RADIO, "Disabled radio", ""); r.on = true; r.enabled = false; }
+        { RowList::Row& r = add(RowList::FIELD, "World name", ""); r.text = "Skylands"; r.maxBytes = 49; r.detail = "Random"; }
+        { RowList::Row& r = add(RowList::BUTTON, "Remove", "A hint that is long enough to need a second line on a phone, so the row "
+                                                          "grows past the fixed height and its button stays centred."); r.text = "Remove"; r.danger = true; }
+        { RowList::Row& r = add(RowList::VALUE, "World type", ""); r.value_text = "Classic"; }
+        k->rows.setRows(rows);
     }
-    const float W = std::min(SCREEN_WIDTH - 2 * du(12), du(783));
-    const float H = std::min(SCREEN_HEIGHT - 2 * du(12), du(587));
-    k->panel = CGRectMake((SCREEN_WIDTH - W) * 0.5f, (SCREEN_HEIGHT - H) * 0.5f, W, H);
-    const CGRect& P = k->panel;
-    const float barH = du(29), barTop = P.origin.y + P.size.height - du(7);
-    const float left = P.origin.x + pad, right = P.origin.x + P.size.width - pad;
-    k->back.setRect(CGRectMake(left, barTop - barH, 0, barH));
-    float x = right;
-    GLW::Button* acts[] = { &k->play, &k->defaults, &k->share, &k->tile };
-    for (GLW::Button* b : acts) { x -= b->fitWidth(); b->setRect(CGRectMake(x, barTop - barH, 0, barH)); x -= du(5); }
-    const float bodyTop = barTop - barH - pad, bodyBot = P.origin.y + pad;
-    k->rail.setRect(CGRectMake(left, bodyBot, IconRail::designW(), bodyTop - bodyBot));
-    const float barW = du(18);
-    const CGRect bar = CGRectMake(right - barW, bodyBot, barW, bodyTop - bodyBot);
-    k->scroll.setBarRect(bar);
-    const float cx0 = left + IconRail::designW() + gap;
-    k->content = CGRectMake(cx0, bodyBot, bar.origin.x - gap - cx0, bodyTop - bodyBot);
-    const CGRect& C = k->content;
-
-    // Rows: every toggle state, a dependent pair, a wrapping hint, a slider, a stepper, no hint.
-    struct R { const char* t; const char* h; int kind; bool on, muted, indent; };
-    static const R spec[9] = {
-        { "Health", "Take damage from creatures, explosions and lava.", 0, true, false, false },
-        { "Creatures", "Spawn and render creatures.", 0, false, false, false },
-        { "Hostile creatures", "Spawn and render Chargers and Stalkers (muted, parent off).", 0, true, true, true },
-        { "Night creatures", "Muted and off.", 0, false, true, true },
-        { "Render distance", "How far the world draws. Longer is slower; on an old iPad the Low "
-          "preset keeps it at four chunks and this hint wraps to a second line to prove it can.", 1, false, false, false },
-        { "Graphics preset", "Low, Default or High.", 2, false, false, false },
-        { "Auto-jump", nullptr, 0, true, false, false },
-        { "Mouse sensitivity", "A slider row.", 1, false, false, false },
-        { "Experiments", "Off.", 0, false, false, false },
-    };
-    float heights[9];
-    const float sliderW = du(200), stepW = du(29) * 2 + du(110);
-    for (int i = 0; i < 9; ++i) {
-        const float cw = spec[i].kind == 0 ? Toggle::designW() : spec[i].kind == 1 ? sliderW : stepW;
-        const float ch = spec[i].kind == 0 ? Toggle::designH() : du(29);
-        k->rows[i].build(spec[i].t, spec[i].h, C.size.width, cw, ch, spec[i].indent ? du(14) : 0.0f);
-        k->rows[i].setMuted(spec[i].muted);
-        heights[i] = k->rows[i].height();
-    }
-    k->scroll.setRowHeights(heights, 9, C.size.height);
-
-    Pen::depthTest(false);
-    Pen::blend(true);
-    Pen::blendFunc(::R::B_ALPHA);
-    Pen::textured(true);
-    const float sc = IS_IPAD ? SCALE_WIDTH : 1.0f;
-    ::R::begin2D(SCREEN_WIDTH * sc, SCREEN_HEIGHT * sc, 1.0f);
-
-    fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
-    bevel(P, BEVEL_WINDOW);
-    k->back.render();
-    for (GLW::Button* b : acts) b->render();
-    k->title.drawCentered(P.origin.x + P.size.width * 0.5f, barTop - (barH - k->title.height()) * 0.5f, kText);
+    const RailFrame f = railFrame();
+    k->rail.setRect(f.rail);
+    k->rows.layout(f.content, f.bar);
+    begin2D();
+    kit_window("Page Title", k->title, k->back, f);
     k->rail.render();
-    bevel(C, BEVEL_CONTENT);
-    const int first = k->scroll.first(), last = first + k->scroll.visible();
-    for (int i = first; i < last && i < 9; ++i) {
-        TwoLineRow& row = k->rows[i];
-        row.setOrigin(C.origin.x, C.origin.y + C.size.height - k->scroll.rowOffset(i));
-        row.setLast(i == 8);
-        row.render();
-        if (spec[i].kind == 0) {
-            Toggle& t = k->toggles[i];
-            t.setRect(row.controlRect(Toggle::designW(), Toggle::designH()));
-            t.setOn(spec[i].on);
-            t.setMuted(spec[i].muted);
-            t.render();
-        } else if (spec[i].kind == 1) {
-            k->slider.setRange(0, 1, 0.05f);
-            k->slider.setValue(i == 4 ? 0.6f : 0.25f);
-            k->slider.setRect(row.controlRect(sliderW, du(29)));
-            k->slider.render();
-        } else {
-            k->stepper.setGlyphs("<", ">");
-            k->stepper.setValueText("Default", du(20));
-            k->stepper.setRect(row.controlRect(stepW, du(29)));
-            k->stepper.render();
-        }
-    }
-    k->scroll.render();
-
-    ::R::end2D();
+    k->rows.render();
+    end2D();
 }
 
+void render_kit_parts_page() {
+    using namespace GLW;
+    static const char* const kTone[] = { "Primary", "Action", "Delete", "Info", "Default", "Worlds" };
+    static const int kTabsN[3] = { 2, 3, 3 };
+    static const char* const kTabs[3][3] = { { "Label", "Label", "" }, { "Label", "Label", "Label" }, { "Suggested", "Show all", "Custom" } };
+    struct Parts {
+        GLW::Button back, small[6], large[6], down, downGreen, off, muted, iconText, tile;
+        Label title, head, beta, exp, mod;
+        TabRail tabs[3];
+        ListRow rows[3];
+        Slider sl[3];
+        Toggle tog[3];
+    };
+    static Parts* k = nullptr;
+    if (!k) {
+        k = new Parts;
+        for (int i = 0; i < 6; ++i) {
+            k->small[i].setLabel(kTone[i]);             k->small[i].setTone((GLW::Button::Tone)i); k->small[i].sizeToFit();
+            k->large[i].setLabel(kTone[i], TXT_BTN_L);  k->large[i].setTone((GLW::Button::Tone)i);
+        }
+        k->down.setLabel("Held");      k->down.setPressed(true);      k->down.sizeToFit();
+        k->downGreen.setLabel("Held"); k->downGreen.setPressed(true); k->downGreen.setTone(GLW::Button::TONE_POSITIVE); k->downGreen.sizeToFit();
+        k->off.setLabel("Disabled");   k->off.setEnabled(false);      k->off.sizeToFit();
+        k->muted.setLabel("Muted");    k->muted.setMuted(true);       k->muted.sizeToFit();
+        k->iconText.setLabel("Play");  k->iconText.setIcon(UIICON_PLAY); k->iconText.sizeToFit();
+        k->tile.setIcon(UIICON_PLUS);
+        k->head.set("Category Title", TXT_BTN, UITextAlignmentLeft);
+        k->beta.set("BETA", TXT_BADGE, UITextAlignmentLeft);
+        k->exp.set("EXP", TXT_BADGE, UITextAlignmentLeft);
+        k->mod.set("MOD", TXT_BADGE, UITextAlignmentLeft);
+        for (int i = 0; i < 3; ++i) { k->tabs[i].setTabs(kTabs[i], kTabsN[i]); k->tabs[i].setSelected(0); }
+        const char* const names[3] = { "Selected world", "World with badges", "A world whose name is far too long for the row it is in, so it is cut" };
+        for (int i = 0; i < 3; ++i) { k->rows[i].setTitle(names[i]); k->rows[i].setSelected(i == 0); k->rows[i].setLast(i == 2); }
+        k->rows[0].setDetail("2026-12-22");
+        k->rows[1].setBadges(true, true);
+        k->rows[2].setBadges(true, false);
+        for (int i = 0; i < 3; ++i) { k->sl[i].setRange(0, 1, 0); k->sl[i].setValue(i * 0.5f); }
+        k->tog[0].setOn(true);
+        k->tog[2].setOn(true); k->tog[2].setMuted(true);
+    }
+    const RailFrame f = railFrame();
+    begin2D();
+    kit_window("Parts", k->title, k->back, f);
+    const CGRect C = CGRectMake(f.rail.origin.x, f.content.origin.y, f.bar.origin.x + f.bar.size.width - f.rail.origin.x, f.content.size.height);
+    bevel(C, BEVEL_CONTENT);
+    const float left = C.origin.x + osPt(8), gap = osPt(6);
+    float x = left, y = C.origin.y + C.size.height - osPt(6);
+    auto put = [&](GLW::Button& b, float w, float h) { b.setRect(CGRectMake(x, y - h, w, h)); b.render(); x += b.rect().size.width + gap; };
+    auto line = [&](float h) { y -= h + osPt(7); x = left; };
+    const float sh = tok(TOK_BTN), lh = tok(TOK_BTN_L);
+    for (GLW::Button& b : k->small) put(b, 0, sh);
+    put(k->tile, sh, sh);
+    line(sh);
+    for (GLW::Button* b : { &k->down, &k->downGreen, &k->off, &k->muted, &k->iconText }) put(*b, 0, sh);
+    x += gap;
+    for (const Label* l : { &k->beta, &k->exp, &k->mod }) { badge(x, y - sh * 0.5f, *l, l == &k->mod ? kBadgeBlue : kBadgeAmber); x += badgeWidth(*l) + gap; }
+    line(sh);
+    const float lw = (C.size.width - osPt(16) - 5 * gap) / 6.0f;
+    for (GLW::Button& b : k->large) put(b, lw, lh);
+    line(lh);
+    y -= osPt(3);   // the frames
+    for (int i = 0; i < 3; ++i) {
+        const float w = i == 2 ? C.origin.x + C.size.width - osPt(8) - x : osPt(141);
+        k->tabs[i].setRect(CGRectMake(x, y - sh, w, sh));
+        k->tabs[i].render();
+        x += w + gap;
+    }
+    line(sh + osPt(3));
+    for (Slider& s : k->sl) { s.setRect(CGRectMake(x, y - sh, osPt(120), sh)); s.render(); x += osPt(120) + gap; }
+    x += gap;
+    for (int i = 0; i < 2; ++i) { radio(CGRectMake(x, y - osPt(20.5f), osPt(17), osPt(17)), i == 1); x += osPt(23); }
+    for (int i = 0; i < 2; ++i) { arrowTile(CGRectMake(x, y - sh, sh, sh), i == 1); x += sh + gap; }
+    line(sh);
+    for (Toggle& t : k->tog) { t.setRect(CGRectMake(x, y - Toggle::designH(), Toggle::designW(), Toggle::designH())); t.render(); x += Toggle::designW() + gap; }
+    progressBar(CGRectMake(x, y - osPt(18), osPt(141), osPt(12)), 0.4f);
+    line(Toggle::designH());
+    categoryHeader(CGRectMake(C.origin.x + keyline(1), y - osPt(18), C.size.width - keyline(2), osPt(18)), k->head);
+    y -= osPt(18);
+    for (ListRow& r : k->rows) {
+        if (y - tok(TOK_ROW) < C.origin.y) break;
+        r.setRect(CGRectMake(C.origin.x, y - tok(TOK_ROW), C.size.width, tok(TOK_ROW)));
+        r.render();
+        y -= tok(TOK_ROW);
+    }
+    end2D();
+}
 
 // UX.8-2: the `icons` pages: every stock block as BlockIcon draws it, plus a painted few, a mod block
 // (a registered definition, never placed), the missing block, a colour swatch and an empty slot. Drawn full-screen over the
@@ -352,6 +383,10 @@ int run_shot() {
     if (World::getWorld && World::getWorld->menu) World::getWorld->menu->showHome(true);
     tick(4);
     capture("home");
+    if (World::getWorld && World::getWorld->menu) World::getWorld->menu->showabout = true;
+    tick(4);
+    capture("about");
+    if (World::getWorld && World::getWorld->menu) World::getWorld->menu->showabout = false;
     if (World::getWorld && World::getWorld->menu) World::getWorld->menu->showHome(false);
     tick(4);
     capture("menu");
@@ -372,6 +407,7 @@ int run_shot() {
         eden_ui_focus_frame();                 // two swaps with no render between: no owner, nothing live
     }
     capture("kit", render_kit_page);
+    capture("kit-parts", render_kit_parts_page);
 
     // Stage 5.9: Get Worlds, on the archive tab and on the current server's, each with its first
     // world selected and (when the host has one) its preview. Live network unless --net-fixtures
@@ -499,10 +535,15 @@ int run_shot() {
         tick_until([] { return eden_mp_servers_poll() == 0; }, 300, "the mock probes");
         tick(4);
         capture("mp-list");
-        sl->showTab(1);   // MP.8: the fixture's two matchmakers and four listings
+        sl->showTab(ServerListMenu::TAB_ALL);   // MP.8: the fixture's two matchmakers and four listings
         tick(4);
         capture("mp-list-matchmakers");
-        sl->showTab(0);
+        fm->openPublic(1);
+        fm->blurFields();
+        tick(4);
+        capture("mp-form-public");
+        fm->close(ServerFormMenu::OUT_BACK);
+        sl->showTab(ServerListMenu::TAB_CUSTOM);
         tick(2);
         fm->openAdd();
         fm->blurFields();
@@ -607,6 +648,8 @@ int run_shot() {
             std::snprintf(label, sizeof(label), "settings-%s", sm->tabName(t));
             capture(label);
         }
+        // UI.24: a radio page (the longest list).
+        if (sm->openChoice("camera_view")) { tick(4); capture("settings-video-choice"); }
         sm->resetView();
     }
 
@@ -742,6 +785,24 @@ int run_shot() {
     capture("pausemenu-settings");
     World::getWorld->menu->showsettings = false;
     tick(2);
+    {   // RD.8: the popup on leaving Settings with a higher Render distance (the scripted radius pin lifted)
+        int iR = -1;
+        for (int i = 0; i < eden_settings_count(); ++i) if (!std::strcmp(eden_settings_key(i), "render_radius")) iR = i;
+        const float r0 = eden_settings_get(iR);
+        const char* e = getenv("EDEN_WINDOW_RADIUS");
+        const std::string pin = e ? e : "";
+        eden_setenv("EDEN_WINDOW_RADIUS", "");
+        World::getWorld->menu->showsettings = true;
+        tick(3);
+        eden_settings_set(iR, (float)(eden_settings_enum_count(iR) - 1));
+        eden_settings_menu_close();
+        tick(10);
+        capture("dialog-reopen");
+        GLDialog::dismiss();
+        eden_settings_set(iR, r0);
+        eden_setenv("EDEN_WINDOW_RADIUS", pin.c_str());
+        tick(2);
+    }
 
     // The Debug menu (Classes/DebugMenu.h): its pause button, the main page, the Screenshot page, then a
     // real "Shot now" (a windowed run is the only one with pixels: the PNG lands in <docs>/Screenshots).
@@ -849,8 +910,32 @@ int run_shot() {
         ModMenuScreen::open(-1, tabs, 1);
         tick(5);
         capture("mod-menu-tabs");
+        Spec longOne = one;
+        r = row(R_CHOICE, "size", "Size"); r.options = {"Tiny", "Small", "Medium", "Large", "Huge"}; r.choice = 2; r.hint = "How big a wire segment is.";
+        longOne.tabs[0].rows = {r};
+        ModMenuScreen::open(-1, longOne, 0);
+        tick(5);
+        CGRect cr;
+        if (ModMenuScreen::rowControlRect(0, &cr)) ui_tap_rect(cr);
+        tick(5);
+        capture("mod-menu-choice");
         ModMenuScreen::close();
         tick(3);
+        // A mod's own dialogs (eden.ask / eden.input), with the footer naming the mod.
+        static const char* const kAsk[] = {"Tear it down", "Move it", "Keep it"};
+        GLDialog::show("Old bridge", "This bridge is older than the town. What should happen to it?", kAsk, 3, nullptr);
+        GLDialog::setDanger(0);
+        GLDialog::setOwner(1, "Mod: circuits", "Stop dialogs from this mod", nullptr);
+        tick(5);
+        capture("mod-ask");
+        GLDialog::dismiss();
+        static const char* const kInput[] = {"Save", "Cancel"};
+        GLDialog::prompt("Name this circuit", "Shown on its map marker.", "Front gate", 40, kInput, 2, nullptr);
+        GLDialog::setOwner(1, "Mod: circuits", NULL, nullptr);
+        tick(5);
+        capture("mod-input");
+        GLDialog::dismiss();
+        tick(2);
     }
     eden_tap_hud_button_begin(0); tick(6); eden_tap_hud_button_end(0); tick(10);
 
@@ -1110,17 +1195,17 @@ void fit_check(const char* label) {
     eden_safe_rect(&sx, &sy, &sw, &sh);
     char who[400], detail[600], what[96];
     int total = 0;
-    // UI.5: Get Worlds shows at least six rows on every touch device, an iPhone SE and an iPhone 16 included.
+    // UI.25: Get Worlds shows at least five rows under its search strip on every touch device, 568x320 included.
     if (!std::strcmp(label, "browser") && GLW::touchFloor() > 0.0f && World::getWorld && World::getWorld->menu &&
-        World::getWorld->menu->browser && World::getWorld->menu->browser->entryCount() >= 6) {
+        World::getWorld->menu->browser && World::getWorld->menu->browser->entryCount() >= 5) {
         WorldBrowser* wb = World::getWorld->menu->browser;
         int n = 0;
         CGRect rr;
         while (wb->rowRect(n, &rr)) n++;
         char w[96], dd[48];
-        std::snprintf(w, sizeof(w), "%s: at least 6 list rows", label);
+        std::snprintf(w, sizeof(w), "%s: at least 5 list rows", label);
         std::snprintf(dd, sizeof(dd), "%d rows", n);
-        check(n >= 6, w, dd);
+        check(n >= 5, w, dd);
     }
     // The pause column is drawn under the Settings/dialog screens opened from it, so its buttons (the
     // art rects) are excused on every screen but its own.
@@ -1128,12 +1213,11 @@ void fit_check(const char* label) {
     bool overflow = false;
     if (World::getWorld && World::getWorld->hud && eden_hud_in_menu() == 1) {
         const Hud* h = World::getWorld->hud;
-        const Button* pm[] = { &h->rresume, &h->rsave, &h->rhome, &h->rcam, &h->rsettings, &h->rdebug, &h->rexit };
-        for (const Button* b : pm) {
-            if (b->size.width <= 0) continue;
-            const float ah = std::min<float>(GLW::tok(GLW::TOK_BTN), b->size.height);   // the art renderMenuScreen draws
-            pause.push_back(CGRectMake(b->origin.x, b->origin.y + (b->size.height - ah) * 0.5f, b->size.width, ah));
-            if (b->origin.y < sy || b->origin.y + b->size.height > sy + sh) overflow = true;
+        for (int j = 0; j < 8; ++j) {
+            CGRect art;
+            if (!h->pauseArtRect(j, &art)) continue;
+            pause.push_back(art);
+            if (art.origin.y < sy || art.origin.y + art.size.height > sy + sh) overflow = true;
         }
     }
     const bool own = !std::strcmp(label, "pausemenu");
@@ -1156,14 +1240,14 @@ void fit_check(const char* label) {
     std::snprintf(what, sizeof(what), "%s: no controls overlap", label);
     check(over == 0, what, ov);
     // UI.1: every display-face (Jersey) raster built since the last screen draws its glyphs at the
-    // size asked: ink rows within the snap tolerance (15%) of the font's own boxes, +1.5 px for the
-    // whole-pixel edges. A cell under 1 px (< 20 px a line) is drawn at 1 px by design: not checked.
+    // size asked, as near as whole pixels allow (eden_text_raster_ink_tolerance). A cell under 1 px
+    // (< 20 px a line) is drawn at 1 px by design: not checked.
     std::string worst;
     int n = 0, off = 0, small = 0;
     for (const EdenRasterRecord& r : eden_text_raster_take_records()) {
         if (r.fontPx < 20.0f) { small++; continue; }
         n++;
-        if (std::fabs(r.inkRows - r.idealRows) <= 0.15f * r.idealRows + 1.5f) continue;
+        if (std::fabs(r.inkRows - r.idealRows) <= eden_text_raster_ink_tolerance(r.fontPx, r.idealRows)) continue;
         if (++off <= 4) {
             char one[128];
             std::snprintf(one, sizeof(one), "%s'%s' %.1fpx ink %.0f want %.1f", off > 1 ? "; " : "",
@@ -1253,6 +1337,13 @@ int run_fit_selftest() {
     const int rc = run_shot();
     eden_text_raster_record(0);
     if (rc == 0) fit_density_leg();
+    {   // UI.23: a clip outside a 2D bracket is refused, so the list it was for draws past its edge
+        const rcore::Invariants& v = rcore::inv();
+        char detail[160];
+        std::snprintf(detail, sizeof(detail), "clip %ld 2d %ld outside %ld; first: %s", v.clipMisuse, v.unbalanced2D, v.drawsOutsideFrame,
+                      v.firstFailure.empty() ? "none" : v.firstFailure.c_str());
+        check(v.clipMisuse == 0 && v.unbalanced2D == 0, "every screen draws and clips inside a 2D bracket", detail);
+    }
     std::printf("[eden-fit] %s (%d failure(s)) at %.0fx%.0f points, touch floor %.0f\n",
                 (rc || g_selftestFailures) ? "FAILURES" : "ALL PASS", g_selftestFailures,
                 SCREEN_WIDTH, SCREEN_HEIGHT, GLW::touchFloor());

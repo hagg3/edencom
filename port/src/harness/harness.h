@@ -51,6 +51,7 @@ extern bool g_wp_test_skip_generator;   // FileManager.cpp (H.15), --props-mutat
 extern bool g_wp_test_skip_lighting;    // FileManager.cpp (LM.2), --props-mutate=nolamp
 extern Vector colorTable[256];               // --cmds-selftest: the night sky (palette 54)
 extern int g_load_thread_delay_ms; // World.cpp, QA.7: --mods-selftest leg 9
+extern int g_stream_time_cuts; // TerrainStream.cpp, OPT.F12: bulk-reload frames whose column reads the time cap cut short
 extern int g_mesh_time_cuts;   // TerrainStream.cpp, OPT.F1: mesh passes the time cap cut short
 extern int g_ring_columns_landed, g_bulk_reloads, g_ring_evict_saves, g_ring_evict_held, g_ring_dynamics_dropped, g_autosaves; // TerrainStream.cpp, --evict-selftest
 #include "../../../Lighting.h"               // root Lighting.h: g_light_test_mutation (--light-mutate), the LM.1 profile
@@ -268,7 +269,7 @@ struct Options {
     std::string shot;                    // --shot=PREFIX: file prefix for --shot's captures
     std::string netServer;               // --server=host:port: --net-selftest / --mp-selftest live leg
     std::string mpReplay, mpMutate;      // --mp-replay=FILE, --mp-mutate=noevictcommit|nolandhook (MP.3a)
-    std::string renderMutate;            // --render-mutate=u16cap: --render-selftest's big-chunk leg (FIX.2)
+    std::string renderMutate;            // --render-mutate=u16cap | clipleak | depthleak: --render-selftest's big-chunk leg (FIX.2), its clip and depth-range invariants
     int mpOverlayMb = 0;                 // --mp-overlay-mb=N (0 = MpWorld's default, 48)
     std::string mpJoin, mpName, mpPassword;   // --mp-join=HOST[:PORT], --mp-name=, --mp-password= (MP.3b)
     int mpType = 0;                      // --mp-type=N (characterType)
@@ -474,6 +475,9 @@ using g_perf::run_perf_probe;
 using g_weather::run_weather_selftest;
 namespace g_small { int run_smallblocks_selftest(); }   // MB.2
 using g_small::run_smallblocks_selftest;
+namespace g_horizon { int run_horizon_selftest(); int run_horizon_shot(); }   // RD.7b, RD.7c
+using g_horizon::run_horizon_selftest;
+using g_horizon::run_horizon_shot;
 namespace g_render { int run_scene_shot(); int run_sky_shot(); int run_atmo_shot(); int run_render_selftest(); int run_lit_oracle(); }
 using g_render::run_scene_shot;
 using g_render::run_sky_shot;

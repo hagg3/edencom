@@ -5,8 +5,7 @@
 //  See GLDialog.h. Drawn from World::render()'s tail and pumped from World::update()'s head so it
 //  sits on top of whatever screen (menu or in-game HUD) is underneath and eats input while up.
 //
-//  All of the drawing lives in Classes/GLWidgets.{h,mm} now — this file is layout plus the touch
-//  claim protocol, which is the shape every screen converted in Stage 5 should end up with.
+//  The drawing is the kit's (Classes/GLWidgets.h); this file is layout plus the touch claim protocol.
 //
 #include "GLDialog.h"
 #include <algorithm>
@@ -84,7 +83,7 @@ void GLDialog::setOwner(int token, const char* footer, const char* link, void (*
     d->m_footerText = footer ? footer : "";
     d->m_linkText = link ? link : "";
     d->m_hasLink = !d->m_linkText.empty();
-    if (d->m_hasLink) { d->m_link.setLabel(d->m_linkText.c_str(), GLW::du(12)); d->m_link.sizeToFit(); }
+    if (d->m_hasLink) { d->m_link.setLabel(d->m_linkText.c_str()); d->m_link.sizeToFit(); }
     d->layout();
 }
 
@@ -113,7 +112,8 @@ void GLDialog::show(const char* title, const char* body,
     d->m_nButtons = n;
     d->m_titleText = title ? title : "";
     d->m_bodyText  = body  ? body  : "";
-    for (int j = 0; j < n; j++) d->m_btn[j].setLabel(buttons[j] ? buttons[j] : "");
+    for (int j = 0; j < n; j++) d->m_btn[j].setLabel(buttons[j] ? buttons[j] : "", GLW::TXT_BTN_L);
+    d->m_btn[n - 1].setTone(GLW::Button::TONE_CANCEL);   // the last button is Escape's: the grey face
     d->layout();
 }
 
@@ -158,7 +158,6 @@ void GLDialog::prompt(const char* title, const char* body, const char* initialTe
     d->m_field.setMaxBytes(maxBytes > 0 ? maxBytes : 49);
     d->m_field.setLines(lines);
     // Display face, like .eden-field; a multi-line field a size down so a line holds more.
-    d->m_field.setPointSize(GLW::du(lines > 1 ? 18 : 20));
     d->m_field.setText(initialText);
     d->layout();                   // again, now with the field's row
     d->m_field.focus();
@@ -175,28 +174,27 @@ void GLDialog::choose(int j) {
     else if (cb) cb(j);
 }
 
-// Everything here is in design pixels through GLW::du(), so the panel keeps the mockup's
-// proportions at any display profile. Two columns, and an ODD LAST BUTTON SPANS BOTH — which is
-// what puts "Cancel" on its own full-width row in all three of the port's dialogs.
+// The alert: everything in OS points, so it is the same size on every screen. Drawn order only -- a button's index,
+// Return (0) and Escape (the last) don't depend on where it sits. One button fills the width; two sit side by side,
+// the LAST on the left; three or more stack, the last set apart at the bottom, or make two columns (an odd last one
+// spanning both) when a stack would not fit the screen.
 void GLDialog::layout() {
     using namespace GLW;
-    m_layoutU = u();
-    const float pad   = du(16);
-    const float gap   = tokGapBetween(tok(TOK_BTN));
-    // Token-sized art with floor-sized hits (UI.9), as every other screen. Title and buttons are the
-    // display face, so they run ~1.3x the body size.
-    const float rowH  = tok(TOK_BTN);
+    m_layoutU = osPt(1);
+    const float pad   = osPt(9);
+    const float gap   = osPt(6);
+    const float rowH  = tok(TOK_BTN_L);
     const float linkH = tok(TOK_BAR_BTN);
-    const float titlePt = du(30), bodyPt = textPt(14, FACE_BODY), btnPt = du(20);
+    const float lastGap = osPt(16);                        // above a stack's last button
 
-    float pw = du(420);
+    float pw = osPt(m_hasField && m_field.lines() > 1 ? 420 : 276);   // a script wants the longer line
     const CGRect safe = GLW::safeRect();   // I.2: centred clear of the island and home bar
-    const float maxW = safe.size.width - du(24) * 2.0f;
+    const float maxW = safe.size.width - osPt(6) * 2.0f;
     if (pw > maxW) pw = maxW;
     const float innerW = pw - pad * 2.0f;
     const float colW   = (innerW - gap) * 0.5f;
 
-    m_title.set(m_titleText.c_str(), titlePt, UITextAlignmentLeft, innerW);
+    m_title.set(m_titleText.c_str(), TXT_BTN_L, UITextAlignmentLeft, innerW);
 
     // K.7-1b (C-8): the footer row ("Mod: <pack>", and the mute link at its right), then the rest of the panel
     // without the body; the body gets what is left of the safe height and is cut to it with an ellipsis.
@@ -204,21 +202,37 @@ void GLDialog::layout() {
     float linkW = 0.0f;
     if (!m_footerText.empty() || m_hasLink) {
         if (m_hasLink) { linkW = m_link.fitWidth(); m_link.setRect(CGRectMake(0, 0, linkW, linkH)); }
-        m_footer.set(m_footerText.c_str(), textPt(12, FACE_BODY), UITextAlignmentLeft, std::max(du(40), innerW - linkW - (m_hasLink ? du(8) : 0.0f)), FACE_BODY);
+        m_footer.set(m_footerText.c_str(), TXT_BODY, UITextAlignmentLeft, std::max(osPt(40), innerW - linkW - (m_hasLink ? osPt(8) : 0.0f)));
         footerRowH = std::max(m_footer.height(), m_hasLink ? linkH : 0.0f);
     } else m_footer.clear();
-    const int rows = (m_nButtons + 1) / 2;
-    if (m_hasField) m_field.setPointSize(txt(TXT_FIELD));
-    const float fieldH = m_hasField ? std::max(touchFloor() > 0.0f ? 0.0f : rowH, m_field.heightForLines(m_field.lines())) : rowH;
+    const float fieldH = m_hasField ? std::max(touchFloor() > 0.0f ? 0.0f : tok(TOK_FIELD), m_field.heightForLines(m_field.lines())) : 0.0f;
     // The field's hit box and the first button's both reach out to the floor: keep them apart.
-    const float fieldGap = !m_hasField ? du(14) : std::max(du(14), touchFloor() > 0.0f ? touchFloor() - (fieldH + rowH) * 0.5f : 0.0f);
-    const float fixedH = pad + m_title.height()
-             + (m_hasField ? du(12) + fieldH : 0.0f)
-             + fieldGap + rows * (rowH + gap) - gap + pad
-             + (footerRowH > 0.0f ? du(10) + footerRowH : 0.0f);
+    const float fieldGap = !m_hasField ? osPt(14) : std::max(osPt(14), touchFloor() > 0.0f ? touchFloor() - (fieldH + rowH) * 0.5f : 0.0f);
+    // The footer link's and the last button's too.
+    const float footGap = m_hasLink ? std::max(osPt(10), touchFloor() - (linkH + rowH) * 0.5f) : osPt(10);
+    const float chromeH = pad + m_title.height()
+             + (m_hasField ? osPt(12) + fieldH : 0.0f)
+             + fieldGap + pad
+             + (footerRowH > 0.0f ? footGap + footerRowH : 0.0f);
+    bool stack = m_nButtons >= 3;
+    float buttonsH = 0.0f;
+    if (stack) {
+        buttonsH = m_nButtons * rowH + (m_nButtons - 2) * gap + lastGap;
+        m_body.set(m_bodyText.c_str(), TXT_DIALOG, UITextAlignmentLeft, innerW);
+        stack = chromeH + buttonsH + m_body.height() <= safe.size.height - osPt(12);
+    }
+    if (!stack) {
+        const int rows = m_nButtons <= 2 ? 1 : (m_nButtons + 1) / 2;
+        buttonsH = rows * (rowH + gap) - gap;
+    }
+    bool small = false;                                    // buttons in columns share one text size
+    const int inCols = stack || m_nButtons < 2 ? 0 : m_nButtons == 2 ? 2 : m_nButtons & ~1;
+    for (int j = 0; j < inCols; j++) small = small || m_btn[j].stepsDown(colW);
+    for (int j = 0; j < m_nButtons; j++) m_btn[j].setSmallText(small && j < inCols);
+    const float fixedH = chromeH + buttonsH;
     m_bodyShown = m_bodyText;
-    m_body.set(m_bodyShown.c_str(), bodyPt, UITextAlignmentLeft, innerW, FACE_BODY);
-    const float maxBodyH = safe.size.height - du(16) - fixedH - du(4);
+    m_body.set(m_bodyShown.c_str(), TXT_DIALOG, UITextAlignmentLeft, innerW);
+    const float maxBodyH = safe.size.height - osPt(12) - fixedH;
     if (!testNoClamp && !m_body.empty() && m_body.height() > maxBodyH) {
         const float keep = std::max(maxBodyH, m_body.lineHeight());
         size_t lo = 0, hi = m_bodyText.size();   // the longest prefix (+ "...") that fits
@@ -226,29 +240,29 @@ void GLDialog::layout() {
             size_t mid = (lo + hi + 1) / 2;
             while (mid > lo && ((unsigned char)m_bodyText[mid] & 0xC0) == 0x80) mid--;   // not inside a UTF-8 sequence
             if (mid <= lo) { hi = lo; break; }
-            m_body.set((m_bodyText.substr(0, mid) + "...").c_str(), bodyPt, UITextAlignmentLeft, innerW, FACE_BODY);
+            m_body.set((m_bodyText.substr(0, mid) + "...").c_str(), TXT_DIALOG, UITextAlignmentLeft, innerW);
             if (m_body.height() <= keep) lo = mid; else hi = mid - 1;
         }
         m_bodyShown = m_bodyText.substr(0, lo) + "...";
-        m_body.set(m_bodyShown.c_str(), bodyPt, UITextAlignmentLeft, innerW, FACE_BODY);
+        m_body.set(m_bodyShown.c_str(), TXT_DIALOG, UITextAlignmentLeft, innerW);
     }
-    float ph = fixedH + (m_body.empty() ? 0.0f : du(4) + m_body.height());
+    float ph = fixedH + (m_body.empty() ? 0.0f : m_body.height());
 
     const float px = safe.origin.x + (safe.size.width  - pw) * 0.5f;
     const float py = safe.origin.y + (safe.size.height - ph) * 0.5f;
     m_panel = CGRectMake(px, py, pw, ph);
 
     m_titleTop = py + ph - pad;
-    m_bodyTop  = m_titleTop - m_title.height() - du(4);
+    m_bodyTop  = m_titleTop - m_title.height();
     if (footerRowH > 0.0f) {
         m_footerTop = py + pad + footerRowH - (footerRowH - m_footer.height()) * 0.5f;
         if (m_hasLink) m_link.setRect(CGRectMake(px + pw - pad - linkW, py + pad, linkW, footerRowH));
     }
 
     float rowTop = (m_body.empty() ? m_titleTop - m_title.height()
-                                   : m_bodyTop - m_body.height()) - du(14);
+                                   : m_bodyTop - m_body.height()) - osPt(14);
     if (m_hasField) {
-        rowTop += du(14) - du(12);
+        rowTop += osPt(14) - osPt(12);
         m_field.setRect(CGRectMake(px + pad, rowTop - fieldH, innerW, fieldH));
         // The iOS keyboard lifts the view only as far as this rect's bottom: the field alone left
         // the buttons under the keyboard (T.B1). The whole panel keeps them, and the title, on screen.
@@ -256,13 +270,17 @@ void GLDialog::layout() {
         rowTop -= fieldH + fieldGap;
     }
     for (int j = 0; j < m_nButtons; j++) {
-        const bool lastOdd = (j == m_nButtons - 1) && (m_nButtons % 2 == 1);
-        const int  col = j % 2;
-        const float w = lastOdd ? innerW : colW;
-        const float x = lastOdd ? px + pad : px + pad + col * (colW + gap);
-        m_btn[j].setPointSize(btnPt);      // before setRect: the wrap is resolved there
-        m_btn[j].setRect(CGRectMake(x, rowTop - rowH, w, rowH));
-        if (lastOdd || col == 1) rowTop -= (rowH + gap);
+        float x = px + pad, y = rowTop, w = innerW;
+        if (m_nButtons == 2) {
+            w = colW;
+            if (j == 0) x += colW + gap;                   // the action on the right
+        } else if (stack) {
+            y -= j * (rowH + gap) + (j == m_nButtons - 1 ? lastGap - gap : 0.0f);
+        } else if (m_nButtons > 2) {
+            y -= (j / 2) * (rowH + gap);
+            if (j % 2 == 1 || j != m_nButtons - 1) { w = colW; x += (j % 2) * (colW + gap); }
+        }
+        m_btn[j].setRect(CGRectMake(x, y - rowH, w, rowH));
     }
     std::vector<GLW::Button*> hb;
     for (int j = 0; j < m_nButtons; j++) hb.push_back(&m_btn[j]);
@@ -319,7 +337,7 @@ bool GLDialog::escape() {
 
 void GLDialog::render() {
     if (!m_active) return;
-    if (m_layoutU != GLW::u()) layout();
+    if (m_layoutU != GLW::osPt(1)) layout();
 
     GLW::begin2D();
     // UX.7: the dialog draws last, so it takes the focus from the screen under it. Return is button 0
@@ -331,11 +349,11 @@ void GLDialog::render() {
     GLW::debugDropRecorded();
     GLW::bevel(m_panel, GLW::BEVEL_WINDOW);
 
-    const float tx = m_panel.origin.x + GLW::du(16);
-    m_title.draw(tx, m_titleTop, GLW::kText);
-    if (!m_body.empty()) m_body.draw(tx, m_bodyTop, GLW::kTextSecondary);
+    const float tx = m_panel.origin.x + GLW::osPt(9);
+    m_title.drawShadowed(tx, m_titleTop, GLW::kText, GLW::kWhite);
+    if (!m_body.empty()) m_body.drawShadowed(tx, m_bodyTop, GLW::kText, GLW::kWhite);
 
-    if (m_footer.empty() == false) m_footer.draw(tx, m_footerTop, GLW::kTextMuted);
+    if (m_footer.empty() == false) m_footer.draw(tx, m_footerTop, GLW::kTextSecondary);
     if (m_hasLink) m_link.render();
     if (m_hasField) m_field.render();
     for (int j = 0; j < m_nButtons; j++) m_btn[j].render();

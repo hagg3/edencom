@@ -115,6 +115,9 @@ public:
     // Any NEW writer of pblocks owes one of those. eden_debug_chunk_state() audits it.
     bool typesEmpty;
     bool in_view;
+    // RD.7c: the mesher has been through this chunk since its column landed (an edit's re-mesh keeps it set; an
+    // all-air chunk counts). A column whose chunks all say so is the voxels'; the horizon draws the rest.
+    bool meshed;
     bool has_light;
     // AT.8 (plan S1): the first few TYPE_LIGHTBOX cells (chunk-local x,y,z) the last rebuild2 scan saw, for lamp halos.
     // Written only in that scan's first loop (outside the count/fill pair); reset wherever has_light is.

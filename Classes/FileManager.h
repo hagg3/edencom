@@ -271,6 +271,10 @@ public:
     void closeWorld();
     // TRUE while the open world is an `.emod` (the store is open). For diagnostics.
     bool emodOpen();
+    // RD.7b: the open world's committed columns, for the horizon (main thread, not during a load). readSavedColumn: the
+    // decoded bands (zeros if none decodes), good until the next column read.
+    bool hasSavedColumn(int cx,int cz);
+    const uint8_t* readSavedColumn(int cx,int cz);
 
     // ---- Stage D / D.3a: the open world's signs and command blocks (Classes/WorldTrailer.h) ----
     // Loaded with the world on both containers (and from the 2026 game's `signs_`/`cmd_<world>.dat`

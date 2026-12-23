@@ -13,7 +13,7 @@ Finished one-off scripts (`bool-modernise`, `sm2-spelling`, `atlas-d2t`, `atlas-
 | `mp-replay.py` | multiplayer protocol replay | CI |
 | `eden-convert.js`, `eden-convert-test.js`, `convert64-crosscheck.js` | `.eden` converter and cross-check | CI |
 | `folders-crash-gate.sh`, `live-cmds-gate.sh`, `hostile-world-gate.sh` | crash/command/hostile-world kill-point gates | CI |
-| `emod.py` | `.emod` reference reader/writer, `bake-default`, fixtures | CI + generator |
+| `emod.py` | `.emod` reference reader/writer, `bake-default`, `bake-horizon`, fixtures | CI + generator |
 | `dead-exports.py` (+ `dead-exports-allow.txt`) | dead-export check | gate |
 | `engine-sources.txt` | the engine source list CMake compiles | data |
 | `console-reference.py` | regenerates/`--check`s `docs/console-reference.md` (needs `--console-dump`) | generator, manual |

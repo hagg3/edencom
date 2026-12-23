@@ -21,6 +21,9 @@
 #include <string>
 #include <vector>
 
+extern "C" void eden_native_gl_set_letterbox(int x, int y, int w, int h);   // gl_context_native.cpp
+extern "C" void eden_native_gl_get_letterbox(int* x, int* y, int* w, int* h);
+
 namespace {
 
 constexpr int kW = 64, kH = 64;
@@ -439,6 +442,68 @@ void cacheCheck() {
     R::texDestroy(blue);
 }
 
+// ---- the clip (UI.23) --------------------------------------------------------------------------------
+// A letterbox box at (8, 4), 48x56 px, shown as a 24x28 2D space: 2 px a unit. A quad over the whole box inside
+// setClip(3, 5, 10, 8) must draw exactly [14, 34) x [14, 30); a clear under the clip covers the target; after
+// clearClip the quad reaches the corner.
+void clipCheck() {
+    baseline(); clear();
+    int lx = 0, ly = 0, lw = 0, lh = 0;
+    eden_native_gl_get_letterbox(&lx, &ly, &lw, &lh);
+    eden_native_gl_set_letterbox(8, 4, 48, 56);
+    R::State st = kOpaque;
+    st.depthTest = false;
+    R::setState(st);
+    const float q[8] = {0, 0, 24, 0, 0, 28, 24, 28};
+    const R::Geometry g = {&R::kFmtUI2, 0, q, 0, nullptr, R::I_NONE, 0, 4, R::TRIANGLE_STRIP};
+    R::begin2D(24, 28, 1);
+    R::setClip(3, 5, 10, 8);
+    R::draw2D(g, 0, {1, 1, 1, 1});
+    const Pixels in = grab();
+    clear();
+    const Pixels wiped = grab();
+    R::clearClip();
+    R::draw2D(g, 0, {1, 1, 1, 1});
+    const Pixels off = grab();
+    R::end2D();
+    int wrong = 0, left = 0, full = 0;
+    for (int y = 0; y < kH; ++y)
+        for (int x = 0; x < kW; ++x) {
+            wrong += isClear(px(in, x, y)) == (x >= 14 && x < 34 && y >= 14 && y < 30);
+            left += !isClear(px(wiped, x, y));
+            full += !isClear(px(off, x, y));
+        }
+    note(wrong == 0, "clip: only the clipped pixels draw (%d wrong)", wrong);
+    note(left == 0, "clip: a clear ignores it (%d px left)", left);
+    note(full == 48 * 56, "clip: clearClip gives the whole box back (%d of %d px)", full, 48 * 56);
+    eden_native_gl_set_letterbox(lx, ly, lw, lh);
+    glViewport(0, 0, kW, kH);
+}
+
+// RD.7c: R::depthRange decides who wins whatever the vertices' own depth, and a clear ignores it.
+void depthRangeCheck() {
+    baseline(); clear();
+    ortho2();
+    R::setState(kOpaque);
+    auto quad = [](float z, unsigned char r, unsigned char g) {
+        const WV q[4] = {{{-1.5f, -1.5f, z}, {r, g, 0, 255}, {0, 0}}, {{1.5f, -1.5f, z}, {r, g, 0, 255}, {0, 0}},
+                         {{1.5f, 1.5f, z}, {r, g, 0, 255}, {0, 0}}, {{-1.5f, 1.5f, z}, {r, g, 0, 255}, {0, 0}}};
+        static const R::VertexFormat kFmt = {sizeof(WV), {R::A_F32, 3, 0}, {R::A_U8N, 4, 12}, {}, {}, {}, {}, {}};
+        const R::Geometry geo = {&kFmt, 0, q, 0, kQuadIdx, R::I_U16, 0, 6, R::TRIANGLES};
+        R::drawWorld(geo, 0, {1, 1, 1, 1}, -1.0f);
+    };
+    const float red[4] = {1, 0, 0, 1}, green[4] = {0, 1, 0, 1};
+    R::depthRange(0, 0.9f);
+    quad(-1, 255, 0);            // farther away, in the front part
+    R::depthRange(0.9f, 1);
+    quad(1, 0, 255);             // nearer, in the back part
+    expect("depth range: the front part wins over a nearer quad in the back part", grab(), kW / 2, kH / 2, red, 1, false);
+    clear();                     // with the back part set: still a clear to 1
+    R::depthRange(0, 1);
+    quad(-1, 0, 255);
+    expect("depth range: back to the whole buffer after a clear", grab(), kW / 2, kH / 2, green, 1, false);
+}
+
 }  // namespace
 
 // Runs every check on a private framebuffer and puts the engine's framebuffer, viewport and clear colour
@@ -482,6 +547,8 @@ int selftest(std::string* log) {
         skinnedCheck(tex);
         litCheck(tex);
         cacheCheck();
+        clipCheck();
+        depthRangeCheck();
         R::texDestroy(tex);
         baseline();
         R::endFrame();
