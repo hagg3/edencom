@@ -76,9 +76,8 @@ int eden_meshed_radius_blocks(void){
 }
 // The creature block is sized from the FILE, not from its version: the sibling world editor
 // writes v5 saves with no creature block at all, and the one measured New Dawn specimen has
-// 400 slots where the version alone would only tell us ">=5". 0 is a legal answer and means
-// "this file has nowhere to put creatures" -- LoadCreatures/saveCreatures then do nothing,
-// which is exactly the pre-version-3 behaviour they already implement.
+// 400 slots where the version alone would only tell us ">=5". A source with none loads with the
+// height's default (FileManager::loadEmodWorld).
 void eden_set_creature_slots(int slots){
     if(slots<0)slots=0;
     if(slots>MAX_CREATURES_SAVED_MAX)slots=MAX_CREATURES_SAVED_MAX;

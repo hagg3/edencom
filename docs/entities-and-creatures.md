@@ -72,6 +72,9 @@ everything is creature-specific.
   multiplayer session (`MpWorld::active()`), so a session has no live creature slot at all
   (species chosen per biome/height — verify specifics in the function before relying
   on them; confidence medium on the exact spawn rules).
+  It tops up to 15 nearby. A dead creature (killed, picked up or removed) counts toward the 15 while its
+  spot is inside the window and is forgotten once that unloads, so a cleared area is not refilled at once.
+  The top-up never takes the slot of a dead creature that still counts.
 - `SaveModels()` — writes the nearest/active entities back into `creatureData` before
   `saveCreatures()` persists them.
 - `UnloadModels()` on exit to menu.
@@ -118,7 +121,7 @@ paint (`ColorModel`), hit (`HitModel` with knockback), burn (`BurnModel`).
 toggle `creature_walk_voices`, off by default; once per creature per 8 s, never for Batty).
 
 Port additions (project-audit-2026-07-30 row F5): `SpawnCreatureAt(type, pos)` places a creature at an exact position by
-reusing the ambient spawner's slot-scavenging condition and `ResetModel`, skipping
+taking the first free slot (`findFreeSlot`) and `ResetModel`, skipping
 `addMoreCreaturesIfNeeded`'s randomized ground search and biome-based type selection since the
 caller already knows the position is valid. Callers: command-block scripts (`CmdScript.cpp`, D.4c),
 the diagnostics dev console (`port/src/seam/DevConsole.cpp`, always built since G.1) and the
@@ -142,7 +145,7 @@ scripts it is a new creature. "Live" is `alive && update && 0 <= model_type < NU
 Entry points (`Model.h`): `CreatureSlots`, `CreatureGen`, `CreatureHandleLive(slot, gen)` (also moves the generation
 when it finds a match on a slot that is no longer live), `CreatureRead(slot, &type, &pos)`, `RemoveCreature` (as
 `killCreature` without the sound and vanish effect), `CreatureSpawns(&lastSlot)` (`SpawnCreatureAt`'s success count and
-its latest slot) and `CreatureSlotFree` (`SpawnCreatureAt`'s scavenging test). A new code path that clears `alive` or
+its latest slot) and `CreatureSlotFree` (is there a free slot?). A new code path that clears `alive` or
 `update`, or refills a slot without `ResetModel`, must call `slotChanged`.
 
 K.6-4b adds the movers. `CreatureVel(slot, &vel)` reads; `CreatureSetPos(slot, pos)` moves a live creature (0), or
@@ -170,9 +173,13 @@ it does not fly in its walk animation. `CreatureKnocked(slot)` is for `--lua-sel
 
 ## Common pitfalls
 - Entity positions are **absolute world coordinates**. `wrapx/wrapz` are now identity stubs (their
-  toroidal mapping is commented out); block lookups wrap inside `getLandc`, so compare against block
+  toroidal mapping is commented out); block lookups wrap inside `getLandc2` (which answers -1 above and below the
+  world: index `blockinfo` through `trait_info`), so compare against block
   coordinates only through it. Spawning offsets by `fm->chunkOffsetX/Z * CHUNK_SIZE`.
-- The pool is fixed at 300; `addMoreCreaturesIfNeeded` recycles far-away entities.
+- The pool is fixed at 300. `slotFree` in `Model.cpp` is the one test for reuse: any dead slot, or a live
+  creature outside the window that nothing has marked `touched`. `SpawnCreatureAt`, `PlaceModel` and the
+  ambient top-up use it, so a new death path needs no slot bookkeeping beyond clearing `alive` (and
+  `slotChanged`). With every slot taken, `PlaceModel` does nothing and the creature stays in the hand.
   Only `MAX_CREATURES_SAVED` (200 for an ordinary world) survive a save.
 - `Model.cpp` uses `VecMath.h` types (`Vec3f`; `PVRTVec3` until LG.7) while the rest of the game uses
   `Vector` — conversion helpers `vpv/MakeVector2/MakePVR` in `Model.cpp` (names kept).

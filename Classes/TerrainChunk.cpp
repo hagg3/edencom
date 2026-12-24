@@ -120,6 +120,8 @@ TerrainChunk::TerrainChunk(const int* boundz,Terrain* terrain){
     modified=false;
     meshed=false;
     bakedNight=pendingNight=false;   // DN.5
+    clearOldVerticesOnly=has_light=false;   // read before the first rebuild2 (holdsGeometry, the lamp pass)
+    num_lamps=0;
     typesEmpty=false;   // R.2: "not known" until Terrain::addChunk sees what lands in it
 	ter=terrain;
 	vertexBuffer=vertexBuffer2=0;

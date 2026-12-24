@@ -5,6 +5,11 @@
 #include "../../../Classes/Hud.h"
 #include "../../../Classes/statusbar.h"
 #include "../../../Classes/Menu.h"
+#include "../../../Classes/FileManager.h"
+#include "../../../Classes/Model.h"
+#include "../../../Classes/Terrain.h"
+#include "SimpleAudioEngine.h"
+#include <filesystem>
 #if !defined(_WIN32)
 #include <csignal>
 #include <sys/resource.h>
@@ -12,6 +17,8 @@
 #endif
 
 using namespace harness;
+
+extern EntityData creatureData[MAX_CREATURES_SAVED_MAX];   // Classes/FileManager.cpp
 
 namespace harness {
 namespace g_session {
@@ -680,6 +687,8 @@ int run_load_fail_selftest() {
     for (int i = 0; i < eden_menu_world_count(); ++i)
         if (std::strcmp(eden_menu_world_name(i), bad) == 0) idx = i;
     check(idx >= 0, "the corrupt world still lists", "");
+    auto music = [] { return CocosDenshion::SimpleAudioEngine::sharedEngine()->isBackgroundMusicPlaying(); };
+    check(music(), "the title music plays before the load", "");
     eden_menu_select(idx);
     eden_menu_play();
     tick(600);
@@ -688,6 +697,12 @@ int run_load_fail_selftest() {
     check(game_mode() == 0 && eden_load_failed() == 1, "the corrupt world is refused and we stay at the menu", d);
     const std::string* st = World::getWorld->menu->sbar->current();
     check(st && st->find("Could not load") != std::string::npos, "the reason is on the status bar", st ? st->c_str() : "(none)");
+    // EFF.22: the menu is as it was: music playing, no world memory held.
+    check(music(), "the title music plays again after the refused load", "");
+    std::snprintf(d, sizeof(d), "chunkTable %d, blockarray %d, loaded %d", World::getWorld->terrain->chunkTable != nullptr,
+                  blockarray != nullptr, (int)World::getWorld->terrain->loaded);
+    check(!World::getWorld->terrain->chunkTable && !blockarray && !World::getWorld->terrain->loaded,
+          "the refused load's window is freed", d);
 
     check(open_world(good, 64), "the good world reaches PLAY after the failed one", "");
     check(!eden_load_failed(), "the failure flag is clear", "");
@@ -720,6 +735,109 @@ int run_load_fail_selftest() {
         check(s && s->find("damaged") != std::string::npos, "the damage is on the status line", s ? s->c_str() : "(none)");
     }
     quit_to_menu();
+
+    // EFF.20: a new world takes nothing from the one before it. First a 256z world whose home is outside
+    // the bundled square (no edge wall, 400 creature slots), then a new 64z world.
+    FileManager* fm = World::getWorld->fm;
+    bool ok = open_world("lf-tall", 256);
+    if (ok) World::getWorld->terrain->home.x = 60000;
+    ok = ok && quit_to_menu() && open_world("lf-tall", 256);
+    std::snprintf(d, sizeof(d), "unbounded %d, slots %d", (int)fm->worldUnbounded, MAX_CREATURES_SAVED);
+    check(ok && fm->worldUnbounded && MAX_CREATURES_SAVED == 400, "the 256z world has no edge wall and 400 slots", d);
+    quit_to_menu();
+    ok = open_world("lf-after", 64);
+    std::snprintf(d, sizeof(d), "unbounded %d, slots %d", (int)fm->worldUnbounded, MAX_CREATURES_SAVED);
+    check(ok && !fm->worldUnbounded && MAX_CREATURES_SAVED == 200, "a new 64z world after it has its wall and 200 slots", d);
+    quit_to_menu();
+
+    // EFF.20: a source with no creature block gets the height's default, so its creatures are saved.
+    const std::string fx = (g_opt.emodFixtures.empty() ? std::string("../port/tools/fixtures/emod") : g_opt.emodFixtures) +
+                           "/f256-v6-noslots.eden.gz";
+    std::error_code ec;
+    std::filesystem::copy_file(fx, std::string(eden_platform_documents_root()) + "/lf-noslots.eden.gz", ec);
+    check(!ec, "the no-creature-block fixture is in place", fx.c_str());
+    World::getWorld->menu->loadWorlds();
+    std::string ns;
+    {
+        std::vector<FileManager::WorldEntry> v;
+        fm->listWorlds(&v);
+        for (const auto& e : v) if (e.needs_convert) ns = e.name;
+    }
+    SDL_setenv_unsafe("EDEN_CONVERT_PROMPT", "0", 1);   // no "delete the original?" modal over the HUD
+    ok = !ns.empty() && open_world(ns.c_str(), 256);
+    std::snprintf(d, sizeof(d), "slots %d", MAX_CREATURES_SAVED);
+    check(ok && MAX_CREATURES_SAVED == 400, "a 256z world without a creature block has 400 slots", d);
+    if (ok) {
+        auto live = [] {
+            int n = 0;
+            for (int i = 0; i < CreatureSlots(); ++i) if (CreatureRead(i, nullptr, nullptr)) ++n;
+            return n;
+        };
+        const Vector at = World::getWorld->player->pos;
+        for (int i = 0; i < 3; ++i) SpawnCreatureAt(0, MakeVector(at.x + 2 + i, at.y + 1, at.z));
+        const int before = live();
+        fm->saveWorldKeepDynamics();
+        const bool quit = quit_to_menu();
+        const bool again = quit && open_world(ns.c_str(), 256);
+        // creatureData is what the load read from the file (the live pool also gets new, random ones).
+        int saved = 0;
+        for (int i = 0; i < MAX_CREATURES_SAVED_MAX; ++i) if (creatureData[i].type > -1) ++saved;
+        std::snprintf(d, sizeof(d), "quit %d, reopened %d, %d live at the save, %d read back", (int)quit, (int)again, before, saved);
+        check(again && before >= 3 && saved >= before, "its creatures survive a save and reload", d);
+        quit_to_menu();
+    }
+    // EFF.23: a new world's loader reads the window round the spawn, so it is whole on the first play frame
+    // and nothing is reloaded after it.
+    for (int height : {64, 256}) {
+        const int bulk0 = g_bulk_reloads;
+        ok = open_world(height == 64 ? "lf-spawn" : "lf-spawn-tall", height);
+        int resident = 0;
+        if (ok) {
+            const Terrain* t = World::getWorld->terrain;
+            const Vector at = World::getWorld->player->pos;
+            const int ox = windowOriginChunk(at.x), oz = windowOriginChunk(at.z);
+            for (int x = ox; x < ox + CHUNKS_PER_SIDE; ++x)
+                for (int z = oz; z < oz + CHUNKS_PER_SIDE; ++z) {
+                    const TerrainChunk* c = t->chunkTable[threeToOne(x, 0, z)];
+                    if (c && c->pbounds[0] == x * CHUNK_SIZE && c->pbounds[2] == z * CHUNK_SIZE) ++resident;
+                }
+            tick(90);
+        }
+        std::snprintf(d, sizeof(d), "%dz: %d of %d columns, bulk reloads +%d", height, resident,
+                      CHUNKS_PER_SIDE * CHUNKS_PER_SIDE, g_bulk_reloads - bulk0);
+        check(ok && resident == CHUNKS_PER_SIDE * CHUNKS_PER_SIDE && g_bulk_reloads == bulk0,
+              "a new world's window is round its spawn", d);
+        quit_to_menu();
+    }
+    // EFF.22: a `.eden` the converter refuses says why (it used to fall through to the loader's refusal).
+    {
+        WorldFileHeader h{};
+        h.version = 9;
+        h.directory_offset = sizeof(h);
+        std::snprintf(h.name, sizeof(h.name), "lf-v9");
+        const std::string v9 = std::string(eden_platform_documents_root()) + "/lf-v9.eden";
+        bool wrote = false;
+        if (FILE* f = std::fopen(v9.c_str(), "wb")) {
+            wrote = std::fwrite(&h, sizeof(h), 1, f) == 1;
+            std::fclose(f);
+        }
+        SDL_setenv_unsafe("EDEN_CONVERT_PROMPT", "0", 1);
+        World::getWorld->menu->loadWorlds();
+        int v = -1;
+        for (int i = 0; i < eden_menu_world_count(); ++i)
+            if (std::strcmp(eden_menu_world_name(i), "lf-v9") == 0) v = i;
+        check(wrote && v >= 0, "the version 9 .eden lists", v9.c_str());
+        if (v >= 0) {
+            eden_menu_select(v);
+            eden_menu_play();
+            tick(120);
+            const std::string* s = World::getWorld->menu->sbar->current();
+            check(game_mode() == 0 && s && s->find("version 9 is newer") != std::string::npos,
+                  "the converter's reason is on the status bar", s ? s->c_str() : "(none)");
+            check(music(), "the title music still plays", "");
+            check(!World::getWorld->terrain->chunkTable && !blockarray, "no window was allocated", "");
+        }
+    }
     std::printf("[eden-load-fail] %s\n", g_selftestFailures ? "FAILURES" : "ALL PASS");
     return g_selftestFailures ? 1 : 0;
 }

@@ -190,7 +190,7 @@ menu and the MP join window read) is atomic too.
 - **Convert first (S.5, port):** a `.eden` or archive is converted to an `.emod` before
   `doneLoading` leaves 0 — `FileManager::convertHeightGate` (the "Convert world" height prompt),
   then one `FileManager::convertStep` time slice per call with "Converting World… N%" on the
-  status bar; an archive that fails to convert backs out to the menu. The load then proceeds on
+  status bar; a failed conversion backs out to the menu with the converter's reason. The load then proceeds on
   the `.emod`. Next, `probeWorldHeight` + `eden_set_world_height` and `eden_set_window_radius`
   size the arrays before `allocateMemory()`.
 
@@ -238,7 +238,8 @@ menu and the MP join window read) is atomic too.
   WAIT→PLAY. Advancing anyway crashes within a frame or two rendering a cleared-but-never-
   repopulated `Terrain`. QA.6: `World::loadWorld` clears the flag where a load starts (it was sticky:
   one bad world refused every later one until restart), and the refusal puts "Could not load this world: <reason>"
-  on the menu status bar (`eden_load_failed_reason()`). Gate: `--load-fail-selftest`.
+  on the menu status bar (`eden_load_failed_reason()`). The refused load is also undone: the window is freed,
+  the store closed and the title music restarted. Gate: `--load-fail-selftest`.
 
 Leaving a world with its save goes through **`World::requestExit()`** (K.6-2): the mods' `leave` handlers
 (`ModScript::leaving()`), then `fm->saveWorld()`, then `exitToMenu()`; on a failed save it returns false and the

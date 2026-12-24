@@ -187,7 +187,7 @@ FileManager::FileManager(){
 	// The save directory is the platform seam's (~/Library/Application Support/Emod, or --docs=); see docs/save-load.md.
 	documents = eden_platform_documents_root();
     docs=documents;
-	oldOffsetX=oldOffsetZ=chunkOffsetX=chunkOffsetZ=-1;
+	chunkOffsetX=chunkOffsetZ=-1;
 	indexes=hashmap_new();
     indexes_hmm=indexes;
 
@@ -366,6 +366,11 @@ static void fm_sanitizeHeader(WorldFileHeader* h){
 }
 static bool fm_headerOutside(WorldFileHeader* h){
 	return fm_blockOutsideSquare(h->pos.x,h->pos.z)||fm_blockOutsideSquare(h->home.x,h->home.z);
+}
+
+// The creature block's size when the file does not give one (g_world_height is the loading world's).
+static int fm_defaultCreatureSlots(){
+    return g_world_height>=T_HEIGHT_MAX?MAX_CREATURES_SAVED_MAX:200;
 }
 
 void FileManager::clearDirectory(){
@@ -714,6 +719,20 @@ ConvertTo64Report FileManager::convertWorldTo64(const std::string& nameIn){
     return report;
 }
 
+// Every loader's last terrain step: the window the streamer wants round player->pos, so none of it
+// streams back on the first frame.
+void FileManager::readWindowAroundPlayer(){
+    const Player* player=World::getWorld->player;
+    chunkOffsetX=windowOriginChunk(player->pos.x);
+    chunkOffsetZ=windowOriginChunk(player->pos.z);
+    for(int x=chunkOffsetX;x<chunkOffsetX+2*T_RADIUS;x++){
+        for(int z=chunkOffsetZ;z<chunkOffsetZ+2*T_RADIUS;z++){
+            readColumn(x,z);
+            World::getWorld->terrain->counter++;
+        }
+    }
+}
+
 void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
     const std::string& name=nameIn;
    
@@ -747,11 +766,7 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
 	if(sessionWorld){
         this->loadSessionWorld();   // MP.3a: no file, no convert gate, no directory
     }else if(!worldExists(name,fromArchive)){
-     
-        
-        bool gen_default=true;   // the bundled map: a new world's terrain streams from Eden.emod (the make*() recipes are gone)
-
-		this->clearDirectory();
+        this->clearDirectory();
         // H.4: a Classic world from the New World screen: its record's seed is the world's seed,
         // and the record goes into the first save below.
         fm_resetGenerator();
@@ -762,39 +777,18 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
             if(eden_menu_take_pending_generator(rec)&&!genflat&&classic_decode_record(rec,sizeof(rec),&newClassic))
                 newIsClassic=true;
         }
-        if(genflat)ter->tgen->LEVEL_SEED= 0;
+        if(genflat)ter->tgen->LEVEL_SEED=0;
         else if(newIsClassic){
             ter->tgen->LEVEL_SEED=newClassic.seed;
             fm_setNewWorldGenerator(newClassic);
-        }else if(gen_default){
-           
-            
-            ter->tgen->LEVEL_SEED=DEFAULT_LEVEL_SEED;
-            
-        }else{
-             ter->tgen->LEVEL_SEED=arc4random()%300000;
-            
-            
-        }
-		int centerChunk=4096;
-        int r=T_SIZE/CHUNK_SIZE/2;
+        }else ter->tgen->LEVEL_SEED=DEFAULT_LEVEL_SEED;   // the bundled map: terrain streams from Eden.emod
+        ter->level_seed=ter->tgen->LEVEL_SEED;
 
-		ter->level_seed=ter->tgen->LEVEL_SEED;
-		
-        
-        
-        
-	
-		
-		Vector temp;
-		
+        Vector temp;
         int tempyaw=90;
-      
         if(newIsClassic){
             temp=fm_classicSpawn(newClassic);
-            chunkOffsetX=windowOriginChunk(temp.x);
-            chunkOffsetZ=windowOriginChunk(temp.z);
-        }else if(gen_default){
+        }else if(!genflat){
             int spawn_location=arc4random()%10;
             while(spawn_location==last_spawn_location){
                 spawn_location=arc4random()%10;
@@ -808,41 +802,21 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
             temp.z=spz[spawn_location];
             temp.y=spy[spawn_location];
             tempyaw=spyaw[spawn_location];
-            
-            chunkOffsetX=centerChunk-r;
-            chunkOffsetZ=centerChunk-r;
-            chunkOffsetX=windowOriginChunk(temp.x);   // B.5b-1a: corner-centred
-            chunkOffsetZ=windowOriginChunk(temp.z);
-            
         }else{
-            chunkOffsetX=centerChunk-r;
-            chunkOffsetZ=centerChunk-r;
+            const int centerChunk=4096;
             temp.x=centerChunk*CHUNK_SIZE+CHUNK_SIZE/2;
             temp.z=centerChunk*CHUNK_SIZE+CHUNK_SIZE/2;
             temp.y=T_HEIGHT-10;
         }
-        
-        
-        
-        for(int x=centerChunk-r;x<centerChunk+r;x++){
-            
-            for(int z=centerChunk-r;z<centerChunk+r;z++){
-                
-                // G.2b-2: no handle. Since S.8 only an `.emod` (or a session) gets here, whose columns
-                // never touch it; the stale static NSFileHandle this passed was never read.
-                readColumn(x,z);
-                World::getWorld->terrain->counter++;
-            }
-        }
-        
-        
-		ter->home=temp;
-		Vector temp2;		
-		temp2.x=BLOCK_SIZE*(ter->home.x+.5f);
-		temp2.y=BLOCK_SIZE*(ter->home.y+1);
-		temp2.z=BLOCK_SIZE*(ter->home.z+.5f);
-            player->pos=temp2;
-        
+
+        ter->home=temp;
+        Vector temp2;
+        temp2.x=BLOCK_SIZE*(ter->home.x+.5f);
+        temp2.y=BLOCK_SIZE*(ter->home.y+1);
+        temp2.z=BLOCK_SIZE*(ter->home.z+.5f);
+        player->pos=temp2;
+        this->readWindowAroundPlayer();
+
         if(ter->tgen->LEVEL_SEED==0){
             temp2.x=BLOCK_SIZE*(ter->home.x+.5f);
             temp2.y=34;
@@ -873,13 +847,11 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
         // (64 by default, 256 only if the New World screen parked that choice -- see
         // eden_menu_take_pending_world_height above). A 256z new world is stamped straight to
         // FILE_VERSION_256Z so saveWorld() below preserves it instead of normalising to 4, and
-        // gets the wider creature block before the clearing loop below runs.
-        if(g_world_height>=T_HEIGHT_MAX){
-            file_version=FILE_VERSION_256Z;
-            eden_set_creature_slots(MAX_CREATURES_SAVED_MAX);
-        }else{
-            file_version=2;
-        }
+        // gets the wider creature block. EFF.20: slots and the edge wall are set here, not left over from
+        // the world before.
+        file_version=g_world_height>=T_HEIGHT_MAX?FILE_VERSION_256Z:2;
+        eden_set_creature_slots(fm_defaultCreatureSlots());
+        worldUnbounded=false;
 
         for(int i=0;i<MAX_CREATURES_SAVED;i++){
             creatureData[i].type=-1;
@@ -1415,7 +1387,8 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
     printg("FILE VERSION: %d (.emod, %d bands, %u columns)\n",file_version,st->bands(),(unsigned)st->columnCount());
     {
         int slots=(int)(craw.size()/sizeof(EntityData));
-        if(craw.size()%sizeof(EntityData)!=0||slots>MAX_CREATURES_SAVED_MAX)slots=(g_world_height>=T_HEIGHT_MAX?400:200);
+        // EFF.20: a source with no creature block (0 slots) gets the default, so its creatures are saved.
+        if(craw.size()%sizeof(EntityData)!=0||slots>MAX_CREATURES_SAVED_MAX||slots==0)slots=fm_defaultCreatureSlots();
         eden_set_creature_slots(slots);
     }
     // G.2b-4: initWithCString:encoding: read to the NUL (nil, so "", for bytes with no UTF-8 form). Bounded
@@ -1439,20 +1412,7 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
             regionSkyColors[i][j]=(int)(sfh->skycolors[i*4+j]);
         }
     }
-    oldOffsetX=chunkOffsetX;
-    oldOffsetZ=chunkOffsetZ;
-    // B.5b-1a: corner-centred, through the one helper the streamer uses, so the window this load
-    // reads is exactly the one prepareAndLoadGeometry wants on its first frame (no row streams back).
-    chunkOffsetX=windowOriginChunk(player->pos.x);
-    chunkOffsetZ=windowOriginChunk(player->pos.z);
-    player->pos=sfh->pos;
-    int r=T_RADIUS;
-    for(int x=chunkOffsetX;x<chunkOffsetX+2*r;x++){
-        for(int z=chunkOffsetZ;z<chunkOffsetZ+2*r;z++){
-            readColumn(x,z);
-            World::getWorld->terrain->counter++;
-        }
-    }
+    this->readWindowAroundPlayer();
     // LoadCreatures() for a record instead of a file region: start from "no creature in any slot"
     // (creatureData outlives the world), then copy what the record holds.
     for(int i=0;i<MAX_CREATURES_SAVED_MAX;i++)creatureData[i].type=-1;
@@ -1489,17 +1449,7 @@ void FileManager::loadSessionWorld(){
     for(int i=0;i<4;i++)
         for(int j=0;j<4;j++)
             regionSkyColors[i][j]=defaultRegionSkyColors[i][j];
-    oldOffsetX=chunkOffsetX;
-    oldOffsetZ=chunkOffsetZ;
-    chunkOffsetX=windowOriginChunk(player->pos.x);
-    chunkOffsetZ=windowOriginChunk(player->pos.z);
-    int r=T_RADIUS;
-    for(int x=chunkOffsetX;x<chunkOffsetX+2*r;x++){
-        for(int z=chunkOffsetZ;z<chunkOffsetZ+2*r;z++){
-            readColumn(x,z);   // seed 0, no directory: generateColumn's flat branch + the overlay hook
-            World::getWorld->terrain->counter++;
-        }
-    }
+    this->readWindowAroundPlayer();   // seed 0, no directory: generateColumn's flat branch + the overlay hook
     for(int i=0;i<MAX_CREATURES_SAVED_MAX;i++)creatureData[i].type=-1;
     LoadModels2();
 }
@@ -1654,12 +1604,12 @@ bool FileManager::saveEmodWorld(Vector warp){
         }
     }
     WorldNode* sel=World::getWorld->menu->selected_world;
-    // G.2b-4: getCString:maxLength: is eden_cstr_copy (D4: empty on overflow). A display name with no
-    // UTF-8 form made a nil NSString, which left the header's name as it was.
-    std::string selName=sel?std::string(sel->display_name.c_str()):std::string();
-    if(sel&&utf8_valid(selName)){
+    // EFF.19: a name that is empty, too long for the field or not UTF-8 leaves the header's name as it
+    // was (eden_cstr_copy writes "" on overflow).
+    const std::string selName=sel?sel->display_name:std::string();
+    if(!selName.empty()&&selName.size()<sizeof(h.name)&&utf8_valid(selName)){
         memset(h.name,0,sizeof(h.name));
-        eden_cstr_copy(h.name,49,selName);
+        eden_cstr_copy(h.name,sizeof(h.name),selName);
     }
     memset(h.hash,0,sizeof(h.hash));
     eden_cstr_copy(h.hash,33,imgHash);

@@ -131,7 +131,7 @@ One action on every input (key E, controller X, both rebindable; a round button 
   - Drag → camera look: the `movecam` branch, rewritten in Stage L (see "Touch look"); stock's
     `yaw += dx·YAW_SPEED` int arithmetic is kept there as commented archaeology. Pitch is still
     clamped to ±80 in `Player::update`.
-  - "Jump and build" assist (`jumpandbuild`) places a block underneath after a jump
+  - "Jump and build" assist (`jumpandbuild`) places a block underneath after a jump (dropped if the mode, block or paint changed since the tap)
     when building below your feet. (There is no long-press-repeat for mine/paint —
     a prior version of this doc claimed one; verified against the code during the
     port's PC-controls audit, 2026-07, and no such mechanism exists in stock. The edit
@@ -205,6 +205,8 @@ One action on every input (key E, controller X, both rebindable; a round button 
     `etime·|vel| > 0.1` and clamps `|vel|` to `JUMP_SPEED*15` first. Fly itself cruises at ~97.5 b/s
     with W held at 60 Hz (measured, `--fly-selftest`), i.e. it rides that clamp.
   - `takeDamage` returns at once in noclip (lava, creatures, TNT, command blocks).
+  - The player's box (`testbox`) is only written by `vertc`/`test`/`reset`, so in noclip it is left behind:
+    creature collision (`Model.cpp`) skips both of its player tests while `fly_get_state()==2`.
   - **Leaving noclip** (`fly_set_state` to anything else, including *Allow fly* turned off) calls
     `Player::unstick()`: while `boxBlocked()` step up 1 block (cap `T_HEIGHT+36`), then zero `vel` and sync `lpos`, only if it moved the player (SRC.0: momentum survives leaving noclip/fly in open air).
     `boxBlocked()` scans only the cells the box overlaps and counts what `vertc` pushes out of (not

@@ -20,6 +20,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -122,6 +124,13 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
 // ({"format": 1, "values": {"speed": 2, "glow": false}}), so reinstalling the pack keeps them. Written with
 // eden_fs_write_atomic; ids the pack no longer declares are kept; a value that fails the pack's current schema
 // reads as its default. Values do not enter the pack hash. A heading has no value (its entry is all default).
+// A slider's value: the step of min..max nearest `v`, never past max. max itself is always a value, also off the
+// step grid or a float's width short of it (0.7f for 0.7): without that, 7 * 0.1 lands above 0.7 and is refused.
+inline double snapToStep(double v, double min, double max, double step) {
+    if (v >= max - step * 1e-4) return max;
+    if (v <= min) return min;
+    return std::min(max, min + std::floor((v - min) / step + 0.5) * step);
+}
 struct SettingValue { bool b = false; double n = 0; std::string s; };   // toggle: b; slider: n; choice and text: s
 extern bool testSettingsInPack;   // mutation (--ui-mutate=settingsinpack): the file lives in the pack's folder
 SettingValue settingDefault(const ModSetting& st);
@@ -174,7 +183,7 @@ bool writeModList(const std::string& documents, const std::vector<ModListEntry>&
 // (requires / conflicts), with `state` set; nothing registered (tile pixels are kept: <= 0.5 MiB). What loadMods uses, and
 // what the manager screen lists. `lines` gets the loader lines.
 std::vector<ModPack> scanPacks(const std::string& documents, std::vector<std::string>* lines);
-// Rewrite the list from the current scan order with one change. False: no such installed pack / write failed.
+// Make one change to the stored list, adding installed packs it does not name yet. False: no such installed pack / write failed.
 bool setPackEnabled(const std::string& documents, const std::string& id, bool enabled);
 bool movePack(const std::string& documents, const std::string& id, int delta);   // -1 earlier, +1 later
 // Removes `<documents>/Packs/<folder>` (the folder, not the list entry). False: not a pack folder there.

@@ -632,7 +632,8 @@ int mods_ui_checks(Menu* m) {
         "{\"id\": \"glow\", \"type\": \"toggle\", \"label\": \"Glow at night\", \"default\": true},"
         "{\"id\": \"mode\", \"type\": \"choice\", \"label\": \"Mode\", \"options\": [\"Simple\", \"Full\"], \"default\": \"Simple\"},"
         "{\"id\": \"sign\", \"type\": \"text\", \"label\": \"Greeting\", \"max\": 32, \"default\": \"Hello\"},"
-        "{\"id\": \"size\", \"type\": \"choice\", \"label\": \"Size\", \"options\": [\"Tiny\", \"Small\", \"Medium\", \"Large\", \"Huge\"], \"default\": \"Tiny\"}]}\n");
+        "{\"id\": \"size\", \"type\": \"choice\", \"label\": \"Size\", \"options\": [\"Tiny\", \"Small\", \"Medium\", \"Large\", \"Huge\"], \"default\": \"Tiny\"},"
+        "{\"id\": \"top\", \"type\": \"slider\", \"label\": \"Reach\", \"min\": 0, \"max\": 0.7, \"step\": 0.1, \"default\": 0}]}\n");
     eden_fs_make_dirs(packs + "/bad");
     put(packs + "/bad/pack.json", "{ not json");
     eden_fs_remove(packs + "/mods.json");
@@ -705,12 +706,14 @@ int mods_ui_checks(Menu* m) {
         ui_tap_rect(mm->controlRect("settings"));
         tick(3);
         std::snprintf(detail, sizeof detail, "open %d rows %d title '%s'", mm->pageOpen(), mm->pageRowCount(), mm->pageTitle());
-        check(mm->pageOpen() && mm->pageRowCount() == 6 && std::strstr(mm->pageTitle(), "Mod ms") != NULL, "Settings opens the pack's page: one row per declared setting", detail);
+        check(mm->pageOpen() && mm->pageRowCount() == 7 && std::strstr(mm->pageTitle(), "Mod ms") != NULL, "Settings opens the pack's page: one row per declared setting", detail);
         check(fileText() == "(none)", "nothing is written until a value changes", fileText().c_str());
         rowTap(2, 0.5f);
         check(fileText().find("\"glow\":false") != std::string::npos, "flipping the toggle writes Packs/.settings/<id>.json", fileText().c_str());
         rowTap(1, 1.0f);
         check(fileText().find("\"speed\":4") != std::string::npos, "dragging the slider to its end writes the snapped value", fileText().c_str());
+        rowTap(6, 1.0f);   // EFF.27: 0..0.7 by 0.1, whose seventh step is a hair above 0.7
+        check(fileText().find("\"top\":0.69999999999999996}") != std::string::npos && !*mm->statusText(), "a slider's top value is saved, not refused", (fileText() + " / " + mm->statusText()).c_str());
         auto optTap = [&](int i, int opt) {
             mm->pageShowRow(i);
             tick(1);
@@ -729,7 +732,7 @@ int mods_ui_checks(Menu* m) {
         const bool large = fileText().find("\"size\":\"Large\"") != std::string::npos;
         ui_tap_rect(mm->controlRect("back"));
         tick(3);
-        check(large && mm->pageOpen() && mm->pageRowCount() == 6, "a radio row saves the option; Back returns to the settings rows", fileText().c_str());
+        check(large && mm->pageOpen() && mm->pageRowCount() == 7, "a radio row saves the option; Back returns to the settings rows", fileText().c_str());
         if (GLDialog::textEntryAvailable()) {
             rowTap(4, 0.5f);
             tick(2);
@@ -751,10 +754,10 @@ int mods_ui_checks(Menu* m) {
             for (const ContentPack::ModPack& q : sp) if (q.id == "ms") ms = &q;
             std::vector<ContentPack::SettingValue> v = ms ? ContentPack::settingValues(docs, *ms) : std::vector<ContentPack::SettingValue>();
             std::snprintf(detail, sizeof detail, "n %zu speed %g glow %d mode '%s'", v.size(), v.size() > 1 ? v[1].n : -1.0, v.size() > 2 ? (int)v[2].b : -1, v.size() > 3 ? v[3].s.c_str() : "-");
-            check(v.size() == 6 && v[1].n == 4.0 && !v[2].b && v[3].s == "Simple" && v[5].s == "Large", "the values read back", detail);
+            check(v.size() == 7 && v[1].n == 4.0 && !v[2].b && v[3].s == "Simple" && v[5].s == "Large", "the values read back", detail);
             put(sfile, "{\"format\": 1, \"values\": {\"speed\": 99, \"glow\": \"yes\", \"mode\": \"Gigantic\", \"sign\": 5, \"gone\": 1}}\n");
             v = ms ? ContentPack::settingValues(docs, *ms) : std::vector<ContentPack::SettingValue>();
-            check(v.size() == 6 && v[1].n == 1.0 && v[2].b && v[3].s == "Simple" && v[4].s == "Hello", "a hand-broken value reads as the default", "");
+            check(v.size() == 7 && v[1].n == 1.0 && v[2].b && v[3].s == "Simple" && v[4].s == "Hello", "a hand-broken value reads as the default", "");
             put(sfile, "{\"format\": 1, \"values\": {\"speed\": 3, \"glow\": false}}\n");
         }
         // Reinstalling the pack's zip keeps its values (they live outside the pack folder).

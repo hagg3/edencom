@@ -4,6 +4,7 @@
 //  touch claim, World::update's input slot) with the K.7-2b settings page's RowList for the rows.
 //
 #include "ModMenuScreen.h"
+#include "ContentPack.h"
 #include "ModScript.h"
 #include "Globals.h"
 #include "Graphics.h"
@@ -211,7 +212,7 @@ void drainChanges() {
             return;
         }
         if (m.type == ModMenu::R_TOGGLE) m.on = kr.on;
-        else if (m.type == ModMenu::R_SLIDER) { m.value = kr.value; s.rl.setSliderReadout(r, sliderText(m)); }
+        else if (m.type == ModMenu::R_SLIDER) { m.value = ContentPack::snapToStep(kr.value, m.min, m.max, m.step); s.rl.setSliderReadout(r, sliderText(m)); }
         else if (m.type == ModMenu::R_CHOICE) m.choice = kr.choice;
         else if (m.type != ModMenu::R_ROW && m.type != ModMenu::R_BUTTON) continue;
         if (s.serial == ModScript::MODS_PAGE) ModScript::modsPageInput(s.tab, r, m);   // K.7-3b

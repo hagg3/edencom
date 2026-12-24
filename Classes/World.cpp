@@ -109,7 +109,7 @@ void World::loadWorld(const std::string& nameIn){
         // keeps calling loadWorld every frame while loading==4), then the world loads from the
         // `.emod` as if it had always been one. The `.eden` is only read; when it is done the
         // player is asked below whether to delete it. If conversion cannot run (no space, an
-        // unsupported header) the `.eden` simply plays in place, as it always did.
+        // unsupported header) we stay at the menu with the converter's reason.
         if(!fm->sessionWorld&&(fm->conversionActive()||fm->worldNeedsConversion(name))){
             // S.5e: first, the height it converts to (the "Keep 64z?" prompt, when there is one).
             int g=fm->convertHeightGate(name);
@@ -129,8 +129,8 @@ void World::loadWorld(const std::string& nameIn){
                 menu->sbar->setStatus(strf("Converting World... %d%%",pct),20);
                 return;
             }
-            if(r<0&&fm->isArchiveName(name)){
-                // Nothing to fall back to: an archive can only be played converted.
+            if(r<0){
+                // Nothing to fall back to: a source is only played converted.
                 std::string why=fm->conversionError();
                 menu->sbar->setStatus(strf("Could not convert this world: %s",why.empty()?"unknown error":why.c_str()),6);
                 menu->loading=0;
@@ -252,6 +252,11 @@ void World::loadWorld(const std::string& nameIn){
                 doneLoading=0;
                 modsNoticePending=false;
                 menu->loading=0;
+                // EFF.22: undo the load, as exitToMenu would: the window goes, the title music comes back.
+                terrain->unloadTerrain(true);
+                terrain->deallocateMemory();
+                fm->closeWorld();
+                res->playMenuTune();
                 menu->sbar->setStatus(strf("Could not load this world: %s",eden_load_failed_reason()),300);   // QA.6
                 return;
             }

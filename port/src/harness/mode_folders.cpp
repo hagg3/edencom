@@ -452,6 +452,33 @@ int run_folders_selftest() {
     std::set<std::string> w1 = worlds();
     w0.erase(pairKey);
     check(del && w1 == w0 && !eden_fs_exists(pdir), "delete removes exactly that folder", pdir.c_str());
+    // EFF.19: a 49-byte name (Rename's and the console's limit) survives Save & Quit, and a name the
+    // header cannot hold leaves the one on disk alone.
+    {
+        const std::string longName(49, 'n');
+        Menu* menu = World::getWorld->menu;
+        menu->loadWorlds();
+        bool ok = open_world("eff19", 64) && quit_to_menu();
+        std::string key;
+        for (int i = 0; i < eden_menu_world_count(); ++i)
+            if (std::strcmp(eden_menu_world_name(i), "eff19") == 0) { eden_menu_select(i); key = eden_menu_world_file(i); }
+        ok = ok && !key.empty() && menu->renameSelected(longName.c_str()) && fm->getName(key) == longName;
+        check(ok, "a world renames to 49 bytes", key.c_str());
+        if (ok) {
+            const bool saved = open_world(longName.c_str(), 64) && quit_to_menu();
+            check(saved && fm->getName(key) == longName, "the 49-byte name survives Save & Quit", fm->getName(key).c_str());
+            const char* unfit[] = {"", "a name of fifty bytes, one more than the field has"};
+            for (const char* bad : unfit) {
+                fm->renameWorld(key, longName);
+                menu->loadWorlds();
+                const bool opened = open_world(longName.c_str(), 64);
+                if (opened) menu->selected_world->display_name = bad;
+                const bool quit = opened && quit_to_menu();
+                std::snprintf(d, sizeof d, "%zu-byte name in the menu, on disk \"%s\"", std::strlen(bad), fm->getName(key).c_str());
+                check(quit && fm->getName(key) == longName, "a save never blanks the name", d);
+            }
+        }
+    }
     return finish();
 }
 

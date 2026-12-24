@@ -990,7 +990,7 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
                 else {
                     s.min = mn->num; s.max = mx->num; s.step = st->num;
                     const double q = dv && dv->isNumber() ? (dv->num - s.min) / s.step : -1;
-                    if (!(dv && dv->isNumber() && dv->num >= s.min && dv->num <= s.max && fabs(q - floor(q + 0.5)) <= 1e-6)) {
+                    if (!(dv && dv->isNumber() && dv->num >= s.min && dv->num <= s.max && (dv->num == s.max || fabs(q - floor(q + 0.5)) <= 1e-6))) {
                         err(dv ? dv->offset : e.offset, "%s: \"default\" must be a number from min to max on a step", ctx); good = false;
                     } else s.defNum = dv->num;
                 }
@@ -1184,9 +1184,9 @@ bool settingFromJson(const ModSetting& st, const Json::Value& j, SettingValue* o
         out->b = j.b;
     } else if (st.type == "slider") {
         if (!j.isNumber() || j.num < st.min || j.num > st.max) return false;
-        const double q = (j.num - st.min) / st.step;
-        if (fabs(q - floor(q + 0.5)) > 1e-4) return false;
-        out->n = st.min + floor(q + 0.5) * st.step;
+        const double v = snapToStep(j.num, st.min, st.max, st.step);
+        if (fabs(v - j.num) > st.step * 1e-4) return false;
+        out->n = v;
     } else if (st.type == "choice") {
         if (!j.isString() || std::find(st.options.begin(), st.options.end(), j.str) == st.options.end()) return false;
         out->s = j.str;
@@ -1230,9 +1230,8 @@ bool saveSetting(const std::string& documents, const ModPack& pk, size_t index, 
     Json::Value j;
     if (st.type == "toggle") { j.type = Json::Bool; j.b = v.b; }
     else if (st.type == "slider") {
-        const double q = floor((std::min(std::max(v.n, st.min), st.max) - st.min) / st.step + 0.5);
         j.type = Json::Number;
-        j.num = st.min + q * st.step;
+        j.num = snapToStep(v.n, st.min, st.max, st.step);
     } else {
         j.type = Json::String;
         j.str = v.s.size() > (size_t)(st.type == "text" ? st.maxLen : 64) ? v.s.substr(0, (size_t)st.maxLen) : v.s;
@@ -1323,41 +1322,48 @@ std::vector<ModPack> scanPacks(const std::string& documents, std::vector<std::st
 }
 
 namespace {
-// The installed (Packs/) packs in scan order, merged with the list's absent entries (kept at the end).
+// The stored list, then the installed (Packs/) packs it does not name yet, in scan order (enabled). A stored
+// entry is never rebuilt from the scan: a pack that is off and broken, or not installed, stays as written.
 std::vector<ModListEntry> currentList(const std::string& documents, const std::vector<ModPack>& v) {
-    std::vector<ModListEntry> out;
+    std::vector<ModListEntry> out = readModList(documents);
     std::set<std::string> have;
+    for (const ModListEntry& e : out) have.insert(e.id);
     for (const ModPack& pk : v)
-        if (!pk.fromExtraDir && !pk.id.empty() && have.insert(pk.id).second)
-            out.push_back(ModListEntry{pk.id, pk.state != PACK_DISABLED});
-    for (const ModListEntry& e : readModList(documents)) if (have.insert(e.id).second) out.push_back(e);
+        if (!pk.fromExtraDir && !pk.id.empty() && have.insert(pk.id).second) out.push_back(ModListEntry{pk.id, true});
     return out;
+}
+std::set<std::string> installedIds(const std::vector<ModPack>& v) {
+    std::set<std::string> ids;
+    for (const ModPack& pk : v) if (!pk.fromExtraDir && !pk.id.empty()) ids.insert(pk.id);
+    return ids;
 }
 }  // namespace
 
 bool setPackEnabled(const std::string& documents, const std::string& id, bool enabled) {
     std::vector<std::string> lines;
-    std::vector<ModListEntry> list = currentList(documents, scanPacks(documents, &lines));
-    for (ModListEntry& e : list)
-        if (e.id == id) { e.enabled = enabled; return writeModList(documents, list); }
-    return false;
+    const std::vector<ModPack> v = scanPacks(documents, &lines);
+    if (!installedIds(v).count(id)) return false;
+    std::vector<ModListEntry> list = currentList(documents, v);
+    for (ModListEntry& e : list) if (e.id == id) e.enabled = enabled;
+    return writeModList(documents, list);
 }
 
 bool movePack(const std::string& documents, const std::string& id, int delta) {
     std::vector<std::string> lines;
     const std::vector<ModPack> v = scanPacks(documents, &lines);
     std::vector<ModListEntry> list = currentList(documents, v);
-    size_t installed = 0;   // only installed packs move, among themselves
-    std::set<std::string> ids;
-    for (const ModPack& pk : v) if (!pk.fromExtraDir && !pk.id.empty() && ids.insert(pk.id).second) ++installed;
-    for (size_t i = 0; i < installed; ++i) {
-        if (list[i].id != id) continue;
-        const long j = (long)i + (delta < 0 ? -1 : 1);
-        if (j < 0 || j >= (long)installed) return false;
-        std::swap(list[i], list[(size_t)j]);
-        return writeModList(documents, list);
+    const std::set<std::string> installed = installedIds(v);
+    std::vector<size_t> slots;   // only installed packs move, among their own places in the list
+    long at = -1;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (!installed.count(list[i].id)) continue;
+        if (list[i].id == id) at = (long)slots.size();
+        slots.push_back(i);
     }
-    return false;
+    const long to = at + (delta < 0 ? -1 : 1);
+    if (at < 0 || to < 0 || to >= (long)slots.size()) return false;
+    std::swap(list[slots[(size_t)at]], list[slots[(size_t)to]]);
+    return writeModList(documents, list);
 }
 
 bool removePackFolder(const std::string& documents, const std::string& folder) {

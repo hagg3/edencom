@@ -91,7 +91,9 @@
 //                        headless. Also: every menu by highlight (reach each control, leave with B), picker buttons, held buttons on unplug, a second pad
 //                        taking over, and the input in use (ring, touch controls, pause on disconnect); gates.sh runs it again with --touch-profile. Native counterpart of web-port-final:web/tools/headless-gamepad-test.js.
 //   --load-fail-selftest QA.6: a world whose file-header CRC is flipped is refused (status bar says why), and
-//                        the next, good world in the same process reaches PLAY.
+//                        the next, good world in the same process reaches PLAY. Also: a new world takes no edge
+//                        wall or creature slot count from the one before, and a source with no creature block
+//                        (--emod-fixtures' f256-v6-noslots) saves its creatures.
 //   --save-fail-selftest QA.5: a save that fails (RLIMIT_FSIZE at the file's size, SIGXFSZ ignored: EFBIG,
 //                        what a full disk looks like) is reported (stderr `emod: save failed:`, status line),
 //                        Save & Quit stays in the world behind a dialog, warp and the bulk reload don't go ahead,
@@ -1099,11 +1101,12 @@ static int eden_main_after_args(int argc, char** argv) {
     std::fprintf(stderr, "[eden] documents=%s\n[eden] bundle=%s\n", docs.c_str(), eden_platform_bundle_root());
 
     if (g_opt.headless) eden_native_gl_set_headless(1);
-    // Audio off for every scripted mode, not just the headless ones. --stage1 and
+    // Audio off for scripted modes that do not assert it, not just the headless ones. --stage1 and
     // --input-selftest run thousands of frames in a few seconds, so real playback would be every
     // sound the engine fires, decoded and queued at ~50x real time — and --smoke/--shot open a
     // window but are still measurements, not a session.
-    if (g_opt.mode && std::strcmp(g_opt.mode, "audio-selftest") != 0 && std::strcmp(g_opt.mode, "audio-bench") != 0)
+    if (g_opt.mode && std::strcmp(g_opt.mode, "audio-selftest") != 0 && std::strcmp(g_opt.mode, "audio-bench") != 0
+        && std::strcmp(g_opt.mode, "load-fail-selftest") != 0)   // asserts the menu music
         eden_native_audio_set_enabled(0);
 
     // The EVENTS subsystem, always. Video is initialised later by eden_gl_context_create() and only

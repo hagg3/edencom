@@ -1647,7 +1647,7 @@ bool parseMenuRow(lua_State* L, int idx, const std::string& path, Pack* p, ModMe
         if ((r.max - r.min) / r.step > MENU_STEPS_MAX + 1e-9) { err = path + ": (max - min) / step is more than 1000"; return false; }
         if (!hasValue) r.value = r.min;
         if (r.value < r.min || r.value > r.max) { err = path + ".value is outside min..max"; return false; }
-        r.value = std::min(r.max, r.min + std::floor((r.value - r.min) / r.step + 0.5) * r.step);
+        r.value = ContentPack::snapToStep(r.value, r.min, r.max, r.step);
     }
     if (r.type == ModMenu::R_CHOICE) {
         if (!hasOptions) { err = path + ".options is required"; return false; }
@@ -1828,7 +1828,7 @@ int menuSet(lua_State* L) {
         if (!menuRowKey(L, lua_gettop(L), key, key, p, r, true, &choiceValue, err)) return luaL_error(L, "m:set: %s", err.c_str());
         lua_pop(L, 1);
     }
-    if (r.type == ModMenu::R_SLIDER) r.value = std::min(r.max, r.min + std::floor((r.value - r.min) / r.step + 0.5) * r.step);
+    if (r.type == ModMenu::R_SLIDER) r.value = ContentPack::snapToStep(r.value, r.min, r.max, r.step);
     if (r.type == ModMenu::R_CHOICE) r.choice = choiceValue - 1;
     m->spec.tabs[(size_t)ti].rows[(size_t)ri] = r;
     if (m->open && ModMenuScreen::serial() == m->serial) ModMenuScreen::setRow(ti, ri, r);
@@ -2275,6 +2275,7 @@ void startPacks() {
     for (const ContentPack::ModPack& mp : r.packs) {
         if (mp.state != ContentPack::PACK_LOADED || mp.refused || mp.scripts.empty()) continue;
         Pack* p = newPack(mp.id, false);
+        p->booting = 1;   // held by this loop, so an early file that ends at once does not make `load` due
         for (const ContentPack::ModScriptSrc& s : mp.scripts) {
             if (p->stopped) break;
             std::string syntax;
@@ -2286,6 +2287,7 @@ void startPacks() {
             p->booting++;
             runNew(p);   // its top level runs now, in list order, up to its first eden.wait
         }
+        if (--p->booting == 0) p->loadDue = true;
         if (testLoadEarly) { p->loadDue = false; p->booting = -1000000; if (!p->stopped) dispatch(p, EV_LOAD, nullptr); }   // mutation: the old dispatch at start
     }
     fireLoads();

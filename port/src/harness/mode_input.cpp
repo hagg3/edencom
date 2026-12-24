@@ -282,6 +282,50 @@ int run_fly_selftest() {
     check(s1 == 1 && s2 == 2 && s3 == 0, "touch: the cycle button cycles only when Allow fly is on", d);
     fly_set_state(0);
 
+    // EFF.14: noclip leaves the player's box where it was switched on; an angry creature there must
+    // push nobody. The standing player first, so a creature that never got angry fails too.
+    {
+        const bool creatures = CREATURES_ON;
+        CREATURES_ON = true;
+        const int sx = bx + 10;
+        fill(sx - 6, sx + 6, bz - 2, bz + 2, by - 3, by - 3, TYPE_STONE);
+        const float sy = by - 2 + 0.95f;
+        auto hardest_push = [&](bool noclip) {
+            float best = 0;
+            for (int n = 0; n < 4; ++n) {
+                fly_set_state(0);
+                at(sx + 0.5f, sy, bz + 0.5f);
+                tick(30);
+                const Vector spot = pl->pos;   // the box is here
+                if (noclip) {
+                    fly_set_state(2);
+                    at(spot.x + 9, spot.y + 2, spot.z);
+                }
+                int slot = -1;
+                if (!SpawnCreatureAt(M_CHARGER, MakeVector(spot.x + 4, spot.y, spot.z))) return -1.0f;
+                CreatureSpawns(&slot);
+                tick(2);
+                HitModel(slot, MakeVector(spot.x + 6, spot.y, spot.z));   // a charger always gets angry
+                tick(90);
+                CreatureSetPos(slot, spot);
+                for (int i = 0; i < 5; ++i) {
+                    tick(1);
+                    const float v = std::sqrt(pl->vel.x * pl->vel.x + pl->vel.z * pl->vel.z);
+                    if (v > best) best = v;
+                }
+                RemoveCreature(slot);
+                pl->life = 1; pl->dead = false;
+            }
+            return best;
+        };
+        const float standing = hardest_push(false), ghost = hardest_push(true);
+        CREATURES_ON = creatures;
+        fly_set_state(0);
+        fill(sx - 6, sx + 6, bz - 2, bz + 2, by - 3, by - 3, TYPE_NONE);
+        std::snprintf(d, sizeof(d), "hardest push: standing %.2f b/s, noclip 9 blocks away %.2f b/s", standing, ghost);
+        check(standing > 2.0f && ghost >= 0 && ghost < 0.1f, "EFF.14: noclip leaves no box for creatures to hit", d);
+    }
+
     // Fly's real cruise (plan §3.2: measure before choosing NOCLIP_SPEED).
     fly_set_state(1);
     at(bx + 0.5f, by + 0.5f, bz + 0.5f);

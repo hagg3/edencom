@@ -401,7 +401,7 @@ static int sweepLightingColumn(int cx,int cz,void (*hit)(int x,int z,int y)){
     }
     for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
         TerrainChunk* chunk=chunkTablec[threeToOne(cx,cy,cz)];
-        if(!chunk)continue;
+        if(!chunk||chunk->pbounds[1]<0)continue;   // no column ever landed here (a window past chunk 0)
         for(int y=chunk->pbounds[1];y<CHUNK_SIZE+chunk->pbounds[1];y++){
             for(int x=chunk->pbounds[0];x<CHUNK_SIZE+chunk->pbounds[0];x++){
                 for(int z=chunk->pbounds[2];z<CHUNK_SIZE+chunk->pbounds[2];z++){

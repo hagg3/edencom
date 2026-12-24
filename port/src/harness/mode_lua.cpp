@@ -46,6 +46,8 @@
 // nil); spawning until its slot is reused leaves the old handle invalid, never reading the new creature
 // (--lua-mutate=nogen must FAIL); walking away until its cell leaves the loaded area makes it invalid for good;
 // eden.store refuses a handle; sizeof(EntityData) is still 60.
+// EFF.13 leg 29b: a killed creature counts toward the ambient 15 only while its spot is loaded; its slot is free for any
+// spawn at once; 301 spawn-and-kill and 301 pick-up-and-place rounds do not use up the pool; a full pool refuses a placement.
 // K.6-4b leg 30: h:setpos refuses a solid or unloaded cell (false, why) and raises for a non-finite coordinate; into open air
 // it is exact and at rest; h:setvel raises for a NaN/inf (--lua-mutate=nonfinite must FAIL), clamps to 16 blocks/s, moves
 // the creature a bounded distance over 30 frames with the AI held off, and the AI resumes once it settles.
@@ -73,6 +75,8 @@
 #include "../../../Classes/Globals.h"
 
 extern "C" int eden_ui_focus_key(int key);
+extern EntityData creatureData[MAX_CREATURES_SAVED_MAX];   // leg 29b
+extern Vector fpoint;                                      // leg 29b: where PlaceModel puts a held creature
 #include "../../../Classes/SignTool.h"
 #include "../../../Classes/SignRenderer.h"
 
@@ -200,6 +204,11 @@ std::string loadPack(const char* id, long packPerFrame, bool burn) {
     t += std::string("eden.command(\"probe_") + id + "\", \"\", function() print(string.format(\"loads %d top %.4f load %.4f\", loads, topEnd, loadAt)) end)\n";
     return t;
 }
+// EFF.26: the first of two files ends at once, the second pauses: `load` still waits for both.
+const char* kTwoA = R"(local loads, loadAt = 0, -1
+eden.on("load", function() loads = loads + 1; loadAt = eden.clock() end)
+eden.command("probe_ay", "", function() print(string.format("loads %d top %.4f load %.4f", loads, bEnd or -1, loadAt)) end)
+)";
 // K.8-2: "hold" waits 6 s of game time; with 64 of them live, a tick must be skipped, not fail.
 const char* kCap = R"(local n = 0
 eden.on("tick", function() n = n + 1 end)
@@ -436,6 +445,9 @@ eden.command("tabbed", "", function()
     {id = "three", label = "Three", icon = "nope_icon", rows = {{type = "heading", label = "Three"}}}}}
   print("open " .. tostring(m ~= nil) .. " " .. tostring(why))
 end)
+eden.command("fine", "", function()
+  m = eden.menu{title = "Fine", on_action = act, on_close = cls, rows = {{type = "slider", id = "fine", label = "Fine", min = 0, max = 0.7, step = 0.1}}}
+end)
 eden.command("last", "", function() print(table.concat(log, ",") .. " closes " .. closes); log = {} end)
 eden.command("relabel", "", function(s) print("set " .. tostring(m:set("place", {label = s, detail = "there"}))) end)
 eden.command("again", "", function()
@@ -549,13 +561,18 @@ int run_lua_selftest() {
                  writeFile(packs + "/av_dlg/a.lua", kDlg) &&
                  writeFile(packs + "/ax_menu/pack.json", "{\"format\": 1, \"id\": \"ax_menu\", \"scripts\": [\"a.lua\"]}\n") &&
                  writeFile(packs + "/ax_menu/a.lua", kMenu) &&
+                 writeFile(packs + "/a0_two/pack.json", "{\"format\": 1, \"id\": \"a0_two\", \"scripts\": [\"a.lua\", \"b.lua\"]}\n") &&
+                 writeFile(packs + "/a0_two/a.lua", kTwoA) && writeFile(packs + "/a0_two/b.lua", "eden.wait(0.5)\nbEnd = eden.clock()\n") &&
                  writeFile(packs + "/aw_set/pack.json",
                            "{\"format\": 1, \"id\": \"aw_set\", \"scripts\": [\"a.lua\"], \"settings\": ["
                            "{\"id\": \"speed\", \"type\": \"slider\", \"label\": \"Speed\", \"min\": 0.5, \"max\": 4, \"step\": 0.5, \"default\": 1},"
                            "{\"id\": \"glow\", \"type\": \"toggle\", \"label\": \"Glow\", \"default\": true},"
                            "{\"id\": \"mode\", \"type\": \"choice\", \"label\": \"Mode\", \"options\": [\"Simple\", \"Full\"], \"default\": \"Simple\"},"
                            "{\"id\": \"sign\", \"type\": \"text\", \"label\": \"Greeting\", \"max\": 8, \"default\": \"Hello\"},"
-                           "{\"id\": \"broken\", \"type\": \"slider\", \"label\": \"Broken\", \"min\": 0, \"max\": 4, \"step\": 1, \"default\": 2}]}\n") &&
+                           "{\"id\": \"broken\", \"type\": \"slider\", \"label\": \"Broken\", \"min\": 0, \"max\": 4, \"step\": 1, \"default\": 2},"
+                           "{\"id\": \"t7\", \"type\": \"slider\", \"label\": \"Top 7\", \"min\": 0, \"max\": 0.7, \"step\": 0.1, \"default\": 0},"
+                           "{\"id\": \"t1\", \"type\": \"slider\", \"label\": \"Top 1\", \"min\": 0, \"max\": 1, \"step\": 0.4, \"default\": 0},"
+                           "{\"id\": \"t3\", \"type\": \"slider\", \"label\": \"Top 3\", \"min\": 0, \"max\": 1, \"step\": 0.3, \"default\": 0}]}\n") &&
                  writeFile(packs + "/aw_set/a.lua", kSet) &&
                  eden_fs_make_dirs(packs + "/.settings") &&
                  writeFile(packs + "/.settings/aw_set.json",
@@ -588,17 +605,18 @@ int run_lua_selftest() {
     // ---- 13. K.8-1: `load` fires once, after a top level the budget paused (ae, af, ag) or starved (ah)
     {
         std::string all, bad;
-        for (const char* id : {"ae", "af", "ag", "ah"}) {
+        for (const char* id : {"ae", "af", "ag", "ah", "ay"}) {
             const std::string out = mod(std::string("probe_") + id);
             int loads = -1;
             double top = -1, load = -1;
             std::sscanf(out.c_str(), "loads %d top %lf load %lf", &loads, &top, &load);
             all += std::string(id) + ": " + out + "; ";
             if (loads != 1 || load < top) bad += id;
-            if (std::string(id) != "ah" && top < 1.5 / 60) bad += std::string(id) + "(not paused)";   // 3 x packPerFrame: >= 3 frames
+            if (std::string(id) != "ah" && std::string(id) != "ay" && top < 1.5 / 60) bad += std::string(id) + "(not paused)";   // 3 x packPerFrame: >= 3 frames
+            if (std::string(id) == "ay" && top < 0.4) bad += "ay(second file unfinished)";
             if (std::string(id) == "ah" && top < 0.5 / 60) bad += "ah(not starved)";                 // its top level began a frame or more late
         }
-        check(bad.empty(), "`load` fires exactly once, after a top level paused by packPerFrame or starved by allPerFrame", (all + "bad: " + bad).c_str());
+        check(bad.empty(), "`load` fires exactly once, after a top level paused by packPerFrame, starved by allPerFrame, or waiting in a second file", (all + "bad: " + bad).c_str());
     }
 
     // ---- 2. the sandbox (the console's state is set up by the same code as a pack's)
@@ -1628,7 +1646,7 @@ return table.concat(r, ","))");
         tick(3);
         const bool page = ModMenuScreen::isOpen() && ModMenuScreen::serial() == ModScript::MODS_PAGE;
         std::snprintf(dd, sizeof dd, "open %d serial %d rows %d in_menu %d", ModMenuScreen::isOpen(), ModMenuScreen::serial(), ModMenuScreen::rowCount(), eden_hud_in_menu());
-        check(page && ModMenuScreen::rowCount() == 6 && eden_hud_in_menu() == 0, "the button opens the Mods page (menu button + the pack's 5 settings)", dd);
+        check(page && ModMenuScreen::rowCount() == 9 && eden_hud_in_menu() == 0, "the button opens the Mods page (menu button + the pack's 8 settings)", dd);
         CGRect tg = CGRectMake(0, 0, 0, 0);
         ModMenuScreen::showRow(2);
         ModMenuScreen::rowControlRect(2, &tg);
@@ -1643,6 +1661,24 @@ return table.concat(r, ","))");
               "flipping a toggle on the page fires `setting` (id, value, old) once", dd);
         check(lg.find("glow=true/false") == lg.rfind("glow=true/false") && gl.find("boolean true") != std::string::npos && fileGlow,
               "eden.setting reads the new value and the file holds it", dd);
+        {   // EFF.27: rows 6..8 are sliders whose top is, in turn, on the grid, half a step past it and under half a step past it
+            const char* const id[3] = {"t7", "t1", "t3"};
+            const double top[3] = {0.7, 1.0, 1.0};
+            for (int k = 0; k < 3; ++k) {
+                CGRect s = CGRectMake(0, 0, 0, 0);
+                ModMenuScreen::showRow(6 + k);
+                ModMenuScreen::rowControlRect(6 + k, &s);
+                ui_tap_rect(CGRectMake(s.origin.x + s.size.width - 1, s.origin.y, 1, s.size.height));
+                tick(3);
+                double file = -1;
+                for (const ContentPack::ModPack& q : ContentPack::modReport().packs)
+                    if (q.id == "aw_set") file = ContentPack::settingValues(World::getWorld->fm->documents, q)[5 + k].n;
+                const std::string l = mod("setlog"), v = mod("setting", {id[k]});
+                const std::string heard = std::string(id[k]) + "=" + (k == 0 ? "0.7/" : "1.0/");
+                std::snprintf(dd, sizeof dd, "%s: file %.17g '%s' log '%s'", id[k], file, v.c_str(), l.c_str());
+                check(file == top[k] && l.find(heard) != std::string::npos, "a slider dragged to its end: the file and `setting` hold max", dd);
+            }
+        }
         CGRect ob = CGRectMake(0, 0, 0, 0);
         ModMenuScreen::showRow(0);
         ModMenuScreen::rowControlRect(0, &ob);
@@ -1651,6 +1687,21 @@ return table.concat(r, ","))");
         const std::string lg2 = mod("setlog");
         std::snprintf(dd, sizeof dd, "open %d log '%s'", ModMenuScreen::isOpen(), lg2.c_str());
         check(!ModMenuScreen::isOpen() && lg2.find(";menu") != std::string::npos, "the page's Open button closes it and fires the pack's `menu` handler", dd);
+        {   // EFF.27: a script's slider reports the step itself, not the float the kit draws with
+            mod("last");
+            mod("fine");
+            tick(2);
+            CGRect r = CGRectMake(0, 0, 0, 0);
+            ModMenuScreen::showRow(0);
+            ModMenuScreen::rowControlRect(0, &r);
+            ui_tap_rect(CGRectMake(r.origin.x + r.size.width - 1, r.origin.y, 1, r.size.height));
+            tick(2);
+            const std::string fl = mod("last");
+            std::snprintf(dd, sizeof dd, "log '%s'", fl.c_str());
+            check(fl.find("fine=0.7 ") == 0, "a script slider at its end reports exactly max", dd);
+            ModMenuScreen::close();
+            tick(2);
+        }
         g_tickInput = keepInput;
     }
 
@@ -1726,6 +1777,125 @@ return table.concat(r, ","))");
         for (int i = 0; i < CreatureSlots(); ++i) RemoveCreature(i);   // (the batty flock)
         lua("H, W = nil, nil");
         eden_console_teleport(here.x, here.y, here.z);
+        tick(5);
+        CREATURES_ON = keepCreatures;
+    }
+
+    // ---- 29b. EFF.13: dead creatures and the pool
+    {
+        char dd[600];
+        const bool keepCreatures = CREATURES_ON;
+        CREATURES_ON = true;
+        Hud* hud = World::getWorld->hud;
+        FileManager* fm = World::getWorld->fm;
+        const PlayerState here = player_state();
+        const Vector at = MakeVector((int)here.x + 4.5f, (int)here.y + 2.5f, (int)here.z + 4.5f);
+        const std::vector<EntityData> saved(creatureData, creatureData + MAX_CREATURES_SAVED);
+        const int keepBlock = hud->blocktype;
+        auto fresh = [] {   // no saved creatures: the pool holds only the ambient 15
+            for (int i = 0; i < MAX_CREATURES_SAVED; ++i) creatureData[i].type = -1;
+            LoadModels2();
+        };
+        auto liveSlot = [] {
+            for (int i = 0; i < CreatureSlots(); ++i) if (CreatureRead(i, NULL, NULL)) return i;
+            return -1;
+        };
+        auto sword = [&at](int s) { while (CreatureRead(s, NULL, NULL)) HitModel(s, at); };
+        const int away = 4 * T_SIZE / CHUNK_SIZE;   // chunks: every spot is outside a window moved this far
+
+        fresh();
+        const int n0 = CountActiveCreatures();
+        for (int i = 0, k = 0; i < CreatureSlots(); ++i)
+            if (CreatureRead(i, NULL, NULL)) {   // alternately the sword and a TNT-style kill (nothing marks it touched)
+                if (k++ & 1) sword(i);
+                else killCreature(i);
+            }
+        addMoreCreaturesIfNeeded();
+        const int stayed = CountActiveCreatures();
+        fm->chunkOffsetX += away;
+        addMoreCreaturesIfNeeded();
+        const int left = CountActiveCreatures();
+        fm->chunkOffsetX -= away;
+        std::snprintf(dd, sizeof dd, "%d live; killed all, spot loaded: %d; spot unloaded: %d", n0, stayed, left);
+        check(n0 == 15 && stayed == 0 && left == 15, "killed creatures are replaced once their spot unloads, not before", dd);
+
+        // the window's first column is loaded too (the top-up can put a creature exactly there)
+        fresh();
+        fm->chunkOffsetX += away;
+        UpdateModels(0.001f);   // the ambient 15 are left behind
+        fm->chunkOffsetX -= away;
+        const Vector edge = MakeVector(fm->chunkOffsetX * CHUNK_SIZE, at.y, at.z);
+        std::vector<int> onEdge;
+        for (int i = 0; i < 15 && SpawnCreatureAt(0 /* moof */, edge); ++i) {
+            int last = -1;
+            CreatureSpawns(&last);
+            onEdge.push_back(last);
+        }
+        for (int s : onEdge) killCreature(s);
+        addMoreCreaturesIfNeeded();
+        std::snprintf(dd, sizeof dd, "%d killed on the edge, top-up gives %d", (int)onEdge.size(), CountActiveCreatures());
+        check(onEdge.size() == 15 && CountActiveCreatures() == 0, "a creature killed on the window's first column still counts", dd);
+
+        // the top-up takes a never-used slot, not a dead one that still counts
+        fresh();
+        for (int i = 0, k = 0; i < CreatureSlots() && k < 5; ++i)
+            if (CreatureRead(i, NULL, NULL)) { killCreature(i); ++k; }
+        fm->chunkOffsetX += away;
+        UpdateModels(0.001f);   // the ten survivors walk out of the window (the dead are skipped)
+        fm->chunkOffsetX -= away;
+        addMoreCreaturesIfNeeded();
+        const int first = CountActiveCreatures();
+        addMoreCreaturesIfNeeded();
+        const int again = CountActiveCreatures();
+        std::snprintf(dd, sizeof dd, "5 dead here, 10 gone: top-up gives %d, again %d", first, again);
+        check(first == 10 && again == 10, "the top-up does not reuse the slot of a dead creature that still counts", dd);
+
+        fresh();
+        for (int i = 0; i < CreatureSlots(); ++i) RemoveCreature(i);
+        int rounds = 0;
+        while (rounds < 301 && SpawnCreatureAt(0 /* moof */, at)) {
+            int last = -1;
+            CreatureSpawns(&last);
+            sword(last);
+            ++rounds;
+        }
+        std::snprintf(dd, sizeof dd, "%d rounds", rounds);
+        check(rounds == 301, "301 spawn-and-kill rounds never use up the pool", dd);
+
+        fresh();
+        for (int i = 0; i < CreatureSlots(); ++i) RemoveCreature(i);
+        fpoint = at;
+        bool spawned = SpawnCreatureAt(0, at);
+        for (rounds = 0; spawned && rounds < 301; ++rounds) {
+            const int s = liveSlot();
+            if (s < 0) break;
+            PickupModel(s);
+            PlaceModel(0, at);
+            if (CountActiveCreatures() != 1) break;
+        }
+        std::snprintf(dd, sizeof dd, "%d rounds, %d live, spawn %d", rounds, CountActiveCreatures(), CreatureSlotFree());
+        check(rounds == 301 && CreatureSlotFree(), "301 pick-up-and-place rounds never use up the pool", dd);
+
+        fresh();
+        while (SpawnCreatureAt(0, at)) {}
+        PickupModel(liveSlot());
+        const bool refilled = SpawnCreatureAt(0, at);
+        std::vector<uint32_t> gens;
+        for (int i = 0; i < CreatureSlots(); ++i) gens.push_back(CreatureGen(i));
+        const int full = CountActiveCreatures();
+        const int held = hud->holding_creature;
+        PlaceModel(0, at);
+        int changed = 0;
+        for (int i = 0; i < CreatureSlots(); ++i) changed += CreatureGen(i) != gens[i];
+        std::snprintf(dd, sizeof dd, "%d live, held %d -> %d, %d slots changed", full, held, hud->holding_creature, changed);
+        check(refilled && full == CreatureSlots() && held && hud->holding_creature == held && changed == 0,
+              "with every slot alive a placement is refused and the creature stays in hand", dd);
+
+        hud->holding_creature = 0;
+        hud->blocktype = keepBlock;
+        std::copy(saved.begin(), saved.end(), creatureData);
+        LoadModels2();
+        for (int i = 0; i < CreatureSlots(); ++i) RemoveCreature(i);
         tick(5);
         CREATURES_ON = keepCreatures;
     }

@@ -210,6 +210,24 @@ int run_mods_selftest() {
                   !ContentPack::removePackFolder(docs, "nope"),
               "a broken mods.json is ignored with a line; a new pack loads after the listed ones; an absent pack keeps its entry", d);
         ContentPack::removePackFolder(docs, "0_new");
+
+        // EFF.28: one pack changes, every other entry stays as it was: a switched-off broken pack, one not installed.
+        const std::string alphaJson = readFile(packs + "/a_alpha/pack.json");
+        writeFile(packs + "/a_alpha/pack.json", "{\"format\": 1, \"id\": \"alpha\", \"blocks\": 5}\n");
+        ContentPack::writeModList(docs, {{"away", true}, {"alpha", false}, {"beta", true}, {"gamma", true}});
+        auto entries = [&]() {
+            std::string s;
+            for (const ContentPack::ModListEntry& e : ContentPack::readModList(docs)) s += e.id + (e.enabled ? " " : "(off) ");
+            return s;
+        };
+        ContentPack::setPackEnabled(docs, "gamma", false);
+        const std::string switched = entries();
+        ContentPack::movePack(docs, "gamma", -1);
+        const std::string moved = entries();
+        std::snprintf(d, sizeof d, "switched %s moved %s", switched.c_str(), moved.c_str());
+        check(switched == "away alpha(off) beta gamma(off) " && moved == "away alpha(off) gamma(off) beta ",
+              "switching or moving one pack leaves the other entries alone", d);
+        writeFile(packs + "/a_alpha/pack.json", alphaJson);
         eden_fs_remove(packs + "/mods.json");
     }
 

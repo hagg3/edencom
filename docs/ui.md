@@ -473,7 +473,7 @@ Nine slots per world; the strip and its interaction are the next two sections.
   everything up front on a `railFrame()`: Back · "New *Type* World" · **Play** (positive tone), an `IconRail` of world types
   (Flat · Normal = `FileManager::genflat` · Classic; the first visit opens on Normal, later ones keep the last type and
   height) and the options as a `RowList`. Types and options are tables (`kTypes[]`, `kRows[]` with a per-type mask).
-  - **World name**: 48 bytes (`FileManager`'s header writer counts the terminator in 49); the placeholder is the "World N" a
+  - **World name**: 48 bytes (Rename and the console take 49, all the header's `name[50]` holds); the placeholder is the "World N" a
     blank name becomes, peeked from `SettingsMenu::world_counter` so Back burns no number. It takes focus on open under a
     pointer, never on touch. Return in it is Play. **Height**: New Dawn 256 (default) · Original 64.
   - **Classic** (the seeded generator) adds **Seed** (a field and **Random**; the rolled seed is the placeholder;

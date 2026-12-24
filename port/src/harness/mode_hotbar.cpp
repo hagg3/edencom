@@ -16,11 +16,14 @@
 //   9. hostile files: corrupt, oversize, future "v" -> the default bar; the future file is left alone
 //  10. mod slot by name: present -> the pending sentinel + the selection name; absent (pack off) -> kept in the
 //      slot, refused with a toast, skipped by scroll
+//  11. jump-build: the hand changed between the tap and the placement -> nothing is placed
 #include "harness.h"
 #include "eden_fs.h"
 #include "eden_prefs.h"
 #include "../../../Classes/Hotbar.h"
 #include "../../../Classes/Hud.h"
+#include "../../../Classes/Input.h"
+#include "../../../Classes/Player.h"
 #include "../../../Classes/ContentPack.h"
 
 using namespace harness;
@@ -413,6 +416,49 @@ int run_hotbar_selftest() {
                       swapped, landed, cleared, openEmpty, retarget, dropped, reopen, show().c_str());
         check(swapped && landed && cleared && openEmpty && retarget && dropped && reopen,
               "assign swaps with the slot that held the item, clear empties, re-select/empty open a targeted picker", d);
+    }
+    // ---- 11. a jump-build places only what was in the hand at the tap
+    {
+        Player* pl = World::getWorld->player;
+        const int bx = (int)pl->pos.x, bz = (int)pl->pos.z, y = 56;   // the voxel under the player, in open air
+        for (int x = bx - 2; x <= bx + 2; x++)
+            for (int z = bz - 2; z <= bz + 2; z++)
+                for (int k = y - 1; k <= y + 4; k++) eden_console_setblock(x, z, k, k < y ? TYPE_STONE : TYPE_NONE);
+        // What the voxel holds 40 frames after a tap under the feet, with `change` made to the hand mid-jump.
+        auto jumpBuild = [&](void (*change)(Hud*)) {
+            eden_console_setblock(bx, bz, y, TYPE_NONE);
+            eden_console_teleport(bx + 0.5f, y + 0.93f, bz + 0.5f);
+            tick(30);
+            pl->pitch = -80;
+            hud->mode = MODE_BUILD;
+            hud->blocktype = TYPE_STONE;
+            hud->block_paintcolor = 0;
+            tick(2);
+            World::getWorld->render();   // the pick reads the frame's matrices
+            itouch& t = Input::getInput()->getTouches()[0];
+            t.inuse = 0;
+            t.mx = SCREEN_WIDTH / 2;
+            t.my = SCREEN_HEIGHT / 2;
+            t.down = M_DOWN;
+            t.placeBlock = true;
+            pl->processInput(0.001f);
+            t.down = M_RELEASE;
+            pl->preupdate(1 / 60.f);
+            change(hud);
+            for (int n = 0; n < 40; n++) {
+                hud->m_jump = false;
+                pl->preupdate(1 / 60.f);
+            }
+            return getLandc2(bx, bz, y);
+        };
+        const int same = jumpBuild([](Hud*) {});
+        const int tool = jumpBuild([](Hud* h) { h->blocktype = HUD_TOOL_SIGN; });
+        const int other = jumpBuild([](Hud* h) { h->blocktype = TYPE_DIRT; });
+        const int paint = jumpBuild([](Hud* h) { h->block_paintcolor = 12; });
+        const int mine = jumpBuild([](Hud* h) { h->mode = MODE_MINE; });
+        std::snprintf(d, sizeof d, "voxel: same hand %d, sign tool %d, other block %d, paint %d, mine %d", same, tool, other, paint, mine);
+        check(same == TYPE_STONE && tool == TYPE_NONE && other == TYPE_NONE && paint == TYPE_NONE && mine == TYPE_NONE,
+              "a jump-build places the block tapped with, and nothing if the hand changed mid-jump", d);
         quit_to_menu();
     }
     eden_fs_remove_tree(packs);

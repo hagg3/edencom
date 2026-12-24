@@ -12,9 +12,18 @@
 - **Doors open on command** look at a door within 3 blocks and press *Use* to open or close it.
 
 ## Improvements
+- **Mods:** switching or moving one mod no longer changes the others, and a mod with several script files starts up once, after all of them have loaded.
+- **Fixed failed world loads:** a world that can't be opened now says why, the menu music keeps playing, and its memory is freed.
+- **Mod sliders:** a slider in a mod's settings can be set to its highest value and keeps it.
 - **New title music:** "Ether Vox" by Kevin MacLeod.
 - **Clearer photos at high render distances:** taking a photo now thins the fog at every setting.
+- **Fixed a building glitch:** switching what you hold while jumping to build under yourself no longer places the wrong block.
 - **Fixed ramps feeling jerky:** the view no longer sinks while you walk up or down a ramp. Small-block steps keep their smoothing.
+- **Fixed invisible shoves:** in noclip, a creature walking over the spot where you turned it on no longer pushes you.
+- **New worlds start faster and smoother:** the land round your spawn point is loaded before you arrive, not after.
+- **Fixed lost world names:** a very long name (49 characters) is no longer wiped the next time the world saves.
+- **Fixed worlds carrying over to new ones:** a new world now always has its own map edge and creature limit, and worlds that came without creature data now keep their creatures.
+- **Fixed creatures running out:** killing or picking up many creatures no longer stops new ones from ever appearing until you reload. They come back once you've left the area.
 
 ## Controller support overhaul
 - **New default button layout** 

@@ -238,7 +238,8 @@ skips the whole pack. Every line goes to stderr as `[pack] ...` and to the conso
   entry; a multiplayer session has none. The PNG bytes join the pack's hash.
 - **Settings (K.7-2a).** `"settings"` declares the pack's settings page: an array of at most 32 objects (else the
   pack is refused, like a bad `scripts`). Types: `heading` (`label` only), `toggle` (`default` boolean), `slider`
-  (`min < max`, `step > 0`, `(max - min) / step <= 1000`, `default` in range and on a step), `choice` (2 to 8
+  (`min < max`, `step > 0`, `(max - min) / step <= 1000`, `default` in range and on a step or equal to `max`;
+  `max` is always a value, also when the steps from `min` do not land on it), `choice` (2 to 8
   different `options` of 1 to 24 bytes, `default` one of them), `text` (`max` 1 to 64 bytes, printable `default`
   within it). Every setting but a heading has an `id` (`[a-z0-9_]{1,24}`, unique in the pack); `label` is 1 to 40
   bytes, `hint` at most 120. An error skips that setting with a line; an unknown type or key is a `warning:` and is
@@ -248,7 +249,7 @@ skips the whole pack. Every line goes to stderr as `[pack] ...` and to the conso
   `{"format": 1, "values": {"speed": 2, "glow": false}}`, written one change at a time with `eden_fs_write_atomic`
   (`ContentPack::saveSetting`; `settingValues` reads). So reinstalling or updating the pack's zip keeps them, and they
   are not part of the pack hash. An id the pack no longer declares is kept in the file; a value that fails the
-  pack's current schema (wrong type, off its step, not an option, over `max`) reads as the default. The page is the
+  pack's current schema (wrong type, off its step and not `max`, not an option, over `max`) reads as the default. The page is the
   Mods screen's **Settings** button on the selected pack ([ui.md](ui.md)); scripts read a value with
   `eden.setting(id)` ([scripting.md](scripting.md)). `Packs/` folders that start with a dot are never packs.
 
@@ -271,7 +272,7 @@ world mods) and `Classes/PackInstall` (zip install, catalogue). Gate: `eden_nati
   installed)`). Gate: `--mods-selftest` leg 10.
 - **The enable list** `Packs/mods.json`: `{"format": 1, "packs": [{"id": "stairs", "enabled": true}, ...]}`.
   Order = load order (tile slots, picker order, which of two conflicting packs wins). An installed pack that is
-  not listed loads after the listed ones, enabled; a listed pack that is not installed keeps its entry; a broken
+  not listed loads after the listed ones, enabled; a listed pack that is not installed keeps its entry and place (switching or moving a pack leaves every other entry as written); a broken
   file is ignored with a line (`mods.json: ... (ignored: every pack is enabled)`). `--packs=` folders load first
   and are never listed. Only the manager writes the file (`setPackEnabled`, `movePack`; console `packs on|off
   ID`); changes apply at the next world load. A switched-off pack still appears in `packs` as `off`.

@@ -249,7 +249,7 @@ public:
     // Convert `name` (a `.eden`) to a new `.emod`, a time slice per call so the loading screen keeps
     // drawing. Returns 0 while running (`*percent` set), 1 when done (`*outName` = the `.emod`),
     // -1 when it could not (too little free space, an unsupported header, a write error): the caller
-    // then plays the `.eden` in place exactly as before. Nothing is ever written to the `.eden`.
+    // shows conversionError() and stays at the menu. Nothing is ever written to the `.eden`.
     int  convertStep(const std::string& name, int* percent, std::string* outName);
     // S.5e: the height that conversion writes. upgradeOnConvert() is Settings' "Upgrade 64z worlds to
     // 256z when converting" (EDEN_UPGRADE_256Z overrides it). convertHeightGate(name) runs before the
@@ -297,9 +297,8 @@ private:
     double saveFailedAtMs_=0;
     int saveFailStreak_=0;
     void loadSessionWorld();   // MP.3a
+    void readWindowAroundPlayer();
     void commitSession(Vector warp);
-    int oldOffsetX;
-    int oldOffsetZ;
     // Per-column record span, in bytes, for the columns whose span is SHORTER than a full record.
     // The New Dawn specimen has exactly one such column (107,072 B where 131,072 was expected), and
     // reading it at full stride would pull in 24,000 bytes of its neighbour. Keyed by twoToOne(x,z),

@@ -995,7 +995,7 @@ void Slider::setRange(float minV, float maxV, float step) {
 // and rounding v/step would put it on 0.25 only by floating-point luck.
 float Slider::snap(float v) const {
     if (v < m_min) v = m_min;
-    if (v > m_max) v = m_max;
+    if (v >= m_max) return m_max;   // the end of the track is max, also off the step grid
     if (m_step > 0.0f) {
         v = m_min + std::floor((v - m_min) / m_step + 0.5f) * m_step;
         if (v > m_max) v = m_max;

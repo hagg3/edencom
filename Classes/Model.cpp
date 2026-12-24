@@ -441,36 +441,6 @@ void SaveModels(){
     
 }
 
-int SimpleCollision(Entity* e){
-  
-    
-    int bx=(int)roundf(e->pos.x-.5f);
-	int bz=(int)roundf(e->pos.z-.5f);
-	
-    
-	float bot=e->pos.y-mradius[e->model_type]+centers[e->model_type].y;
-	int bh=(int)roundf(bot);
-	for(int k=0;k<2;k++){
-		int ih=bh+k;
-		for(int i=0;i<3;i++){
-			for(int j=0;j<3;j++){
-				int cx=i+bx-1;
-				int cz=j+bz-1;
-				if(getLandc(cx ,cz ,ih)<=0){continue;}
-                
-                
-                return getLandc(cx ,cz ,ih);
-				
-				
-			}
-		}
-		
-		
-	}
-    
-    return false;
-    
-}
 void ResetModel(int i){
     slotChanged(i);
     guys[i].model_type=-1;
@@ -501,6 +471,21 @@ void ResetModel(int i){
     guys[i].onfire=false;
     guys[i].knock=0;
 }
+// EFF.13: the one test for a slot a new creature may take. A dead slot is always free; a live one only if nothing has
+// marked it (touched) and it is outside the window.
+static bool slotFree(int i){
+    return !guys[i].alive||(!guys[i].touched&&(guys[i].model_type==-1||!guys[i].update));
+}
+static int findFreeSlot(){
+    for(int i=0;i<nguys;i++)
+        if(slotFree(i))return i;
+    return -1;
+}
+static bool inWindow(const Entity& e){
+    const float adjx=e.pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
+    const float adjz=e.pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
+    return adjx>=0&&adjx<T_SIZE&&adjz>=0&&adjz<T_SIZE;
+}
 // Web port dev console (row F5): spawns a creature at an EXACT position, bypassing
 // addMoreCreaturesIfNeeded's randomized ground-search and biome-based type selection below (the
 // caller already knows the position is valid — e.g. the player's own feet). Reuses the same
@@ -510,20 +495,17 @@ void ResetModel(int i){
 // default (0) that the ambient spawner also overrides.
 bool SpawnCreatureAt(int type,Vector pos){
     if(type<0||type>=NUM_CREATURES)return false;
-    for(int gc=0;gc<nguys;gc++){
-        if(guys[gc].touched==false&&(guys[gc].model_type==-1||!guys[gc].update||!guys[gc].alive)){
-            ResetModel(gc);
-            guys[gc].pos=Vec3f(pos.x,pos.y,pos.z);
-            guys[gc].targetangle=randf(3.14f*2);
-            guys[gc].model_type=type;
-            guys[gc].timer=1;
-            guys[gc].frame=getFrame(type,0,0);
-            lastSpawnSlot=gc;
-            spawnCount++;
-            return true;
-        }
-    }
-    return false;
+    const int gc=findFreeSlot();
+    if(gc<0)return false;
+    ResetModel(gc);
+    guys[gc].pos=Vec3f(pos.x,pos.y,pos.z);
+    guys[gc].targetangle=randf(3.14f*2);
+    guys[gc].model_type=type;
+    guys[gc].timer=1;
+    guys[gc].frame=getFrame(type,0,0);
+    lastSpawnSlot=gc;
+    spawnCount++;
+    return true;
 }
 // Web port dev console (row F5): a read-only count for the console's "world stats" command.
 // Same liveness test addMoreCreaturesIfNeeded's own totalactive scan uses (model_type!=-1 and
@@ -593,11 +575,7 @@ uint32_t CreatureSpawns(int* lastSlot){
     if(lastSlot)*lastSlot=lastSpawnSlot;
     return spawnCount;
 }
-bool CreatureSlotFree(){
-    for(int gc=0;gc<nguys;gc++)
-        if(guys[gc].touched==false&&(guys[gc].model_type==-1||!guys[gc].update||!guys[gc].alive))return true;   // SpawnCreatureAt's test
-    return false;
-}
+bool CreatureSlotFree(){ return findFreeSlot()>=0; }
 int CountActiveCreatures(){
     int n=0;
     for(int i=0;i<nguys;i++){
@@ -611,36 +589,30 @@ void addMoreCreaturesIfNeeded(){
     int gc=0;
     int nTouched=0;
     for(int i=0;i<nguys;i++){
-        if(guys[i].model_type!=-1&&(guys[i].update==true||(guys[i].touched==true&&nTouched<150))){
-            if(guys[i].touched==true){
+        Entity& e=guys[i];
+        if(e.model_type==-1)continue;
+        if(!e.alive){   // EFF.13: the dead count toward the 15 until their spot unloads, then are forgotten
+            if(inWindow(e))totalactive++;
+            else e.model_type=-1;
+        }else if(e.update||(e.touched&&nTouched<150)){
+            if(!e.touched)totalactive++;
+            else{
                 nTouched++;
-                
-                float adjx=guys[i].pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
-                float adjz=guys[i].pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
-                if(adjx>0&&adjx<T_SIZE&&adjz>0&&adjz<T_SIZE ){
-                    
-                    
+                if(inWindow(e)){
                     totalactive++;
-                    guys[i].update=true;
+                    e.update=true;
                 }
-               
-            }else{
-                totalactive++;
-              
             }
-            continue;
         }
     }
     int oobTries=0;   // H.4: 20 random columns with no ground retried the SAME slot forever (a void world hung its load)
     while(totalactive<15&&gc<nguys){
-        if(guys[gc].touched==false&&(guys[gc].model_type==-1||!guys[gc].update||!guys[gc].alive)){
-          ResetModel(gc);
-        }else{
+        const bool countedDead=!guys[gc].alive&&guys[gc].model_type!=-1;   // EFF.13: still holds its place in the 15
+        if(!slotFree(gc)||countedDead){
             gc++;
             continue;
-                
         }
-    
+        ResetModel(gc);
         
         guys[gc].targetangle=randf(3.14f*2);
         
@@ -648,7 +620,7 @@ void addMoreCreaturesIfNeeded(){
         for(int i=0;i<20;i++){
         guys[gc].pos=Vec3f((int)(arc4random()%T_SIZE)+World::getWorld->fm->chunkOffsetX*CHUNK_SIZE,T_HEIGHT-15,(int)(arc4random()%T_SIZE)+World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE);   // QA.2 (A2-05): int, or a negative offset wraps the uint32 sum
             for(int y=T_HEIGHT-1;y>0;y--){
-                int t=getLandc(guys[gc].pos.x,guys[gc].pos.z,y);
+                int t=getLandc2(guys[gc].pos.x,guys[gc].pos.z,y);
                 if(t>0){
                     if(((blockinfo[t]&IS_LIQUID))  ||  t==TYPE_LEAVES){
                         ly=-1;
@@ -715,11 +687,6 @@ void addMoreCreaturesIfNeeded(){
         
         gc++;
     }
-    
-    extern int g_offcx;
-    
-    
-    
 }
 // QA.2 (A3-02): a creature record with a NaN/huge pos, vel or angle reaches `(int)` casts in CheckCollision.
 static bool creatureFinite(const EntityData& e){
@@ -904,7 +871,7 @@ void MMM::ExplodeModels(Vector p,int color){
             
             
             float hit_force=((EXPLOSION_RADIUS*EXPLOSION_RADIUS)-pos.lenSqr())*.85f;
-            if(blockinfo[getLandc(p.x,p.z,p.y)]&IS_BLOCKTNT){
+            if(trait_info(getLandc2(p.x,p.z,p.y))&IS_BLOCKTNT){
                 hit_force/=3.0f;
             }
             pos=pos.normalize();
@@ -957,7 +924,9 @@ bool CheckCollision(Entity* e){
     
     UpdateBoxes(e);
     
-    if(e->ragetimer>0){
+    // EFF.14: testbox stays where Noclip was switched on (noclip never calls vertc), so it is nobody there.
+    const bool playerSolid=fly_get_state()!=2;
+    if(playerSolid&&e->ragetimer>0){
     
         if(collidePolyhedra(e->box,testbox)){
             
@@ -998,7 +967,7 @@ bool CheckCollision(Entity* e){
     for(int x=(int)left;x<=(int)right;x++){
         for(int z=(int)front;z<=(int)back;z++){
             for(int y=(int)bot;y<=(int)top;y++){
-                int type=getLandc(x,z,y);
+                int type=getLandc2(x,z,y);
                 if(type<=0)continue;
                 if(type==TYPE_FLOWER||doorOpenAt(x,z,y,type))continue;
                 int bleft=x;
@@ -1046,7 +1015,7 @@ bool CheckCollision(Entity* e){
     }
     if(!collided){
        
-    if(collidePolyhedra(e->box,testbox)){
+    if(playerSolid&&collidePolyhedra(e->box,testbox)){
        
         if(v_length2(minTranDist)>v_length2(minminTranDist)){
            
@@ -1197,12 +1166,12 @@ void Move(Entity* e,float etime){
             
             
             int y=min[e->model_type].y*scale+vpos.y+.01;
-            int type=getLandc(x,z,y );
+            int type=getLandc2(x,z,y );
             if(doorOpenAt(x,z,y,type))type=TYPE_NONE;
             if(!e->onIce){
-            if(type!=TYPE_NONE&&type!=TYPE_FLOWER&&!trait_climbable(type)&&type!=TYPE_LAVA&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc(x,z,y+1)<=0){   // K.2-2: climbables
+            if(type!=TYPE_NONE&&type!=TYPE_FLOWER&&!trait_climbable(type)&&type!=TYPE_LAVA&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc2(x,z,y+1)<=0){   // K.2-2: climbables
                 
-                if(getLandc(x,z,y+2)<=0&&getLandc(vpos.x,vpos.z,vpos.y+2)<=0){
+                if(getLandc2(x,z,y+2)<=0&&getLandc2(vpos.x,vpos.z,vpos.y+2)<=0){
                     e->vel.y=jump_speed;
                     setState(e->idx,DEFAULT_JUMP);
                 }
@@ -1672,35 +1641,14 @@ bool UnloadModels()
 extern Vector fpoint;
 extern int offsetdir;
 void PlaceModel(int idx,Vector pos){
-    if(idx==-2)
-    {guys[nguys].model_type=-1;
+    if(idx==-2){
+        guys[nguys].model_type=-1;
         return;
-        
     }
     if(idx!=-1){
         guys[nguys].model_type=-1;
-        idx=0;
-        for(int i=0;i<nguys;i++){
-            if(!guys[i].alive&&!guys[i].touched){
-                idx=i;
-                
-                 guys[idx].touched=true;
-                printg("assigining new slot: %d\n",idx);
-                
-                break;
-            }
-        }
-        for(int i=0;i<nguys;i++){
-            if(!guys[i].alive){
-                idx=i;
-                
-                guys[idx].touched=true;
-                printg("ran out of untouched slot spaces, assigining new slot: %d\n",idx);
-                
-                break;
-            }
-        }
-       
+        idx=findFreeSlot();
+        if(idx<0)return;   // EFF.13: every slot is alive; the creature stays in hand
     }else{
         idx=nguys;
     }
@@ -1759,7 +1707,7 @@ void BurnModel(int idx){
             for(int xx=x-size;xx<=x+size;xx++){
                 for(int zz=z-size;zz<=z+size;zz++){
                     
-                    int type=getLandc(xx,zz,y+h);
+                    int type=getLandc2(xx,zz,y+h);
                     if(type>=0&&(blockinfo[type]&IS_WATER)){
                         e->dest=Vec3f(xx+.5f,y+h+.5f,zz+.5f);
                         e->gotoDest=1;
@@ -2017,7 +1965,6 @@ void DrawShadows(){
     R::setState(shadowState);
     R::fogOff();
     const R::Tex shadowTex = Resources::getResources->getTex(ICO_SHADOW)->name;
-    int shadows_drawn=0;
     for(int j=0;j<=max_render;j++){
        
         int i=renderlistc[j];
@@ -2047,10 +1994,10 @@ void DrawShadows(){
         int type;
         int landx=vpos.x;
         int landz=vpos.z;
-        if(blockinfo[getLandc(landx,landz,y)]&IS_LIQUID)type=-1;
+        if(trait_info(getLandc2(landx,landz,y))&IS_LIQUID)type=-1;
         else
         for(int k=0;k<5;k++){
-           type=getLandc(landx,landz,y-1-k);
+           type=getLandc2(landx,landz,y-1-k);
             if(type<=0||blockinfo[type]&IS_RAMP){
                 
                 point.y--;
@@ -2094,7 +2041,6 @@ void DrawShadows(){
         }
         const R::Geometry g = { &R::kFmtUI3UV, 0, quad, 0, nullptr, R::I_NONE, 0, 4, R::TRIANGLE_STRIP };
         R::drawWorld(g, shadowTex, R::Rgba{1, 1, 1, .4f});
-        shadows_drawn++;
         
     }
 

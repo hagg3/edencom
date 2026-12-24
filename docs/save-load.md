@@ -39,8 +39,8 @@ format itself is specified in [eden-file-format.md](eden-file-format.md).
   UTF-8 exactly as `EdenWorldStore` does: a narrow `fopen` that disagreed made `saveEmodWorld` take the
   new-world branch over an existing world), the bundle lookup is `eden_bundle_path` (`""` on a miss) and every `.eden` read/write is
   an `EdenFile` (null on a missing file, no backups: D5). Rules the port kept, so the bytes did not move:
-  the header's `name`/`hash` are written with `eden_cstr_copy(…, 49/33, …)` (`getCString:maxLength:`'s
-  empty-on-overflow, D4); a display name or hash with no UTF-8 form is treated as the old `nil` (`fm_ns`:
+  the header's `name`/`hash` are written with `eden_cstr_copy(…, 50/33, …)` (`getCString:maxLength:`'s
+  empty-on-overflow, D4), and a save leaves the name alone unless the new one is 1 to 49 bytes; a display name or hash with no UTF-8 form is treated as the old `nil` (`fm_ns`:
   a nil display name leaves the header's name alone, a nil hash writes an empty one); the static
   `.eden` handle's calls go through `fh_*` wrappers that are no-ops on null, as messages to a nil
   handle were; a converted world's `.png` is moved only if the target name is free (Apple's
@@ -81,7 +81,7 @@ flowchart TD
     B -- yes --> E[Existing world path]
     N --> N1[choose seed: flat=0 / default=333333]
     N1 --> N2[pick spawn: default world → 1 of 10<br/>hand-authored spawn points]
-    N2 --> N3[readColumn ×18×18 window<br/>← bundle RLE / generator]
+    N2 --> N3[readWindowAroundPlayer: the window round<br/>the spawn ← bundled map / generator]
     N3 --> N4[first saveWorld → creates the .emod<br/>main thread, finishLoadOnMain]
     E --> E1[read header, detect version]
     E1 --> E2{version garbage?}
@@ -89,7 +89,7 @@ flowchart TD
     E2 -- no --> E4[v3→v4 in-place header upgrade]
     E3 --> E4
     E4 --> E5[readDirectory into hashmap]
-    E5 --> E6[chunkOffset = windowOriginChunk: nearest chunk corner − 9]
+    E5 --> E6[readWindowAroundPlayer: origin = windowOriginChunk,<br/>nearest chunk corner − 9]
     E6 --> E7[readColumn ×18×18 window]
     E7 --> E8[LoadCreatures]
     N4 --> Z[set ZFAR, clear input/effects,<br/>updateSkyColor, loaded=TRUE]
@@ -97,7 +97,7 @@ flowchart TD
 ```
 
 Notes:
-- New-world types: the `g_terrain_type` switch is hardwired to 9 (`gen_default`);
+- New-world types: the bundled map, a Classic world, or flat (`genflat`);
   types 0–8 (dirt/rivers/mountains/desert/ponies/beach/mix/flat) are the offline
   generator's biome recipes and are only reachable by editing the code. The menu's
   "flat world" option sets `genflat` → seed 0.
@@ -109,8 +109,9 @@ Notes:
   hand-picked scenic locations; consecutive new worlds avoid repeating the last one.
 - `player->pos`/`yaw`, `home`, seed, golden cubes, region sky colors all come from the
   header. `chunkOffsetX/Z` (the render-origin/streaming anchor owned by FileManager)
-  is derived from the player position, through `windowOriginChunk` (B.5b-1a: corner-centred, and the
-  same helper the streamer uses). Since B.5b-1a the streamer moves it on every window shift, not
+  is derived from the player position by `FileManager::readWindowAroundPlayer`, which every loader
+  (new, `.emod`, session) ends on, through `windowOriginChunk` (corner-centred, the helper the streamer
+  uses, so nothing streams back on the first frame). Since B.5b-1a the streamer moves it on every window shift, not
   only on a bulk reload (docs/world-and-terrain.md "Streaming").
 
 ## Column streaming — `readColumn(cx, cz, file)`
@@ -249,8 +250,8 @@ from the directory alone, with no extra I/O:
   only if it is a whole number of 60-byte `EntityData` slots and ≤ 400; otherwise the
   version-implied default (200, or 400 for v≥5). This exists because the version is *not*
   trustworthy: the sibling world editor writes v5 saves with **no creature block at all**, and
-  that case is a checked test, not a hypothetical. Zero slots is legal and means creatures simply
-  do not persist in that file.
+  that case is a checked test, not a hypothetical. Zero slots is legal in a source; the engine
+  gives such a world the default when it loads it, so its creatures are saved.
 - **Per-column span** = the gap to the next-highest `chunk_offset` (or to the start of the
   creature block, for the last column). A column whose span is *shorter* than `SIZEOF_COLUMN` is
   recorded, and `readColumn` then reads only the bands that are really there and zero-fills the
@@ -554,7 +555,7 @@ next scan adopts it); the shared lister and "last played first" order.
   Properties' size and the list row's "(+X MB original kept)", which `Menu::loadWorlds` now sets for a folder
   world, work); photo paths go through `photoPathOf` (K.0w-1).
 - **Gates:** `--folders-selftest` (fixture of plan §6: layout, SHA-256 of every world unchanged, each `.migrating`
-  state, idempotence, list, rename, photo, delete, the rule-4 guard, the open world skipped) and
+  state, idempotence, list, rename, photo, delete, the rule-4 guard, the open world skipped, a 49-byte name through Save & Quit and no save blanking a name) and
   `port/tools/folders-crash-gate.sh` (`EDEN_TEST_ADOPT_KILL_AFTER=<n>` `_Exit(86)`s after the n-th mutating step;
   for every n: kill, rerun, each world present once with its bytes, no sidecar lost, no `.migrating` left; 29 kill
   points on the fixture). Every existing gate that writes a loose world and plays it now goes through adoption.
@@ -700,7 +701,8 @@ point migrates those in once (`migrate_legacy_saves`, `port/src/harness/`).
   (reproducibly crashed within a frame or two). QA.6: the flag is cleared where the next load starts (it used to
   stay set, refusing every later world until restart), and the menu status bar shows the reason. The web build's
   recovery dialog and its `eden_load_restore_backup()`/`eden_load_failed_world()` exports are gone.
-  Gate: `--load-fail-selftest` (a world with a flipped file-header CRC, then a good one in the same process).
+  Gate: `--load-fail-selftest` (a world with a flipped file-header CRC, then a good one in the same process; a version 9 `.eden` that
+  the converter refuses).
 
 ## Safe vs. risky to modify
 - **Safe:** adding data to the `reserved` header bytes (that's what it's for —
@@ -714,6 +716,7 @@ point migrates those in once (`migrate_legacy_saves`, `port/src/harness/`).
   against `port/tools/fixtures/emod/`); clear `modified` only after the commit is durable.
 
 ## Unbounded-world scan (X.6, 2026-10-11)
+A new world sets it FALSE (and its creature slots to 200, or 400 at 256z): nothing carries over from the world before.
 `loadWorld`/`loadEmodWorld` set `FileManager::worldUnbounded` (derived, never persisted): TRUE if the header
 `pos`/`home` or any saved column (`.eden` directory hashmap / `.emod` `columnKeys()`) lies outside the bundled
 2880 square. Post-2.1 clients have no edge wall, so `Player::update` skips its clamp for such worlds.

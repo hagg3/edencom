@@ -189,7 +189,7 @@ names this port stubs are registered as `Eden_*` because real UIKit is in the pr
                                                         # tile budget, a session loads none, atlas uploads (CI, every leg)
 ./build/eden_native --hotbar-selftest --docs=DIR        # UX.8-3: the hotbar model + Worlds/<id>/hotbar.json: reader refusals,
                                                         # select/scroll, smart replace, target swap, the HUD's pick
-                                                        # sites, save + re-enter, hostile files, mod slots (CI, every leg)
+                                                        # sites, save + re-enter, hostile files, mod slots, jump-build with the hand switched (CI, every leg)
 ./build/eden_native --mods-selftest --docs=DIR          # K.3: the mod manager's model in DIR/Packs: mods.json enable
                                                         # list + order, requires/conflicts, the mod-list hash, world
                                                         # mods, zip install/update + refusals, the catalogue parser
@@ -199,7 +199,7 @@ names this port stubs are registered as `Eden_*` because real UIKit is in the pr
                                                         # only interactive starts do; harness runs never seed);
                                                         # QA.7 leg 9 plays two 64z worlds: the world-entry "mods that
                                                         # are off or missing" notice names the disabled pack
-./build/eden_native --lua-selftest --docs=DIR           # K.4: sandboxed Lua mod scripts (docs/scripting.md): test packs; leg 12 (QA.3): hostile C calls (__gc, patterns, string.rep, table.move) each end < 2 s; legs 29-30 (K.6-4): creature handles, setpos/setvel (--lua-mutate=nogen / nonfinite must fail); leg 31 (K.6-7): eden.player() fields, eden.look() (--lua-mutate=lookbuild must fail); K.8-6: the Mods pane after a world closes (--lua-mutate=noreport must fail); K.6-1b: `use` how="tap"
+./build/eden_native --lua-selftest --docs=DIR           # K.4: sandboxed Lua mod scripts (docs/scripting.md): test packs; leg 12 (QA.3): hostile C calls (__gc, patterns, string.rep, table.move) each end < 2 s; legs 29-30 (K.6-4): creature handles, setpos/setvel (--lua-mutate=nogen / nonfinite must fail); leg 29b: dead creatures and the 300-slot pool; leg 31 (K.6-7): eden.player() fields, eden.look() (--lua-mutate=lookbuild must fail); K.8-6: the Mods pane after a world closes (--lua-mutate=noreport must fail); K.6-1b: `use` how="tap"
                                                         # in DIR/Packs; load order, the sandbox, eden.* == the block verbs,
                                                         # player-edit events, eden.wait, the shared work budget, CPU
                                                         # pauses/stops, the memory cap, maxErrors, the pack hash, session
@@ -359,7 +359,7 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
 ./build/eden_native --background-selftest --world=bg              # Stage 4.2: save-on-background,
                                                                   # via the SDL event WATCH; QA.8: a pushed
                                                                   # FOCUS_LOST, 1 s of the real loop: 3..20 passes
-./build/eden_native --load-fail-selftest --docs=<scratch dir>     # QA.6: a world with a bad header CRC is refused (reason on the status bar); the next good one reaches PLAY
+./build/eden_native --load-fail-selftest --docs=<scratch dir>     # QA.6: a world with a bad header CRC is refused (reason on the status bar); the next good one reaches PLAY; the menu music plays and no window is held; a version 9 `.eden` shows the converter's reason
 ./build/eden_native --save-fail-selftest --docs=<scratch dir>     # QA.5: a save under RLIMIT_FSIZE
                                                                   # fails visibly and loses nothing;
                                                                   # --save-fail-mutate=exit|stream FAIL it

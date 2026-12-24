@@ -83,6 +83,7 @@ bool nightAmbienceEnabled=false;
 // smooths the eye-height change too — see cam->py below).
 #define CROUCH_ANIM_TIME 0.25f
 static Point3D buildpoint;
+static int buildtype,buildpaint;   // the hand at the jump-build's tap
 float yawanimation;
 
 Polyhedra testbox;
@@ -329,7 +330,9 @@ void Player::processInput(float etime){
 	itouch* touches=input->getTouches();
 	
 	if(jumpandbuild){
-        if(vel.y>0&&jumping&&!onground){
+        // A hand switched since the tap drops the build: the new one may be a tool, never a block.
+        const Hud* h=World::getWorld->hud;
+        if(vel.y>0&&jumping&&!onground&&mode==MODE_BUILD&&h->blocktype==buildtype&&h->block_paintcolor==buildpaint){
             const Point3D testpoint=buildpoint;
             const bool collidesWithPlayer=this->test(testpoint.x,testpoint.y,testpoint.z,1);
             
@@ -501,6 +504,8 @@ void Player::processInput(float etime){
                                     World::getWorld->hud->m_jump=true;
                                     jumpandbuild=true;
                                     buildpoint=point;
+                                    buildtype=World::getWorld->hud->blocktype;
+                                    buildpaint=World::getWorld->hud->block_paintcolor;
                                 }
                             }
 							
