@@ -763,7 +763,7 @@ int run_load_fail_selftest() {
         fm->listWorlds(&v);
         for (const auto& e : v) if (e.needs_convert) ns = e.name;
     }
-    SDL_setenv_unsafe("EDEN_CONVERT_PROMPT", "0", 1);   // no "delete the original?" modal over the HUD
+    eden_setenv("EDEN_CONVERT_PROMPT", "0");   // no "delete the original?" modal over the HUD
     ok = !ns.empty() && open_world(ns.c_str(), 256);
     std::snprintf(d, sizeof(d), "slots %d", MAX_CREATURES_SAVED);
     check(ok && MAX_CREATURES_SAVED == 400, "a 256z world without a creature block has 400 slots", d);
@@ -821,7 +821,7 @@ int run_load_fail_selftest() {
             wrote = std::fwrite(&h, sizeof(h), 1, f) == 1;
             std::fclose(f);
         }
-        SDL_setenv_unsafe("EDEN_CONVERT_PROMPT", "0", 1);
+        eden_setenv("EDEN_CONVERT_PROMPT", "0");
         World::getWorld->menu->loadWorlds();
         int v = -1;
         for (int i = 0; i < eden_menu_world_count(); ++i)

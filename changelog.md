@@ -9,7 +9,7 @@
 
 - **Use:** command blocks and usable mod blocks now have their own action. (E on PC; X on a controller; floating button on touch). Block picker is now Q on PC.
 - **Building no longer presses command blocks:** a build tap on one now places a block against it.
-- **Doors open on command** look at a door within 3 blocks and press *Use* to open or close it.
+- **Doors open on command:** look at a door within 3 blocks and press *Use* to open or close it.
 
 ## Improvements
 - **Mods:** switching or moving one mod no longer changes the others, and a mod with several script files starts up once, after all of them have loaded.
@@ -30,7 +30,7 @@
 - **Ability to remap buttons in settings** 
 - **Tool wheel:** D-pad down opens a radial menu so you can choose between paint mode, build mode, or between block sizes if you have small blocks enabled.
 - **Double-tap A to fly** when *Allow fly* is on, and again to stop.
-- **Independent X Y speeds and and Invert look setting**
+- **Independent X and Y speeds, and an Invert look setting**
 - **Smart controls switching:** touch only buttons hide when controller is being used, and show when screen is touched.
 - **Losing your controller pauses the game** and says so.
 - **Support for controller when browsing menus** 
