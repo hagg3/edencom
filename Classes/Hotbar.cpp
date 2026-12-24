@@ -283,11 +283,13 @@ bool Hotbar::select(int i) {
 
 bool Hotbar::scroll(int dir) {
     if (!World::getWorld || !World::getWorld->hud) return false;
+    Hud* hud = World::getWorld->hud;
+    if (hud->mode == MODE_NONE && hud->handAvailable(slot(m_state.sel))) return select(m_state.sel);
     const int step = dir > 0 ? 1 : -1;
     int i = m_state.sel >= 0 ? m_state.sel : (step > 0 ? -1 : SLOTS);
     for (int n = 0; n < SLOTS; n++) {
         i = ((i + step) % SLOTS + SLOTS) % SLOTS;
-        if (World::getWorld->hud->handAvailable(m_state.bars[0].s[i])) return select(i);
+        if (hud->handAvailable(m_state.bars[0].s[i])) return select(i);
     }
     return false;
 }

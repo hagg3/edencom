@@ -26,6 +26,7 @@
 #include "Player.h"
 #include "MpWorld.h"
 #include "UIIcons.h"
+#include "ActiveInput.h"
 
 #include <algorithm>
 #include <cmath>
@@ -154,7 +155,12 @@ void ConsoleMenu::showTab(int t){
     if(t==TAB_CHAT){ ChatFeed::markSeen(); m_follow=true; m_newBelow=false; }
     configureField();
     layout();
+    Focus::restart(this);
 }
+
+// After a button: back to typing. Not with a controller, whose player pressed A on a button and is still there; on
+// a phone it would also raise the keyboard, which hides the tabs.
+void ConsoleMenu::refocus(){ if(!eden_pad_in_use()) m_field.focus(); }
 
 // ---------------------------------------------------------------------------------------------
 // MP.7: the session tiles, the chat's lines, the field's mode
@@ -785,10 +791,10 @@ void ConsoleMenu::update(float etime){
                 case CB_BACK:     close(); return;
                 case CB_COLLAPSE: setCollapsed(!m_collapsed); break;
                 case CB_TABS:     m_field.blur(); break;     // C.11: the keyboard goes, the rail comes back
-                case CB_RUN:      submit(); if(m_open) m_field.focus(); else return; break;
-                case CB_TAB:      complete(); m_field.focus(); break;
-                case CB_UP:       historyStep(-1); m_field.focus(); break;
-                case CB_DOWN:     historyStep(+1); m_field.focus(); break;
+                case CB_RUN:      submit(); if(m_open) refocus(); else return; break;
+                case CB_TAB:      complete(); refocus(); break;
+                case CB_UP:       historyStep(-1); refocus(); break;
+                case CB_DOWN:     historyStep(+1); refocus(); break;
                 case CB_PILL:     m_follow=true; m_newBelow=false; break;
                 }
                 continue;
@@ -799,7 +805,7 @@ void ConsoleMenu::update(float etime){
                 if(!dragged){
                     const int tile=m_rail.hit(mx,my);
                     const int t=tile>=0?tabOfTile(tile):-1;
-                    if(t>=0){ showTab(t); if(inputTab()) m_field.focus(); else m_field.blur(); }
+                    if(t>=0){ showTab(t); if(inputTab()) refocus(); else m_field.blur(); }
                 }
                 continue;
             }
@@ -876,9 +882,11 @@ void ConsoleMenu::render(){
     if(!m_open) return;
     layout();
     GLW::begin2D();
-    GLW::Focus::screen(this,NULL,false);   // UX.7: hover only; Tab and the arrows are the code field's
+    GLW::Focus::screen(this,NULL,false);   // UX.7: Tab and the arrows are the code field's; a controller navigates
+    GLW::Focus::hint(GLW::Focus::PAD_X,m_tab==TAB_CHAT?"Send":"Run",&m_run);
 
     if(strip()){
+        GLW::Focus::hintsUnder(m_panel);
         // MP.14: translucent, so the game behind the bar stays visible; text stays dark on a light face.
         {
             const float t=keyline(2);
@@ -919,7 +927,10 @@ void ConsoleMenu::render(){
         }else{
             std::vector<InfoRow*>& rows=m_info[m_tab];
             clipTo(m_content);
-            for(int k=m_infoScroll.shownFrom();k<m_infoScroll.shownTo();k++) rows[(size_t)k]->row.render();
+            for(int k=m_infoScroll.shownFrom();k<m_infoScroll.shownTo();k++){
+                if(!rows[(size_t)k]->insert.empty()) Focus::button(rows[(size_t)k],rows[(size_t)k]->row.rect());
+                rows[(size_t)k]->row.render();
+            }
             clipOff();
             border(m_content,keyline(1),kPanelLine);   // over the cut rows' ends
             m_infoScroll.render();

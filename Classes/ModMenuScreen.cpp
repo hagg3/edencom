@@ -169,6 +169,16 @@ void selectTab(int t) {
     s.tab = t;
     s.choiceRow = -1;
     layout();
+    Focus::restart(g_st);
+}
+
+// Row k scrolled into view, with a controller's highlight on it.
+void showAndHighlight(int k) {
+    State& s = st();
+    s.rl.showRow(k);
+    layout();
+    CGRect r;
+    if (s.rl.rowRect(k, &r)) Focus::restart(g_st, &r);
 }
 
 // What the player changed this frame, one report per row (a slider dragged across steps reports its last).
@@ -197,7 +207,7 @@ void drainChanges() {
             s.choiceRow = r;
             buildRows();
             layout();
-            s.rl.showRow(s.rl.count() - (int)m.options.size() + m.choice);
+            showAndHighlight(s.rl.count() - (int)m.options.size() + m.choice);
             return;
         }
         if (m.type == ModMenu::R_TOGGLE) m.on = kr.on;
@@ -228,6 +238,7 @@ void open(int serialNo, const ModMenu::Spec& spec, int tab) {
     s.rail.setHeld(-1);
     s.tabs.setHeld(-1);
     layout();
+    Focus::restart(g_st);     // a menu that opens straight after another one
 }
 
 void close() {
@@ -265,7 +276,7 @@ void back() {
         g_st->choiceRow = -1;
         buildRows();
         layout();
-        g_st->rl.showRow(row);
+        showAndHighlight(row);
         return;
     }
     const int was = g_st->serial;

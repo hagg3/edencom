@@ -48,7 +48,6 @@ public:
 	SpecialEffects* effects=nullptr;
     int target_game_mode;
 	int game_mode;
-	//BOOL FLIPPED;
     // QA.7 (A2-03): written by the world-load pthread (2 = done) and polled by the main thread, the MP
     // link and the background-save/convert guards, so it is atomic: the thread's store of 2 releases
     // everything it wrote (chunk tables, header, palette) to the main thread's load of it.

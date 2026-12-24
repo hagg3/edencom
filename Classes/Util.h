@@ -81,7 +81,7 @@ int lookupColor(Vector clr);
 Vector MakeVector(float x,float y,float z);
 Polyhedra makeBox(float left,float right,float back,float front,float bot,float top);
 bool TestPoint(Polyhedra* A,float x,float y,float z);
-Point3D findWorldCoords(int mx,int my,int mode);
+Point3D findWorldCoords(int mx,int my,int mode,int reach=15);   // reach: blocks
 // MB.4: when the build size is under 1, findWorldCoords also names the 1/m cell of the returned voxel it picked: for
 // FC_PLACE the cell a new block goes in (the voxel is the one the face points into), for FC_DESTROY the cell hit.
 // m == 0: a whole-voxel pick. Reset by every call.
@@ -89,10 +89,10 @@ struct FwcCell{int m,cx,cz,cy;};
 extern FwcCell fwc_cell;
 Polyhedra makeRamp(float left,float right,float back,float front,float bot,float top,int type);
 Polyhedra makeSide(float left,float right,float back,float front,float bot,float top,int type);
-bool collidePolyhedra(Polyhedra A,Polyhedra B);
-Vector calcCenter(Vector* points,int  n_points);
-bool AxisSeparatePolygons(Vector Axis, Vector* A,int a_length, Vector* B,int b_length);
-CGPoint CalculateInterval(Vector Axis, Vector* P,int p_length);
+bool collidePolyhedra(const Polyhedra& A,const Polyhedra& B);
+Vector calcCenter(const Vector* points,int  n_points);
+bool AxisSeparatePolygons(Vector Axis, const Vector* A,int a_length, const Vector* B,int b_length);
+CGPoint CalculateInterval(Vector Axis, const Vector* P,int p_length);
 
 void MatrixMultiplyBy4x (float* src1, float* src2, float* dest);
 void VectorMatrixMultiply(Vector* vDest, Vector vSrc,const float mat[16]);
@@ -106,7 +106,6 @@ Button ButtonMake(float x,float y,float width,float height);
 CGRect RectFromButton(Button b);
 Button ButtonFromRect(CGRect b);
 
-//int threeToOne(int cx,int cy,int cz);
 int getColIndex(int cx,int cz);
 int twoToOne(int cx,int cz);
 int twoToOneTest(int cx,int cz);

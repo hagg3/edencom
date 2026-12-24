@@ -464,7 +464,7 @@ int run_audio_selftest() {
         {"explosion.caf",                        ".caf (the explosion set)"},
         {"ambience_open.wav",                    ".wav (ambience bed)"},
         {"trampoline_block_bounce_sound.mp3",    ".mp3 (effect)"},
-        {"title-new.mp3",                       ".mp3 (music track)"},
+        {"ether-vox.mp3",                       ".mp3 (music track)"},
         // Phase N Stage 3.5. One file in the whole library is AIFF, and on the non-Apple targets
         // it is the only user of a hand-written decoder that nothing else exercises — so without
         // this probe the AIFF path has no coverage at all on the platforms that actually need it.
@@ -478,7 +478,7 @@ int run_audio_selftest() {
                               p.file, frames, ch, rate);
         else    std::snprintf(detail, sizeof(detail), "%s: DECODE FAILED", p.file);
         check(ok && frames > 0, p.what, detail);
-        // Drop it again: title-new.mp3 decodes to ~8 M frames, i.e. ~32 MB of PCM in the effect
+        // Drop it again: ether-vox.mp3 decodes to ~9 M frames, i.e. ~36 MB of PCM in the effect
         // cache, and the cache is meant for short sounds. Nothing in the engine plays a music
         // track as an effect; only this probe does, and only to prove the decoder reads mp3.
         CocosDenshion::SimpleAudioEngine::sharedEngine()->unloadEffect(p.file);
@@ -552,7 +552,7 @@ int run_audio_selftest() {
     {
         CocosDenshion::SimpleAudioEngine* a = CocosDenshion::SimpleAudioEngine::sharedEngine();
         a->setBackgroundMusicVolume(0.6f);
-        a->playBackgroundMusic("title-new.mp3", false);
+        a->playBackgroundMusic("ether-vox.mp3", false);
         SDL_Delay(300);
         const bool playing = a->isBackgroundMusicPlaying();
         std::snprintf(detail, sizeof(detail), "isBackgroundMusicPlaying=%d", playing ? 1 : 0);

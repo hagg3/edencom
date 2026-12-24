@@ -105,8 +105,6 @@ bool KeybindsMenu::keyRect(int mi, CGRect* r) {
 
 bool KeybindsMenu::capturing() const { return eden_keybind_capture_active() >= 0; }
 
-void KeybindsMenu::cancelCapture() { eden_keybind_capture_cancel(); }
-
 // A capture that resolved (the platform fed a key into the model) leaves stale button text.
 // Polling one int per frame is cheaper than a callback and cannot get out of sync with a capture
 // the model cancelled on its own.
@@ -122,12 +120,14 @@ void KeybindsMenu::render() { m_list.render(); }
 // capture swallows the NEXT key press wherever it lands, so the modal state has to look modal or
 // the player will keep typing at a screen that is no longer listening to them.
 void KeybindsMenu::renderCapture(CGRect panel) {
+    if (capturing()) captureBox(panel, m_capture);
+}
+void KeybindsMenu::captureBox(CGRect panel, const GLW::Label& text) {
     using namespace GLW;
-    if (!capturing()) return;
     fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
     const float bh = osPt(56), bw = std::min<float>(panel.size.width - osPt(40), osPt(480));
     const CGRect box = CGRectMake(panel.origin.x + (panel.size.width - bw) * 0.5f, (SCREEN_HEIGHT - bh) * 0.5f, bw, bh);
     bevel(box, BEVEL_WINDOW);
-    m_capture.drawCentered(box.origin.x + box.size.width * 0.5f,
-                           box.origin.y + box.size.height * 0.5f + m_capture.height() * 0.5f, kText);
+    text.drawCentered(box.origin.x + box.size.width * 0.5f,
+                      box.origin.y + box.size.height * 0.5f + text.height() * 0.5f, kText);
 }

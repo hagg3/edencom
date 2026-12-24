@@ -13,6 +13,7 @@
 #include "../../../Classes/Globals.h"
 #include "../../../Classes/PassTimers.h"
 #include "../../../Classes/Renderer.h"
+#include "ActiveInput.h"
 #include "gl_context.h"
 #include "platform_shims.h"
 #include "AppLifecycle.h"
@@ -60,10 +61,12 @@ void App::startAnimation() {
     startTime = now_seconds();
     lastTime = 0.0;
     animating = true;
+    eden_pad_rumble_pause(0);
 }
 
 void App::stopAnimation() {
     animating = false;
+    eden_pad_rumble_pause(1);
 }
 
 bool App::drawFrame(bool renderThisFrame) {

@@ -95,8 +95,6 @@ void Menu_background::update(float etime){
 		cloud* new_cloud=(cloud*)malloc(sizeof(cloud));
 		new_cloud->next=cloud_list;
 		new_cloud->type=arc4random()%3;
-		//new_cloud->rect.origin.x=-122;
-		//new_cloud->rect.origin.y=arc4random()%((int)(SCREEN_HEIGHT-85-44))+85;
 		new_cloud->rect.origin.x=-175;
         if(new_cloud->type==0){
 		new_cloud->rect.origin.y=cloudoffsety+(float)arc4random()/UINT_MAX*30;
@@ -125,21 +123,12 @@ void Menu_background::render(){
 	bkg.origin.y=0;
 	bkg.size.width=SCREEN_WIDTH;
 	bkg.size.height=SCREEN_HEIGHT;
-	/*
-	MENU_SKY=27,
-	MENU_PINWHEEL=28,
-	MENU_MOUNTAINS=29,
-	MENU_GROUND=30,
-	MENU_CLOUD_SM=31,
-	MENU_CLOUD_MD=32,
-	MENU_CLOUD_LG=33,*/
 	Resources::getResources->getMenuTex(MENU_SKY)->drawInRect(bkg);
 	R::mv().push();   // G.5b-7: the modelview (the menu frame's current matrix, Graphics::prepareMenu)
 	Pen::blendFunc(R::B_ADD);
     if(!IS_IPAD)
         R::mv().translate(SCREEN_WIDTH/2,0,0);
     else if(IS_WIDESCREEN){
-      //  printg("Wtf\n");
         R::mv().translate(SCREEN_WIDTH,130,0);
     }else
         R::mv().translate(IPAD_WIDTH/2,0,0);
@@ -153,27 +142,6 @@ void Menu_background::render(){
 	R::mv().pop();
 	Pen::color(1.0,1.0,1.0,1.0);
     
-    
-    //642 c 85
-    // for(int i=0;i<3;i++){
-    //    [Resources::getResources->getMenuTex:MENU_CLOUD] drawText:clouds[i]];
-    //}
-    
-    
-    /*cloud* node=cloud_list;
-	if(node)
-        
-        while(node!=NULL){
-            // NSLog(@" x:%f y:%f width:%f height:%f",node->rect.origin.x,node->rect.origin.y,
-            //       node->rect.size.width,node->rect.size.height);
-            Texture2D* tex=NULL;
-            if(node->type==0)tex=Resources::getResources->getMenuTex:MENU_CLOUD];
-            if(node->type==1)tex=Resources::getResources->getMenuTex:MENU_CLOUD2];
-            if(node->type==2)tex=Resources::getResources->getMenuTex:MENU_CLOUD3];
-            
-            [tex drawText:node->rect];
-            node=node->next;
-        }*/
     
     CGRect mountain;
 	mountain.origin.x=mountainx;
@@ -218,27 +186,5 @@ void Menu_background::render(){
     
 
     
-    /*else{
-        mountain.origin.y=139.0f/SCALE_HEIGHT;
-        mountain.size.height=85;
-        mountain.size.width=1025.0f/SCALE_WIDTH;
-   
-        [Resources::getResources->getMenuTex:MENU_MOUNTAINS] drawTextNoScale:mountain];
-        mountain.origin.x-=1024.0f/SCALE_WIDTH;
-        [Resources::getResources->getMenuTex:MENU_MOUNTAINS] drawTextNoScale:mountain];
-        
-        if(IS_WIDESCREEN){
-            mountain.origin.x+=2*1024.0f/SCALE_WIDTH;
-            [Resources::getResources->getMenuTex:MENU_MOUNTAINS] drawTextNoScale:mountain];
-            mountain.origin.x-=2*1024.0f/SCALE_WIDTH;
-        }
-        mountain.origin.x+=1025.0f/SCALE_WIDTH;
-   
-    }
-    */
-   
-    
-   
-	
 }
 

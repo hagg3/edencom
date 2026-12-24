@@ -763,6 +763,7 @@ void section_collide() {
         for (int cz = 0; cz < 4; cz++)
             for (int cy = 0; cy < 3; cy++) t->setCell(bx + 12, Z + 1, y, 4, cx, cz, cy, TYPE_STONE, 0, &why);
     float minEye = 0;    // MB.13: the lowest eye offset during the last walk
+    float maxEye = 0;    // ...and the highest
     float maxFeet = 0;   // the highest the walker's feet got during the last walk
     auto walk = [&](float x0, float z0, int state, float stopX) {
         fly_set_state(state);
@@ -771,7 +772,7 @@ void section_collide() {
         tick(30);
         float feet0 = pl->pos.y - pl->boxheight / 2;
         maxFeet = 0;
-        minEye = 0;
+        minEye = maxEye = 0;
         pl->yaw = 0;
         int settle = 0;   // a tick's engine time follows the wall clock, so walk to stopX, then stand 100 ticks
         for (int i = 0; i < 4000 && settle < 100; i++) {   // the ground ramp is slow: hold 5 b/s
@@ -782,6 +783,7 @@ void section_collide() {
             tick(1);
             maxFeet = std::fmax(maxFeet, pl->pos.y - pl->boxheight / 2);
             minEye = std::fmin(minEye, player_eye_offset);
+            maxEye = std::fmax(maxEye, player_eye_offset);
         }
         eden_set_move_input(0.0f, 0.0f, 1.0f);
         tick(2);
@@ -804,6 +806,17 @@ void section_collide() {
     feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "feet %.3f, x %.2f", feet, pl->pos.x - bx);
     check(pl->pos.x < bx + 12 && feet < y + 0.1f, "a 3/4 wall blocks the walker", d);
+    // a full-block ramp up, two blocks of flat, a ramp down: a slope is not a step, so the eye stays with the body
+    t->updateChunks(bx + 4, Z - 2, y, TYPE_STONE_RAMP4);
+    t->updateChunks(bx + 5, Z - 2, y, TYPE_STONE);
+    t->updateChunks(bx + 6, Z - 2, y, TYPE_STONE);
+    t->updateChunks(bx + 7, Z - 2, y, TYPE_STONE_RAMP2);
+    g_app->setFixedEtime(1.0f / 60.0f);   // real-frame height changes; the wall clock's tiny ticks climb too little to notice
+    walk(bx + 1.5f, Z - 1.5f, 0, bx + 9.5f);
+    g_app->setFixedEtime(0.0f);
+    feet = pl->pos.y - pl->boxheight / 2;
+    std::snprintf(d, sizeof d, "highest feet %.3f, end feet %.3f, x %.2f, eye offset %.3f..%.3f", maxFeet, feet, pl->pos.x - bx, minEye, maxEye);
+    check(pl->pos.x > bx + 9 && maxFeet > y + 0.98f && feet < y + 0.1f && minEye == 0 && maxEye == 0, "walking over a ramp keeps the eye fixed to the body", d);
     walk(bx + 1.5f, Z + 0.5f, 1, bx + 3.5f);
     feet = pl->pos.y - pl->boxheight / 2;
     std::snprintf(d, sizeof d, "feet %.3f, x %.2f", feet, pl->pos.x - bx);

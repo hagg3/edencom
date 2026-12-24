@@ -117,6 +117,15 @@ void setPackIcons(const std::vector<const uint8_t*>& rgba64);
 int  packIconCount();
 const uint8_t* packIconPixels(int i);   // 64x64x4, or NULL
 
+// --- controller button pictures -------------------------------------------------------------
+// Cells of media/ui/pad_glyphs.png (port/tools/pad-glyphs.py; PadGlyphs.h), the set that matches the pad in hand. Ask
+// by action, so a rebind changes the picture; ask by code only for a menu's fixed buttons. -1 = no picture (unbound, or a
+// button without one): show eden_padbind_code_label() instead. Pixel art, drawn at a whole number of device pixels.
+int   padGlyph(const char* action);
+int   padGlyphOf(int code);              // an SDL_GamepadButton, or EDEN_PAD_LT / RT
+float padGlyphSize();                    // its side, about 16 OS pt
+void  drawPadGlyph(int cell, float x, float yMid);   // left edge, vertical middle
+
 // --- text ----------------------------------------------------------------------------------
 // Three faces: DISPLAY is Jersey 10, the pixel face, for screen titles, row titles and badges (and the HUD);
 // STRONG is Rubik SemiBold, for buttons, tabs and headings; BODY is Rubik Regular, for everything else.
@@ -263,8 +272,10 @@ public:
     // U.1: an optional leading icon (UIIcons.h; -1 = none), 14 pt, gap 4 pt, tinted with the label.
     // With no label the icon is centred and sized to the button (a tile).
     void setIcon(int id)     { m_icon = id; }
+    void setGlyph(int cell)  { m_glyph = cell; }   // a controller button's picture in the icon's place (padGlyph(); -1 = none)
     CGRect rect() const { return m_rect; }
     void setTone(Tone t)     { m_tone = t; }
+    Tone tone() const        { return m_tone; }
 
     bool pressed() const     { return m_pressed; }
     void setPressed(bool p)  { m_pressed = p; }
@@ -296,7 +307,7 @@ private:
     float       m_hudPt;                      // > 0: setHudLabel()'s size
     bool        m_pressed, m_enabled, m_muted, m_small;
     Tone        m_tone;
-    int         m_icon;
+    int         m_icon, m_glyph;
     float       m_fitPad;                     // < 0: fixed width (the default); else sizeToFit's padX
     float       m_minW, m_maxW;               // sizeToFit's width limits (0 = none)
     int         m_drop;
@@ -326,6 +337,8 @@ void splitHits(CGRect* hits, int n);   // hit rects that overlap meet at the mid
 // Dynamic Island, rounded corners, the home bar), the whole screen where there are none. The
 // world still renders full-bleed; edge-anchored HUD chrome and full-screen panels use this.
 CGRect safeRect();
+// Where a menu's window goes: the safe rect, less the controller's hint bar while a pad is in use.
+CGRect menuRect();
 
 // I.3: --fit-selftest. While recording, every kit control's render() logs its drawn rect (the
 // recorder clears on each call to debugRecordControls). debugControlsOutside() counts the logged
@@ -367,6 +380,10 @@ void debugNoReraster(bool on);
 //   Space             the focused control.
 //   Escape            not Focus's: the back chain (Input_native.cpp) keeps it.
 //
+// A CONTROLLER feeds the same keys: D-pad or left stick = the arrows, A = Space, LB / RB = K_PREVTAB / K_NEXTTAB (the
+// screen's topmost tab strip), X = K_SECOND (what the screen named with hint()). It never uses Return, so A can't press
+// what is not highlighted.
+//
 // ACTIVATION IS A SYNTHETIC TAP on the control's rect (eden_input_pointer_event, like the HUD keys in
 // Input_native.cpp), so a screen's own claim protocol runs unchanged and there is no second action
 // path to keep in step. A list scrolls through its ScrollView; a control cut off by the list's edge is
@@ -376,26 +393,52 @@ void debugNoReraster(bool on);
 // navigation key and goes at the next click or touch (`:focus-visible`). HOVER is a TINT wash drawn
 // in each control's render() while the mouse pointer (eden_ui_pointer) is inside its hit box and no
 // button is down. On the touch input profile (touchFloor() > 0) there is no ring, no tint, and the
-// keys are not consumed.
+// keys are not consumed. A controller in use (eden_pad_in_use()) has the ring on every profile, from the
+// moment a screen opens.
 class Button;
 class ScrollView;
 namespace Focus {
-    enum Key { K_TAB = 1, K_BACKTAB, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_RETURN, K_SPACE, K_POINTER };
+    enum Key { K_TAB = 1, K_BACKTAB, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_RETURN, K_SPACE, K_POINTER, K_PREVTAB, K_NEXTTAB, K_SECOND };
+    // A menu's fixed controller buttons, for hint(): SDL_GamepadButton's numbers (Input_native.cpp asserts them) and EDEN_PAD_LT / RT.
+    enum PadButton { PAD_A = 0, PAD_B, PAD_X, PAD_Y, PAD_LB = 9, PAD_RB, PAD_LEFT = 13, PAD_RIGHT, PAD_LT = 64, PAD_RT };
 
-    // keys == false: hover only (the Console, whose code field owns Tab and the arrows).
-    void screen(const void* owner, const Button* defaultButton = 0, bool keys = true);
+    // keys == false: hover only (the Console, whose code field owns Tab and the arrows); a controller still navigates.
+    // `first`: where a controller's highlight starts, if not on the default button (a confirm's Cancel).
+    void screen(const void* owner, const Button* defaultButton = 0, bool keys = true, const void* first = 0);
+    // After screen(): Left / Right the screen may take itself (a picker's page edge). `obj` = the highlighted control;
+    // true = handled, the highlight is not moved.
+    void sideways(bool (*fn)(int key, const void* obj));
+    const void* focused();   // the highlighted control's obj, NULL = none
+    // THE HINT BAR, a line of button pictures while a pad is in use. A, B and LB / RB are worked out from what the
+    // screen draws; after screen(), a screen adds its own or renames those (label NULL = not on this screen). With
+    // `press`, X taps that control, and the hint shows only while the control can be pressed. PAD_LB names LB and RB together.
+    void hint(int code, const char* label, const void* press = 0);
+    void hintsUnder(CGRect panel);   // the bar goes under this panel, not at the bottom of the screen (over play)
+    void drawHints();                // once, after everything else is drawn
+    CGRect hintBar();                // where the last frame drew it, zero-sized = it did not
+    // The same owner now shows something else (another tab, a page, the next dialog): a controller's highlight starts
+    // over, on the control in `at` (the row that opened the page it came back from) or at the top. On a tab it stays.
+    void restart(const void* owner, const CGRect* at = 0);
+    // A control a screen draws itself that acts when pressed (row() is selected on arrival). Before its text.
+    // inset false: the ring goes round r, for a control with room beside it (a picker's cell).
+    void button(const void* obj, CGRect r, bool inset = true);
     // A row a screen draws itself (the server list): registers it like a ListRow and draws its hover
     // tint and focus ring. Call it after the row's own background, before its text.
     void row(const void* obj, int sub, CGRect r, bool selected);
 
     void frame();            // once a frame, after the event pump and before World::update
     bool key(int k);         // true = consumed. K_POINTER (a click or touch began) hides the ring.
-    bool live();             // a keys screen drew last frame, on a pointer profile
+    bool live();             // a keys screen drew last frame, on a pointer profile or with a pad in use
+    bool scrolls();          // the screen has a list or text with more to show (the right stick's)
 
     // --ui-selftest.
     bool focusedRect(CGRect* r);   // the focused control's rect; false = nothing focused
     bool ringShown();
     int  stops();                  // Tab stops on the current screen
+    struct DebugItem { const void* obj; int sub; bool slider; CGRect r; };
+    bool debugFocused(DebugItem* out);
+    std::string debugHints();      // the bar's hints: "0:Select 1:Back 9+10:Tabs"
+    void debugItems(std::vector<DebugItem>* out);   // every control the keys can reach right now
     void debugCounts(int* rings, int* hovers, bool reset);   // ring / tint draws since the last reset
 }
 
@@ -813,6 +856,7 @@ public:
         std::string value_text;                 // VALUE
         std::string placeholder;                // FIELD
         int icon;                               // ITEM: a UIIcons.h id, -1 = none
+        int glyph;                              // TEXT: a padGlyph() cell drawn instead of `text`, -1 = none
         bool arrow;                             // ITEM
         bool danger;                            // BUTTON
         bool enabled, muted, child, hidden, noRule;
@@ -821,7 +865,7 @@ public:
         float trackW, readoutW;                 // SLIDER: OS points (176, 48)
         bool notched;                           // SLIDER over a list of choices: marks at the steps, one EV_SLIDER on release
         float boxW, boxH, fixedH;               // TEXT/BUTTON/CUSTOM width, CUSTOM height, fixedH: u (0 = the default)
-        Row() : kind(HEADING), hintColor(kText), on(false), min(0), max(1), step(1), value(0), choice(0), icon(-1), arrow(false), danger(false),
+        Row() : kind(HEADING), hintColor(kText), on(false), min(0), max(1), step(1), value(0), choice(0), icon(-1), glyph(-1), arrow(false), danger(false),
                 enabled(true), muted(false), child(false), hidden(false), noRule(false), worldName(false),
                 maxBytes(0), trackW(176), readoutW(48), notched(false), boxW(0), boxH(0), fixedH(0) {}
     };
@@ -839,6 +883,7 @@ public:
     const Row& row(int i) const;
     void setSliderReadout(int i, const std::string& s);   // a texture upload only when it changed
     void setTextLabel(int i, const std::string& s);       // likewise
+    void setGlyph(int i, int cell);                       // Row::glyph
     // K.7-3a: replaces row i in place (same kind): its texts, value and enabled; the scroll position stays.
     // A slider's readout is the caller's (setSliderReadout after).
     void setRow(int i, const Row& r);

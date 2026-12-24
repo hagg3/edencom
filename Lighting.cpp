@@ -271,7 +271,6 @@ extern int g_offcz;
 // under ring streaming nothing would ever take that light away again. Every writer (edits, both
 // sweeps, the rebuild) goes through here, so a fresh load and a walk agree on what the edge gets.
 static void light_splat(int xx,int zz,int yy,float brightness,Vector color,bool scratch,const unsigned char* colMask){
- //   printf("light intensities: ");
     Vector8** table=scratch?lightscratch:lightbricks;
     // LM.1: the profile's sphere (light_buildOffsets), where stock looped over the LIGHT_RADIUS cube
     // and computed each intensity here. Same voxels, same intensities (no fast-math: x/R is the same
@@ -288,7 +287,6 @@ static void light_splat(int xx,int zz,int yy,float brightness,Vector color,bool 
     for(const LightOffsetCol& oc:light_ocols){
         const int x=oc.x,z=oc.z;
         {
-            //if(xx+x<0||xx+x>=T_SIZE||zz+<0||z>=T_SIZE)return;
             if(!wrap&&!isColumnResident(xx+x,zz+z))continue;
             const int tx=(xx+x+offx)%tsize,tz=(zz+z+offz)%tsize;
             if(colMask&&!colMask[(tx/CHUNK_SIZE)*cps+tz/CHUNK_SIZE])continue;
@@ -325,7 +323,6 @@ static void light_splat(int xx,int zz,int yy,float brightness,Vector color,bool 
             }
         }
     }
-   // printf("\n");
 }
 void addlight(int xx,int zz,int yy,float brightness,Vector color){
     if(LOW_MEM_DEVICE)return;
@@ -548,40 +545,9 @@ int light_syncLandedColumns(){
 }
 
 void calculateLighting(){
-    //printf("calculating lighting first load\n");
     if(LOW_MEM_DEVICE)return;
     
     extern TerrainChunk** chunkTablec;
-   /* extern BOOL* chunksToUpdate;
-    extern BOOL* columnsToUpdate;
-    Vector8 fill;
-    fill.x=128; fill.y=0; fill.z=0;
-    memset(lightarray,128,sizeof(Vector8)*T_SIZE*T_SIZE*T_HEIGHT);
-    for(int i=0;i<T_SIZE*T_SIZE*T_HEIGHT;i++){
-        lightarray[i].x=fill.x;
-        lightarray[i].z=fill.z;
-        lightarray[i].y=fill.y;
-    }
-    memset(chunksToUpdate,TRUE,sizeof(BOOL)*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN);
-    memset(columnsToUpdate,TRUE,sizeof(BOOL)*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);
-    for(int x=0;x<T_SIZE;x++){
-        for(int z=0;z<T_SIZE;z++){
-            int shadow=0;
-            for(int y=T_HEIGHT-1;y>=0;y--){
-                int lidx=((x+g_offcx)%T_SIZE)*T_SIZE*T_HEIGHT+((z+g_offcz)%T_SIZE)*T_HEIGHT+y;
-                lightarray[lidx].x=lightarray[lidx].y=lightarray[lidx].z=128-shadow*15;
-                if(getLandc(x,z,y)!=TYPE_NONE){
-                    if((shadow+1)*15<128)
-                    shadow++;
-                }else{
-                    shadow -=2;
-                    if(shadow<0)shadow=0;
-                }
-                
-            }
-        }
-    }*/
-    
     
     light_markWindowLit();   // B.5b-1c
     for(int cx=0;cx<CHUNKS_PER_SIDE;cx++){
@@ -591,7 +557,6 @@ void calculateLighting(){
     }
     
     
-    //printf("calculating lighting first load end\n");
 }
 
 // Post-bulk-reload lighting (TerrainStream.cpp's update_lighting path). calculateLighting above used to be
@@ -632,24 +597,3 @@ bool calculateLightingSlice(){
     if(cursor>=ncols){cursor=0;return true;}
     return false;
 }
-/*if(getLandc(x,z,y)==TYPE_NONE)continue;
- float ret=y/T_HEIGHT/2+.7f;
- for(int i=1;i<20;i++){
- if(i+y>=T_HEIGHT){
- 
- break;
- }
- if(getLandc(x,z,y+i)!=TYPE_NONE){
- 
- ret-=.05f;
- 
- 
- }
- }
- 
- 
- if(ret<0)ret=0;
- if(ret>1)ret=1;
- lightarray[x*T_SIZE*T_HEIGHT+z*T_HEIGHT+y]=ret;*/
-
-

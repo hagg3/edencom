@@ -85,11 +85,6 @@ static void look_accumulate(itouch* t,CGPoint point){
     t->lfy=y;
 }
 
-/*- (void)clearMove:(int)i{
-	pmx=mx;
-	pmy=my;
-}*/
-
 void Input::keyTyped(char key){
 	char ch=key;
 	if(ch=='h'){
@@ -119,12 +114,6 @@ void Input::touchesBegan(const EdenTouch* const* mtouches, int n){
 		touches[idx].touch_id=touch;
 		CGPoint point=touch->location;
         point.y=scr_height-point.y;
-        //printg("touch (%f,%f)\n",point.x,point.y);
-		/*if(World::getWorld->FLIPPED){
-			//point.x+=11;
-			point.x=scr_width-point.x;
-			point.y=scr_height-point.y;
-		}*/		
 		touches[idx].down=M_DOWN;
      
 		touches[idx].inuse=0;
@@ -156,7 +145,6 @@ void Input::touchesBegan(const EdenTouch* const* mtouches, int n){
 void Input::touchesMoved(const EdenTouch* const* mtouches, int n){
 	for(int ti=0;ti<n;ti++){
 		const EdenTouch* touch=mtouches[ti];
-	//	NSLog(@"touchm %@",touch);
 		int idx=-1;
 		for(int i=0;i<MAX_TOUCHES;i++){
 			if(touches[i].touch_id==touch){
@@ -169,11 +157,6 @@ void Input::touchesMoved(const EdenTouch* const* mtouches, int n){
 		}
 		CGPoint point=touch->location;
         point.y=scr_height-point.y;
-		/*if(World::getWorld->FLIPPED){
-			//point.x+=11;
-			point.x=scr_width-point.x;
-			point.y=scr_height-point.y;
-		}*/
 		touches[idx].moved=true;
 		look_accumulate(&touches[idx],point);
 		touches[idx].pmx=touches[idx].mx;
@@ -204,11 +187,6 @@ void Input::touchesEnded(const EdenTouch* const* mtouches, int n){
         if(!touch)continue;
 		CGPoint point=touch->location;
         point.y=scr_height-point.y;
-		/*if(World::getWorld->FLIPPED){
-		//	point.x+=11;
-			point.x=scr_width-point.x;
-			point.y=scr_height-point.y;
-		}	*/
 		touches[idx].moved=true;
 		look_accumulate(&touches[idx],point);
 		touches[idx].pmx=touches[idx].mx;

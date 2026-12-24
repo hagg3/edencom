@@ -119,7 +119,11 @@ RowList::RowList() : m_builtU(0), m_builtW(-1), m_dragFrom(0), m_dragSlot(-1), m
 RowList::~RowList() { for (size_t i = 0; i < m_items.size(); ++i) delete m_items[i]; }
 
 void RowList::setRows(const std::vector<Row>& rows) {
-    for (size_t i = 0; i < m_items.size(); ++i) delete m_items[i];
+    for (Item* it : m_items) {
+        focusGone(it, sizeof(Item));
+        for (Button* b : it->seg) focusGone(b, sizeof(Button));
+        delete it;
+    }
     m_items.clear();
     m_vis.clear();
     m_ord.clear();
@@ -153,6 +157,7 @@ void RowList::applyState(Item* it) {
     if (r.kind == TOGGLE) it->tog.setOn(r.on);
     if (r.kind == TEXT || r.kind == BUTTON || r.kind == FIELD) {
         it->btn.setEnabled(r.enabled);
+        it->btn.setGlyph(r.glyph);
         it->btn.setTone(r.kind == BUTTON && r.danger ? Button::TONE_DANGER : Button::TONE_DEFAULT);
     }
 }
@@ -181,7 +186,15 @@ void RowList::setSliderReadout(int i, const std::string& s) {
 void RowList::setTextLabel(int i, const std::string& s) {
     Item* it = m_items[(size_t)i];
     it->row.text = s;
-    if (it->shownText != s || it->shownText.empty()) { it->shownText = s; it->btn.setLabel(s.c_str()); }
+    if (it->shownText != s || it->shownText.empty()) { it->shownText = s; it->btn.setLabel(it->row.glyph >= 0 ? "" : s.c_str()); }
+}
+void RowList::setGlyph(int i, int cell) {
+    Item* it = m_items[(size_t)i];
+    if (it->row.glyph == cell) return;
+    it->row.glyph = cell;
+    it->btn.setGlyph(cell);
+    it->shownText.clear();
+    setTextLabel(i, it->row.text);
 }
 void RowList::setOn(int i, bool on) {
     Item* it = m_items[(size_t)i];

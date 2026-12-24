@@ -35,7 +35,11 @@ enum { FI_BUTTON, FI_TAB, FI_TOGGLE, FI_SLIDER, FI_ROW, FI_FIELD };
 void focusAdd(const void* obj, int sub, int kind, CGRect r, bool sel = false, float ax = 0.0f, float bx = 0.0f);
 void focusRing(const void* obj, int sub, CGRect r, bool inset = false);
 void focusScroll(ScrollView* sv, CGRect bar, bool up, bool down);
+void focusRail(const void* rail, ScrollView* sv, bool up, bool down);   // an IconRail's tiles scroll with sv
 void focusForget(ScrollView* sv);   // it is being destroyed
+void focusGone(const void* p, size_t bytes);   // controls in this memory are being destroyed
+float hintBarHeight();
+static const float kHintBarBottom = 3.0f;   // OS points under it
 bool hoverAt(CGRect drawn, CGRect hitBox);
 extern const void* s_focusGroup;   // set by a TabRail / IconRail around its tiles: one Tab stop
 extern TextField* s_focused;       // the TextField with the caret

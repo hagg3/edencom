@@ -53,6 +53,7 @@
 // --lua-mutate=sandbox (base escapes left in: leg 2 must FAIL; leg 12's __gc cases are skipped, they would hang).
 #include <algorithm>
 #include <chrono>
+#include "../../../Classes/UseAction.h"
 #include "harness.h"
 #include "eden_fs.h"
 #include "../../../Classes/BlockRegistry.h"
@@ -688,21 +689,28 @@ return table.concat(r, ","))");
         check(stoneLog == "log build " + at + " " + stone + "|use " + at + " " + stone + " fire" &&
                   woodLog == "log build " + at + " " + wood + "|use " + at + " " + wood + " fire|burn " + at + " " + wood,
               "a fire tap fires `use` (how=\"fire\") on stone (no burn) and on wood (use, then burn), once each", d);
-        // K.6-1b: a build tap on a block with the `usable` trait fires `use` (how="tap") once and changes no cell
+        // K.6-1b: the Use action on a block with the `usable` trait fires `use` (how="tap") once and changes no cell
         {
+            const int x = px + 3, z = pz + 3;   // inside the map's border, so the player can stand beside it
+            const std::string at = std::to_string(x) + " " + std::to_string(Y) + " " + std::to_string(z);
             const std::string setL = lua("return eden.set(" + n3(x, Y, z) + ", 'aa_test:lever')");
             const std::string lid = lua("return eden.blockid('aa_test:lever')");
             const int lt = std::atoi(lid.c_str());
             const bool usable = lt >= STOCK_BLOCK_MAX + 1 && (blockinfo[lt] & IS_USABLE) && !(blockinfo[TYPE_STONE] & IS_USABLE);
             const int before = World::getWorld->terrain->getLand(x, z, Y);
             mod("probe", {"log"});
-            MpWorld::intentUse(x, z, Y);
+            Player* pl = World::getWorld->player;
+            const Vector home = pl->pos;
+            const float yaw = pl->yaw, pitch = pl->pitch;
+            face_from(x + 0.5f, Y + 0.5f, z + 1.0f, 0.6f);   // an earlier leg's block is two cells away
+            UseAction::press();
             tick(2);
             const std::string tapLog = mod("probe", {"log"});
+            pl->pos = home; pl->yaw = yaw; pl->pitch = pitch;
             const bool same = World::getWorld->terrain->getLand(x, z, Y) == before && before == lt;
             std::snprintf(d, sizeof(d), "set '%s' id '%s' usable %d same %d: %s", setL.c_str(), lid.c_str(), usable, same, tapLog.c_str());
             check(usable && same && tapLog == "log use " + at + " aa_test:lever tap",
-                  "a tap on a usable mod block fires `use` once with how=\"tap\" and changes no cell; stone has no such trait", d);
+                  "Use on a usable mod block fires `use` once with how=\"tap\" and changes no cell; stone has no such trait", d);
         }
         const std::string ver = lua("return eden.version");
         check(ver == "2", "eden.version == 2 (K.6-6)", ver.c_str());

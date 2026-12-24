@@ -24,6 +24,7 @@ enum DEATH_CAUSES{DEATH_NONE=0,DEATH_LAVA=1,DEATH_CREATURE=2,DEATH_TNT=3};
 int  fly_get_state();
 void fly_set_state(int s);
 void fly_cycle_state();
+void fly_toggle_state();
 
 class Player {
 public:
@@ -67,7 +68,8 @@ public:
     bool checkCollision();
     bool postMove(float etime);       // FM.2: update()'s tail after move(), shared with noclip
     void noclipUpdate(float etime);   // FM.2
-    bool boxBlocked(float pad=0);                // FM.2: box overlaps a block vertc() treats as solid
+    bool boxBlocked(float pad=0,bool doors=true); // FM.2: box overlaps a block vertc() treats as solid
+    bool touches(float x0,float x1,float z0,float z1,float y0,float y1,float pad=0);   // the player's box is in this one
     void unstick();                   // FM.2: pop up out of solid on leaving noclip
 };
 

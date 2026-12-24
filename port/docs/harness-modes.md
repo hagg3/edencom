@@ -24,6 +24,11 @@ enginepts noflush noslop noclear nodecay unlatched multi clearlatch`) puts one f
 
 `--weather-selftest[=leg]` (headless, Stage AT; leg `settings` (AT.1a): the Weather / Atmosphere / Reduce flashing rows, tier → `atmo.*` element rows, preset sync, `--atmo=` / `--weather=` overrides; AT.1b `Classes/Weather`: `schedule` (seed determinism, the clear–overcast–rain–storm walk and its time shares, Day-length scaling, easing, pause/off, look identities, `--weather=` forcing), `region` (snow mountain / dry regions / snowline, `weather.snowline`), `record` (the 32-byte `WEATHER` codec, malformed records, `needsSave`'s steps), `save` (record 12 through a save and reload, no save wake, off = no record, a pre-AT world loads clear); AT.1c `verbs` (the `weather.now` / `weather.lock` cvars, `eden.weather` / `eden.weatherlock`, the `weather` event); AT.2b/AT.2c `precip` (rain + High splashes: off = absent, caps × intensity, G3's 600 flat frames, the column-top cache under a roof and after a jump, freed at Off); AT.5 `mist` (fog scale identities, dawn mist, height fog stated on High with mist only, culling past a pulled-in fog end, G3, clear noon culls nothing); AT.6 `clouds` (off = absent, the layer on Low without shadows, shadows on High by day only, storm coverage, G3, freed at Off); AT.7 `ambient` (off = absent, tier caps Low 96 / High 256, forced spawns never pass the cap, G3, night spawns no new motes); AT.4 `lightning` (strike rate, peak ≤ 1.5×, ≤ 2 flashes/s, Reduce flashing dims only, thunder delay 0.5–4 s, dry = rarer + distant, off = 1); AT.2d `rain-audio` (ambience layer 4 starts in rain, stops 3 s after clear; enables audio for the leg, run with `SDL_AUDIO_DRIVER=dummy`); AT.11 `halos` (lamp halos: off = absent, none by day or on Low, three at night from one glow texture, G3 600 night frames, a lamp boxed in by stone loses its halo (AT.11b), the nearest-first lamp walk, Off frees the texture); QA.24 `off` (everything Off: 600 frames draw only the stock 7 effects + 1 sky a frame by `R::counts()`, no texture created or uploaded; `--weather-mutate=lowatmo` must fail)). It deletes and recreates its world (`weather-selftest`) first (AT.11b: the save leg's record 12 made a second local run fail).
 
+`--door-selftest` (headless) checks doors (`docs/world-and-terrain.md` "Doors"): in all four directions a shut one stops a walk from
+either side and stays shut, an open one lets it by; the open state over a remesh, a stream-out, mining and a reload; no shutting
+on the player or a creature; getting out of a shut panel; autojump and standing up at one; a creature through one; the
+session's distance rule.
+
 `--fly-selftest` (headless, FM.2) checks noclip at a fixed 1/60 s: it prints Fly's measured cruise, then
 noclip's cruise (= `NOCLIP_SPEED`) and crisp stop, pitch steering, a wall Fly stops at and noclip passes,
 unstick out of stone vs no drop in open air, lava (noclip unhurt, Fly hurt), the y floor, and a 20 s sprint
@@ -56,6 +61,8 @@ chrome at token size; `docs/ui.md`), on every screen. A modal `GLDialog` forgets
 the preset `desktop` runs without `--device`. MP.6's pages are `mp-list`, `mp-list-empty`, (MP.8) `mp-list-matchmakers`, `mp-form-add`, `mp-form-edit`,
 `mp-form-keyboard`, `mp-profile`, `mp-password`, `mp-connecting`, `mp-error-refused`, `mp-error-name` (over a canned
 fixture; `--mp-mock` gives the interactive app the same 7-row list, no sockets, nothing written).
+`--pad-in-use` shows any page as a controller player sees it (no touch stick or jump button, crosshair and hotbar on), adds `tool-wheel`, `tool-wheel-small` and `no-tool`, and draws the controller's highlight on the picker pages and adds the page `pad-lost`.
+The pages `use` and `use-aside` are a command block 2.5 blocks away: the hint under the crosshair, or with `--touch-profile` the round button.
 `--touch-profile` now also forces Input mode to Touch in-process, so a saved Keyboard+Mouse no longer undoes it.
 Text rasterises at the Mac's 2 px/pt and the mouse is not a finger: crispness and feel stay device-only.
 
@@ -202,7 +209,7 @@ names this port stubs are registered as `Eden_*` because real UIKit is in the pr
                                                         # leg 17 `scripts reload` re-reads the script files; K.6-4a: leg 29 creature handles (slot, generation)
 ./build/eden_native --content-dump --packs=../port/tools/fixtures/packs/emod_example
                                                         # K.2-4: also the `## mods` section
-./build/eden_native --keybind-selftest                  # 5.2/5.3: a rebind works AND the old key stops (manual; not in CI)
+./build/eden_native --keybind-selftest                  # 5.2/5.3: a rebind works AND the old key stops (also: Q the block picker, E Use, and the one-time key reset)
 ./build/eden_native --recolor-selftest --docs=DIR       # W.2 (b): paint/door/creature-skin recolour inputs + textures
                                                         # (boots with the display profile applied first, like a window)
 ./build/eden_native --display-selftest --docs=DIR       # W.2 (c): stock 568x320 HUD rects byte-exact, the derived point
@@ -307,7 +314,7 @@ port/tools/folders-stage-gate.sh <eden_native> <abs scratch> <64z .eden named co
                                                                   # (--empty-bit-mutate=noalloc must FAIL it)
 ./build/eden_native --base-selftest --docs=<absolute dir>   # G.2b-0: the de-ObjC replacement layer (Classes/StrUtil, eden_fs/EdenFile, eden_bundle_path, the flat prefs store) vs the Apple vectors
 ./build/eden_native --horizon-selftest --docs=$PWD/hz   # RD.7b: the horizon grid: the cell rule (made-up columns, and every column of Eden.emod against eden-4.png), the generators, the toroidal grid, the save hook, the reopen's backfill, `.emod` bytes equal with it on and off, off in a session; RD.7c: the patch meshes leave no slit at any pair of LOD steps, the draw's hole is the meshed columns, photo mode's fog starts farther back; RD.7d: the step hysteresis, a 2 km walk and a teleport on a clock that ticks once a unit of work, a rebuild on a palette or atlas change
-# --horizon=off|near|far overrides Video > Horizon for one run (not stored); --stage1, --scene-shot, --sky-shot and --weather-selftest force off without it
+# --horizon=off|near|far overrides Experiments > Horizon for one run (not stored); --stage1, --scene-shot, --sky-shot and --weather-selftest force off without it
 ./build/eden_native --horizon-shot[=PREFIX] --docs=DIR --at=65536,110,65536 --look=0,-25 [--radius=N]   # RD.7c: window. The horizon off / near / far, from --at and from the ground there, in play and photo mode: 12 BMPs, PREFIX-<mode>-<high|low>-<play|photo>.bmp, and a line of patches, draws, quads, holes for each
 ./build/eden_native --smallblocks-selftest --emod-fixtures=../port/tools/fixtures/emod --docs=$PWD/sb   # MB.2: small-block hosts: SmallHost.h functions; every .eden output (all targets, both upload bodies) of f256-small.emod byte-identical to the same world with its hosts cleared, no type byte 80, the report's count, Convert to 64z refused; then on a 256z world the host API (create, upgrade, collapse, refusals, 256-per-chunk cap, setLand choke), save + reload, a count-0 record, an orphan 80 as air (not modified); MB.3: the mesher (exact counts for 1/2 and 1/4 hosts, opaque and see-through, culling against a full block, a host of the other size, six cubes round it and a host across a chunk border, every cell vertex on a full block's tile corner has that corner's uv, count == fill); MB.4: the pick (`SmallPick.h`, then `findWorldCoords` from a real camera at slab walls), `Player::smallEdit` place / upgrade / mine / paint, a size-1 paint and mine of a host, where the Build size applies and its cycle; MB.5: a walker steps onto a 1/2 slab and a 1/4 step, a 3/4 wall stops it, a flier ignores cells, `boxBlocked` per cell; --emod-mutate=dropsmall, --export-mutate=keep80 or --mesh-mutate=hostcount must FAIL it
 ./build/eden_native --smallblocks-selftest=budget --docs=$PWD/sbb   # MB.3: writes ../TESTERS/mb/budget/A.emod (a street: 2,000 1/2 slabs and stairs + 500 1/4 trims over 12 chunks, plus B: one chunk of 256 1/4 checkerboard hosts) and A-prime.emod (every host its own type as a full block); prints both streets' vertex counts, B's count and its rebuild2 ms (checks B = 294,912 and <= 8 ms); not a CI gate
@@ -333,7 +340,7 @@ port/tools/hostile-world-gate.sh <eden_native> <abs scratch> [python with zstand
                                                                   # + `frame ms:` wall time per world frame
                                                                   # (worst, >=100 ms; `settled` skips the first 60)
 ./build/eden_native --input-selftest                              # Stage 2: synthetic SDL events
-./build/eden_native --gamepad-selftest                            # Stage 2: SDL VIRTUAL gamepad
+./build/eden_native --gamepad-selftest                            # Stage 2: SDL VIRTUAL gamepad (also *Use* on every input)
 ./build/eden_native --audio-selftest                              # Stage 2: decoders (every bundle sound > 0 frames) + mixer; in a
                                                                   # world: the Music volume setting
                                                                   # survives the engine's crossfade,
@@ -584,6 +591,15 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # (`horizon-teleport`); `[eden-perf] horizon-fill` has the
                                                                   # frames and ms. Without --at it measures where the world was
                                                                   # saved. Every phase carries `horizon_ms` and `horizon_mb`.
+                                                                  # NAME `busy`: a 64 x 64 platform over --at holding what the
+                                                                  # default map has none of (signs, doors and portals in every
+                                                                  # paint, golden cubes, flowers, 1/4 blocks, 100 creatures),
+                                                                  # timed still (`busy`) and with 15 edits/s (`busy-edit`);
+                                                                  # `[eden-perf] busy-site` counts what was built.
+                                                                  # EDEN_PERF_BUSY=<kinds> (signs,doors,portals,golden,flowers,
+                                                                  # small,creatures, or `none`) builds only those. NAME `peers`:
+                                                                  # an offline multiplayer session, alone (`peers-none`) then
+                                                                  # with 16 peers walking in view (`peers`). Use a fresh --docs.
 ./build/eden_native --leak-probe[=N]                              # Stage 3: N load->quit cycles,
                                                                   # live heap must stay FLAT
 ./build/eden_native [--headless] --rejoin-selftest[=N] --docs=DIR  # X.32: N (8) enter/leave cycles (K.7-3c: the pack-icon atlas is checked too; --rejoin-mutate=packatlas); no stale

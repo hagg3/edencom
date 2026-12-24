@@ -168,7 +168,8 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 - **Choice** variables take the option's label in any case, spaces optional (`saves.autosave 2min`), or its position
   (the label list below is in order; position 0 is the first).
 - **Text** variables (`world.name`, the `keys.` group) take the rest of the line. A key takes a key name as shown in
-  Settings (`Space`, `F9`, `` ` ``) or `none`; `keys.jump F` rebinds at once and the old key stops working.
+  Settings (`Space`, `F9`, `` ` ``) or `none`; `keys.jump F` rebinds at once and the old key stops working. The `pad.`
+  group is the same for controller buttons (`pad.jump LT`, `pad.fireTool D-pad up`); Start can't be bound.
 - **Applies** says when a change takes effect: *at once*, *when a world opens*, *at the next conversion*, or
   *read-only in game* (the seed, size and generator values of an open world; change terrain in World Properties from
   the world list). `world.name` and `world.gold` are live.
@@ -236,21 +237,30 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `controls.mouse_sensitivity` | 0.25 to 3 | 1 | at once | Mouse sensitivity |
 | `controls.mouse_sensitivity_y` | 0.25 to 3 | 1 | at once | Mouse sensitivity (Y) |
 | `controls.invert_look` | on / off | off | at once | Invert look |
+| `controls.key_hints` | on / off | on | at once | Names the key when there is something to use. |
 | `controls.touch_look_speed` | 0.25 to 3 | 1 | at once | Touch look speed (X) (diagnostics builds) |
 | `controls.touch_look_speed_y` | 0.25 to 3 | 1 | at once | Touch look speed (Y) (diagnostics builds) |
 | `controls.touch_look_smoothing` | 0 to 1 | 0.2 | at once | Touch look smoothing (diagnostics builds) |
 | `controls.touch_look_glide` | 0 to 0.6 | 0 | at once | Touch look glide (diagnostics builds) |
-| `controls.gamepad` | on / off | on | at once | Use a connected controller. |
-| `controls.gamepad_look_sensitivity` | 0.25 to 3 | 1 | at once | Gamepad look speed |
-| `controls.gamepad_deadzone` | 0.05 to 0.5 | 0.15 | at once | Raise it if the camera drifts. |
+| `controls.gamepad` | on / off | on | at once | Use controller |
+| `controls.gamepad_look_sensitivity` | 0.25 to 3 | 1 | at once | Look speed (X) |
+| `controls.gamepad_look_sensitivity_y` | 0.25 to 3 | 1 | at once | Look speed (Y) |
+| `controls.gamepad_invert_look` | on / off | off | at once | Up and down only. |
+| `controls.gamepad_deadzone` | 0.05 to 0.5 | 0.15 | at once | Raise it if you walk without touching the stick. |
+| `controls.gamepad_deadzone_right` | 0.05 to 0.5 | 0.15 | at once | Raise it if the camera drifts. |
+| `controls.gamepad_trigger_point` | 0.1 to 0.9 | 0.5 | at once | How far a trigger is pulled before it acts. |
+| `controls.gamepad_toggle_crouch` | on / off | off | at once | Press once to crouch, again to stand. |
+| `controls.gamepad_vibration` | Off, Low, High | High | at once | Breaking blocks, getting hurt and explosions. |
+| `controls.gamepad_aim_slowdown` | on / off | on | at once | Turning slows a little as the crosshair reaches a new block. |
+| `controls.gamepad_pictures` | Auto, Xbox, PlayStation, Switch | Auto | at once | Auto picks them from the controller. |
+| `controls.gamepad_hints` | on / off | on | at once | Shown while you play with a controller. |
 
 #### `video.`
 
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
-| `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, horizon, scale and atmosphere. |
+| `video.graphics_preset` | Custom, Low, Default, High | Default | at once | Sets render distance, scale and atmosphere. |
 | `video.render_radius` | 4, 5, 6, 7, 8, 9, 10, 12, 16 | 12 | when a world opens | Render distance |
-| `video.horizon` | Off, Near, Far | Near | at once | Horizon |
 | `video.render_scale` | 50%, 75%, 100%, 125% | 100% | at once | Render scale |
 | `video.shadows` | Off, Classic, Smooth | Classic | at once | Shadows |
 | `video.shadow_lamp_tint` | on / off | off | at once | Lamp light colours shadows, even by day. |
@@ -264,6 +274,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `video.display_layout` | Auto, Classic 16:9, Adaptive | Auto | at once | Layout aspect (diagnostics builds) |
 | `video.camera_view` | First person, Third person, Third person (front) | First person | at once | Camera view |
 | `video.sharp_ui` | on / off | on | at once | Force sharp UI |
+| `video.horizon` | Off, Near, Far | Off | at once | Low-detail land past the render distance. |
 
 #### `interface.`
 
@@ -306,6 +317,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `keys.jump` | a key name, or none | - | at once | Jump / fly up |
 | `keys.flyDown` | a key name, or none | - | at once | Fly down |
 | `keys.crouch` | a key name, or none | - | at once | Crouch |
+| `keys.use` | a key name, or none | - | at once | Use |
 | `keys.fireTool` | a key name, or none | - | at once | Fire tool |
 | `keys.flyToggle` | a key name, or none | - | at once | Cycle fly mode |
 | `keys.blockPicker` | a key name, or none | - | at once | Block picker |
@@ -329,6 +341,44 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `keys.hotbar7` | a key name, or none | - | at once | Hotbar 7 |
 | `keys.hotbar8` | a key name, or none | - | at once | Hotbar 8 |
 | `keys.hotbar9` | a key name, or none | - | at once | Hotbar 9 |
+
+#### `pad.`
+
+| Variable | Values | Default | Applies | What |
+|---|---|---|---|---|
+| `pad.jump` | a button name, or none | - | at once | Jump / fly up |
+| `pad.crouch` | a button name, or none | - | at once | Crouch |
+| `pad.flyDown` | a button name, or none | - | at once | Fly down |
+| `pad.sprint` | a button name, or none | - | at once | Sprint |
+| `pad.flyToggle` | a button name, or none | - | at once | Cycle fly mode |
+| `pad.mine` | a button name, or none | - | at once | Mine |
+| `pad.build` | a button name, or none | - | at once | Build, paint or burn |
+| `pad.use` | a button name, or none | - | at once | Use |
+| `pad.pickBlock` | a button name, or none | - | at once | Pick block |
+| `pad.toolMenu` | a button name, or none | - | at once | Blocks or colours |
+| `pad.toolWheel` | a button name, or none | - | at once | Tool wheel |
+| `pad.blockPicker` | a button name, or none | - | at once | Block picker |
+| `pad.colorPicker` | a button name, or none | - | at once | Colour picker |
+| `pad.fireTool` | a button name, or none | - | at once | Fire tool |
+| `pad.buildSize` | a button name, or none | - | at once | Cycle block size |
+| `pad.menu` | a button name, or none | - | at once | Menu / pause |
+| `pad.cameraView` | a button name, or none | - | at once | Camera view |
+| `pad.chat` | a button name, or none | - | at once | Chat |
+| `pad.console` | a button name, or none | - | at once | Console |
+| `pad.hideHud` | a button name, or none | - | at once | Hide HUD |
+| `pad.screenshot` | a button name, or none | - | at once | Screenshot |
+| `pad.blockPreview` | a button name, or none | - | at once | Toggle block preview |
+| `pad.hotbarPrev` | a button name, or none | - | at once | Hotbar left |
+| `pad.hotbarNext` | a button name, or none | - | at once | Hotbar right |
+| `pad.hotbar1` | a button name, or none | - | at once | Hotbar 1 |
+| `pad.hotbar2` | a button name, or none | - | at once | Hotbar 2 |
+| `pad.hotbar3` | a button name, or none | - | at once | Hotbar 3 |
+| `pad.hotbar4` | a button name, or none | - | at once | Hotbar 4 |
+| `pad.hotbar5` | a button name, or none | - | at once | Hotbar 5 |
+| `pad.hotbar6` | a button name, or none | - | at once | Hotbar 6 |
+| `pad.hotbar7` | a button name, or none | - | at once | Hotbar 7 |
+| `pad.hotbar8` | a button name, or none | - | at once | Hotbar 8 |
+| `pad.hotbar9` | a button name, or none | - | at once | Hotbar 9 |
 
 #### `world.`
 

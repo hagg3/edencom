@@ -939,20 +939,6 @@ int CmdScript::press(const TrailerPos& block) {
     return r;
 }
 
-bool CmdScript::tap(int mx, int my) {
-    World* w = World::getWorld;
-    if (GLDialog::active()) return false;
-    WorldTrailer* t = w->fm->trailer();
-    if (!t->cmdCount()) return false;
-    const Point3D hit = findWorldCoords(my, mx, FC_DESTROY);
-    if (hit.x == -1 || fwc_result != -1) return false;   // nothing, or a creature in front
-    if (w->terrain->getLand(hit.x, hit.z, hit.y) <= 0) return false;
-    const TrailerPos pos = TrailerPos::fromTerrainArgs(hit.x, hit.z, hit.y);
-    if (t->findCmd(pos) < 0) return false;
-    press(pos);
-    return true;   // a tap on a command block pushes its button and never builds
-}
-
 void CmdScript::freshWork() { g_work = 0; }
 
 void CmdScript::update(float etime) {

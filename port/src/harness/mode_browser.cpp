@@ -1,5 +1,7 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "browser".
 #include "harness.h"
+#include "../shim/foundation/eden_prefs.h"
+#include <filesystem>
 #include "../../../Classes/Texture2D.h"   // QA.4: the STBI_MAX_DIMENSIONS leg
 
 using namespace harness;
@@ -741,6 +743,46 @@ int run_keybind_selftest() {
     std::snprintf(detail, sizeof(detail), "moveForward back to %d (%s)",
                   eden_keybind_get(miForward), eden_keybind_code_name(eden_keybind_get(miForward)));
     check(eden_keybind_get(miForward) == (int)SDL_SCANCODE_W, "reset restores the defaults", detail);
+
+    // --- Q is the block picker, E is Use ------------------------------------------------------
+    {
+        Hud* hud = World::getWorld->hud;
+        push_tap_key(SDL_SCANCODE_E);
+        tick(5);
+        std::snprintf(detail, sizeof(detail), "mode=%d, use=%d", hud->mode, eden_keybind_get(eden_keybind_index("use")));
+        check(hud->mode != MODE_PICK_BLOCK && eden_keybind_get(eden_keybind_index("use")) == (int)SDL_SCANCODE_E,
+              "E is Use and opens nothing", detail);
+        push_tap_key(SDL_SCANCODE_Q);
+        tick(5);
+        std::snprintf(detail, sizeof(detail), "mode=%d", hud->mode);
+        check(hud->mode == MODE_PICK_BLOCK, "Q opens the block picker", detail);
+        push_tap_key(SDL_SCANCODE_Q);
+        tick(5);
+    }
+    {   // the one-time reset, against a prefs file of this test's own
+        const std::string p = (std::filesystem::temp_directory_path() / "emod-keybind-selftest-prefs").string();
+        std::remove(p.c_str());
+        const int miPick = eden_keybind_index("blockPicker"), miBack = eden_keybind_index("moveBack");
+        eden_prefs_reset_for_test(p.c_str());
+        eden_prefs_set_int("keybind.blockPicker", (int)SDL_SCANCODE_T);   // a custom picker key
+        eden_prefs_set_int("keybind.moveForward", (int)SDL_SCANCODE_E);   // something else on E
+        eden_prefs_set_int("keybind.moveBack", (int)SDL_SCANCODE_Z);      // on neither key
+        eden_keybinds_reload_for_test();
+        std::snprintf(detail, sizeof(detail), "picker=%d forward=%d back=%d", eden_keybind_get(miPick),
+                      eden_keybind_get(miForward), eden_keybind_get(miBack));
+        check(eden_keybind_get(miPick) == (int)SDL_SCANCODE_Q && eden_keybind_get(miForward) == (int)SDL_SCANCODE_W &&
+              eden_keybind_get(miBack) == (int)SDL_SCANCODE_Z,
+              "a stored picker key and a binding on E are reset once, others kept", detail);
+        eden_keybind_set(miPick, (int)SDL_SCANCODE_E);
+        eden_prefs_reset_for_test(p.c_str());                               // a restart
+        eden_keybinds_reload_for_test();
+        std::snprintf(detail, sizeof(detail), "picker=%d", eden_keybind_get(miPick));
+        check(eden_keybind_get(miPick) == (int)SDL_SCANCODE_E, "a later rebind survives a restart", detail);
+        std::remove(p.c_str());
+        eden_prefs_reset_for_test(nullptr);
+        eden_prefs_set_ephemeral(1);                                        // never the player's own file
+        eden_keybinds_reload_for_test();
+    }
 
     std::printf("[eden-keybind] %s (%d failure(s))\n",
                 g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);

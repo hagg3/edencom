@@ -25,6 +25,9 @@
 #include <utility>
 #include <vector>
 #include "GLWidgetsInternal.h"
+#include "ActiveInput.h"
+#include "PadGlyphs.h"
+#include "eden_settings.h"
 
 
 extern float SCREEN_WIDTH;
@@ -149,6 +152,14 @@ CGRect safeRect() {
     float x = 0, y = 0, w = SCREEN_WIDTH, h = SCREEN_HEIGHT;
     eden_safe_rect(&x, &y, &w, &h);
     return CGRectMake(x, y, w, h);
+}
+CGRect menuRect() {
+    CGRect r = safeRect();
+    if (!eden_pad_in_use()) return r;
+    const float h = hintBarHeight() + osPt(kHintBarBottom);
+    r.origin.y += h;
+    r.size.height -= h;
+    return r;
 }
 // --- palette -------------------------------------------------------------------------------
 Color rgb(unsigned int hex, float a) {
@@ -447,6 +458,41 @@ void icon(int id, CGRect r, Color c) {
     Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
+// --- controller button pictures -------------------------------------------------------------
+int padGlyphOf(int code) {
+    for (const PadGlyph* g = kPadGlyphs[eden_pad_kind(code)]; g->code >= 0; ++g) if (g->code == code) return g->cell;
+    return -1;
+}
+int padGlyph(const char* action) { return padGlyphOf(eden_padbind_get(eden_padbind_index(action))); }
+
+static float devicePx() { return eden_ui_raster_density() * uiScale(); }   // per engine point
+float padGlyphSize() {
+    const float px = devicePx();
+    return PAD_GLYPH_PX * std::max(1.0f, std::round(osPt(16.0f) * px / PAD_GLYPH_PX)) / px;
+}
+
+void drawPadGlyph(int cell, float x, float yMid) {
+    static Texture2D* sheet = NULL;      // nearest, as the engine's own art
+    if (cell < 0) return;
+    if (!sheet) {
+        sheet = new Texture2D("pad_glyphs.png", false, false);
+        Pen::texture(sheet->name);
+        R::TexDesc d = {};
+        d.clampS = true; d.clampT = true;
+        R::texSampling(sheet->name, d);
+    }
+    if (!sheet->name) return;
+    const float px = devicePx(), k = uiScale(), sz = padGlyphSize();
+    const float x0 = std::round(x * px) / px * k, y0 = std::round((yMid - sz * 0.5f) * px) / px * k;
+    const float x1 = x0 + sz * k, y1 = y0 + sz * k, c = 1.0f / PAD_GLYPH_GRID;
+    const float s0 = (cell % PAD_GLYPH_GRID) * c, t0 = (cell / PAD_GLYPH_GRID) * c;
+    const float v[] = { x0, y0, 0,  x1, y0, 0,  x0, y1, 0,  x1, y1, 0 };
+    const float uv[] = { s0, t0 + c,  s0 + c, t0 + c,  s0, t0,  s0 + c, t0 };
+    Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
+    Pen::texture(sheet->name);
+    Pen::strip(v, uv, 0, 4);
+}
+
 // --- text ----------------------------------------------------------------------------------
 // Where no font loaded the seam measures 0, and a character counts as this much of the size.
 static const float kAvgGlyph = 0.52f;
@@ -706,7 +752,8 @@ CGRect Toast::rect() const {
     if (tw > toastMaxTextWidth()) tw = toastMaxTextWidth();
     const float w = tw + 2 * du(12);
     const float h = m_label.height() + 2 * du(4);
-    const CGRect sr = safeRect();   // I.2: above the home bar
+    // Above the home bar, and above the controller's hint bar when that is at the bottom of the screen.
+    const CGRect bar = Focus::hintBar(), sr = bar.size.width > 0.0f && bar.origin.y < menuRect().origin.y ? menuRect() : safeRect();
     return CGRectMake(sr.origin.x + (sr.size.width - w) * 0.5f, sr.origin.y + du(16) + g_toastLift, w, h);
 }
 
@@ -725,7 +772,7 @@ void Toast::render() const {
 }
 
 // --- Button --------------------------------------------------------------------------------
-Button::Button() : m_asked(TXT_BTN), m_style(TXT_BTN), m_hudPt(0.0f), m_pressed(false), m_enabled(true), m_muted(false), m_small(false), m_tone(TONE_DEFAULT), m_icon(-1),
+Button::Button() : m_asked(TXT_BTN), m_style(TXT_BTN), m_hudPt(0.0f), m_pressed(false), m_enabled(true), m_muted(false), m_small(false), m_tone(TONE_DEFAULT), m_icon(-1), m_glyph(-1),
                    m_fitPad(-1.0f), m_minW(0.0f), m_maxW(0.0f), m_drop(2) {
     m_rect = CGRectMake(0, 0, 0, 0);
     m_hit = CGRectMake(0, 0, 0, 0);
@@ -853,6 +900,12 @@ void Button::render() const {
         const float gx = cx - group * 0.5f;
         icon(m_icon, CGRectMake(gx, m_rect.origin.y + (m_rect.size.height - isz) * 0.5f, isz, isz), ink);
         cx = gx + isz + gap + m_label.width() * 0.5f;
+    }
+    if (m_glyph >= 0) {                       // likewise, or alone
+        const float gsz = padGlyphSize(), gap = m_label.empty() ? 0.0f : osPt(kBtnIconGap);
+        const float gx = cx - (gsz + gap + m_label.width()) * 0.5f;
+        drawPadGlyph(m_glyph, gx, m_rect.origin.y + m_rect.size.height * 0.5f);
+        cx = gx + gsz + gap + m_label.width() * 0.5f;
     }
     if (m_label.empty()) return;
     const float yTop = m_rect.origin.y + (m_rect.size.height + m_label.height()) * 0.5f;
@@ -1363,7 +1416,7 @@ void TabRail::render() const {
 // --- RailFrame (U.5) -----------------------------------------------------------------------
 // A frame's bar and what is under it, shared by both frames: the window's 3 pt border, the bar, a gutter.
 static CGRect windowRect(float maxW) {
-    const CGRect sr = safeRect();
+    const CGRect sr = menuRect();
     const float m = tok(TOK_MARGIN), W = std::min((float)sr.size.width - 2.0f * m, maxW);
     return CGRectMake(sr.origin.x + (sr.size.width - W) * 0.5f, sr.origin.y + m, W, (float)sr.size.height - 2.0f * m);
 }
@@ -1514,6 +1567,8 @@ void IconRail::render() const {
                                     t.origin.y + (t.size.height - isz) * 0.5f, isz, isz), ink);
     }
     clipOff();
+    // Less than half a tile is the frame's padding, not another tile: an arrow leaves the rail there.
+    focusRail(this, const_cast<ScrollView*>(&m_scroll), m_scroll.offset() > tileSize() * 0.5f, !m_scroll.atEnd());
 }
 
 void progressBar(CGRect r, float frac, float phase) {

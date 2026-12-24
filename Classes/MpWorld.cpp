@@ -1330,7 +1330,7 @@ void intentPaint(int x, int z, int y, int color) {
 }
 
 void intentUse(int x, int z, int y) {
-    if (active()) return;   // no scripts in a session; the tap still builds nothing
+    if (active()) return;   // no scripts in a session
     ModScript::noteUse(x, z, y, World::getWorld->terrain->getLand(x, z, y));
 }
 

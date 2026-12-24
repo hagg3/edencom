@@ -22,27 +22,18 @@ static float delay;
 static PNode* plist;
 
 static PNode2* plist2;
-//map_t wetmap;
-//map_t usedmap;
 static double start; // eden_platform_now_ms() at construction (was an NSDate)
 static double last,now;
 
 Liquids::Liquids(){
- //   wetmap=hashmap_new();
-//    usedmap=hashmap_new();
     delay=0;
     plist=NULL;
     plist2=NULL;
     
     start = eden_platform_now_ms();
-  //  last=(eden_platform_now_ms()-start)/1000.0;
   
-
 }
 void addPoint(int x,int z,int y){
-    //int idx=threeToOne(x,y,z);
-    //if(hashmap_contains(usedmap,idx))return;
-   // hashmap_put(usedmap,idx,NULL);
     PNode* point=(PNode*)malloc(sizeof(PNode));
     point->x=x;
     point->y=y;
@@ -219,47 +210,9 @@ static bool updateNode2(PNode2* pnode){
 }
 static bool updateNode(PNode* pnode){
     int nx,ny,nz,type;  
-    //int pidx=threeToOne(pnode->x,pnode->y,pnode->z);
-    // WetNode* node;
     type=getLandc(pnode->x,pnode->z,pnode->y);
     if(!(blockinfo[type]&IS_LIQUID))return true;
     int color=World::getWorld->terrain->getColor(pnode->x,pnode->z,pnode->y);
-    /*if(hashmap_get(wetmap, pidx, (any_t)&node)==MAP_MISSING){
-     
-     if(type==TYPE_WATER||type==TYPE_LAVA){
-     [World::getWorld->terrain updateChunks:pnode->x:pnode->z:pnode->y:TYPE_NONE];
-     }
-     
-     
-     nx=pnode->x;
-     ny=pnode->y;
-     nz=pnode->z;
-     type=getLandc(nx, nz, ny+1);
-     if(type==TYPE_WATER){
-     addVert(nx,ny,nz,TYPE_WATER,0);
-     
-     }else if(type==TYPE_LAVA){
-     addVert(nx,ny,nz,TYPE_LAVA,0);
-     }else{
-     
-     int c1=getLandc(nx+1,nz,ny);
-     int c2=getLandc(nx-1,nz,ny);
-     int c3=getLandc(nx,nz+1,ny);
-     int c4=getLandc(nx,nz-1,ny);
-     
-     if(c1==TYPE_LAVA||c2==TYPE_LAVA||c3==TYPE_LAVA||c4==TYPE_LAVA){
-     addHoriz(nx,ny,nz,TYPE_LAVA,0);
-     }else  if(c1==TYPE_WATER||c2==TYPE_WATER||c3==TYPE_WATER||c4==TYPE_WATER){
-     addHoriz(nx,ny,nz,TYPE_WATER,0);
-     }
-     }
-     return TRUE;
-     }else{
-     if(type!=TYPE_WATER&&type!=TYPE_LAVA){
-     [World::getWorld->terrain updateChunks:pnode->x:pnode->z:pnode->y:node->blockType];
-     }
-     }
-     */
     const int dx[]={-1,1,0,0,0,0};
     const int dz[]={0,0,-1,1,0,0};     
     
@@ -284,28 +237,6 @@ static bool updateNode(PNode* pnode){
             return true;
         }else
             return false;
-        /*
-         WetNode* new_node;
-         int idx=threeToOne(nx,ny,nz);
-         if(hashmap_get(wetmap, idx, (any_t)&new_node)==MAP_MISSING){
-         addVert(nx,ny,nz,node->blockType,node->color);
-         
-         
-         }  else if(type==TYPE_WATER||type==TYPE_LAVA){
-         new_node->spread=MAX_SPREAD;
-         BOOL test=FALSE;
-         for(int i=0;i<4;i++){    
-         if(new_node->heights[i]<MAX_SPREAD){
-                     new_node->heights[i]=MAX_SPREAD;   
-                     test=TRUE;
-                 }
-             }  
-             if(test)
-                 [World::getWorld->terrain updateChunks:new_node->x:new_node->z:new_node->y:node->blockType];
-             
-         } else{
-             printg("assert,can't find liquid source in map\n");
-         }*/
      }
      int level=getLevel(type);
      if(level==1)return true;
@@ -339,10 +270,6 @@ bool Liquids::update(float etime){
     if(delay>.5f){
         last=(eden_platform_now_ms()-start)/1000.0;
         delay=0;
-       /* hashmap_iterate(wetmap, resetFeedCount, NULL);
-        hashmap_iterate(wetmap, updateNode, NULL);
-        hashmap_iterate(wetmap, removeUnfed, NULL);
-        hashmap_remove_all(usedmap,FALSE);*/
          int n=0;
         
         PNode2* node2=plist2;        
@@ -373,7 +300,6 @@ bool Liquids::update(float etime){
         eetime++;
         if(n!=0){
            
-         // printg("nodes: %d  etime: %f  etime/node: %f\n",n,eetime,eetime/n);//eetime/(float)n);
             return false;
         }
         

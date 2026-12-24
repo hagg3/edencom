@@ -39,9 +39,9 @@ files and modifications in Classes/ made by this project.
 
 3. Third-party components and credits
 -------------------------------------
-Music: Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution
-4.0 (https://creativecommons.org/licenses/by/4.0/). The title track
-(media/music/title-new.mp3) was generated with Suno.
+Music: "Ether Vox" by Kevin MacLeod (incompetech.com), licensed under Creative Commons:
+By Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/). It is the title track
+(media/music/ether-vox.mp3), re-encoded at a lower bitrate.
 
 zstd 1.5.7 (port/src/shim/vendor/zstd/) - BSD 3-Clause
   Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
@@ -93,6 +93,9 @@ stb_image / stb_truetype (port/src/shim/vendor/) - public domain / MIT
 
 SDL3 (linked dynamically; shipped as libSDL3 / SDL3.dll in binary packages) - zlib
 licence, Copyright (c) Sam Lantinga and SDL contributors.
+
+Kenney "Input Prompts Pixel 16x" (media/ui/pad_glyphs.png, port/tools/pad-glyphs-src.png) - CC0 1.0
+(public domain dedication), www.kenney.nl. Credit is not required; see media/ui/KENNEY-LICENSE.txt.
 
 Kenney "Voxel Pack" textures (port/tools/fixtures/packs/wonders/textures/, scaled to 32x32) - CC0 1.0
 (public domain dedication), Kenney Vleugels, www.kenney.nl. Credit is not required; see

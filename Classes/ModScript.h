@@ -71,7 +71,7 @@ void leaving();
 enum Event { EV_LOAD = 0, EV_TICK, EV_BUILD, EV_MINE, EV_PAINT, EV_BURN, EV_WEATHER, EV_USE, EV_SIGN, EV_LEAVE, EV_SETTING, EV_MENU, EV_COUNT };
 // `before` = the cell's type before the edit. Queues the event when it changed something.
 void noteEdit(int ev, int x, int z, int y, int before);
-void noteUse(int x, int z, int y, int type);   // K.6-1b: `use` with how="tap" (a build tap on a usable block)
+void noteUse(int x, int z, int y, int type);   // K.6-1b: `use` with how="tap" (the Use action on a usable block)
 // AT.1c: Weather::update calls this when the spell's kind changed (Weather::Kind values); queues the `weather` event.
 void noteWeather(int kind, int previous);
 // K.6-3: SignTool::answer calls this when the player placed or edited a sign (engine order x, z, y; `face` the

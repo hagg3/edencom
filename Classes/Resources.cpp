@@ -36,7 +36,7 @@ static const char* songFiles[NUM_SONGS+1]={
 
 #define NUM_TITLE_SONGS 1
 static const char* titleSongFiles[NUM_TITLE_SONGS]={
-    "title-new.mp3",
+    "ether-vox.mp3",
 };
 
 static const char* ambientFiles[NUM_AMBIENT]={
@@ -69,42 +69,6 @@ static const char* ambientFiles[NUM_AMBIENT]={
 [AMBIENT_SNOWMOUNTAIN]="snow_mountain_ambience.mp3",
     
 };
-/*S_LADDER=0,
-S_VINE=1,
-S_BOUNCE=2,
-S_LAND_SOFT=3,
-S_LAND_HARD=4,
-S_PAINT_BLOCK=5,
-S_LAVA_BURN=6,
-S_ICE_LOOP=7,
-S_EXPLOOSION=8,
-S_BUILD_WOOD=9,
-S_BUILD_WATER=10,
-S_BUILD_STONE=11,
-S_BUILD_LEAVES=12,
-S_BUILD_LAVA=13,
-S_BUILD_GLASS=14,
-S_BUILD_DIRT=15,
-S_BUILD_GENERIC=16,
-S_BREAK_WOOD=17,
-S_BREAK_WATER=18,
-S_BREAK_STONE=19,
-S_BREAK_LEAVES=20,
-S_BREAK_LAVA=21,
-S_BREAK_DIRT=22,
-S_ATTEMPT_FIRE=23,
-S_SPLASH_BIG=24,
-S_SPLASH_SMALL=25,
-S_FOOTSTEPS_HARD=26,
-S_FOOTSTEPS_SOFT=27,
-S_SWOOSH=28,
-S_FIRE_SUCCEED=29,
-S_EXPLOSION=30,
-S_CREATURE_VANISH=31,
-S_CREATURE_PICKEDUP=32,
-S_FLAMELOOP=33,
-S_CAMERA=34,
-S_JUMP=35,*/
 
 #define MAX_VARIATIONS2 8
 
@@ -562,16 +526,6 @@ void clearSkinCache(){
     }
 }
 extern Vector colorTable[256];
-/*
- UIImage* storedCube;
- UIImage* storedCubeMask;
- UIImage* storedFlowerico;
- UIImage* storedFlowericoMask;
- UIImage* storedDoorico;
- UIImage* storedDooricoMask;
- UIImage* storedPortalico;
- UIImage* storedPortalicoMask;
- */
 Texture2D* Resources::getPaintedTex(int type,int color){
    
     if(color==0||(type==TYPE_GOLDEN_CUBE&&color==20)){
@@ -625,12 +579,9 @@ Texture2D* Resources::getPaintedTex(int type,int color){
     Vector clr=colorTable[color];
     int rgba= ((int)(255*clr.z)<<24) | ((int)(255*clr.y)<<16) | ((int)(255*clr.x) <<8)  | 0xFF;
     EdenImage* uiImage2=ManipulateImagePixelData(img2,img,rgba);
-    //UIImage* uiImage2=[UIImage imageWithCGImage:ManipulateImagePixelData2(img,rgba,1)];
     build_cache[slot].tex = new Texture2D(uiImage2,false,kTexture2DPixelFormat_Automatic,false);
     eden_image_free(uiImage2);   // G.2b-1: the texture copied it (was an autoreleased UIImage)
     
-    //[uiImage2 release];
-    printg("initing build texture ;o");
     return build_cache[slot].tex;
 }
 
@@ -653,12 +604,9 @@ Texture2D* Resources::getPaintTex(int color){
         Vector clr=colorTable[color];
         int rgba= ((int)(255*clr.z)<<24) | ((int)(255*clr.y)<<16) | ((int)(255*clr.x) <<8)  | 0xFF;
         EdenImage* uiImage2=ManipulateImagePixelData(img2,img,rgba);
-        //UIImage* uiImage2=[UIImage imageWithCGImage:ManipulateImagePixelData2(img,rgba,1)];
         paint_cache =
         new Texture2D(uiImage2,false,kTexture2DPixelFormat_Automatic,false);
         eden_image_free(uiImage2);
-     //[uiImage2 release];
-    printg("initing paint texture ;o");
         return paint_cache;
     
     
@@ -677,12 +625,9 @@ int Resources::getDoorTex(int color){
         Vector clr=colorTable[color];
         int rgba= ((int)(255*clr.z)<<24) | ((int)(255*clr.y)<<16) | ((int)(255*clr.x) <<8)  | 0xFF;
         EdenImage* uiImage2=ManipulateImagePixelData(img2,img,rgba);
-        //UIImage* uiImage2=[UIImage imageWithCGImage:ManipulateImagePixelData2(img,rgba,1)];
         door_cache[color] =
        new Texture2D(uiImage2,false,kTexture2DPixelFormat_Automatic,false);
         eden_image_free(uiImage2);
-       //  [uiImage2 release];
-        printg("initing texture ;o");
         return door_cache[color]->name;
     }
     
@@ -716,7 +661,6 @@ int Resources::getSkin(int model_type,int color,int state){
     }
     
     
-  //  extern UIImage* storeMask;
     EdenImage* img=storedMasks[model_type][1-state];
     EdenImage* img2=storedSkins[model_type][state];
     
@@ -726,13 +670,11 @@ int Resources::getSkin(int model_type,int color,int state){
     skin_cache[cidx].tex =
     new Texture2D(uiImage2,false,kTexture2DPixelFormat_Automatic,false);
     eden_image_free(uiImage2);
-    // [uiImage2 release];
     skin_cache[cidx].model_type=model_type;
     skin_cache[cidx].color=color;
     skin_cache[cidx].state=state;
     skin_cache[cidx].lastUse=++skin_use_clock;
     
-    printg("storing skin in cache idx: %d\n",cidx);
     return skin_cache[cidx].tex->name;
 }
 
@@ -744,7 +686,6 @@ void Resources::voSound(int action,int type,Vector location){
     const float gain=distanceGain(location,12.0f);
     if(gain>0){
         int variation;
-        //type=M_STUMPY;
         variation=arc4random()%voNumVariations[type][action];
         if(variation==voLastVariation[type][action])
             variation=(voLastVariation[type][action]+1)%voNumVariations[type][action];
@@ -759,28 +700,11 @@ void Resources::loadGameAssets(){
     if((LOW_MEM_DEVICE||DEFER_GAME_TEXTURES)&&!gameTexturesReady()){
         loadGameTextures();   // World::loadWorld normally stepped most of it already, while the world loaded
     }
-  /*
-   for(int i=0;i<NUM_SOUNDS;i++){
-        for(int j=0;j<sfxNumVariations[i];j++)
-        [[SimpleAudioEngine sharedEngine] preloadEffect:soundFiles[i][j]];
-    }*/
-    /*
-    if(CREATURES_ON)
-    for(int i=0;i<NUM_CREATURES;i++){
-        for(int j=0;j<NUM_VO_ACTIONS;j++){
-            for(int k=0;k<voNumVariations[i][j];k++){
-               
-                    [[SimpleAudioEngine sharedEngine] preloadEffect:voFiles[i][j][k]];
-                
-            }
-        }
-    }*/
 }
 void Resources::unloadGameAssets(){
     if(LOW_MEM_DEVICE||DEFER_GAME_TEXTURES){
         unloadGameTextures();
     }
-   // [World::getWorld->terrain deallocateMemory];
     for(int i=0;i<NUM_SOUNDS;i++)
          for(int j=0;j<sfxNumVariations[i];j++)
         audio->unloadEffect(soundFiles[i][j]);
@@ -826,7 +750,6 @@ int Resources::playSound(int soundid,float gain){
 		}
         
         int variation;
-        //type=M_STUMPY;
         if(soundid==S_FOOTSTEPS_HARD||soundid==S_FOOTSTEPS_SOFT||soundid==S_LADDER||soundid==S_VINE)
             variation=(sfxLastVariation[soundid]+1)%sfxNumVariations[soundid];
         else{
@@ -839,7 +762,6 @@ int Resources::playSound(int soundid,float gain){
         
         
         return audio->playEffect(soundFiles[soundid][variation], false, gain);
-       // return [[SimpleAudioEngine sharedEngine] playEffect:soundFiles[soundid][variation] loop:FALSE];
 	}
 
 
@@ -855,12 +777,6 @@ int Resources::playLoopedSound(int soundid){
 }
 extern int flamecount;
 void Resources::soundEventBed(int actionid){
-   /* if(actionid==AMBIENT_OPEN){
-        actionid+=flamecount;
-        if(actionid>=NUM_AMBIENT){actionid=AMBIENT_OPEN;
-            flamecount=0;
-        }
-    }*/
     soundEventBed(actionid,World::getWorld->player->pos);
 }
 // Bed layer: exactly one of {underwater, sky-high, cave, open, the 11 biome ambiences} at a time,
@@ -892,7 +808,6 @@ void Resources::soundEventBed(int actionid,Vector location){
         bedtargetvolume=2.0f*(distance_fade-distance)/distance_fade;
         if(target_bed!=AMBIENT_RIVER&&target_bed!=AMBIENT_OPEN)
             bedtargetvolume*=2;
-        //printg("ambient triggered:%d\n",target_bed);
         current_bed=target_bed;
         audio->stopAmbience(0);
         if(target_bed!=AMBIENT_NONE)
@@ -1011,8 +926,6 @@ extern bool SUPPORTS_OGL2;
 Resources::Resources(){
     audio=CocosDenshion::SimpleAudioEngine::sharedEngine();
    	landingEffectTimer=0;
-	//textures=[[NSMutableArray alloc] init];
-	//menutextures=[[NSMutableArray alloc] init];
     textures.clear();
     menutextures.clear();
 	
@@ -1046,13 +959,9 @@ Resources::Resources(){
 	
 	atlas=new Texture2D("atlas.png" ,true ,kTexture2DPixelFormat_RGB565 ,true);
     atlas2=new Texture2D("atlas2.png",true,kTexture2DPixelFormat_RGBA8888,true);
-	//[textures addObject:atlas];
     
-	
 	burnSoundTimer=playing=-1;
    
-	//[[CDAudioManager sharedManager] setMode:kAMM_FxPlusMusicIfNoOtherAudio];
-	
 	// PORT FIX (2026-10-05): the crossfade's starting point, not the volume — setBackgroundMusicVolume
 	// is the player's slider now (SimpleAudioEngine.h), and writing 1.0 there would reset it.
 	audio->setBackgroundMusicFade(1.0);
@@ -1158,7 +1067,6 @@ void Resources::loadMenuTextures(){
 		  new Texture2D("menu_shared_worlds.png" , false);
 	menutextures.push_back(temp);	
 	temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-		  //new Texture2D("cloud_SM.png" , FALSE);
 	menutextures.push_back(temp);	
 	temp=
 		  new Texture2D("menu_cancel.png" , false);
@@ -1198,7 +1106,6 @@ void Resources::loadMenuTextures(){
 		  new Texture2D("pinwheel.png" , false);
 	menutextures.push_back(temp);
 	temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-		  //new Texture2D("mountains.png" , FALSE);
 	menutextures.push_back(temp);
     temp=
 		  new Texture2D("menu_text_load.png" , false);
@@ -1207,10 +1114,8 @@ void Resources::loadMenuTextures(){
 		  new Texture2D("menu_text_back.png" , false);
 	menutextures.push_back(temp);
     temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-		  //new Texture2D("cloud_MD.png" , FALSE);
 	menutextures.push_back(temp);
     temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-		  //new Texture2D("cloud_LG.png" , FALSE);
 	menutextures.push_back(temp);
     
 	temp=
@@ -1547,10 +1452,6 @@ void Resources::update(float etime){
         }
 
     }
-    // printg("volume:%f\n",[[SimpleAudioEngine sharedEngine] backgroundMusicVolume]);
-    //fadetimer+=etime;
-    //float volume=1-(sinf(fadetimer)+1.0f)/2.0f;
-    //[[SimpleAudioEngine sharedEngine] setBackgroundMusicVolume:volume];
 	for(int i=0;i<NS_BURN;i++){
 		burnin[i]-=etime;
 	}
@@ -1613,8 +1514,6 @@ CGPoint Resources::getBlockTex(int type){
 	
     p.x=(double)type/ATLAS_TILES;
     p.y=(double)1.0f/ATLAS_TILES-.00001f;
-	//p.x=(32.0f/1024.0f)*type+0.5f/1024.0f;
-	//p.y=(32.0f/1024.0f-1.0f/1024.0f);
 	
 	return p;
 }
@@ -1625,8 +1524,6 @@ CGPoint Resources::getBlockTexShort(int type){
 	
     p.x=type;
     p.y=1;
-	//p.x=(32.0f/1024.0f)*type+0.5f/1024.0f;
-	//p.y=(32.0f/1024.0f-1.0f/1024.0f);
 	
 	return p;
 }
@@ -1643,8 +1540,6 @@ Resources::~Resources(){
     }
 
 	
-	//[sound release];
-
 }
 
 

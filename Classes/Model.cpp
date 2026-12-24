@@ -302,34 +302,6 @@ Vector MakeVector2(Vec3f v2){
     
 }
 
-/*
- utMat4 m = _pRefFrame->GetInvTranspose();
- 
- // pV, pN and pTC point to the XYZ, Normal and Texture Coordinate attributes of a single vertex.
- 
- for( int i=0; i<numVerts; i++, pV+=vstride, pN+=nstride, pTC+=tstride )
- {
- // Calculate the vector from Object Space Eye to the Vertex
- 
- viewVec = _refFrameEye - *(utVec3*)pV;
- viewVec.NormalizeFast();
- 
- // Reflect it
- float d = viewVec.Dot( *(utVec3*)pN );
- reflectedVec = *(utVec3*)pN * (2.f*d) - viewVec;
- 
- // Transform it to World Space
- m.Multiply3( reflectedVec, reflectedVec );
- 
- // Index into Sphere Map.  Optimization: this code takes the Reciprocal Square Root instead of the 1 / sqrt()
- float p = utMath::RSqrt(
- reflectedVec.v[0] * reflectedVec.v[0] +
- reflectedVec.v[1] * reflectedVec.v[1] +
- (reflectedVec.v[2]+1) * (reflectedVec.v[2]+1) ) * .5f;
- ((float*)pTC)[0] = .5f + reflectedVec.v[0] * p;
- ((float*)pTC)[1] = .5f + reflectedVec.v[1] * p;
- }
- */
 int lolcounter=0;
 Mat4f envView;
 void setViewNow(){
@@ -374,12 +346,6 @@ void CalcEnvMap(vertexObject* vert){
         // Transform it to World Space
         reflectedVec=envView*reflectedVec;
     
-   /* lolcounter++;
-    if(lolcounter>500000){
-        printf("transformedVec:(%f,%f,%f)\n",reflectedVec.x,reflectedVec.y,reflectedVec.z);
-        lolcounter=0;
-    }*/
-     
         // Index into Sphere Map.  Optimization: this code takes the Reciprocal Square Root instead of the 1 / sqrt()
         float p = rsqrt(
                                 reflectedVec.x * reflectedVec.x +
@@ -416,7 +382,6 @@ bool isFacingPlayer(int idx){
         a=b;
         b=t;
     }
-  //  printg("a: %d, b:%d\n",a,b);
     if(absf(a-b)>180){
         if(absf((a+360)-b)<45){
             return true;
@@ -443,8 +408,6 @@ void PlaySound(int idx,int sound){
         
 }
 void SaveModels(){
-   // SortModels();
-   // qsort (guys, nguys, sizeof (Entity*), compare_creatures2);
     int slot=0;
     for(int i=0;i<nguys;i++){
          if(slot>=MAX_CREATURES_SAVED)break;
@@ -488,7 +451,7 @@ int SimpleCollision(Entity* e){
 	float bot=e->pos.y-mradius[e->model_type]+centers[e->model_type].y;
 	int bh=(int)roundf(bot);
 	for(int k=0;k<2;k++){
-		int ih=bh+k;//[ter getHeight:bx :bz];
+		int ih=bh+k;
 		for(int i=0;i<3;i++){
 			for(int j=0;j<3;j++){
 				int cx=i+bx-1;
@@ -668,8 +631,6 @@ void addMoreCreaturesIfNeeded(){
             continue;
         }
     }
-    if(totalactive<15)
-    printg("adding more creatures");
     int oobTries=0;   // H.4: 20 random columns with no ground retried the SAME slot forever (a void world hung its load)
     while(totalactive<15&&gc<nguys){
         if(guys[gc].touched==false&&(guys[gc].model_type==-1||!guys[gc].update||!guys[gc].alive)){
@@ -684,7 +645,6 @@ void addMoreCreaturesIfNeeded(){
         guys[gc].targetangle=randf(3.14f*2);
         
         int ly=-1;
-        //guys[gc].pos=Vec3f(arc4random()%25+90,arc4random()%5+32,T_HEIGHT);
         for(int i=0;i<20;i++){
         guys[gc].pos=Vec3f((int)(arc4random()%T_SIZE)+World::getWorld->fm->chunkOffsetX*CHUNK_SIZE,T_HEIGHT-15,(int)(arc4random()%T_SIZE)+World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE);   // QA.2 (A2-05): int, or a negative offset wraps the uint32 sum
             for(int y=T_HEIGHT-1;y>0;y--){
@@ -710,42 +670,7 @@ void addMoreCreaturesIfNeeded(){
         }
         guys[gc].pos.y=ly+2;
          guys[gc].color=0;
-       /* int breakout=45;
-        int lastType=-1;
-        while(true){
-            int t=SimpleCollision(&guys[gc]);
-            lastType=t;
-            if(t!=0)break;
-           
-            if(guys[gc].pos.y<0||breakout<=0){
-                break;
-            }
-            guys[gc].pos.y-=1;
-            breakout--;
-        }
-        int ltype=0,type=0;;
-        breakout=50;
-        while(guys[gc].pos.y<=T_HEIGHT-15&&breakout>0){
-            ltype=type;
-            breakout--;
-            type=SimpleCollision(&guys[gc]);
-            if(type==0)break;
-            guys[gc].pos.y+=1;
-        }*/
        
-        //   printg("creature_pos: %f,%f,%f\n",guys[gc].pos.x,guys[gc].pos.z,guys[gc].pos.y);
-        /*  if(ltype!=TYPE_GRASS&&ltype!=TYPE_GRASS2&&ltype!=TYPE_GRASS3&&ltype!=TYPE_DIRT){
-         totalactive++;
-         guys[gc].alive=FALSE;
-         //printg("type:%d\n",ltype);
-         
-         continue;
-         }*/
-        //printg("creating creature:%d pos:(%f,%f,%f)\n",gc,guys[gc].pos.x,guys[gc].pos.y,guys[gc].pos.z);
-        
-        
-      
-        
         if(World::getWorld->terrain->tgen->LEVEL_SEED==DEFAULT_LEVEL_SEED){
             
             int ppx=guys[gc].pos.x-4096*CHUNK_SIZE+GSIZE/2;
@@ -756,11 +681,6 @@ void addMoreCreaturesIfNeeded(){
             if(ppz>4)ppz=4;
             if(ppx<0)ppx=0;
             if(ppz<0)ppz=0;
-           /* const int regionSkyColors[4][4]={
-                {COLOR_BWG1,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE},
-                {COLOR_ORANGE2,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE},
-                {COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE},
-                {COLOR_PURPLE1,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_RED5}};*/
             if(ppx==0&&ppz==0){
                 guys[gc].model_type=M_MOOF;
                 guys[gc].color=COLOR_BWG1;
@@ -781,20 +701,9 @@ void addMoreCreaturesIfNeeded(){
             {
                  guys[gc].model_type=arc4random()%(NUM_CREATURES);
             }
-           // guys[gc].model_type=M_CHARGER;
-            //printg("region: %d,%d\n",(int)ppx,(int)ppz);
-            
-           /* if(lrx!=ppx||lrz!=ppz){
-                if(lrx==-1||regionSkyColors[ppz][ppx]!=regionSkyColors[lrz][lrx]){
-                    World::getWorld->terrain.final_skycolor=colorTable[regionSkyColors[(int)(ppz+64)%4][(int)(ppx+64)%4]];
-                }
-                lrx=ppx;
-                lrz=ppz;
-            }*/
             
         }else guys[gc].model_type=arc4random()%(NUM_CREATURES);
 
-      // guys[gc].model_type=M_CHARGER;
         guys[gc].state=0;
         guys[gc].touched=false;
        
@@ -805,7 +714,6 @@ void addMoreCreaturesIfNeeded(){
         guys[gc].update=true;
         
         gc++;
-        printg("new creature gened:%d \n",gc);
     }
     
     extern int g_offcx;
@@ -860,8 +768,6 @@ void LoadModels2(){
                 totalactive++;
                  guys[gc].update=true;
             }else {
-               // totalactive++;
-                //guys[gc].update=TRUE;
                 guys[gc].update=false;
             }
             
@@ -871,18 +777,14 @@ void LoadModels2(){
             if(gc==nguys)break;
         }else{
             if(creatureData[i].type!=-1){
-           //     printg("corrupt creature type: %d,  idx: %i\n",creatureData[i].type,i);
             }
         }
         
     }
-    printg("LoadModels2  totalactive:%d   gc: %d \n",totalactive,gc);
-   // Vector player_pos=World::getWorld->player.pos;
     for(int i=gc;i<nguys;i++){
         guys[i].update=false;
     }
     addMoreCreaturesIfNeeded();
-    // printg("LoadModels2  totalactive:%d   gc: %d \n",totalactive,gc);
     while(totalactive<40&&gc<nguys){
         if(guys[gc].update==true){
         
@@ -900,47 +802,7 @@ void LoadModels2(){
             }
         }else gc++;
     }
-     printg("LoadModels2  totalactive:%d   gc: %d \n",totalactive,gc);
-   /* while(totalactive<40&&gc<nguys){
-        ResetModel(gc);
-        guys[gc].targetangle=randf(3.14f*2);
-        //guys[gc].pos=Vec3f(arc4random()%25+90,arc4random()%5+32,T_HEIGHT);
-        guys[gc].pos=Vec3f(arc4random()%T_SIZE+World::getWorld->fm.chunkOffsetX*CHUNK_SIZE,T_HEIGHT-15,arc4random()%T_SIZE+World::getWorld->fm.chunkOffsetZ*CHUNK_SIZE);
-       
-        int breakout=30;
-        while(!SimpleCollision(&guys[gc])&&guys[gc].pos.y>=0&&breakout>0){
-            guys[gc].pos.y-=1;
-            breakout--;
-        }
-        int ltype=0,type=0;;
-        breakout=50;
-        while(guys[gc].pos.y<=T_HEIGHT-15&&breakout>0){
-            ltype=type;
-            breakout--;
-            type=SimpleCollision(&guys[gc]);
-            if(type==0)break;
-            guys[gc].pos.y+=1;
-        }
-    
-         //printg("creating creature:%d pos:(%f,%f,%f)\n",gc,guys[gc].pos.x,guys[gc].pos.y,guys[gc].pos.z);
-        guys[gc].model_type=arc4random()%(NUM_CREATURES);
-        guys[gc].state=0;   
-        guys[gc].touched=FALSE;
-        guys[gc].color=0;
-        guys[gc].life=START_LIFE;
-        guys[gc].timer=1;
-        guys[gc].frame=getFrame(guys[gc].model_type,guys[gc].state,0);
-        totalactive++;
-        guys[gc].update=TRUE;
-
-        gc++;
-    }*/
    
-   /* while(gc<nguys){
-        ResetModel(gc);
-        guys[gc].alive=false;
-        gc++;
-    }*/
 }
 
 // H.11 Experiments toggle ("creature_walk_voices", Settings.cpp), off by default. One VO_WALKING
@@ -972,12 +834,8 @@ void setState(int idx,int state){
 }
 float wrapx(float x){
     return x;
-   // int ggx=((int)x+g_offcx)%T_SIZE;
-   // return (x-(int)x)+ggx;
 }
 float wrapz(float z){
-  //  int ggz=((int)z+g_offcz)%T_SIZE;
- //   return (z-(int)z)+ggz;
     
     return z;
 }
@@ -1030,8 +888,6 @@ void MMM::ExplodeModels(Vector p,int color){
     }
     Player* e=World::getWorld->player;
     Vec3f player_pos=MakePVR(World::getWorld->player->pos);
-   // player_pos.x=wrapx(player_pos.x);
-   // player_pos.z=wrapz(player_pos.z);
     Vec3f pos=Vec3f(p);
     Vec3f ppos=player_pos;
     
@@ -1072,6 +928,21 @@ void MMM::ExplodeModels(Vector p,int color){
 }
 void UpdateBoxes(Entity* e);
 extern Polyhedra testbox;
+// A door a creature walks through. In a session every door is a wall to it.
+static bool doorOpenAt(int x,int z,int y,int type){
+    return type>0&&(blockinfo[type]&IS_DOOR)&&!MpWorld::active()&&World::getWorld->terrain->doorIsOpen(x,z,y);
+}
+bool CreatureTouches(float x0,float x1,float z0,float z1,float y0,float y1){
+    if(!CREATURES_ON)return false;
+    const float e=.02f;   // standing against it does not count
+    const Polyhedra box=makeBox(x0+e,x1-e,z1-e,z0+e,y0+e,y1-e);
+    for(int i=0;i<nguys;i++){
+        if(!slotLive(i))continue;
+        UpdateBoxes(&guys[i]);
+        if(collidePolyhedra(guys[i].box,box))return true;
+    }
+    return false;
+}
 bool CheckCollision(Entity* e){
     nest_count++;
     if(nest_count>10)return false;
@@ -1084,7 +955,6 @@ bool CheckCollision(Entity* e){
 	float front=e->pos.z-mrad;
 	float back=e->pos.z+mrad;
     
-   // Polyhedra pbox=makeBox(left,right,back,front,bot,top);
     UpdateBoxes(e);
     
     if(e->ragetimer>0){
@@ -1130,7 +1000,7 @@ bool CheckCollision(Entity* e){
             for(int y=(int)bot;y<=(int)top;y++){
                 int type=getLandc(x,z,y);
                 if(type<=0)continue;
-                if(type==TYPE_FLOWER)continue;
+                if(type==TYPE_FLOWER||doorOpenAt(x,z,y,type))continue;
                 int bleft=x;
 				int bright=x+1;
 				int bfront=z;
@@ -1141,7 +1011,6 @@ bool CheckCollision(Entity* e){
                 if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
                     
                     pbox2=makeRamp(bleft,bright,bback,bfront,bbot,btop,type%4);
-                    // NSLog(@"yop");
                     
                 }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
                     pbox2=makeSide(bleft,bright,bback,bfront,bbot,btop,type%4);
@@ -1153,16 +1022,11 @@ bool CheckCollision(Entity* e){
                 
                 
                 
-               // int ggx=(x+g_offcx)%T_SIZE;
-             //   int ggz=(z+g_offcz)%T_SIZE;
-                
-                
                 if(collidePolyhedra(e->box,pbox2)){
                     if(blockinfo[type]&IS_WATER){
                         if(!e->lastInLiquid&&minTranDist.y>0&&e->vel.y<-6){
                             e->lastInLiquid=true;
                             
-                            //[[Resources getResources] playSound:SOUND_SPLASH];
                         }
                         e->inLiquid=true;
                         continue;
@@ -1171,15 +1035,6 @@ bool CheckCollision(Entity* e){
                         if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){                            
                           
                         }
-                       //paint trails
-                        /*
-                        for(int yy=0;yy<T_HEIGHT;yy++){
-                            if(getLandc(x,z,yy)==TYPE_GRASS&&[World::getWorld->terrain getColor:x:z:yy]!=e->idx){
-                                //    printg("setting color: %d,%d,%d local:(%d,%d)\n",ggx,ggz,y,x,z);
-                                [World::getWorld->terrain paintBlock:x:z:yy:e->idx];
-                            }
-                            
-                        }*/
                         collided=type;
                         minminTranDist=minTranDist;
                     }            
@@ -1219,7 +1074,6 @@ bool CheckCollision(Entity* e){
      
         float n=e->vel.dot(normal);
         
-        //  NSLog(@"before-vel:(%f,%f,%f)  normal:(%f,%f,%f) dotp: %f",vel.x,vel.y,vel.z,normal.x,normal.y,normal.z,n);
         if(collided<256&&blockinfo[collided]&IS_LAVA){   // 999999 = the box-collision sentinel (UBSan: blockinfo[999999])
             n*=1.8;
             if(e->state!=DEFAULT_DAMAGE){
@@ -1232,8 +1086,6 @@ bool CheckCollision(Entity* e){
                      PlaySound(e->idx,VO_HIT);        
             e->flash=1.0f;
             }
-           // [[Resources getResources] playSound:SOUND_LAVA_BURN];	
-           // NSLog(@"n:%f",n);
             if(minminTranDist.y>0){
                 if(n>-10&&n<0)n=-5;
                 e->jumping=false;
@@ -1241,8 +1093,6 @@ bool CheckCollision(Entity* e){
         }
         if(trait_bouncy(collided)){   // K.2-1
             n*=2;
-          //  [[Resources getResources] playSound:SOUND_BOUNCE];	
-           // NSLog(@"n:%f vel.y:%f",n,vel.y);
             
             if(minminTranDist.y>0){
                 
@@ -1253,11 +1103,8 @@ bool CheckCollision(Entity* e){
         
         Vec3f vel2=normal*n;
         
-        // if(!onIce&&!lastOnIce){
         e->vel=e->vel-vel2;
         
-        // NSLog(@"after-vel:(%f,%f,%f)  vel2:(%f,%f,%f)",vel.x,vel.y,vel.z,vel2.x,vel2.y,vel2.z);
-        // }
         if(minminTranDist.y>0&&(e->vel.y<=0||(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4))){
             
             if(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4){
@@ -1266,8 +1113,6 @@ bool CheckCollision(Entity* e){
                 }
                 if(absf(e->lpos.y-e->pos.y)<.1||(collided<TYPE_ICE_RAMP1||collided>TYPE_ICE_RAMP4)){
                     if(!e->onIce){
-                      //  NSLog(@"hit");
-                        // vel.y=0;
                         e->onground=true;
                         
                     }                    
@@ -1282,7 +1127,6 @@ bool CheckCollision(Entity* e){
             
             
             if(e->jumping){
-           //     [[Resources getResources] playSound:SOUND_LAND];			
             }
             e->jumping=false;
         }
@@ -1330,7 +1174,6 @@ void Move(Entity* e,float etime){
             e->vel.y=-JUMP_SPEED*2;
         
         Vector flowdir=getFlowDirection(e->pos.x,e->pos.z,e->pos.y+min[e->model_type].y*scale+.01);
-        // printg("flowdir (%f,%f)\n",flowdir.x,flowdir.z);
         e->vel.x+=flowdir.x*FLOW_SPEED*etime;
         e->vel.z+=flowdir.z*FLOW_SPEED*etime;
     }else{
@@ -1355,13 +1198,13 @@ void Move(Entity* e,float etime){
             
             int y=min[e->model_type].y*scale+vpos.y+.01;
             int type=getLandc(x,z,y );
+            if(doorOpenAt(x,z,y,type))type=TYPE_NONE;
             if(!e->onIce){
             if(type!=TYPE_NONE&&type!=TYPE_FLOWER&&!trait_climbable(type)&&type!=TYPE_LAVA&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc(x,z,y+1)<=0){   // K.2-2: climbables
                 
                 if(getLandc(x,z,y+2)<=0&&getLandc(vpos.x,vpos.z,vpos.y+2)<=0){
                     e->vel.y=jump_speed;
                     setState(e->idx,DEFAULT_JUMP);
-                   //  printg("jumping:%d\n",e->idx);
                 }
                 
             }
@@ -1380,12 +1223,7 @@ void Move(Entity* e,float etime){
     e->vel.x+=e->acc.x*etime;
     e->vel.y+=e->acc.y*etime;
     e->vel.z+=e->acc.z*etime;
-    //  NSLog(@"vel(%f,%f,%f) acc(%f,%f,%f)",vel.x,vel.y,vel.z,accel.x,accel.y,accel.z);
-    /* e->vel.x*=0;
-     e->vel.z*=0;
-    if(e->angle<M_PI/8)e->angle=M_PI/8;
-    if(e->angle>M_PI/6)e->angle=M_PI/6;
-    */e->lpos=e->pos; 
+    e->lpos=e->pos; 
     e->pos.y+=e->vel.y*etime;
     e->pos.x+=e->vel.x*etime;
     e->pos.z+=e->vel.z*etime;
@@ -1402,43 +1240,17 @@ void Move(Entity* e,float etime){
     
     
     
-     // if(onground)NSLog(@"grounded sucka");
-    
-    /*if((vel.x!=0||vel.z!=0)&&(onIce)){
-        Vector vdir=vel;
-        Vector volddir=lvel;
-        vdir.y=0;
-        volddir.y=0;
-        NormalizeVector(&vdir);
-        NormalizeVector(&volddir);
-        Vector crossp=crossProduct(vdir,volddir);
-        
-        if(absf(absf(crossp.y)-.707107f)<.00001f){
-            if(crossp.y>0)yawanimation+=45;
-            else yawanimation-=45;
-            
-        }
-        if(yawanimation>360)yawanimation-=360;
-        if(yawanimation<-360)yawanimation+=360;
-        
-        
-    }*/
     if(mag!=0&&e->onIce){
         
-        //Vector dir=v_sub(pos,lpos);
         float dp=lvel.dot(e->vel);
         if(dp>0){
             e->vel.normalize();;
             e->vel*=mag;
            
         }else{
-            //vel=v_div(v_sub(pos,lpos),etime);
         }
-        // NSLog(@"icy");
-        //if(!onground)NSLog(@"wtf");
         float EXCITE_SPEED=5.0f;
                if(!e->excited&&e->vel.lenSqr()>=EXCITE_SPEED){
-                   //if(!e->onfire&&&e->ragetimer<=0)
               PlaySound(e->idx,VO_EXCITED);
             e->excited=true;
         }
@@ -1485,9 +1297,7 @@ void UpdateModels(float etime){
     xtimer+=etime;
     if(xtimer>5){
         for(int i=0;i<nguys;i++){
-           // printg("Guys[%d]=  Type: %d  State: %d Frame: %f\n",i,guys[i].model_type,guys[i].state,guys[i].frame);
         }
-       // printg("\n");
         xtimer=0;
     }
    model_update_count=0;
@@ -1501,7 +1311,6 @@ void UpdateModels(float etime){
         if(adjx>0&&adjx<T_SIZE&&adjz>0&&adjz<T_SIZE ){
             
              model_update_count++;
-            //guys[i].update=TRUE;
         }else {
             guys[i].update=false;
             slotChanged(i);
@@ -1533,7 +1342,6 @@ void UpdateModels(float etime){
         guys[i].blinktimer+=etime;
         if(guys[i].blinktimer>=.2f){
             guys[i].blinktimer=-(float)((arc4random()%4+1));
-           // printg("hmmm: %f\n",guys[i].blinktimer);
         }
         if(guys[i].state!=0){
             bool inbounds=true;
@@ -1679,7 +1487,6 @@ void UpdateModels(float etime){
             }else{
                 guys[i].gotoDest=0;
                 int decision=arc4random()%7;
-                //decision=0;
                 if(decision==0||decision==1){
                     if(decision==1){
                         if(arc4random()%3==0)
@@ -1725,21 +1532,9 @@ void LoadVbos(int idx);
 void DrawModel(int idx);
 Polyhedra boxFromBox(Polyhedra* box,Vec3f pos,float angle,float yaw){
     Polyhedra p=*box;
- /*   for(int i=0;i<p.n_faces;i++){
-        for(int j=0;j<p.faces[i].n_points;j++){
-            Vec3f pt=vpv(box->faces[i].points[j]);
-            pt*=Mat4f::Translation(pos.x,pos.y, pos.z);// * Mat4f::RotationY(angle);
-            p.faces[i].points[j]=MakeVector(pt.x,pt.y,pt.z);
-        }
-    }*/
     for(int i=0;i<p.n_points;i++){
         Vec4f pt=Vec4f(box->points[i].x,box->points[i].y,box->points[i].z,1);
-     //   pt*= m_mView * Mat4f::Translation(pos.x, pos.y, pos.z)*Mat4f::RotationY(angle);
         Mat4f mat4=Mat4f::Translation(pos.x, pos.y, pos.z)*Mat4f::RotationY(angle);
-        //for(int j=0;j<16;j++){
-            ///printg("%f ",mat4.f[j]);
-       // }
-        //printg("---\n");
         pt=mat4*pt;
        
        
@@ -1749,16 +1544,6 @@ Polyhedra boxFromBox(Polyhedra* box,Vec3f pos,float angle,float yaw){
 }
 void UpdateBoxes(Entity* e){
    
-   /* float bot=e->pos.y+min[e->model_type].y*scale;
-	float top=e->pos.y+max[e->model_type].y*scale;
-	float left=e->pos.x+min[e->model_type].x*scale;
-	float right=e->pos.x+max[e->model_type].x*scale;
-	float front=e->pos.z+min[e->model_type].z*scale;
-	float back=e->pos.z+max[e->model_type].z*scale;
-    
-    e->box=makeBox(left,right,back,front,bot,top);
-    //Polyhedra* p=&e->box;
-      */
     e->box=boxFromBox(&mpolys[e->model_type],e->pos,e->angle,e->pitch);
     
 }
@@ -1772,21 +1557,10 @@ bool LoadModels(const char* pszReadPath)
         const char* file=kCreatureDefs[i].file;
         if(!models[i].ReadFromFile((std::string(pszReadPath)+file).c_str()))
         {
-          //  printg("failed to load model:%s!!\n",file);
             return false;
         }
     }
      
-	//printg("%d,  %d!!!\n",getFrame(M_MOOF,MOOF_WALK,1),models[M_MOOF].nNumFrame);
-	
-
-
-    
-    
-    
-    
-	
-  //  printg("%s\n", glGetString(GL_EXTENSIONS));
     for(int i=0;i<NUM_CREATURES;i++){
         m_puiVbo[i]=NULL;
         m_puiIndexVbo[i]=NULL;
@@ -1836,7 +1610,6 @@ bool LoadModels(const char* pszReadPath)
             
             cmin[i].z=-.3f;
             cmax[i].z=.3f;
-           // cmax[i].z-=.4f;
         }
         if(i==M_STALKER){
             cmin[i].x=-.3f;
@@ -1867,23 +1640,6 @@ bool LoadModels(const char* pszReadPath)
     }
     
     
- //   printg("succeeded load model!!\n");
- //  for(int i=0;i<nguys;i++){
-      //  ResetModel(i);
-  //     // guys[i].alive=FALSE;
-//    }
-       /* ResetModel(i);
-        guys[i].targetangle=randf(3.14f*2);
-        guys[i].pos=Vec3f(arc4random()%25+90,arc4random()%5+32,arc4random()%25+90);
-        guys[i].model_type=arc4random()%(NUM_CREATURES);
-        guys[i].state=0;   
-        guys[i].idx=i;
-        guys[i].color=0;
-        guys[i].life=START_LIFE;
-        guys[i].timer=1;
-        guys[i].frame=getFrame(guys[i].model_type,guys[i].state,0);
-    }*/
-    
     firstLoad=false;
     
 	return true;
@@ -1892,7 +1648,6 @@ bool LoadModels(const char* pszReadPath)
 
 bool UnloadModels()
 {
-    //printg("models unloaded\n");
 	if(CHECK_GL_ERROR()){
         
     }
@@ -1924,7 +1679,6 @@ void PlaceModel(int idx,Vector pos){
     }
     if(idx!=-1){
         guys[nguys].model_type=-1;
-        //guys[idx].touched=TRUE;
         idx=0;
         for(int i=0;i<nguys;i++){
             if(!guys[i].alive&&!guys[i].touched){
@@ -1956,7 +1710,7 @@ void PlaceModel(int idx,Vector pos){
     guys[idx].life=START_LIFE;
     guys[idx].touched=true;
     guys[idx].pos.x=wrapx(fpoint.x);
-    guys[idx].pos.y=fpoint.y;//+centers[guys[idx].model_type].y;
+    guys[idx].pos.y=fpoint.y;
     guys[idx].pos.z=wrapz(fpoint.z);
     guys[idx].angle=D2R(World::getWorld->player->yaw+90);
     guys[idx].targetangle=guys[idx].angle;
@@ -1999,7 +1753,6 @@ void BurnModel(int idx){
     int y=min[e->model_type].y*scale+vpos.y+.01;
     
    
-   // BOOL foundWater=FALSE;
     e->gotoDest=0;
     for(int h=-1;h<=1;h++){
         for(int size=0;size<SEARCH_SIZE;size++){
@@ -2008,12 +1761,10 @@ void BurnModel(int idx){
                     
                     int type=getLandc(xx,zz,y+h);
                     if(type>=0&&(blockinfo[type]&IS_WATER)){
-                      //  foundWater=TRUE;
                         e->dest=Vec3f(xx+.5f,y+h+.5f,zz+.5f);
                         e->gotoDest=1;
-                       // printg("Found water\n");
                         return;
-                    }//else 
+                    }
                        // World::getWorld->terrain setColor:x,z,y+h)
                 }
             }
@@ -2037,7 +1788,6 @@ void HitModel(int idx,Vector hitpoint){
     if(idx>=0&&idx<nguys){
         guys[idx].touched=true;
         Vector dir;
-       // printg("hitpoint (%f,%f)\n",guys[idx].pos.x,hitpoint.x);
         dir.x=guys[idx].pos.x-wrapx(hitpoint.x);
         dir.z=guys[idx].pos.z-wrapz(hitpoint.z);
         dir.y=0;
@@ -2051,8 +1801,6 @@ void HitModel(int idx,Vector hitpoint){
         if(guys[idx].life<=0){        
             killCreature(idx);
             
-            //printg("adding particle fx for creature: (%f,%f,%f)\n",guys[idx].pos.x,guys[idx].pos.y,guys[idx].pos.z);
-            //[World::getWorld->effects addCreatureVanish:guys[idx].pos.x:guys[idx].pos.z:guys[idx].pos.y:guys[idx].color:guys[idx].model_type];
         }else
             PlaySound(idx,VO_HIT);
         float hit_force=6;
@@ -2100,15 +1848,10 @@ static void CalcBox(
                               const int			nNumVertex,int type)
 {
     unsigned int	nSrcStride	= data.nStride;
-    //unsigned int	nDestStride	= (unsigned int)PVRTModelPODDataStride(data);
     const char		*pSrc		= (char*)pInter + (size_t)data.nOffset;
     
     if(!nSrcStride)
         return;
-    
-  //  data.pData = 0;
-   // SafeAlloc(data.pData, nDestStride * nNumVertex);
- //   data.nStride	= nDestStride;
     
     for(int i = 0; i < nNumVertex; ++i){
         float* p=(float*)(pSrc + i * nSrcStride);
@@ -2120,9 +1863,7 @@ static void CalcBox(
         if(pt.y>max[type].y)max[type].y=pt.y;
         if(pt.z>max[type].z)max[type].z=pt.z;
         
-        //NSLog(@"x:%f, y:%f z:%f",pt.x,pt.y,pt.z);
     }
-       // memcpy((char*)data.pData + i * nDestStride, pSrc + i * nSrcStride, nDestStride);
 }
 
 // G.5b-5: a mesh's interleaved block as a renderer vertex format, with the types the ES 1.1 draw
@@ -2164,12 +1905,10 @@ void LoadVbos(int idx)
 		Interleaving data improves the memory access pattern and cache efficiency,
 		thus it can be read faster by the hardware.
 	*/
-    //printg("model:%d n_mesh:%d\n",idx,models[idx].nNumMesh);
     max[idx]=MakeVector(-9999,-99999,-9999999);
     min[idx]=MakeVector(99999,99999,9999999);
 	for(unsigned int i = 0; i <models[idx].nNumMesh; ++i)
 	{
-       // printg("numMesh:%d\n",i);
 		// Load vertex data into buffer object
 		EdmMesh& Mesh = models[idx].pMesh[i];
 		unsigned int uiSize = Mesh.nNumVertex * Mesh.sVertex.nStride;
@@ -2191,7 +1930,6 @@ void LoadVbos(int idx)
 			R::bufData(m_puiIndexVbo[idx][i], &Mesh.pFaces[0], uiSize);
 		}
 	}
-    //printg("min(%f,%f,%f)  max(%f,%f,%f)\n",min[idx].x,min[idx].y,min[idx].z,max[idx].x,max[idx].y,max[idx].z);
     if(idx==M_GREEN){
         min[idx].x-=117.5;
         max[idx].x-=117.5;
@@ -2214,12 +1952,10 @@ static void drawLines(const float* verts,int n,R::Prim prim){
 void DrawBox(Polyhedra*p){
     float				verts[9*3];
     int v=0;
-   // printg("----\n");
     for(int i=0;i<p->n_points;i++){
         verts[v]=p->points[i].x;
         verts[v+1]=p->points[i].y;
         verts[v+2]=p->points[i].z;
-      //  printg("(%f,%f,%f)\n",p->points[i].x,p->points[i].y,p->points[i].z);
         v+=3;
         
     }
@@ -2280,7 +2016,6 @@ void DrawShadows(){
     const R::State shadowState = { R::B_ALPHA, true, false, true, 0.0f, 0.0f };
     R::setState(shadowState);
     R::fogOff();
-    //glDisable(GL_DEPTH_TEST);
     const R::Tex shadowTex = Resources::getResources->getTex(ICO_SHADOW)->name;
     int shadows_drawn=0;
     for(int j=0;j<=max_render;j++){
@@ -2292,15 +2027,12 @@ void DrawShadows(){
                 
             }else
             {
-               // printg("continue1\n");
                 continue;}
         }else{
             if(!guys[i].alive||!guys[i].update||!guys[i].insideView){
-              //  printg("continue2\n");
                 continue;}
        	}
         Vector vpos=MakeVector(guys[i].pos.x,guys[i].pos.y,guys[i].pos.z);
-        //if(guys[i].model_type==M_GREEN)vpos.x-=.5f;
         float x=ABS(vpos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE);
         float z=ABS(vpos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE);
         float y=(int)(min[guys[i].model_type].y*scale+vpos.y+.01)+.01f;
@@ -2346,7 +2078,6 @@ void DrawShadows(){
              1,			1,
             1,			0
         };
-        //printg("(%f,%f,%f)",point.x,point.y,point.z);
         float				width = dist*kCreatureDefs[guys[i].model_type].shadow,
         height = dist*kCreatureDefs[guys[i].model_type].shadow;
         float				vertices[] = {
@@ -2364,16 +2095,9 @@ void DrawShadows(){
         const R::Geometry g = { &R::kFmtUI3UV, 0, quad, 0, nullptr, R::I_NONE, 0, 4, R::TRIANGLE_STRIP };
         R::drawWorld(g, shadowTex, R::Rgba{1, 1, 1, .4f});
         shadows_drawn++;
-        //DrawBox(vpv(point)-Vec3f(.1f,.1f,.1f),
-         //       vpv(point)+Vec3f(.1f,.1f,.1f));
         
     }
-   // printg("shadows drawn: %d\n",shadows_drawn);
-      //glEnable(GL_DEPTH_TEST);
 
-    
-      //  guys[nguys].model_type=-1;
-        
 }
 int compare_creatures (const void *a, const void *b)
 {
@@ -2449,14 +2173,6 @@ static void modelTint(float r,float g,float b,float a){ g_modelTint=R::Rgba{r,g,
 bool RenderModels()
 {
 
-    //printg("renderModels\n");
-	
-		
-    
-	// Clear the depth and frame buffer
-	//glClearColor(0.6f, 0.8f, 1.0f, 1.0f);
-	//glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
 	// G.5b-5: the creatures are R::drawSkinned draws (DrawModel), stated from 2.1's ES 1.1 state:
 	// opaque, depth-tested and written, culled; the world fog (Graphics::applyWorldFog, the values
 	// beginTerrain stated this frame: G.5b-7); LIGHT0 a point light at
@@ -2465,8 +2181,6 @@ bool RenderModels()
 	const R::State opaque = { R::B_OFF, true, true, true, 0.0f, 0.0f };
 	R::setState(opaque);
 	Graphics::applyWorldFog();   // stock glEnable(GL_FOG)'d here: fog is on with the world's values
-	// Disable Blending
-	//glDisable(GL_BLEND);
 
 	// Calculate the model view matrix
     R::mv().push();
@@ -2488,22 +2202,17 @@ bool RenderModels()
        lightAmbient  = Vec4f(0.2f, 0.2f, 0.2f, 1.0f);
        lightDiffuse  = Vec4f(0.35f, 0.35f, 0.35f, 1.0f);
     }
-    //Vec4f lightSpecular = Vec4f(0.2f, 0.2f, 0.2f, 1.0f);
     
     R::LightSet ls = {};
     ls.light[0].on = true;
     memcpy(ls.light[0].pos, lightPosition.ptr(), sizeof ls.light[0].pos);   // loaded under an identity modelview: eye space
     memcpy(ls.light[0].ambient, lightAmbient.ptr(), sizeof ls.light[0].ambient);
     memcpy(ls.light[0].diffuse, lightDiffuse.ptr(), sizeof ls.light[0].diffuse);
-  //  glLightfv(GL_LIGHT0, GL_SPECULAR, lightSpecular.ptr());
     ls.modelAmbient[0] = ls.modelAmbient[1] = ls.modelAmbient[2] = 0.2f; ls.modelAmbient[3] = 1.0f;
     R::setLights(ls);
     
 	// Set up the projection matrix
 	m_mView = Mat4f(R::mv().top().m);
-	
-    //glLoadMatrixf(m_mView.f);
-    
 	
 	// Draw the model
     float bounds[6];
@@ -2515,14 +2224,11 @@ bool RenderModels()
     for(int i=0;i<creature_slots;i++){
         if(!guys[i].alive)continue;
         if(!guys[i].update){
-          //  printg("model alive but not updating[%d]: (%f,%f,%f)\n",i,guys[i].pos.x,guys[i].pos.y,guys[i].pos.z);
             continue;
         }else{
             debug_count1++;
         }
        
-       // while(guys[i].frame > models[guys[i].model_type].nNumFrame-1)
-       //    guys[i].frame -= models[guys[i].model_type].nNumFrame-1;
         Vector AA=min[guys[i].model_type];
         Vector BB=max[guys[i].model_type];
         bounds[0]=guys[i].pos.x+AA.x*scale;
@@ -2533,26 +2239,20 @@ bool RenderModels()
         bounds[5]=guys[i].pos.z+BB.z*scale;
         
         int vtr=(ViewTestAABB(bounds,0));
-        //printg("vtr:  %#010x\n", vtr);
         if(!(vtr&VT_OUTSIDE)){
             guys[i].insideView=true;
             renderlistc[renderidx++]=i;
              model_render_count++;
             
-            //printg("model in view[%d]: (%f,%f,%f)\n",i,guys[i].pos.x,guys[i].pos.y,guys[i].pos.z);
-           
         }else{
              guys[i].insideView=false;
-            //renderlistc[renderidx++]=i;
-            //printg("model out of view(but active/alive)[%d]: (%f,%f,%f)\n",i,guys[i].pos.x,guys[i].pos.y,guys[i].pos.z);
         }
         
        
     }
-  // printg("models alive and being updated: %d   inside view: %d\n",debug_count1,model_render_count);
      qsort (renderlistc, renderidx, sizeof (int), compare_creatures);
     max_render=renderidx;
-    int mmax=50;//30;
+    int mmax=50;
      if(LOW_MEM_DEVICE){
          mmax=10;
     }
@@ -2567,7 +2267,6 @@ bool RenderModels()
         guys[i].pos.x-=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
         guys[i].pos.z-=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
         
-     //   printg("rendering model: (%f,%f,%f)\n",guys[i].pos.x,guys[i].pos.y,guys[i].pos.z);
         if(guys[i].color==0||guys[i].ragetimer>0){
             if(guys[i].flash!=0){
                 modelTint(1,1-guys[i].flash,1-guys[i].flash,1);
@@ -2615,11 +2314,9 @@ bool RenderModels()
     
     }
     
-   // printg("models drawn: %d\n",models_drawn);
     if(guys[nguys].model_type!=-1){
         const R::State ghost = { R::B_ALPHA, true, true, true, 0.0f, 0.0f };
         R::setState(ghost);
-        //if(guys[nguys].color==0)
             modelTint(1.0f,1.0f,1.0f,.5f);
         guys[nguys].pos.z-=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
         guys[nguys].pos.x-=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
@@ -2655,12 +2352,6 @@ bool RenderModels()
     
     const R::State boxes = { R::B_OFF, false, true, true, 0.0f, 0.0f };
     R::setState(boxes);
-    /*Vector AA=min[M_CHARGER];
-    Vector BB=max[M_CHARGER];
-    Vector avg=v_add(AA,BB);
-    avg=v_mult(avg,.5f);*/
-   // printg("center: %f,%f,%f\n",avg.x,avg.y,avg.z);
-    //outputs; center: -48.000000,13.084567,5.033846
     bool DRAW_BOUNDING_BOXES=false;
     if(DRAW_BOUNDING_BOXES)
     for(int i=0;i<nguys;i++){
@@ -2670,9 +2361,7 @@ bool RenderModels()
         
         guys[i].pos.x-=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
         guys[i].pos.z-=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
-      //  Vector vpos=MakeVector(guys[i].pos.x*1/scale,guys[i].pos.y*1/scale,guys[i].pos.z*1/scale);
         
-       // DrawBox(v_add(min[guys[i].model_type],vpos),v_add(max[guys[i].model_type],vpos));
         if(guys[i].insideView)
         g_boxTint=R::Rgba{1,1,1,1};
         else{
@@ -2692,8 +2381,6 @@ bool RenderModels()
                BB);
         
         
-        //DrawBox(centers[guys[i].model_type]+guys[i].pos-mradius[guys[i].model_type],
-         //       centers[guys[i].model_type]+guys[i].pos+mradius[guys[i].model_type]);
         g_boxTint=R::Rgba{0,1,1,1};
         DrawBox(centers[guys[i].model_type]+guys[i].pos-Vec3f(.1f,.1f,.1f),
                 centers[guys[i].model_type]+guys[i].pos+Vec3f(.1f,.1f,.1f));
@@ -2707,16 +2394,11 @@ bool RenderModels()
         
         guys[i].pos.x+=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
         guys[i].pos.z+=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
-        //DrawBox(&guys[i].box);
         
     }
 	
     R::mv().pop();
     DrawShadows();
-   // static int mcc=0;
-   // mcc++;
-  //  if(mcc%60==0)
-   // printg("Models updated:%d   models rendered:%d\n",model_update_count,model_render_count);
 		return true;
 }
 
@@ -2729,12 +2411,6 @@ void DrawModel(int mi)
     float frame=guys[mi].frame;
     float angle=guys[mi].angle;
     Vec3f position=guys[mi].pos;
-   // if(guys[mi].model_type==M_GREEN){
-   //     position.x+=.35f;
-   // }
-   // position.x-=16;
-   // position.z-=16;
-    //position.y-=64;
     int modelType=guys[mi].model_type;
     if(modelType==-1){
         printg("error drawing -1 model\n");
@@ -2843,8 +2519,6 @@ void DrawModel(int mi)
         R::Geometry g = { &m_meshFmt[modelType][pNode->nIdx], m_puiVbo[modelType][pNode->nIdx], nullptr,
                           m_puiIndexVbo[modelType][pNode->nIdx], nullptr, R::I_U16, 0, 0, R::TRIANGLES };
         const int bonesPerVertex = pMesh->sBoneWeight.n;
-
-	// printg("model:%d, %d\n",modelType,iNode);
 
 		// Draw
 

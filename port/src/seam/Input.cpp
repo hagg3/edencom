@@ -52,6 +52,7 @@
 #include "../../../Classes/GLDialog.h"
 #include "../../../Classes/ModMenuScreen.h"   // K.7-3a
 #include "../../../Classes/TouchLook.h"
+#include "eden_settings.h"
 #include "../shim/foundation/platform_shims.h"   // (Phase N Stage 1)
 #include <unordered_map>
 #include <vector>
@@ -388,6 +389,11 @@ void eden_set_crouch_enabled(int on) {
     CROUCH_ENABLED = on != 0;
 }
 
+void eden_set_pad_crouch(int on) {   // a controller's crouch, which needs no experiment
+    extern bool CROUCH_PAD;
+    CROUCH_PAD = on != 0;
+}
+
 int eden_get_crouch_enabled(void) {
     extern bool CROUCH_ENABLED;
     return CROUCH_ENABLED ? 1 : 0;
@@ -402,25 +408,24 @@ int eden_get_crouch_enabled(void) {
 // dx/dy are DOM MouseEvent.movementX/Y (positive = pointer moved right/down). YAW_SPEED/
 // PITCH_SPEED (.4f) and the IS_IPAD ×2 scale are copied from Classes/Player.cpp,572-576 —
 // both #define'd there, not exported, so they're duplicated here; keep them in sync if changed.
-void eden_apply_look_delta(float dx, float dy) {
+// eden_turn_view is the turn alone, for a caller with its own sensitivity (the controller).
+void eden_turn_view(float dx, float dy) {
     if (!World::getWorld || !World::getWorld->player) return;
     Player* p = World::getWorld->player;
     const float YAW_SPEED = 0.4f, PITCH_SPEED = 0.4f;
+    const float ipadScale = IS_IPAD ? 2.0f : 1.0f;
+    p->yaw += ipadScale * dx * YAW_SPEED;
+    p->pitch -= ipadScale * dy * PITCH_SPEED;
+}
+void eden_apply_look_delta(float dx, float dy) {
+    if (!World::getWorld || !World::getWorld->player) return;
     // Owned by the settings panel (src/seam/Settings.cpp); 1.0 until it initialises. Separate
     // X/Y sensitivity (PC controls audit F9g) — Y defaults to the same 1.0 as X, so a player who
     // never opens that row gets identical behaviour to before this setting existed.
     extern float eden_look_sensitivity;
     extern float eden_mouse_sensitivity_y;
-    const float ipadScale = IS_IPAD ? 2.0f : 1.0f;
-    float sx = ipadScale * eden_look_sensitivity;
-    float sy = ipadScale * eden_mouse_sensitivity_y;
-    if (p->invertcam) {
-        p->yaw -= sx * dx * YAW_SPEED;
-        p->pitch += sy * dy * PITCH_SPEED;
-    } else {
-        p->yaw += sx * dx * YAW_SPEED;
-        p->pitch -= sy * dy * PITCH_SPEED;
-    }
+    const float sign = World::getWorld->player->invertcam ? -1.0f : 1.0f;
+    eden_turn_view(sign * eden_look_sensitivity * dx, sign * eden_mouse_sensitivity_y * dy);
 }
 
 // Which action right-click performs. Mirrors whatever tool is currently selected via the fire (F)
@@ -430,6 +435,7 @@ void eden_apply_look_delta(float dx, float dy) {
 // click (see below), so hud->mode alone can't tell "the tool the player selected" apart from "the
 // tool our own last click happened to use".
 static int g_toolMode = MODE_BUILD;
+int eden_build_tool_mode(void) { return g_toolMode; }   // what the build button does now, for the HUD's hint
 
 // Called once per frame (from eden_ui_tick) with the engine's current hud->mode, BEFORE any click
 // this frame has a chance to overwrite it. MODE_BUILD/MODE_BURN/MODE_PAINT are real tool
@@ -456,6 +462,17 @@ static Point3D eden_crosshair_raycast(void) {
     const int cx = (int)(SCREEN_WIDTH / 2.0f);
     const int cy = (int)(input->scr_height - SCREEN_HEIGHT / 2.0f);
     return findWorldCoords(cy, cx, FC_DESTROY);
+}
+
+extern int fwc_result;   // Util.cpp: the creature findWorldCoords hit, or -1
+// The creature or block under the crosshair within reach, as four numbers that differ between any two; all -1 = none.
+void eden_crosshair_target(int out[4]) {
+    const Point3D p = eden_crosshair_raycast();
+    out[0] = fwc_result;
+    const bool block = fwc_result == -1 && p.x != -1;   // a creature is one target wherever it is hit
+    out[1] = block ? p.x : -1;
+    out[2] = block ? p.y : -1;
+    out[3] = block ? p.z : -1;
 }
 
 // Left-click always mines. Right-click performs whichever tool is currently selected — normally
@@ -565,6 +582,31 @@ int eden_picker_page_step(int delta) {
 int eden_picker_close(void) {
     if (!World::getWorld || !World::getWorld->hud) return 0;
     return World::getWorld->hud->closePicker() ? 1 : 0;
+}
+
+// A pad's LB / RB over a picker: blocks <-> colours. 1 = one was open.
+int eden_picker_switch(void) {
+    if (!World::getWorld || !World::getWorld->hud) return 0;
+    return World::getWorld->hud->switchPicker() ? 1 : 0;
+}
+// A pad's Y in play: what the tool in hand uses, colours or blocks.
+void eden_open_tool_menu(void) { if (World::getWorld && World::getWorld->hud) World::getWorld->hud->openToolMenu(); }
+
+// PAD.6: a pad's X over a picker.
+int eden_picker_assign(void) {
+    if (!World::getWorld || !World::getWorld->hud) return 0;
+    return World::getWorld->hud->pickerAssignFocused() ? 1 : 0;
+}
+
+// PAD.3: the pad in use went away. 0 = nothing to pause (no world, or a menu is up already), 1 = tap the menu
+// button now, 2 = a picker was open and is closing, ask again.
+int eden_ui_wants_cursor(void);
+int eden_pad_lost_step(void) {
+    World* w = World::getWorld;
+    if (!w || w->game_mode == 0 || !w->hud) return 0;
+    if (!w->hud->inmenu && w->hud->closePicker()) return 2;
+    w->hud->sb->setStatus("Controller disconnected", 4.0f);
+    return w->hud->inmenu || eden_ui_wants_cursor() ? 0 : 1;
 }
 
 // Is the engine's own pause-menu state (Hud::inmenu, toggled by a tap on rmenu) currently on?
@@ -858,6 +900,7 @@ int eden_get_fly_mode(void) {      // flying (Fly or Noclip)
 }
 
 void eden_cycle_build_size(void) { if (World::getWorld && World::getWorld->hud) World::getWorld->hud->cycleBuildDiv(); }   // MB.4: the buildSize key
+void eden_toggle_fly_mode(void) { fly_toggle_state(); }   // Off <-> Fly; likewise
 void eden_cycle_fly_mode(void) { fly_cycle_state(); }   // Off -> Fly -> Noclip -> Off; no-op unless allowed
 
 

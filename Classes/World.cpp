@@ -17,11 +17,13 @@
 
 #include "Alert.h"
 #include "GLDialog.h"
+#include "GLWidgets.h"
 #include "DebugMenu.h"
 #include "ConsoleMenu.h"   // C.3 (Menu.h only forward-declares it)
 #include "SignRenderer.h"
 #include "Renderer.h"      // G.5b-4: the effects pass bracket
 #include "CmdScript.h"
+#include "UseAction.h"
 #include "MpWorld.h"       // MP.3a: the session world
 #include <iostream>
 #include <pthread.h>
@@ -57,8 +59,6 @@ extern "C" void eden_report_load_failure(const char* world_file_name, const char
 // `render_scale` setting and is composited under a full-density HUD (FT.16: a textured quad; no-ops
 // at 100%). Until FT.16 World called the port's eden_scene_pass_begin/end directly.
 
-//@synthesize cam, terrain, player, hud,fm/*,FLIPPED*/,effects,realtime,bestGraphics,doneLoading;
-//@synthesize game_mode,menu;
  bool exit_to_menu=false;
 
 World* World::getWorld=NULL;
@@ -86,112 +86,11 @@ World::World(){
     menu=new Menu();
    
           
-   // [NSThread detachNewThreadSelector:@selector(loadWorldThread2:) toTarget:self withObject:self];
-    //[terrain startLoadingThread];
-  //  FLIPPED=FALSE;
     Resources::getResources->playMenuTune();
-   // [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
-   // [UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeRight;
     
-     //tg2_init();
-   
-	/*int crapsize=1;//(16777216);
-	int* crap=malloc(sizeof(int)*crapsize);
-	for(int i=0;i<crapsize;i++){
-		crap[i]=rand();
-	}*/
-	
     doneLoading=0;
-	//NSLog(@"glerr:%s",gluErrorString(glGetError()));	
 	
 }
-/*- (void)loadWorldThread2:(id)object{
-    return;
-    World* world=object;
-    
-    [NSThread setThreadPriority:0.1f];
-    printg("Loading thread started, priority: %f\n",[NSThread threadPriority]);  
-      int i=0;
-    while(true){
-        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-       // goto cleanup;
-        if(world.terrain->loaded){
-            int chunkOffsetX=player->pos.x/CHUNK_SIZE-T_RADIUS;
-            int chunkOffsetZ=player->pos.z/CHUNK_SIZE-T_RADIUS;
-            int r=T_RADIUS;
-            bool isloaded[CHUNKS_PER_SIDE_MAX][CHUNKS_PER_SIDE_MAX];
-            int count=0;
-                       //NSLog(@"player p
-            for(int x=0;x<2*r;x++){
-                for(int z=0;z<2*r;z++){
-                    //	NSLog(@"lch:%d",asdf++);
-                    TerrainChunk* chunk;
-                    chunk=world.terrain->chunkTable[threeToOne(x+chunkOffsetX,0,z+chunkOffsetZ)];
-                   // hashmap_get(world.terrain.chunkMap, threeToOne(x+chunkOffsetX, 0, z+chunkOffsetZ), (any_t)&chunk);
-                    if(chunk){
-                       
-                        
-                        if( chunk->pbounds[0]!=(x+chunkOffsetX)*CHUNK_SIZE||
-                            chunk->pbounds[2]!=(z+chunkOffsetZ)*CHUNK_SIZE)
-                       
-                        
-                        {
-                            
-                            //   printg("(%d,%d)=?=(%d,%d)\n",chunk.pbounds[0],chunk.pbounds[2],(x+chunkOffsetX)*CHUNK_SIZE,(z+chunkOffsetZ)*CHUNK_SIZE);  
-                          
-                            count++;
-                            isloaded[x][z]=FALSE;
-                          //  printg("overwriting a chunk\n");
-                          
-                        }
-                          else
-                        isloaded[x][z]=TRUE;
-                      
-                    }
-                    else{
-                        count++;
-                        isloaded[x][z]=FALSE;
-                    }
-                   		
-                }
-            }
-            if(count==0) goto cleanup;
-            // printg("chunks to load:%d\n",count);
-            NSString* file_name=[NSString stringWithFormat:@"%@/%@",world.fm->documents,world.terrain->world_name];
-            
-           
-            NSFileHandle* saveFile=[NSFileHandle fileHandleForReadingAtPath:file_name];
-            
-            for(int x=0;x<2*r;x++){
-                for(int z=0;z<2*r;z++){
-                    if(!isloaded[x][z]){
-                        world.fm->readColumn( x+chunkOffsetX,z+chunkOffsetZ,saveFile);
-                    }
-                }
-            }
-             
-            [saveFile closeFile];
-           
-            
- 
-            
-           
-            
-        } 
-        i+=(int)sqrt(2);;
-        //[NSThread sleepForTimeInterval:0.50f];
-        
-    cleanup: 
-        [pool release];
-    }
-   
-    //
-    
-    
-    //do_reload=4;
-   
-}*/
-//extern "C" loadWorldThread(void* ptr);
 int g_load_thread_delay_ms=0;   // QA.7 test hook (--mods-selftest leg 9): hold the load thread so a read on the load's first frame is caught
 void* loadWorldThread(void* ptr){
     if(g_load_thread_delay_ms>0) std::this_thread::sleep_for(std::chrono::milliseconds(g_load_thread_delay_ms));
@@ -323,11 +222,7 @@ void World::loadWorld(const std::string& nameIn){
         if(fm->convertingWorld){
             menu->sbar->setStatus("Converting World...",100);
         }else{
-            //if(pct==100){
-               // [menu.sbar setStatus:[NSString stringWithFormat:@"Reticulating Splines... "]:20];
-           // }else{
                 menu->sbar->setStatus(strf("Loading World... %d%%",pct),20);
-           // }
         }
         
         
@@ -337,7 +232,6 @@ void World::loadWorld(const std::string& nameIn){
         const bool texturesUp=LOW_MEM_DEVICE||Resources::getResources->stepGameTextures(GAME_TEX_FRAME_MS);
 
         if(doneLoading==2&&texturesUp){
-         //   printg("done loading !\n");
             joinLoadThread();   // QA.7: it has stored 2 and is returning; reap it (was never joined: 16 KB a load)
             bool threaded=fm->loadOnThread;
             fm->loadOnThread=false;
@@ -386,7 +280,6 @@ void World::loadWorld(const std::string& nameIn){
                 else showAlertDeleteOriginal(fm->pendingOriginal().c_str());
             }
             
-            // [terrain loadTerrain:name];
             doneLoading=0;
             cam->reset();
         
@@ -427,7 +320,6 @@ bool World::requestExit(){
 }
 void World::exitToMenu(){
     exit_to_menu=false;
-   // printg("hihihi\n");
 	terrain->unloadTerrain(true);
     Hotbar::get().saveIfDirty();   // UX.8-3: a bar changed since the last save
     horizon::close();
@@ -435,12 +327,10 @@ void World::exitToMenu(){
     if(CREATURES_ON||MpWorld::active()){
         UnloadModels();
     }
-   // printg("loading menu textures\n");
     Resources::getResources->unloadGameAssets();
       terrain->deallocateMemory();
 	Resources::getResources->loadMenuTextures();
     if(SUPPORTS_RETINA&&!IS_RETINA){
-      //  printg("menu activated2\n");
 
         IS_IPAD=true;
         IS_RETINA=true;
@@ -454,7 +344,6 @@ void World::exitToMenu(){
         SCALE_HEIGHT=1;
         
     }else{
-       // printg("menu activated\n");
         menu->activate();
    	}
 
@@ -464,9 +353,6 @@ void World::exitToMenu(){
 
     MpWorld::endSession();   // MP.3a: leaving a session drops its overlay (nothing was saved)
    
-//printg("hi\n");
-	
-	
 }
 
 World::~World(){
@@ -478,8 +364,6 @@ World::~World(){
     delete menu;
     delete fm;
     delete effects;
-	
-	//[[UIDevice currentDevice] endGeneratingDeviceOrientationNotifications];
 	
 }
 #if EDEN_F3_HOOKS
@@ -583,25 +467,7 @@ bool World::update(float etime){
         return false;
     }
     realtime=etime;
-   // NSLog(@"Hi");
-	/*if([UIDevice currentDevice].orientation==UIDeviceOrientationLandscapeRight){
-		//[UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeRight;
-        if(FLIPPED==FALSE)
-            [UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeLeft;
-        
-		FLIPPED=TRUE;
-        
-	}
-	else if([UIDevice currentDevice].orientation==UIDeviceOrientationLandscapeLeft){
-		//[UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeLeft;
-        if(FLIPPED==TRUE)
-          [UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeRight;  
-		FLIPPED=FALSE;
-         
-		
-	}*/
     
-	
 	Resources::getResources->update(etime);
 	// MP.3b: a session's socket pump, REGION pacer and join drain run every frame in every mode --
 	// the server keeps talking under a modal, a menu or a load (engine plan §5).
@@ -664,6 +530,7 @@ bool World::update(float etime){
         pass_begin(P_U_EFFECTS);
          if(!player->dead)
 		effects->update(etime);
+        UseAction::update();      // before the scripts it starts; after the player, so its button sits where this frame draws
         CmdScript::update(etime); //D.4c: command-block scripts edit before this frame's meshing
         ModScript::update(etime); //K.4: mod scripts after the blocks, sharing their WORK_PER_FRAME, before meshing
         MpWorld::update(etime);   //MP.3b step 5c: remote edits after this frame's local ones, before meshing
@@ -701,7 +568,6 @@ void World::renderFrame(bool draw){
 	if(!draw){
         //frame's draw half skipped by the caller; the exit_to_menu check below still runs
 	}else if(game_mode==GAME_MODE_MENU){
-       // [[World getWorld] loadWorld:menu.selected_world->file_name];	
 		menu->render();
         // OPT.F9: a few pipeline warm-up draws a loading frame, once per process (the driver keeps what it compiled), so the
         // first-use compiles are not paid by the first PLAY frame. Zero-area draws, after the menu so nothing shows.
@@ -719,13 +585,9 @@ void World::renderFrame(bool draw){
         pass_end(P_R_SETUP);
 		
        
-       // [Graphics setLighting];	
-       // glShadeModel(GL_SMOOTH);
-      //  glDisable(GL_TEXTURE_2D);
         pass_begin(P_R_OPAQUE);
 		terrain->render();
         pass_end(P_R_OPAQUE);
-       // glEnable(GL_TEXTURE_2D);
         pass_begin(P_R_MODELS);
         if((CREATURES_ON||MpWorld::active())&&!pexp(EDEN_PEXP_NOMODELS))   // MP.5
             RenderModels();
@@ -736,9 +598,7 @@ void World::renderFrame(bool draw){
         pass_begin(P_R_TRANSPARENT);
         if(!pexp(EDEN_PEXP_NOTRANSPARENT)) terrain->render2();
         pass_end(P_R_TRANSPARENT);
-      //  glShadeModel(GL_FLAT);
        
-       // glTranslatef([World getWorld].fm.chunkOffsetZ*CHUNK_SIZE,0,[World getWorld].fm.chunkOffsetZ*CHUNK_SIZE);
         pass_begin(P_R_EFFECTS);
         R::mv().push();   // G.5b-4: every effects draw is R:: (SpecialEffects, Firework, Player)
         R::mv().translate(-fm->chunkOffsetX*CHUNK_SIZE,0,-fm->chunkOffsetZ*CHUNK_SIZE);
@@ -769,6 +629,7 @@ void World::renderFrame(bool draw){
 	// Drawn on top of whatever screen (menu or HUD) is underneath — see GLDialog.h.
 	if(draw&&GLDialog::active())
 		GLDialog::getDialog()->render();
+	if(draw) GLW::Focus::drawHints();   // the controller's hint bar, for whichever screen is on top
 
 	if(exit_to_menu)
         exitToMenu();

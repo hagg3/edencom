@@ -36,7 +36,7 @@ rules follow, and breaking any of them is silent:
 1. **A fixed-size declaration cannot use them.** Use `T_HEIGHT_MAX` (256),
    `CHUNKS_PER_COLUMN_MAX` (16) or `MAX_CREATURES_SAVED_MAX` (400) for anything whose size is
    fixed at compile time (`creatureData[]`, `renderList[]`, `TerrainGenerator`'s `tblocks`/
-   `tcolors` scratch, the `columns[]` locals, `prepareAndLoadGeometry`'s dirty list). The
+   `tcolors` scratch, the `columns[]` locals, `TerrainStream.cpp`'s `rebuildList`). The
    compiler catches this one — a VLA at file scope is an error.
 2. **The height must be set before `Terrain::allocateMemory()`**, which sizes `blockarray`,
    `lightarray` and the chunk table from it. `World::loadWorld` does that by probing the save
@@ -94,10 +94,9 @@ hot path was measured first. Nothing on disk depends on it (§1.2 of the plan; `
 
 `Classes/Horizon` holds low-detail land past the resident window: a grid of 4×4-block cells (`top`, `type`, `paint`,
 3 bytes) round the player, 512 blocks out (Near) or 1024 (Far, 0.9 MB), and draws it
-([rendering.md](rendering.md) "The horizon"). `horizon::g_mode` follows Settings > Video > *Horizon* (Off, Near, Far; read
+([rendering.md](rendering.md) "The horizon"). `horizon::g_mode` follows Settings > Experiments > *Horizon* (Off, Near, Far; read
 live). `--horizon=off|near|far` overrides it for one run, and the reference-pinned harness modes force Off. Off allocates
-nothing. Default: Near on desktop and `mobile_high`, Off on the other mobile classes; the Graphics preset sets it too
-(Low Off, Default the device default, High Far, or Near on `mobile`).
+nothing. Default: Off on every device class; the Graphics preset does not touch it.
 - **Cell rule** (`horizon::summarise`, the twin of `emod.py`'s `horizon_cells`): a block column's surface is its highest
   block that is not air, a cloud (19, 101) or a small-block host (80); liquids count. A cell's `top` is the second
   highest of its 16 surfaces + 1 (held to 255), so a lone post does not raise it; its colour is the most common
@@ -465,6 +464,26 @@ Doors and portals are *stored* as voxels but *rendered and animated* as extracte
 `StaticObject`s (see [rendering.md](rendering.md)); portal linking/teleportation is in
 `Portal.cpp` ([lighting-liquids-effects.md](lighting-liquids-effects.md)).
 
+### Doors
+A door is `TYPE_DOOR1`–`4` (the bottom half, which holds the facing) under `TYPE_DOOR_TOP`.
+- **Open or shut** is a set of bottom-half positions on `Terrain`, outside the voxels: `doorIsOpen(x,z,y)` takes either
+  half, and drawing, the remesh and both collisions read it. *Use* flips it (`toggleDoor`, which plays the sound), each door on its own; nothing
+  else does. It is never saved: every door is shut when a world is entered. It outlives a remesh, streaming out and a
+  warp. `setLand` drops a door's entry when either half becomes another type, so a new door there starts shut.
+- **Shutting is refused** while the player's box is in the panel or a creature is anywhere in the doorway (`CreatureTouches`).
+- **Shut, it blocks:** the player by a thin panel (`doorBlocks`), a creature by its two whole blocks.
+
+  | Bottom half − `TYPE_DOOR1` | Shut on | Open on |
+  |---|---|---|
+  | 0 | z min | x max |
+  | 1 | x max | z max |
+  | 2 | z max | x min |
+  | 3 | x min | z min |
+
+- **In a multiplayer session** the set is not used: a door is open while the player is under 2 blocks away, never blocks
+  the player, stays a wall to creatures, and `Terrain::render` plays the sounds of the ones it draws.
+- **Gates:** `--door-selftest`; *Use* on a door, `--gamepad-selftest`.
+
 ## Streaming (ring streaming + the bulk reload)
 
 **Modified from stock by B.5b-1a (2026-10-11): walking now streams column by column ("ring
@@ -472,7 +491,11 @@ streaming"); the `count > 140` bulk reload is left for jumps.** The stock descri
 item 3, because the bulk path still runs it for teleports. Plan and gates:
 `WORKING/render-distance-runtime-plan-2026-10-11.md` §3.
 
-`Terrain::prepareAndLoadGeometry` (grep it; `TerrainStream.cpp`), every frame while `loaded`:
+`Terrain::prepareAndLoadGeometry` (`TerrainStream.cpp`), every frame while `loaded`, one function per
+step and in this order (load-bearing): `scanWindow` → `followWindowShift` → `startBulkReload` /
+`bulkReloadSlice` (a jump) or `ringSlice` (a walk) → `light_syncLandedColumns` → `dropOuterRingMeshes` →
+`pickDirtyChunks` → `meshPickedChunks` → `lightingSlice` (while a full light sweep is owed). Both landing
+paths take their columns from `staleNearestFirst`. In detail:
 
 1. Compute desired window origin `m_chunkOffset* = windowOriginChunk(player.pos)` (`Terrain.h`):
    `floor((pos+8)/16) − T_RADIUS`, centred on the nearest chunk **corner**, so every edge is
@@ -638,7 +661,7 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
    budget, and stays inline instead of going to a mesh worker.** `rebuild2()` returns for it before
    the scan, so it costs next to nothing. A chunk over budget is left dirty and the walk continues
    (it used to stop there), so all-air chunks further on still clear in the same frame.
-   `num` still counts every chunk against `list_max`. R.2 left the column-**read** budget alone (a
+   `rebuildList` has room for the whole window, and a pass picks each chunk at most once. R.2 left the column-**read** budget alone (a
    column's emptiness is not known until it has been read), so 256z reloads then sat on it: 144
    columns ÷ 6 per frame = 24 frames. R.2b (item 3 above) counts the read in occupied chunks too.
    `--empty-shortcut=0` (native) restores the old mesh scheduling for an A/B.

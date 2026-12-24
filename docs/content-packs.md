@@ -141,7 +141,7 @@ defines sets in K.2; custom sound files are a conditional row (K.2-A).
 | `unbreakable` | `IS_UNBREAKABLE` (22) |
 | `no_shadow` | `IS_NOSHADOW` (23): no baked-shadow caster |
 | `paint_art` | `blockPaintArt` = every site (`ART_ALL`) |
-| `usable` | `IS_USABLE` (24), **mod blocks only** (the stock pack refuses it): a build-mode tap on the block fires the script event `use` with `how="tap"` and builds nothing (no block is placed against it either). Without a script pack running it does nothing at all |
+| `usable` | `IS_USABLE` (24), **mod blocks only** (the stock pack refuses it): the *Use* action on the block (from up to 3 blocks away) fires the script event `use` with `how="tap"`. A build tap builds against it. Without a script pack running it does nothing at all |
 
 A trait or flag listed twice is an error.
 

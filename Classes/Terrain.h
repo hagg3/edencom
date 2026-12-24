@@ -11,7 +11,9 @@
 
 
 #include <stdint.h>
+#include <array>
 #include <atomic>
+#include <set>
 #include "Texture2D.h"
 #include "Graphics.h"
 #include "TerrainChunk.h"
@@ -89,6 +91,7 @@ public:
     void refreshChunksInRadius(int x,int z,int y,int radius);
     bool warpToPoint(float x,float z,float y);   // QA.5: false = the save failed, nothing moved
     void blocktntexplode(int x,int z,int y,int type);
+    void explode(int x,int z,int y);
     void addToUpdateList(int cx,int cy,int cz);
     void prepareAndLoadGeometry();
     void addChunk(TerrainChunk* chunk,int cx,int cy,int cz, bool rebuild);
@@ -112,6 +115,16 @@ public:
     // addChunk's first step: drop entries whose voxel is not 80, and set each 80 without an entry (an orphan: an
     // unflagged world, a damaged record) to (0, 0) WITHOUT marking the chunk modified, counted in g_orphan80.
     void resolveHosts(TerrainChunk* chunk);
+    // ---- Doors (docs/world-and-terrain.md "Doors"). Every call takes either half. ----
+    // Open: since *Use* opened it, until *Use* again or the world closes (never saved). In a multiplayer session: while
+    // the player is next to it.
+    bool doorIsOpen(int x,int z,int y);
+    // What stops the player: a shut door's thin panel, on the side it is drawn on. False = nothing does (an open
+    // door, and every door in a session).
+    struct DoorPanel{float x0,x1,z0,z1;};
+    bool doorBlocks(int x,int z,int y,DoorPanel* panel);
+    // *Use* on a door, with its sound. False, and nothing happens, while the player or a creature is where it would shut.
+    bool toggleDoor(int x,int z,int y);
     void render();
     void render2();
     void unloadTerrain(bool exitToMenu);
@@ -144,8 +157,8 @@ public:
     
     
 private:
+    std::set<std::array<int,3>> openDoors;   // bottom halves, (x,z,y); main thread only
     int tntSoundForBlast(int x,int z,int y);
-    void explode(int x,int z,int y);
 };
 
 float calcLight(int x,int z,int y,float shadow,int coord);
@@ -159,19 +172,6 @@ extern int g_orphan80;
 int getColorc(int x,int z,int y);
 bool isOnFire(int x ,int z, int y);
 int getRampType(int x,int z,int y, int t, bool fullWhenEnclosed=false);
-
-//int getCustomc(int x,int z,int y);
-/*
-@property(nonatomic, assign) NSString* world_name;
-@property(nonatomic, assign) Vector home,skycolor,final_skycolor;
-@property(nonatomic, assign) BOOL loaded;
-@property(nonatomic, assign) int level_seed,counter;
-
-@property(nonatomic,readonly) TerrainChunk** chunkTable;
-
-@property(nonatomic,readonly) TerrainGenerator* tgen;
-@property(nonatomic,readonly) Portal* portals;
-@property(nonatomic,readonly) Firework* fireworks;*/
 
 #endif
 

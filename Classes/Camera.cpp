@@ -57,8 +57,6 @@ Camera::~Camera(){
 }
 void Camera::render2(){
 
-    //NSLog(@"speed:%f",speed);
-	//yaw+=1;
 	float cosYaw=cos(D2R(yaw));
 	float sinYaw=sin(D2R(yaw));
 	
@@ -69,23 +67,6 @@ void Camera::render2(){
 	alook.z=pz+sinYaw*(1.0f-absf(sinPitch));
 	
 		
-	/*glPushMatrix();
-     
-     // Reset and transform the matrix.
-     glLoadIdentity();
-     if(World::getWorld->FLIPPED)
-     glRotatef(90,0,0,1);
-     else
-     glRotatef(270,0,0,1);	
-     
-     gluLookAt(
-     0,0,0,
-     look.x-px,look.y-py,look.z-pz,
-     0,1,0);
-     
-     [Graphics drawSkybox];
-     glPopMatrix();*/
-    
 	if(mode==1){
 		// H.12: stock's arm here was a different camera from render()'s (eye 8 back and 15 up).
 		// The picking matrix is now the drawn frame's, in absolute coords like the mode==0 arm
@@ -98,19 +79,15 @@ void Camera::render2(){
 	}else{
          gluLookAt(px, py, pz, alook.x, alook.y, alook.z, 0, 1, 0);	
         
-		//gluLookAt(px-World::getWorld->fm.chunkOffsetX*CHUNK_SIZE, py, pz-World::getWorld->fm.chunkOffsetZ*CHUNK_SIZE, look.x-World::getWorld->fm.chunkOffsetX*CHUNK_SIZE, look.y, look.z-World::getWorld->fm.chunkOffsetZ*CHUNK_SIZE, 0, 1, 0);	
 	}
 
 
 }
 void Camera::render(){
-	//NSLog(@"speed:%f",speed);
-	//yaw+=1;
 	float cosYaw=cos(D2R(yaw));
 	float sinYaw=sin(D2R(yaw));
 	
 	float sinPitch=sin(D2R(pitch));
-	//printg("pitch: %f\n",pitch);
 	look.x=px+cosYaw*(1.0f-absf(sinPitch));
 	look.y=py+sinPitch;
 	look.z=pz+sinYaw*(1.0f-absf(sinPitch));
@@ -139,14 +116,10 @@ void Camera::render(){
 	Pen::cull(true);
 
 	if(mode!=0){
-		// H.12: stock's arm put the eye 6 units BELOW the player (py-6.0f), looking up at them.
-		//float n=4.0f;
-		//gluLookAt(px+n*cosYaw-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE, py-6.0f, pz+n*sinYaw-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE, px-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE, py, pz-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE, 0, 1, 0);
 		float ox=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
 		float oz=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
 		gluLookAt(eye.x-ox, eye.y, eye.z-oz, at.x-ox, at.y, at.z-oz, 0, 1, 0);
 	}else{
-       //gluLookAt(px, py, pz, look.x, look.y, look.z, 0, 1, 0);
         
 		gluLookAt(px-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE, py, pz-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE, look.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE, look.y, look.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE, 0, 1, 0);
 	}

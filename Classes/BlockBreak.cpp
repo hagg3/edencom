@@ -15,7 +15,6 @@
 #include "Renderer.h"
 #include "Model.h"   // MO-4: kCreatureDefs
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
-//#import "SpecialEffects.h"
 
 #define BREAKP 10
 #define VANISHP 60
@@ -57,7 +56,6 @@ static cnode list[max_bparticles];
 static int list_size;
 
 static int num_particles;
-static int num_vertices;
 static bool updateIndexes;
 static Vector polyp[4];
 static Vector polyn[4];
@@ -78,7 +76,7 @@ BlockBreak::BlockBreak(){
 	
     trail_count=0;
 	updateIndexes=true;
-	num_particles=num_vertices=0;
+	num_particles=0;
     list_size=0;
     memset(pbuffer2,0,sizeof(vertexpBreak)*pbuffer_size2);
 	pvbi_counter2=0;
@@ -102,7 +100,6 @@ int BlockBreak::update(float etime){
     trail_count=0;
 	for(int k=0;k<list_size;k++){
        
-		//float tetime=LIFE-node.life;
 		for(int i=0;i<list[k].n_particles;i++){
            
 			list[k].particles[i].pos.x+=list[k].particles[i].vx*etime;
@@ -125,13 +122,8 @@ int BlockBreak::update(float etime){
                     list[k].particles[i].vrz*=.7f;
                 }
                 
-                //node.particles[i].rx*=0;
-                //node.particles[i].rz*=0;
             }
 			
-			//pbuffer2[node.particles[i].pvbi].position[0]=node.particles[i].pos.x;
-           // pbuffer2[node.particles[i].pvbi].position[1]=node.particles[i].pos.y;
-         //   pbuffer2[node.particles[i].pvbi].position[2]=node.particles[i].pos.z;
              particle p=list[k].particles[i];
             float rsize=p.size;
             if(list[k].life<LIFE/2){
@@ -201,14 +193,12 @@ int BlockBreak::update(float etime){
 	if(updateIndexes){
         
 		num_particles=0;
-        num_vertices=0;
 		for(int k=0;k<list_size;k++)	
 			for(int i=0;i<list[k].n_particles;i++){
                 for(int j=0;j<12;j++)
                     pindices[num_particles*12+j]=list[k].particles[i].pvbi+j;
 				
                 num_particles++;
-                num_vertices+=12;
 			}			
         
     }		
@@ -222,7 +212,6 @@ void BlockBreak::removeNode(int idx){
    
     updateIndexes=true;
     num_particles-=list[idx].n_particles;
-    num_vertices-=12*list[idx].n_particles;
     
     if(idx!=list_size-1){
         list[idx]=list[list_size-1];
@@ -246,12 +235,8 @@ void BlockBreak::render(){
     //    GL_NORMALIZE (the lit program always normalises).
     //  * Opaque, depth-tested and written, culled, fog off; the atlas through glScalef(1, 1/ATLAS_TILES, 1).
     // With Original lighting off the debris draws unlit, as the port always drew it (R8).
-   // glEnable(GL_TEXTURE_2D);
-   // glEnable(GL_SMOOTH);
     R::uv().push();
     R::uv().scale(1,1.0f/ATLAS_TILES,1);
-    
-    //Vec4f lightSpecular = Vec4f(0.2f, 0.2f, 0.2f, 1.0f);
     
     const R::Mat4& mvm = R::mv().top();
     R::LightSet ls = {};
@@ -267,28 +252,15 @@ void BlockBreak::render(){
     const R::State opaque = { R::B_OFF, true, true, true, 0.0f, 0.0f };
     R::setState(opaque);
 	
-   // glDisable(GL_CULL_FACE);
-    // glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-   // glColor4f(1.0f,1,1,1.0f);
-  
     const R::Geometry debris = { &R::kFmtBreak, 0, pbuffer2, 0, pindices, R::I_U16, 0, num_particles*12, R::TRIANGLES };
 	R::drawLit(debris, Resources::getResources->atlas->name, R::Rgba{1, 1, 1, 1});
     R::uv().pop();
 
-	// glEnable(GL_CULL_FACE);
-   // glEnable(GL_TEXTURE_2D);
-     //glDisable(GL_SMOOTH);
-    
     const R::State blended = { R::B_ALPHA, true, true, true, 0.0f, 0.0f };
     R::setState(blended);
    
-    // glDisable(GL_CULL_FACE);
-    // glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-    // glColor4f(1.0f,1,1,1.0f);
-    
     const R::Geometry lines = { &R::kFmtBreak, 0, trails, 0, nullptr, R::I_NONE, 0, trail_count, R::LINES };
     R::drawWorld(lines, 0, R::Rgba{1, 1, 1, 1});   // untextured
-		//glEnable(GL_TEXTURE_2D);
 }
 
 
@@ -308,464 +280,185 @@ extern Vector colorTable[256];
 extern uint8_t blockColor[BLOCK_IDS][3];
 extern int blockTypeFaces[BLOCK_IDS][6];
 
-void BlockBreak::addBlockExplode(int x,int z,int y,int type, int color) {
-    if(type<=0)return;
-	while(num_particles*12+EXPP*12>max_bparticles){
-		this->removeNode(arc4random()%list_size);
-	}
-	    //NSLog(@"%d %d type:%d",x,z,type);
-	cnode p;
-    p.n_particles=EXPP;
-    num_particles+=p.n_particles;
-    num_vertices+=12*p.n_particles;
+// The four effects share one emitter; these are their numbers.
+struct Emitter {
+    int count;
+    float life;
+    int motion;               // PT_*
+    float sizeMin, sizeRange;
+    float spin;               // vrx/vrz in [-spin, spin]
+    bool sphere;              // every particle at speed hMul*SPEED; the four vertical numbers are unused
+    int dyRange, dyMin;       // dy = arc4random()%dyRange + dyMin
+    float dyDiv, vyScale;     // vy = dy/dyDiv*vyScale
+    float hMul, vMul;
+};
+//                                count    life      motion       size       spin  sphere  dy              vy              hMul vMul
+static const Emitter kBreak    = { BREAKP,  LIFE,     PT_GRAV,     .05f, .07f, 10,   false,  50,  50,        100.0f, SPEEDY, 1,   1 };
+static const Emitter kExplode  = { EXPP,    LIFE,     PT_GRAV,     .4f,  .1f,  10,   false,  25,  5,         25.0f,  SPEEDY, 2,   4 };
+static const Emitter kVanish   = { VANISHP, LIFE/3,   PT_NOGRAV,   .6f,  .1f,  20,   false,  200, -100,      100.0f, SPEED,  6,   6 };
+static const Emitter kFirework = { VANISHP, LIFE,     PT_FIREWORK, .2f,  .1f,  20,   true,   200, -100,      1,      0,      3,   0 };
 
-	//p.next=NULL;
-	for(int i=0;i<p.n_particles;i++){		
-		
-		p.particles[i].pos.x=x*BLOCK_SIZE+BLOCK_SIZE/2;
-		p.particles[i].pos.y=y*BLOCK_SIZE+BLOCK_SIZE/2;
-		p.particles[i].pos.z=z*BLOCK_SIZE+BLOCK_SIZE/2;
-		int dx=(arc4random()%200-100);
-		int dz=(arc4random()%200-100);
-		int dy=(arc4random()%25)+5;
-		p.particles[i].vx=dx/100.0f*SPEED*2;
-		p.particles[i].vz=dz/100.0f*SPEED*2;
-		p.particles[i].vy=dy/25.0f*SPEEDY*4;	
-        
-        p.particles[i].rx=randf(6.28);
-        p.particles[i].rz=randf(6.28);
-        p.particles[i].type=PT_GRAV;
-        p.particles[i].vrx=randf(20)-10;
-        p.particles[i].vrz=randf(20)-10;
-        
-		int pvbi=getPVBI2();
-		p.particles[i].pvbi=pvbi;
-		p.particles[i].size=randf(.1f)+.4f;
-        bool useColorTex=false;
-        int bf=blockTypeFaces[type][arc4random()%6];
-        if(blockinfo[type]&IS_ATLAS2)
-            bf=blockTypeFaces[TYPE_CLOUD][arc4random()%6];
-        for(int j=0;j<12;j++){
-            if(color==0){
-                if(trait_paintArtParticle(type,bf))   // K.2-1
-                {
-                    useColorTex=true;
-                    pbuffer2[pvbi+j].colors[0]=255;
-                    pbuffer2[pvbi+j].colors[1]=255;
-                    pbuffer2[pvbi+j].colors[2]=255;
-                }else{
-                    pbuffer2[pvbi+j].colors[0]=(int)(blockColor[type][0])%256;
-                    pbuffer2[pvbi+j].colors[1]=(int)(blockColor[type][1])%256;
-                    pbuffer2[pvbi+j].colors[2]=(int)(blockColor[type][2])%256;
-                }
-            }else{
-                Vector clr=colorTable[color];
-                pbuffer2[pvbi+j].colors[0]=(int)(clr.x*255)%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(clr.y*255)%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(clr.z*255)%256;
-                
-            }
-            
-            pbuffer2[pvbi+j].colors[3]=255;		
-        }
-        CGPoint tp;
-        
-        if(useColorTex){
-            if(bf==TEX_GRASS_SIDE)
-                bf=TEX_GRASS_SIDE_COLOR;
-            else if(bf==TEX_TNT_SIDE)
-                bf=TEX_TNT_SIDE_COLOR;
-            else if(bf==TEX_TNT_TOP)
-                bf=TEX_TNT_TOP_COLOR;
-            else if(bf==TEX_BRICK)
-                bf=TEX_BRICK_COLOR;
-            else if(IS_NEWBLOCK_TEX(bf))
-                bf=NEWBLOCK_COLOR_TEX(bf);   // D.2t
-        }
-        tp=Resources::getResources->getBlockTexShort(bf);
-        
-        static int triTextureCustom[6]={0,0,
-            0,1,
-            1,1,};
-        
-        for (int f=0;f<4;f++){
-            for(int v=0;v<3;v++){
-                pbuffer2[pvbi+f*3+v].texs[0]=triTextureCustom[v*2];
-                pbuffer2[pvbi+f*3+v].texs[1]=triTextureCustom[v*2+1]*tp.y+tp.x;
-                
-            }
-            
-            
-        }
-	}
-	
-	p.start_life=p.life=LIFE;
-	updateIndexes=true;	
-    for(int i=0;i<p.n_particles;i++){	
-        list[list_size].particles[i]=p.particles[i];
+struct Look {
+    int tile;          // atlas tile
+    uint8_t rgb[3];
+};
+
+static void setRgb(Look& l,const uint8_t* rgb){
+    memcpy(l.rgb,rgb,3);
+}
+static void setPaint(Look& l,int color){
+    Vector clr=colorTable[color];
+    l.rgb[0]=(int)(clr.x*255)%256;
+    l.rgb[1]=(int)(clr.y*255)%256;
+    l.rgb[2]=(int)(clr.z*255)%256;
+}
+static int cloudTile(){
+    return blockTypeFaces[TYPE_CLOUD][arc4random()%6];
+}
+// A piece of a block: one of its faces, in its paint or its own colour.
+static Look blockLook(int type,int color){
+    Look l;
+    int bf=blockTypeFaces[type][arc4random()%6];
+    if(blockinfo[type]&IS_ATLAS2)
+        bf=cloudTile();
+    l.tile=bf;
+    if(color!=0){
+        setPaint(l,color);
+    }else if(trait_paintArtParticle(type,bf)){   // K.2-1: white, on the tile's colour art
+        l.rgb[0]=l.rgb[1]=l.rgb[2]=255;
+        if(bf==TEX_GRASS_SIDE)
+            l.tile=TEX_GRASS_SIDE_COLOR;
+        else if(bf==TEX_TNT_SIDE)
+            l.tile=TEX_TNT_SIDE_COLOR;
+        else if(bf==TEX_TNT_TOP)
+            l.tile=TEX_TNT_TOP_COLOR;
+        else if(bf==TEX_BRICK)
+            l.tile=TEX_BRICK_COLOR;
+        else if(IS_NEWBLOCK_TEX(bf))
+            l.tile=NEWBLOCK_COLOR_TEX(bf);   // D.2t
+    }else{
+        setRgb(l,blockColor[type]);
     }
-	list[list_size]=p;
-    list_size++;
-
-	
+    return l;
+}
+// A firework spark: the paint (0 = a random one), brightened.
+static Look sparkLook(int color){
+    Look l;
+    l.tile=cloudTile();
+    if(color==0)
+        color=arc4random()%53+1;
+    setPaint(l,color);
+    for(int i=0;i<3;i++)
+        if(l.rgb[i]<50)l.rgb[i]=50;
+    if(l.rgb[0]<200&&l.rgb[1]<200&&l.rgb[2]<200){
+        int cmax=MAX(MAX(l.rgb[0],l.rgb[1]),l.rgb[2]);
+        for(int i=0;i<3;i++)
+            if(l.rgb[i]==cmax)
+                l.rgb[i]=255;
+    }
+    return l;
+}
+// color: a paint, 0 = the creature's own (dirt for anything else), -1 = the block's own.
+static Look vanishLook(int color,int type){
+    if(type==TYPE_FIREWORK)
+        return sparkLook(color);
+    Look l;
+    l.tile=cloudTile();
+    if(color==0){
+        if(type<NUM_CREATURES){
+            for(int i=0;i<3;i++)
+                l.rgb[i]=(int)(kCreatureDefs[type].color[i])%256;
+        }else{
+            setRgb(l,blockColor[TYPE_DIRT]);
+        }
+    }else if(color==-1){
+        setRgb(l,blockColor[type]);
+    }else{
+        setPaint(l,color);
+    }
+    return l;
 }
 
-void BlockBreak::addFirework(float x,float z,float y,int color){
-    while(num_particles*12+VANISHP*12>max_bparticles){
-		this->removeNode(arc4random()%list_size);
-	}
-	
-    cnode p;
-    p.n_particles=VANISHP;
-    num_particles+=p.n_particles;
-    num_vertices+=12*p.n_particles;
-	
-	for(int i=0;i<p.n_particles;i++){		
-		
-		p.particles[i].pos.x=x;
-		p.particles[i].pos.y=y;
-		p.particles[i].pos.z=z;
-		
-		int dx=(arc4random()%200-100);
-		int dz=(arc4random()%200-100);
-		int dy=(arc4random()%200-100);
-        Vector vt=MakeVector(dx,dy,dz);
-        NormalizeVector(&vt);
-        
-		p.particles[i].vx=vt.x*SPEED*3;
-		p.particles[i].vz=vt.z*SPEED*3;
-		p.particles[i].vy=vt.y*SPEED*3;
-        
-        
-        
-        p.particles[i].rx=randf(6.28);
-        p.particles[i].rz=randf(6.28);
-        p.particles[i].type=PT_FIREWORK;
-        p.particles[i].vrx=randf(40)-20;
-        p.particles[i].vrz=randf(40)-20;
-        
-		int pvbi=getPVBI2();
-		p.particles[i].pvbi=pvbi;
-		p.particles[i].size=randf(.1f)+.2f;
-               int bf;
-        
-        bf=blockTypeFaces[TYPE_CLOUD][arc4random()%6]; 
-        int ttc=color;
-        if(ttc==0)               
-            ttc=arc4random()%53+1;
-        for(int j=0;j<12;j++){
-            
-            Vector clr=colorTable[ttc];
-                pbuffer2[pvbi+j].colors[0]=(int)(clr.x*255)%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(clr.y*255)%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(clr.z*255)%256;
-            if(pbuffer2[pvbi+j].colors[0]<50)pbuffer2[pvbi+j].colors[0]=50;
-             if(pbuffer2[pvbi+j].colors[1]<50)pbuffer2[pvbi+j].colors[1]=50;
-             if(pbuffer2[pvbi+j].colors[2]<50)pbuffer2[pvbi+j].colors[2]=50;
-            
-                
-                
-            if(pbuffer2[pvbi+j].colors[0]<200&&pbuffer2[pvbi+j].colors[1]<200&&pbuffer2[pvbi+j].colors[2]<200){
-                int cmax=MAX(MAX(pbuffer2[pvbi+j].colors[0],pbuffer2[pvbi+j].colors[1]),pbuffer2[pvbi+j].colors[2]);
-                for(int i=0;i<3;i++){
-                    if(pbuffer2[pvbi+j].colors[i]==cmax){
-                        pbuffer2[pvbi+j].colors[i]=255;
-                    }
-                }
-            }
-           
-            
-            pbuffer2[pvbi+j].colors[3]=255;		
-        }
-        CGPoint tp;
-        
-        
-        tp=Resources::getResources->getBlockTexShort(bf);
-        
-        static int triTextureCustom[6]={0,0,
-            0,1,
-            1,1,};
-        
-        for (int f=0;f<4;f++){
-            for(int v=0;v<3;v++){
-                pbuffer2[pvbi+f*3+v].texs[0]=triTextureCustom[v*2];
-                pbuffer2[pvbi+f*3+v].texs[1]=triTextureCustom[v*2+1]*tp.y+tp.x;
-                
-            }
-            
-            
-        }
-	}
-	
-	p.start_life=p.life=(LIFE);
-    updateIndexes=true;	
-	list[list_size]=p;
-    for(int i=0;i<p.n_particles;i++){	
-        list[list_size].particles[i]=p.particles[i];
+// The order of the random calls is part of the look under a pinned seed (--scene-shot):
+// velocity, rotation, spin, size, then whatever look() draws.
+template<class LookFn>
+static void emitParticles(BlockBreak* bb,const Emitter& e,Vector at,LookFn look){
+    while(num_particles*12+e.count*12>max_bparticles){
+        bb->removeNode(arc4random()%list_size);
     }
-    list_size++;
-    
+    cnode& node=list[list_size++];
+    node.n_particles=e.count;
+    node.start_life=node.life=e.life;
+    num_particles+=e.count;
+    updateIndexes=true;
+
+    for(int i=0;i<e.count;i++){
+        particle& p=node.particles[i];
+        p.pos=at;
+
+        int dx=(arc4random()%200-100);
+        int dz=(arc4random()%200-100);
+        int dy=(arc4random()%e.dyRange)+e.dyMin;
+        if(e.sphere){
+            Vector dir=MakeVector(dx,dy,dz);
+            NormalizeVector(&dir);
+            p.vx=dir.x*SPEED*e.hMul;
+            p.vy=dir.y*SPEED*e.hMul;
+            p.vz=dir.z*SPEED*e.hMul;
+        }else{
+            p.vx=dx/100.0f*SPEED*e.hMul;
+            p.vz=dz/100.0f*SPEED*e.hMul;
+            p.vy=dy/e.dyDiv*e.vyScale*e.vMul;
+        }
+
+        p.rx=randf(6.28);
+        p.rz=randf(6.28);
+        p.type=e.motion;
+        p.vrx=randf(2*e.spin)-e.spin;
+        p.vrz=randf(2*e.spin)-e.spin;
+
+        p.pvbi=getPVBI2();
+        p.size=randf(e.sizeRange)+e.sizeMin;
+
+        const Look l=look();
+        const CGPoint tp=Resources::getResources->getBlockTexShort(l.tile);
+        static const int triTextureCustom[6]={0,0,
+                                              0,1,
+                                              1,1,};
+        for(int j=0;j<12;j++){
+            vertexpBreak& v=pbuffer2[p.pvbi+j];
+            memcpy(v.colors,l.rgb,3);
+            v.colors[3]=255;
+            v.texs[0]=triTextureCustom[(j%3)*2];
+            v.texs[1]=triTextureCustom[(j%3)*2+1]*tp.y+tp.x;
+        }
+    }
+}
+
+static Vector blockCentre(int x,int z,int y){
+    return MakeVector(x*BLOCK_SIZE+BLOCK_SIZE/2,y*BLOCK_SIZE+BLOCK_SIZE/2,z*BLOCK_SIZE+BLOCK_SIZE/2);
+}
+
+void BlockBreak::addBlockBreak(int x,int z,int y,int type,int color){
+    if(type<=0)return;
+    emitParticles(this,kBreak,blockCentre(x,z,y),[&]{ return blockLook(type,color); });
+}
+void BlockBreak::addBlockExplode(int x,int z,int y,int type,int color){
+    if(type<=0)return;
+    emitParticles(this,kExplode,blockCentre(x,z,y),[&]{ return blockLook(type,color); });
 }
 void BlockBreak::addCreatureVanish2(float x,float z,float y,int color,int type){
-    
-	
-    
-	while(num_particles*12+VANISHP*12>max_bparticles){
-		this->removeNode(arc4random()%list_size);
-	}
-	
-    //NSLog(@"%d %d type:%d",x,z,type);
-	cnode p;
-    p.n_particles=VANISHP;
-    num_particles+=p.n_particles;
-    num_vertices+=12*p.n_particles;
-	//p.next=NULL;
-	for(int i=0;i<p.n_particles;i++){		
-		
-		p.particles[i].pos.x=x;
-		p.particles[i].pos.y=y;
-		p.particles[i].pos.z=z;
-		
-		int dx=(arc4random()%200-100);
-		int dz=(arc4random()%200-100);
-		int dy=(arc4random()%200-100);
-		p.particles[i].vx=dx/100.0f*SPEED*6;
-		p.particles[i].vz=dz/100.0f*SPEED*6;
-		p.particles[i].vy=dy/100.0f*SPEED*6;
-        
-        p.particles[i].rx=randf(6.28);
-        p.particles[i].rz=randf(6.28);
-        p.particles[i].type=PT_NOGRAV;
-        p.particles[i].vrx=randf(40)-20;
-        p.particles[i].vrz=randf(40)-20;
-        
-		int pvbi=getPVBI2();
-		p.particles[i].pvbi=pvbi;
-		p.particles[i].size=randf(.1f)+.6f;
-        bool useColorTex=false;
-        int bf;
-        if(type<NUM_CREATURES)
-        bf=blockTypeFaces[TYPE_CLOUD][arc4random()%6];
-        else{
-           bf=blockTypeFaces[TYPE_CLOUD][arc4random()%6]; 
-        }
-        
-        
-        if(type==TYPE_FIREWORK){
-            int ttc=color;
-            if(ttc==0)
-                ttc=arc4random()%53+1;
-            for(int j=0;j<12;j++){
-                
-                Vector clr=colorTable[ttc];
-                pbuffer2[pvbi+j].colors[0]=(int)(clr.x*255)%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(clr.y*255)%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(clr.z*255)%256;
-               
-                if(pbuffer2[pvbi+j].colors[0]<50)pbuffer2[pvbi+j].colors[0]=50;
-                if(pbuffer2[pvbi+j].colors[1]<50)pbuffer2[pvbi+j].colors[1]=50;
-                if(pbuffer2[pvbi+j].colors[2]<50)pbuffer2[pvbi+j].colors[2]=50;
-                
-                
-                
-                if(pbuffer2[pvbi+j].colors[0]<200&&pbuffer2[pvbi+j].colors[1]<200&&pbuffer2[pvbi+j].colors[2]<200){
-                    int cmax=MAX(MAX(pbuffer2[pvbi+j].colors[0],pbuffer2[pvbi+j].colors[1]),pbuffer2[pvbi+j].colors[2]);
-                    for(int i=0;i<3;i++){
-                        if(pbuffer2[pvbi+j].colors[i]==cmax){
-                            pbuffer2[pvbi+j].colors[i]=255;
-                        }
-                    }
-                }
-                
-                
-                pbuffer2[pvbi+j].colors[3]=255;
-            }
-           
-            
-        }else{
-        for(int j=0;j<12;j++){
-            if(color==0){  
-                if(type<NUM_CREATURES){
-                pbuffer2[pvbi+j].colors[0]=(int)(kCreatureDefs[type].color[0])%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(kCreatureDefs[type].color[1])%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(kCreatureDefs[type].color[2])%256;
-                }else{
-                    pbuffer2[pvbi+j].colors[0]=(int)(blockColor[TYPE_DIRT][0])%256;
-                    pbuffer2[pvbi+j].colors[1]=(int)(blockColor[TYPE_DIRT][1])%256;
-                    pbuffer2[pvbi+j].colors[2]=(int)(blockColor[TYPE_DIRT][2])%256;
-                    
-                }
-                
-            }else if(color==-1){
-                pbuffer2[pvbi+j].colors[0]=(int)(blockColor[type][0])%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(blockColor[type][1])%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(blockColor[type][2])%256;
-                
-            }else{
-                Vector clr=colorTable[color];
-                pbuffer2[pvbi+j].colors[0]=(int)(clr.x*255)%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(clr.y*255)%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(clr.z*255)%256;
-                
-            
-                
-            }
-            
-            pbuffer2[pvbi+j].colors[3]=255;		
-        }
-        }
-        CGPoint tp;
-        
-        if(useColorTex){
-             if(bf==TEX_GRASS_SIDE)
-                bf=TEX_GRASS_SIDE_COLOR;
-            else if(bf==TEX_TNT_SIDE)
-                bf=TEX_TNT_SIDE_COLOR;
-            else if(bf==TEX_TNT_TOP)
-                bf=TEX_TNT_TOP_COLOR;
-            else if(bf==TEX_BRICK)
-                bf=TEX_BRICK_COLOR;
-            else if(IS_NEWBLOCK_TEX(bf))
-                bf=NEWBLOCK_COLOR_TEX(bf);   // D.2t
-        }
-        tp=Resources::getResources->getBlockTexShort(bf);
-        
-        static int triTextureCustom[6]={0,0,
-            0,1,
-            1,1,};
-        
-        for (int f=0;f<4;f++){
-            for(int v=0;v<3;v++){
-                pbuffer2[pvbi+f*3+v].texs[0]=triTextureCustom[v*2];
-                pbuffer2[pvbi+f*3+v].texs[1]=triTextureCustom[v*2+1]*tp.y+tp.x;
-                
-            }
-            
-            
-        }
-	}
-	
-	p.start_life=p.life=(LIFE*1.0f/3);
-    updateIndexes=true;	
-	list[list_size]=p;
-    for(int i=0;i<p.n_particles;i++){	
-        list[list_size].particles[i]=p.particles[i];
-    }
-    list_size++;
-    
-	
+    emitParticles(this,kVanish,MakeVector(x,y,z),[&]{ return vanishLook(color,type); });
 }
-void BlockBreak::addBlockBreak(int x,int z,int y,int type,int color){
-	if(type<=0)return;
-    
-	while(num_particles*12+BREAKP*12>max_bparticles){
-		this->removeNode(arc4random()%list_size);
-	}
-	
-//NSLog(@"%d %d type:%d",x,z,type);
-	cnode p;
-    p.n_particles=BREAKP;
-    num_particles+=p.n_particles;
-    num_vertices+=12*p.n_particles;
-	//p.next=NULL;
-	for(int i=0;i<p.n_particles;i++){		
-		
-		p.particles[i].pos.x=x*BLOCK_SIZE+BLOCK_SIZE/2;
-		p.particles[i].pos.y=y*BLOCK_SIZE+BLOCK_SIZE/2;
-		p.particles[i].pos.z=z*BLOCK_SIZE+BLOCK_SIZE/2;
-		
-		int dx=(arc4random()%200-100);
-		int dz=(arc4random()%200-100);
-		int dy=(arc4random()%50)+50;
-		p.particles[i].vx=dx/100.0f*SPEED;
-		p.particles[i].vz=dz/100.0f*SPEED;
-		p.particles[i].vy=dy/100.0f*SPEEDY;
-        
-        p.particles[i].rx=randf(6.28);
-        p.particles[i].rz=randf(6.28);
-        p.particles[i].type=PT_GRAV;
-        p.particles[i].vrx=randf(20)-10;
-        p.particles[i].vrz=randf(20)-10;
-        
-		int pvbi=getPVBI2();
-		p.particles[i].pvbi=pvbi;
-		p.particles[i].size=randf(.07f)+.05f;
-        bool useColorTex=false;
-         int bf=blockTypeFaces[type][arc4random()%6];
-        if(blockinfo[type]&IS_ATLAS2)
-            bf=blockTypeFaces[TYPE_CLOUD][arc4random()%6];
-        for(int j=0;j<12;j++){
-            if(color==0){
-                if(trait_paintArtParticle(type,bf))   // K.2-1
-                {
-                    useColorTex=true;
-                    pbuffer2[pvbi+j].colors[0]=255;
-                    pbuffer2[pvbi+j].colors[1]=255;
-                    pbuffer2[pvbi+j].colors[2]=255;
-                }else{
-                    pbuffer2[pvbi+j].colors[0]=(int)(blockColor[type][0])%256;
-                    pbuffer2[pvbi+j].colors[1]=(int)(blockColor[type][1])%256;
-                    pbuffer2[pvbi+j].colors[2]=(int)(blockColor[type][2])%256;
-                }
-            }else{
-                Vector clr=colorTable[color];
-                pbuffer2[pvbi+j].colors[0]=(int)(clr.x*255)%256;
-                pbuffer2[pvbi+j].colors[1]=(int)(clr.y*255)%256;
-                pbuffer2[pvbi+j].colors[2]=(int)(clr.z*255)%256;
-                
-            }
-            
-            pbuffer2[pvbi+j].colors[3]=255;		
-        }
-        CGPoint tp;
-        
-        if(useColorTex){
-       if(bf==TEX_GRASS_SIDE)
-            bf=TEX_GRASS_SIDE_COLOR;
-        else if(bf==TEX_TNT_SIDE)
-            bf=TEX_TNT_SIDE_COLOR;
-        else if(bf==TEX_TNT_TOP)
-            bf=TEX_TNT_TOP_COLOR;
-        else if(bf==TEX_BRICK)
-            bf=TEX_BRICK_COLOR;
-        else if(IS_NEWBLOCK_TEX(bf))
-            bf=NEWBLOCK_COLOR_TEX(bf);   // D.2t
-        }
-        tp=Resources::getResources->getBlockTexShort(bf);
-
-        static int triTextureCustom[6]={0,0,
-                                        0,1,
-                                        1,1,};
-        
-        for (int f=0;f<4;f++){
-            for(int v=0;v<3;v++){
-                pbuffer2[pvbi+f*3+v].texs[0]=triTextureCustom[v*2];
-                pbuffer2[pvbi+f*3+v].texs[1]=triTextureCustom[v*2+1]*tp.y+tp.x;
-                             
-            }
-            
-            
-        }
-	}
-	
-	p.start_life=p.life=LIFE;
-    updateIndexes=true;	
-	list[list_size]=p;
-    for(int i=0;i<p.n_particles;i++){	
-        list[list_size].particles[i]=p.particles[i];
-    }
-    list_size++;
-    
-	
+void BlockBreak::addFirework(float x,float z,float y,int color){
+    emitParticles(this,kFirework,MakeVector(x,y,z),[&]{ return sparkLook(color); });
 }
 void BlockBreak::clearAllEffects(){
 
 	updateIndexes=true;
     num_particles=0;
-    num_vertices=0;
     list_size=0;
 	
 	
 	
 }
-

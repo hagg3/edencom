@@ -35,6 +35,7 @@ void calculateLighting();
 #include "port/src/shim/foundation/platform_shims.h"   // eden_platform_now_ms
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 #include "EdenWorldStore.h"   // MB.2: emod::SMALL_MAX_PER_CHUNK
+#include "port/src/seam/ActiveInput.h"   // the controller's vibration
 #include <algorithm>
 bool calculateLightingSlice();
 
@@ -65,27 +66,6 @@ void Terrain::addChunk(TerrainChunk* chunk, int cx,int cy,int cz,bool rebuild){
     // inner neighbour), so the old mesh would stay drawn there as a copy of terrain 288 blocks away.
     chunk->dropGeometry();
 
-	//NSNumber* chunkIdx=[NSNumber numberWithInt:threeToOne(cx,cy,cz)];
-	
-     //issue #3 continued
-   // TerrainChunk* old=chunkTable[threeToOne(cx,cy,cz)];
-    
-   /* if(old){
-        if(old==chunk){
-           //chunk.m_listnode->dead=TRUE;
-            readdtree=FALSE;
-            //removeFromTree(chunk.m_treenode,chunk.m_listnode);
-          //  printg("reusing chunk\n");
-        }else
-        printg("ERROR:chunk overwrite error\n");
-        
-        //[old release];
-        
-    }*/
-    //chunkTable[threeToOne(cx,cy,cz)]=chunk;
-	//hashmap_put(chunkMap,threeToOne(cx,cy,cz),chunk);
-	
-	//@synchronized(chunksToUpdate){
 	if(rebuild){
        addToUpdateList(cx,cy,cz);
        
@@ -99,7 +79,6 @@ void Terrain::addChunk(TerrainChunk* chunk, int cx,int cy,int cz,bool rebuild){
        
              addToUpdateList(cx,cy,cz-1);
 	}
-	//}
 }
 
 int g_orphan80=0;
@@ -221,6 +200,8 @@ void Terrain::setLand(int x,int z,int y,int type,bool chunkToo){
         TerrainChunk* hc=chunkTable[threeToOne(x/CHUNK_SIZE,y/CHUNK_SIZE,z/CHUNK_SIZE)];
         if(hc&&!hc->hosts.empty())sh_erase(hc->hosts,CC(x%CHUNK_SIZE,z%CHUNK_SIZE,y%CHUNK_SIZE));
     }
+    if(!openDoors.empty()&&(blockinfo[oldtype]&IS_DOOR)&&type!=oldtype)   // a door built here later starts shut
+        openDoors.erase({x,z,oldtype==TYPE_DOOR_TOP?y-1:y});
     // H.2: every runtime edit lands here (TerrainChunk::setLand forwards both of its branches), so
     // this is where the chunks a caster change re-shades are dirtied (Shadow.h).
     shadow_onSetLand(x,z,y,oldtype,type);
@@ -234,7 +215,6 @@ void Terrain::setLand(int x,int z,int y,int type,bool chunkToo){
         
         TerrainChunk* chunk;
         chunk=chunkTable[threeToOne(cx,cy,cz)];
-        //hashmap_get(chunkMap, threeToOne(cx,cy,cz),(any_t)&chunk);
         if(!chunk){
             return;
             
@@ -243,7 +223,6 @@ void Terrain::setLand(int x,int z,int y,int type,bool chunkToo){
         x-=cx*CHUNK_SIZE;
         y-=cy*CHUNK_SIZE;
         z-=cz*CHUNK_SIZE;
-        // extern block8* blocks2;
        
         if(TerrainChunk::testNoAlloc&&!chunk->ownsPlanes())const_cast<block8*>(chunk->pblocks)[CC(x,z,y)]=(block8)type;
         else chunk->putBlock(CC(x,z,y),(block8)type);   // OPT.F4: air into an air chunk allocates nothing
@@ -267,7 +246,6 @@ bool Terrain::setColor(int x,int z,int y, color8 color){
     
     TerrainChunk* chunk;
      chunk=chunkTable[threeToOne(cx,cy,cz)];
-    //hashmap_get(chunkMap, threeToOne(cx,cy,cz),(any_t)&chunk);
     if(!chunk){
         return false;
         
@@ -281,7 +259,6 @@ bool Terrain::setColor(int x,int z,int y, color8 color){
     chunk->modified=true;
     chunk->putColor(CC(x,z,y),color);
 		
-	// NSLog(@"hi! %f,%f,%f",color.x,color.y,color.z);
     return true;
 
     
@@ -416,6 +393,41 @@ bool isFaceSolid(int x,int z,int y, int d){
     }
     return false;
 }
+bool Terrain::doorIsOpen(int x,int z,int y){
+    if(getLand(x,z,y)==TYPE_DOOR_TOP)y--;
+    if(!MpWorld::active())return openDoors.count({x,z,y})!=0;
+    const Vector p=World::getWorld->player->pos;
+    const float dx=p.x-(x+.5f),dz=p.z-(z+.5f);
+    return p.y>=y&&p.y<=y+2&&dx*dx+dz*dz<4;
+}
+bool Terrain::doorBlocks(int x,int z,int y,DoorPanel* panel){
+    if(MpWorld::active()||doorIsOpen(x,z,y))return false;
+    const float THICK=.15f;   // a little over what is drawn (0.075)
+    const int dir=ABS(getLand(x,z,getLand(x,z,y)==TYPE_DOOR_TOP?y-1:y)-TYPE_DOOR1)%4;   // as the mesher reads it
+    *panel={(float)x,x+1.0f,(float)z,z+1.0f};
+    if(dir==0)panel->z1=z+THICK;
+    else if(dir==1)panel->x0=x+1-THICK;
+    else if(dir==2)panel->z0=z+1-THICK;
+    else panel->x1=x+THICK;
+    return true;
+}
+bool Terrain::toggleDoor(int x,int z,int y){
+    if(getLand(x,z,y)==TYPE_DOOR_TOP)y--;
+    const std::array<int,3> door={x,z,y};
+    if(!openDoors.erase(door)){
+        openDoors.insert(door);
+        Resources::getResources->playSound(S_DOOR_OPEN);
+        return true;
+    }
+    // Now shut: open it again if that would catch somebody. A shut door is a whole block to a creature.
+    DoorPanel p;
+    if(doorBlocks(x,z,y,&p)&&(World::getWorld->player->touches(p.x0,p.x1,p.z0,p.z1,y,y+2)||CreatureTouches(x,x+1,z,z+1,y,y+2))){
+        openDoors.insert(door);
+        return false;
+    }
+    Resources::getResources->playSound(S_DOOR_CLOSED);
+    return true;
+}
 // The player's facing as a quadrant 0..3 (doors, portals and ramps turn with it).
 static int yawQuadrant(){
     int yaw=World::getWorld->player->yaw;
@@ -453,7 +465,6 @@ int getRampType(int x,int z,int y, int t, bool fullWhenEnclosed){
 void Terrain::buildBlock(int x,int z,int y){
     if(World::getWorld->hud->blocktype==TYPE_GOLDEN_CUBE){
         if(World::getWorld->hud->goldencubes<=0)return;
-         printg("goldencubes %d paint color: %d\n",World::getWorld->hud->goldencubes, World::getWorld->hud->block_paintcolor);
         World::getWorld->hud->goldencubes--;
         Resources::getResources->playSound(S_TREASURE_PLACE);
        
@@ -472,8 +483,6 @@ void Terrain::buildBlock(int x,int z,int y){
     if(type==TYPE_ICE_RAMP1||type==TYPE_STONE_RAMP1||type==TYPE_WOOD_RAMP1||type==TYPE_SHINGLE_RAMP1)
     {
         type=getRampType(x,z,y,type);
-        if(type%4==0)
-            printg(@"type 1 yo");
         
     }
     if(type==TYPE_DOOR_TOP){
@@ -738,19 +747,8 @@ bool isColumnResident(int x,int z){
     return c&&c->pbounds[0]==cx*CHUNK_SIZE&&c->pbounds[2]==cz*CHUNK_SIZE;
 }
  int getLandc(int x,int z,int y){	
-	//if(x<0||z<0||y<0||x>=T_SIZE||z>=T_SIZE||y>=T_HEIGHT)return -1;	
    
 	return GBLOCK(x,z,y);
-	/*int cx=x/CHUNK_SIZE;
-	int cy=y/CHUNK_SIZE;
-	int cz=z/CHUNK_SIZE;
-	TerrainChunk* chunk;
-	hashmap_get(chunkMapc,threeToOne(cx,cy,cz),(any_t)&chunk);
-	if(!chunk)return -1;
-	x-=cx*CHUNK_SIZE;
-	y-=cy*CHUNK_SIZE;
-	z-=cz*CHUNK_SIZE;
-	return chunk.blocks[x*(CHUNK_SIZE*CHUNK_SIZE)+z*(CHUNK_SIZE)+y];	*/													
 	
 }
 int getColorc(int x,int z,int y){
@@ -761,7 +759,6 @@ int getColorc(int x,int z,int y){
 	int cz=z/CHUNK_SIZE;
 	TerrainChunk* chunk;
     chunk=chunkTablec[threeToOne(cx,cy,cz)];
-	//hashmap_get(chunkMap,threeToOne(cx,cy,cz),(any_t)&chunk);
 	if(!chunk)return 0;
 	x-=cx*CHUNK_SIZE;
 	y-=cy*CHUNK_SIZE;
@@ -771,9 +768,7 @@ int getColorc(int x,int z,int y){
 }
 
 int Terrain::getLand(int x,int z,int y){
-	//return -1;
      if(y<0||y>=T_HEIGHT)return -1;
-	//if(x<0||z<0||y<0||x>=T_SIZE||z>=T_SIZE||y>=T_HEIGHT)return -1;	
     if(x+g_offcx<0||z+g_offcz<0){
         printg("under/overflow (%d,%d)\n",x,z);
     }
@@ -783,7 +778,6 @@ int Terrain::getLand(int x,int z,int y){
 	int cz=z/CHUNK_SIZE;
 	TerrainChunk* chunk;
      chunk=chunkTable[threeToOne(cx,cy,cz)];
-	//hashmap_get(chunkMap,threeToOne(cx,cy,cz),(any_t)&chunk);
 	if(!chunk)return -1;
 	x-=cx*CHUNK_SIZE;
 	y-=cy*CHUNK_SIZE;
@@ -792,7 +786,6 @@ int Terrain::getLand(int x,int z,int y){
 	
 }
 int Terrain::getColor(int x,int z,int y){
-	//return -1;
 	if(y<0||y>=T_HEIGHT)return 0;	
 	
 	int cx=x/CHUNK_SIZE;
@@ -800,7 +793,6 @@ int Terrain::getColor(int x,int z,int y){
 	int cz=z/CHUNK_SIZE;
 	TerrainChunk* chunk;
      chunk=chunkTable[threeToOne(cx,cy,cz)];
-	//hashmap_get(chunkMap,threeToOne(cx,cy,cz),(any_t)&chunk);
 	if(!chunk)return 0;
 	x-=cx*CHUNK_SIZE;
 	y-=cy*CHUNK_SIZE;
@@ -811,27 +803,24 @@ int Terrain::getColor(int x,int z,int y){
 void Terrain::shootFirework(int x,int z,int y){
     fireworks->addFirework(x,y,z,getColor(x,z,y));
     Resources::getResources->playSound(S_FIREWORK_LIFTOFF);
-   // [World::getWorld->effects addCreatureVanish:x+.5f:z+.5f:y+5:getColor:x:z:y]:TYPE_TNT];
     
     destroyBlock(x ,z,y);
-    //printg("shooting firework, color:%d\n",getColor:x:z:y]);
+}
+// The controller feels a blast as far as it is heard, fading faster than the sound.
+static void rumbleBlast(Vector at){
+    const float g=Resources::getResources->distanceGain(at,EXPLOSION_SOUND_RANGE);
+    eden_pad_rumble(EDEN_RUMBLE_EXPLOSION,g*g);
 }
 // K.2-3: the BT family's base block (what a block-TNT explosion spawns), from each block's "tnt_map" in the
 // stock pack (Classes/ContentPack); 0 = none.
 extern "C" int blockTntMap[BLOCK_IDS]={};
 void Terrain::blocktntexplode(int x,int z,int y,int btype){
-   
-  // printf("type %d  btt %d\n",type,blockTntMap[btype]);
-    
     int color=getColor(x,z,y);
-    //if(color!=0)
-    //    Resources::getResources->playSound:S_GOOP_EXPLODE];
-    //else
-        Resources::getResources->playSoundAt(S_EXPLODE,MakeVector(x+.5f,y+.5f,z+.5f),EXPLOSION_SOUND_RANGE);
+    Resources::getResources->playSoundAt(S_EXPLODE,MakeVector(x+.5f,y+.5f,z+.5f),EXPLOSION_SOUND_RANGE);
     
     Vector v=MakeVector(x+.5f,y+.5f,z+.5f);
+    rumbleBlast(v);
     
-    printf("define hit: %d, %d\n",(int)sizeof(bool), (int)sizeof(bool));
 
     
     
@@ -845,11 +834,6 @@ void Terrain::blocktntexplode(int x,int z,int y,int btype){
     }else
     World::getWorld->effects->addCreatureVanish(x+.5f,z+.5f,y+.5f,color,blockTntMap[btype]);
     
-    bool painting=false;
-    //BOOL building =true;
-    
-    if(color!=0)painting=true;
-    //destroyBlock:x :z :y];
     int er=2;
     int boundleft=er;
     int boundright=er;
@@ -870,9 +854,6 @@ void Terrain::blocktntexplode(int x,int z,int y,int btype){
                 if(!isColumnResident(j,k))continue;   // Q.1 F17
                 int yy=er-i;
                 
-              //  int ox=j-x;
-              //  int oz=k-z;
-              //  int oy=yy;
                 if(abs(j-x)+abs(k-z)==er*2){
                     if(btype==TYPE_BTICESIDE||btype==TYPE_BTSHINGLESIDE||btype==TYPE_BTWOODSIDE||btype==TYPE_BTSTONESIDE)
                     continue;
@@ -926,9 +907,6 @@ void Terrain::blocktntexplode(int x,int z,int y,int btype){
                  
                 int yy=er-i;
                 
-                //  int ox=j-x;
-                //  int oz=k-z;
-                //  int oy=yy;
                 
                 if(y-yy>0&&yy<=boundbot){
                     int type=getLandc(j, k, y-yy);
@@ -974,9 +952,6 @@ void Terrain::blocktntexplode(int x,int z,int y,int btype){
                 if(!isColumnResident(j,k))continue;   // Q.1 F17
                 int yy=er-i;
                 
-                //  int ox=j-x;
-                //  int oz=k-z;
-                //  int oy=yy;
                 
                 if(y-yy>0&&yy<=boundbot){
                     int type=getLandc(j, k, y-yy);
@@ -1036,16 +1011,15 @@ void Terrain::explode(int x,int z,int y){
         Resources::getResources->playSoundAt(tntSoundForBlast(x,z,y),MakeVector(x+.5f,y+.5f,z+.5f),EXPLOSION_SOUND_RANGE);
     
     Vector v=MakeVector(x+.5f,y+.5f,z+.5f);
+    rumbleBlast(v);
     
     
     MMM::ExplodeModels(v,color);
     World::getWorld->effects->addCreatureVanish(x+.5f,z+.5f,y+.5f,color,TYPE_TNT);
     
     bool painting=false;
-   // BOOL building =false;
    
     if(color!=0)painting=true;
-	//destroyBlock:x :z :y];
    	for(int i=1;i<=EXPLOSION_RADIUS;i++){
 		for(int j=x-EXPLOSION_RADIUS;j<=x+EXPLOSION_RADIUS;j++){
 			for(int k=z-EXPLOSION_RADIUS;k<=z+EXPLOSION_RADIUS;k++){

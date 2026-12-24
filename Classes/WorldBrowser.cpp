@@ -1048,6 +1048,7 @@ void WorldBrowser::render() {
 
     Graphics::kitState();
     Focus::screen(this, &d->download);   // UX.7: Return = Download (in the search field it is still Search)
+    Focus::hint(Focus::PAD_X, "Search", &d->search);
 
     fill(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, kScrim);
     bevel(d->panel, BEVEL_WINDOW);

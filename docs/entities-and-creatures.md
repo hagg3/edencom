@@ -83,7 +83,8 @@ everything is creature-specific.
   greets), `runaway`/`scared` (after being hit), `ragetimer` (Charger/Stalker
   aggression — they charge and damage the player), `onfire` (burns then dies with a
   vanish effect), liquid buoyancy, gravity + polyhedra collision against terrain
-  (same SAT machinery as the player).
+  (same SAT machinery as the player). An open door is no obstacle (`doorOpenAt`); a shut one is two whole blocks, and
+  creatures never open one ([world-and-terrain.md](world-and-terrain.md) "Doors").
 - `RenderModels()` — skinned per bone batch: the CPU builds each batch's bone matrices
   (`CreatureModel::GetBoneWorldMatrix`, times `m_mView * m_mTransform`, so a palette entry maps object
   space straight to eye space) and `DrawModel` hands them to **`R::drawSkinned`** (G.5b-5, 2026-10-28;

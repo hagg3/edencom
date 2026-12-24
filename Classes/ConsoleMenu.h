@@ -100,6 +100,7 @@ private:
     void drawScrollback(CGRect area);
     void drawStrip();
     bool lineBackToField(int index);
+    void refocus();
     int  hitButton(float x, float y) const;
     void scrolled();                     // the player moved the scrollback: re-derive "following"
     // MP.7: the lines the scrollback tab shows (Console's, or the chat's) and the rail's tile <-> tab map.

@@ -302,7 +302,9 @@ then explodes into particles colored by the block's paint
 
 `SpecialEffects` is the façade `World` owns:
 - `addBlockBreak/addBlockExplode(x,z,y,type,color)` — `BlockBreak.cpp` spawns textured
-  debris cubes with physics using the broken block's texture and paint.
+  debris cubes with physics using the broken block's texture and paint. Those two, the
+  creature poof and the firework burst are one emitter with a row of numbers each
+  (`Emitter`); the order of its random calls decides what a pinned seed draws.
 - `addFire(x,z,y,type,life)` / `removeFire(pid)` / `updateFire` — `Fire.cpp` flame +
   smoke particle emitters (point sprites, `vertexpStruct`); ids returned so the
   burn system (`BurnNode.pid`) can extinguish emitters.
@@ -441,7 +443,7 @@ nothing is saved. On (with or without the day/night cycle):
     (`world-hfog`, `world-opaque-hfog`, built on first use): `f = min(f, 1 − s·depth·distance)`. Off, Low or no
     mist: the plain programs (no extra varying or ALU on the Air 2). Doors/golden cubes on `drawLit`, creatures
     and sprites keep the plain fog.
-  - With the horizon on (Video > *Horizon*) there is one fog from the voxels to its reach: start = half the voxels'
+  - With the horizon on (Experiments > *Horizon*) there is one fog from the voxels to its reach: start = half the voxels'
     meshed edge (the whole edge in photo mode), end = 512 or 1024 blocks, both scaled as above
     ([rendering.md](rendering.md) "The horizon"). Off: the stock-derived range.
   - *Culling past the fog (plan S3):* while `fogScale() < 1`, `renderTree` skips chunks whose box is wholly more

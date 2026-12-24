@@ -12,7 +12,7 @@ physics/collision are the engine's. This file covers the input layer the port ad
 SDL events are translated in `Input_native.cpp` and reach the engine through the shared C accessors
 in `Input.cpp` — `eden_input_pointer_event` (synthetic touches into the `Input` singleton),
 `eden_set_move_input`, `eden_apply_look_delta`, `eden_click_begin/end`, the hotbar and picker calls.
-Keys are looked up in the keybind model (`kKeybinds[]`, [ui.md](ui.md)); defaults: WASD, Shift sprint,
+Keys are looked up in the keybind model (`kKeybinds[]`, [ui.md](ui.md)); defaults: WASD, Q block picker, C colour picker, Shift sprint,
 mouse-look under SDL relative mouse mode (`SDL_SetWindowRelativeMouseMode`, captured while playing
 and released whenever `eden_ui_wants_cursor()`), left click mines, right click builds, middle click
 eyedrops (below), wheel + digits 1–9 for the hotbar slots, Space jump, Ctrl crouch (held; a no-op
@@ -117,12 +117,33 @@ re-detected from real input on native (the web build switched on `PointerEvent.p
 profile drives the layout ([ui.md](ui.md) "The point space"); gates: `--touch-selftest
 --touch-profile`, `--display-selftest`.
 
+The first time a pad is in use in play, `gamepad_tick()` shows the controls card (`docs/ui.md` "Controls card"); the press that got there does nothing else.
+
+## Input in use
+`eden_active_input()` (`src/seam/ActiveInput.h`, set in `Input_native.cpp`) is what the player is using *now*: keyboard and mouse, touch, or a pad. It is separate from the profile above, which decides sizes and stays put. Before any input, and after the pad in use is lost or turned off, it is what the profile suggests.
+- **What switches it:** a key (not while a text field has focus: system on-screen keyboards send key events), a mouse button or wheel, 8 px of mouse travel without a 250 ms pause (ignored for 200 ms after mouse capture changes, which warps the cursor), a finger down, a pad button, or a pad stick or trigger *leaving* rest. A stick that rests outside its deadzone therefore takes over once, not every frame. A finger on the glass keeps touch in use, so the on-screen stick always sees its release.
+- **While a pad is in use:** `GLW::Focus` is live on every profile and its ring shows as soon as a screen opens; the mouse cursor and hover tints are off; on the touch profile the stick, jump and crouch buttons are not drawn and `Joystick::update` does not run (`eden_touch_controls_shown()`).
+- **Crosshair and hotbar** default to off on the touch profile, but show with a pad unless the player turned them off. The profile's default is stored like a choice, so a player's own Off is kept apart (`crosshair_off_chosen`, `hotbar_off_chosen`); `eden_settings_get()` answers the value in use, so the Settings row agrees with the screen.
+- **Losing the pad in use** with no other to take over opens the pause menu with "Controller disconnected" (closing a picker first, waiting out a world load). Losing an idle pad does nothing.
+- `--pad-in-use` starts any run as if a pad was used last: `--shot` and `--fit-selftest` with the pad's look.
+
 ## Gamepad
-The web build's `eden-gamepad.js` translator (browser Gamepad API → the keybind action vocabulary) is retired. Native gamepad input is `port/src/seam/Input_native.cpp` (SDL3), gated by `--gamepad-selftest`; button mapping and numbers are in `../../native/README.md`.
+The web build's `eden-gamepad.js` translator (browser Gamepad API → the keybind action vocabulary) is retired. Native gamepad input is `port/src/seam/Input_native.cpp` (SDL3), gated by `--gamepad-selftest`. Which button does what is the `eden_padbind_*` table ([docs/ui.md](../../docs/ui.md) "Controller buttons"); the default layout is listed in `../../native/README.md`.
+
+`gamepad_tick()` reads every button and both triggers into one array by code, and works in press edges:
+- **Look** goes through `eden_turn_view()`, with the controller's own X and Y speed and *Invert look* (up and down only). The mouse's sensitivity and invert are inside `eden_apply_look_delta()` and don't reach it. `gamepad_split_v1` marks the one-time copy of the shared values into the new rows.
+- **Triggers** act past *Trigger point* and let go 0.1 below it.
+- **Jump** pressed twice within 350 ms starts or stops flying, when *Allow fly* is on. It belongs to the action, not to A.
+- **Sprint** is latched by a press while the left stick is pushed, until the stick is let go.
+- **Tool wheel** opens on the press of its button; let go within 0.2 s it stays open, held longer the release takes the aim. While it is open it has the right stick, A, B and the hand ([docs/ui.md](../../docs/ui.md) "Button pictures and the hint bar").
+- **Vibration** is one call, `eden_pad_rumble(what, amount)` (`ActiveInput.h`): a block mined (`Player`), damage (`Player::takeDamage`) and a TNT blast, by distance squared out to where it is heard (`TerrainOps.cpp`). It decides everything: nothing without a pad in use, with *Vibration* Off, in a menu, picker or the Console, or while the app isn't running frames (`App::stopAnimation`). A weaker one never cuts a stronger one short. `gamepad_drop_holds()` stops it, so menus, a lost pad and *Use controller* off do.
+- **Aim slowdown** (`pad_aim_speed()`): when the crosshair reaches another block or creature within reach while the stick is turning, the turn drops to 60% and is back to full speed 150 ms later. It fades out from half tilt to full tilt, so turning around is not slowed, and it only scales the stick's own turn. A small-block cell doesn't count as a target of its own. The mouse and touch never reach it.
+- **Typing:** `eden_screen_keyboard()` says whether the system raises a keyboard for a text field: always on iOS; on Linux with Steam's (X11, when Steam sets `SDL_ENABLE_STEAM_SCREEN_KEYBOARD`) or on Wayland with no keyboard attached; never on a Mac or Windows. `SDL_HINT_ENABLE_SCREEN_KEYBOARD` is not set because it changes nothing there: SDL 3.4.12 has a Windows keyboard only in its Xbox (GDK) build, and iOS ignores it. Windows' own `IInputPane2::TryShow` returned false on Windows 11 22H2 with a keyboard attached (a VM without the touch keyboard's host running; not tried on a handheld).
+- **Crouch** works on foot only (flying, B is *Fly down*). With *Toggle crouch* a press latches it; menus keep the latch, flying, a world load or another input taking over ends it.
 
 Three rules keep the pad from fighting the other inputs:
-- **Menus and pickers** (`eden_ui_wants_cursor()` or `eden_hud_in_menu()`): no button posts a HUD tap, because the HUD's rects are under whatever is on screen. B, Start and Back send a focused text field its cancel, else `eden_menu_back()`, else close the pause menu or the picker.
-- **Held actions** share the keyboard's `g_down[]`; `pad_hold` releases only what the pad pressed, and opening a menu, unplugging or turning *Gamepad* off drops them all.
+- **Menus and pickers** (`eden_ui_wants_cursor()` or `eden_hud_in_menu()`): no button posts a HUD tap, because the HUD's rects are under whatever is on screen. The D-pad, left stick, A, LB / RB and right stick drive the highlight ([docs/ui.md](../../docs/ui.md) "Keyboard focus and hover"); in a picker LB / RB switch between blocks and colours, LT / RT turn the page and X puts the highlighted cell in a hotbar slot; elsewhere X is the action the screen named for the hint bar. A direction still held from play moves nothing until it is let go. B, Start and Back send a focused text field its cancel, else `eden_menu_back()`, else close the pause menu or the picker; Y closes a picker too. While the Controller page waits for a button, the next press goes there and nowhere else.
+- **Held actions** live in `g_padHolds[]`, apart from the keyboard's `g_down[]`, and `held()` combines the two. Opening a menu, unplugging or turning *Use controller* off drops the pad's.
 - **The on-screen stick** (`Joystick::update`) runs after the pad's tick and zeroes the speed when no finger is on it, so it skips that while `eden_pad_stick_moving()`. `Classes/Gamepad.cpp` (2010 iOS MFi plumbing) is still untouched.
 
 ## Frame-rate-dependent movement
@@ -141,11 +162,11 @@ Jump icon texture mirrored top-to-bottom (`Texture2D::drawButton`/`drawText`'s `
 edited in **both** `Classes/Texture2D.mm` and this port's seam replacement,
 `src/seam/Texture2D.cpp`, since Texture2D is fully seam-excluded here; missing either half is a
 link-time undefined-symbol error, not a silent bug). `Player::preupdate` wants crouch when
-`CROUCH_ENABLED && (CROUCH_HELD (keyboard) || hud->m_crouch (this button))` — the keyboard and touch
+`CROUCH_PAD (a controller) || (CROUCH_ENABLED && (CROUCH_HELD (keyboard) || hud->m_crouch (this button)))` — the
 sources are still ORed at the read site rather than having the button write `CROUCH_HELD`, so they
-can't stomp each other, but both are now gated by the `CROUCH_ENABLED` global.
+can't stomp each other. `CROUCH_ENABLED` gates the keyboard and touch ones only.
 
-Crouch is **off by default** (`CROUCH_ENABLED=false`, top of `Classes/Player.cpp`) and is a port-exposed
+Crouch from the keyboard and touch is **off by default** (`CROUCH_ENABLED=false`, top of `Classes/Player.cpp`) and is a port-exposed
 settings toggle (as fly mode now is too): the "Crouch mode" row in the
 "Experiments" settings tab (see [ui.md](ui.md)) calls `eden_set_crouch_enabled()`
 (`src/seam/Input.cpp`, mirroring `eden_set_fly_mode`/`eden_get_fly_mode`), which is wired through
@@ -154,7 +175,7 @@ button entirely — its hit-test loop and its render/draw call are both wrapped 
 `if (CROUCH_ENABLED)` (`extern bool CROUCH_ENABLED`) — so there's no dead button sitting on screen,
 matching how `FLY_MODE` hides its own up/down affordances when off.
 
-Fly state seam (FM.1, `Input.cpp`): `eden_cycle_fly_mode` (V / gamepad Y), `eden_get/set_fly_state`
+Fly state seam (FM.1, `Input.cpp`): `eden_cycle_fly_mode` (V), `eden_toggle_fly_mode` (a controller's double-tap jump), `eden_get/set_fly_state`
 (0 Off, 1 Fly, 2 Noclip), `eden_set/get_fly_allowed` (the *Allow fly* row); `eden_set/get_fly_mode`
 keep their programmatic contract (on = Fly, ignores *Allow fly*).
 

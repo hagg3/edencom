@@ -29,13 +29,8 @@ static emod::EdenWorldStore* s_store=NULL;
 
 void fmh_init(FileManager* t_fm){
     fm=t_fm;
-     //Terrain* ter=[World::getWorld->terrain];
     
-     //Player* player=[World::getWorld->player];
-    printg("fmh init...\n");
    
- //  NSString* file_name=[NSString stringWithFormat:@"%@/Eden.eden",fm.documents];
-
     // S.6: Eden.eden.gz and its 52.5 MiB inflated Documents/Eden.eden.cache are gone (Stage 4.4 added
     // them because the bundle is charged against install size; Eden.emod is 11.8 MB and is read in
     // place from the bundle, so there is nothing to inflate). Delete the cache an earlier build
@@ -139,7 +134,6 @@ void fmh_publishColumnFromDefault(int cx,int cz,const block8* blocks,const color
 
         }
         else{
-          //  chunk=new TerrainChunk(bounds,cx,cz,ter,TRUE);
             printf("crittcler error re-allocating terrain chunk\n");
             continue;
         }
@@ -185,7 +179,6 @@ void fmh_readColumnFromDefault(int cx,int cz){
     Terrain* ter=World::getWorld->terrain;
 	int n= twoToOne(cx,cz);
 	if(n==0){
-		printg("mm\n");
 		return;
 	}
 

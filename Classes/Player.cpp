@@ -20,6 +20,7 @@
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 #include "SmallPick.h"   // MB.4: cell lookups
 #include "Weather.h"       // AT.1b: eden_default_region
+#include "port/src/seam/ActiveInput.h"   // the controller's vibration
 #define MOVE_SPEED 35.0f
 #define CLIMB_SPEED 3.0f
 #define SPEED_M 4.5f
@@ -36,6 +37,7 @@
 static int nest_count;
 static bool onground;
 static bool eyeWasGround=false;   // MB.13: grounded at the end of the last frame
+static float eyeStepLift=0;       // MB.13: what vertc() lifted the player onto small blocks since the last postMove
 float player_eye_offset=0;       // MB.13: the eye's lag behind a step (<= 0 after a step up), decays to 0; view only, never collision
 #define EYE_STEP_TIME 0.12f
 static bool onramp;
@@ -63,6 +65,8 @@ bool CROUCH_HELD=false;
 // Gates both the keyboard path (CROUCH_HELD) and the HUD button's m_crouch below, and Hud.cpp hides
 // the on-screen button entirely while this is false.
 bool CROUCH_ENABLED=false;
+// A controller's crouch button (Input_native.cpp): works without the toggle above.
+bool CROUCH_PAD=false;
 // Settings toggle (Settings.cpp's "touch_controls_sound" row) -- off by default. Gates the
 // joystick begin/release and jump-button press/release sounds (Joystick.cpp, Hud.cpp); those also
 // separately require the touch to be a real one (EdenTouch::isReal), so this setting can never
@@ -94,7 +98,7 @@ Player::Player(World* lworld){
 	
 }
 
-// FM.1: the one place fly state changes (0 Off, 1 Fly, 2 Noclip), so V, gamepad Y, the touch
+// FM.1: the one place fly state changes (0 Off, 1 Fly, 2 Noclip), so V, a controller, the touch
 // button and Settings cannot disagree. Thrust flags are cleared on every transition.
 int fly_get_state(){ return NOCLIP_MODE?2:(FLY_MODE?1:0); }
 void fly_set_state(int s){
@@ -107,14 +111,15 @@ void fly_set_state(int s){
         if(w&&w->player)w->player->unstick();   // FM.2
     }
 }
-void fly_cycle_state(){
+static void fly_choose_state(int s){   // the player's own change: only when allowed, with a toast
     if(!FLY_ALLOWED) return;
-    int s=(fly_get_state()+1)%3;
     fly_set_state(s);
     World* w=World::getWorld;
     if(w&&w->hud&&w->hud->sb)
         w->hud->sb->setStatus(s==1?"Fly ON":(s==2?"NOCLIP on":"Fly OFF"),1.5f);
 }
+void fly_cycle_state(){ fly_choose_state((fly_get_state()+1)%3); }
+void fly_toggle_state(){ fly_choose_state(fly_get_state()?0:1); }   // a controller's double-tap jump
 
 void Player::reset(){
     NOCLIP_MODE=false;   // FM.2: no unstick here; the caller places the player
@@ -160,12 +165,10 @@ bool Player::test(float tx,float ty,float tz,float r){
 	float back=pos.z+boxbase/2;
     int type=World::getWorld->hud->blocktype;
     testbox=makeBox(left,right,back,front,bot,top);
-    //printf("npoints player box:%d\n",testbox.n_points);
     Polyhedra pbox2;
     if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
         
         pbox2=makeRamp(tx,tx+r,tz+r,tz,ty,ty+r,type%4);
-        // NSLog(@"yop");
         
     }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
         pbox2=makeSide(tx,tx+r,tz+r,tz,ty,ty+r,type%4);
@@ -183,30 +186,7 @@ bool Player::test(float tx,float ty,float tz,float r){
            return true;
     }
        
-    return false;/*
-    
-    
-	float minx=pos.x-boxbase/2;
-	float maxx=pos.x+boxbase/2;
-	float minz=pos.z-boxbase/2;
-	float maxz=pos.z+boxbase/2;
-	float miny=pos.y-boxheight/2;
-	float maxy=pos.y+boxheight/2;
-	
-	float bminx=x*BLOCK_SIZE;
-	float bmaxx=bminx+BLOCK_SIZE;
-	float bminy=y*BLOCK_SIZE;
-	float bmaxy=bminy+BLOCK_SIZE;
-	float bminz=z*BLOCK_SIZE;
-	float bmaxz=bminz+BLOCK_SIZE;
-	
-	if (maxy < bminy) return FALSE;
-	if (miny > bmaxy) return FALSE;	
-    if (maxx < bminx) return FALSE;
-    if (minx > bmaxx) return FALSE;
-	if (maxz < bminz) return FALSE;
-    if (minz > bmaxz) return FALSE;
-	return TRUE;*/
+    return false;
 
 }
 
@@ -221,6 +201,12 @@ static bool hostOverlaps(Terrain* ter,int x,int z,int y,float l,float r,float f,
         if(l<x0+s-.0005f&&r>x0+.0005f&&f<z0+s-.0005f&&b>z0+.0005f&&bot<y0+s-.0005f&&top>y0+.0005f)return true;
     }
     return false;
+}
+
+// Is the player's box, `pad` wider on each side, in this one? Strict, so leaning on it does not count.
+bool Player::touches(float x0,float x1,float z0,float z1,float y0,float y1,float pad){
+    const float e=.01f,r=boxbase/2+pad,h=boxheight/2;   // e: a float this far from 0 steps by 1/128
+    return pos.x-r<x1-e&&pos.x+r>x0+e&&pos.z-r<z1-e&&pos.z+r>z0+e&&pos.y-h<y1-e&&pos.y+h>y0+e;
 }
 
 // MB.5: autojump only onto a host whose top cell row is full (a slab or a lower step is walked, not jumped).
@@ -261,6 +247,10 @@ bool Player::canFit(float testHeight){
                     pbox2=makeRamp(x,x+1,z+1,z,y,y+1,type%4);
                 }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
                     pbox2=makeSide(x,x+1,z+1,z,y,y+1,type%4);
+                }else if(blockinfo[type]&IS_DOOR){
+                    Terrain::DoorPanel p;
+                    if(!world->terrain->doorBlocks(x,z,y,&p))continue;
+                    pbox2=makeBox(p.x0,p.x1,p.z1,p.z0,y,y+1);
                 }else{
                     pbox2=makeBox(x,x+1,z+1,z,y,y+1);
                 }
@@ -321,9 +311,10 @@ void Player::smallEdit(int mode,const Point3D& point,const FwcCell& fc){
     if(ct<=0)return;
     if(mode==MODE_MINE){
         if(trait_unbreakable(ct))return;
-        if(MpWorld::intentCell(1,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,0,0,&why))
+        if(MpWorld::intentCell(1,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,0,0,&why)){
             Resources::getResources->playSound(trait_breakSound(ct));
-        else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
+            eden_pad_rumble(EDEN_RUMBLE_BREAK,1);
+        }else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
     }else if(mode==MODE_PAINT){
         if(cp==hud->paintColor)return;
         if(MpWorld::intentCell(2,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,ct,hud->paintColor,&why))
@@ -354,22 +345,6 @@ void Player::processInput(float etime){
             jumpandbuild=false;
         }
     }
-    extern int flamecount;
-	//BOOL fakebuild=false;
-    if(flamecount%2==0){
-      //  fakebuild=true;
-        
-     //   static int c=0;
-      /*  for(int i=0;i<200;i++){
-            [World::getWorld->terrain buildBlock:c%T_SIZE:(c/T_SIZE)%T_SIZE:T_HEIGHT/2+(c/(T_SIZE*T_SIZE))%T_HEIGHT];
-            c++;
-        }*/
-     //   printg("c:%d\n",c);
-        
-
-    
-    }
-	
 	for(int i=0;i<MAX_TOUCHES;i++){
 		if(touches[i].inuse==0&&touches[i].down==M_DOWN){
            
@@ -426,7 +401,6 @@ void Player::processInput(float etime){
 			if(mode==MODE_CAMERA){	
 				if(touches[i].placeBlock){
 					World::getWorld->hud->take_screenshot=true;
-					//Resources::getResources->playSound(SOUND_CAMERA];	
 				}
 				continue;
 			}
@@ -443,23 +417,7 @@ void Player::processInput(float etime){
                             CmdTool::tap(touches[i].mx,touches[i].my); //D.4b
                         continue;
                     }
-                    // D.4c: a build tap on a command block pushes its button (@touch) and builds nothing.
-                    if(mode==MODE_BUILD&&!World::getWorld->hud->holding_creature&&
-                       CmdScript::tap(touches[i].mx,touches[i].my))
-                        continue;
-                    // K.6-1b: a build tap on a block with the `usable` trait fires `use` (how="tap") and builds nothing.
-                    if(mode==MODE_BUILD&&!World::getWorld->hud->holding_creature){
-                        const Point3D uh=findWorldCoords(touches[i].my,touches[i].mx,FC_DESTROY);
-                        if(uh.x!=-1&&fwc_result==-1){
-                            const int ut=World::getWorld->terrain->getLand(uh.x,uh.z,uh.y);
-                            if(ut>0&&(blockinfo[ut]&IS_USABLE)){
-                                MpWorld::intentUse(uh.x,uh.z,uh.y);
-                                continue;
-                            }
-                        }
-                    }
 					Point3D point;
-                    if(fwc_result!=-1)printg("hit model: %d\n",fwc_result);
 					if(mode==MODE_BUILD){
 						point=findWorldCoords(touches[i].my,touches[i].mx,FC_PLACE);
                         
@@ -477,8 +435,6 @@ void Player::processInput(float etime){
                         }else
                         if(fwc_result!=-1){
                             PickupModel(fwc_result);
-                            printg("building REALLY?: %d,%d,%d\n",point.x,point.y,point.z);
-                           // Resources::getResources->playSound(S_];	
                             point.x=-1;
                             
                         }
@@ -516,7 +472,6 @@ void Player::processInput(float etime){
                             
                             paintSky(World::getWorld->hud->paintColor);
                                                         
-                           // printg("painting sky %f,%f,%f\n",  World::getWorld->terrain.skycolor.x,  World::getWorld->terrain.skycolor.y,  World::getWorld->terrain.skycolor.z);
                             
 
                         }
@@ -531,14 +486,12 @@ void Player::processInput(float etime){
                     int type=mode==MODE_BUILD?World::getWorld->terrain->getLand(point.x,point.z,point.y):getLandc(point.x,point.z,point.y);
 					if(type==-1)continue;
 					if(mode==MODE_BUILD){
-                     //   printg("building: %d,%d,%d type:%d\n",point.x,point.y,point.z,type);
 						if(type==TYPE_NONE||(blockinfo[type]&IS_LIQUID&&getLevel(type)<4)){
                             const Point3D testpoint=point;
                             const bool collidesWithPlayer=test(testpoint.x,testpoint.y,testpoint.z,1);
 							if(!collidesWithPlayer){
                                 int type=World::getWorld->hud->blocktype;
                                 Resources::getResources->playSound(trait_buildSound(type));   // K.2-1
-                              //  printg("building: %d,%d,%d\n",point.x,point.y,point.z);
                                 MpWorld::intentBuild(point.x,point.z,point.y);   // MP.4: an intent site
 							}else{
                                 
@@ -548,13 +501,11 @@ void Player::processInput(float etime){
                                     World::getWorld->hud->m_jump=true;
                                     jumpandbuild=true;
                                     buildpoint=point;
-                                   // printg("jumping to build\n");
                                 }
                             }
 							
 						}
 					}else if(mode==MODE_BURN){
-                        printg("burning: %d,%d,%d\n",point.x,point.y,point.z);
 						Resources::getResources->playSound(S_ATTEMPT_FIRE);
                          
 						MpWorld::intentBurn(point.x,point.z,point.y);   // MP.4: an intent site (E10)
@@ -570,9 +521,8 @@ void Player::processInput(float etime){
                        
 						if(!trait_unbreakable(type)){   // K.2-1
 							Resources::getResources->playSound(trait_breakSound(type));
-							//NSLog(@"point: %d %d %d %d",point.x,point.z,point.y,type);
-                            printg("removing block: %d %d %d %d  yaw:%d\n",point.x,point.z,point.y,type,(int)yaw);
                             MpWorld::intentMine(point.x,point.z,point.y);   // MP.4: an intent site
+                            eden_pad_rumble(EDEN_RUMBLE_BREAK,1);
 							
 						}
 					}else if(mode==MODE_PAINT){
@@ -592,8 +542,6 @@ void Player::processInput(float etime){
 			
 		}
 	}
-	//const static int cDist=15;
-	//const static int minDist=14;
     {   // Stage L: an opt-in glide after a look ends (TOUCH_LOOK_GLIDE); a touch-down stops it
         float dyaw,dpitch;
         touchlook_glide(etime,&dyaw,&dpitch);
@@ -654,14 +602,6 @@ void Player::processInput(float etime){
                     }
                 }
 			}
-            /*if(mode==MODE_PAINT){
-                Point3D point=findWorldCoords(touches[i].my,touches[i].mx,FC_DESTROY);
-                if(point.x==-1)continue;
-                if([World::getWorld->terrain getLand:point.x:point.z:point.y]==TYPE_NONE)continue;
-                
-                if(speed==0&&hspeed==0)
-                [World::getWorld->terrain paintBlock:point.x:point.z:point.y];
-            }*/
 		}		
 	}		
 	
@@ -729,11 +669,9 @@ Vector getFlowDirection(int x,int z,int y){
     
     
 }
-//static int once=0;
 static  bool lastjump;
 static float ladderCount=0;
 static float walkCount=0;
-//static float walkDistance=0;
 static bool ladderSound=false;
 static bool ladderIsVine=false;
 static bool lastOnIce;
@@ -741,6 +679,7 @@ static bool lastOnIce;
 void Player::takeDamage(float damage,int cause){
     if(NOCLIP_MODE)return;   // FM.2: noclip is invulnerable to every cause
     life-=damage;
+    if(!dead)eden_pad_rumble(EDEN_RUMBLE_DAMAGE,.4f+damage);
     if(!health_option){
         if(life<.36){
             life=.36f;
@@ -758,7 +697,6 @@ void Player::takeDamage(float damage,int cause){
         }
         dead=true;
         World::getWorld->hud->fade_out=0;
-        printg("dead\n");
     }
     
 }
@@ -771,7 +709,7 @@ bool Player::preupdate(float etime){
     // full-height box into the ceiling block — the old instant-toggle version popped the player
     // through the world here. Shrinking (crouching down) never collides with anything the player
     // wasn't already standing clear of, so it's never gated.
-    bool wantCrouch=CROUCH_ENABLED&&(CROUCH_HELD||World::getWorld->hud->m_crouch);
+    bool wantCrouch=CROUCH_PAD||(CROUCH_ENABLED&&(CROUCH_HELD||World::getWorld->hud->m_crouch));
     float targetHeight=wantCrouch?CROUCH_BOX_HEIGHT:STAND_BOX_HEIGHT;
     if(boxheight!=targetHeight){
         float maxDelta=(STAND_BOX_HEIGHT-CROUCH_BOX_HEIGHT)*etime/CROUCH_ANIM_TIME;
@@ -811,7 +749,6 @@ bool Player::preupdate(float etime){
 
 bool Player::update(float etime){
  
-	//if(etime>1.0f/30.0f)etime=1.0f/30.0f;
     float displacement=etime*sqrt(v_length2(vel));
     if(displacement>.1f&&1.0f/etime<500/*180*/){
         if(v_length2(vel)>JUMP_SPEED*15*JUMP_SPEED*15){
@@ -825,7 +762,6 @@ bool Player::update(float etime){
          */
         return true;
     }
-   // NSLog(@"displacement: %f cps:%f",displacement,1/etime);
 	static float gravity=GRAVITY;
     
     this->processInput(etime);
@@ -888,17 +824,11 @@ bool Player::update(float etime){
         hspeed*=.66f;
         if(speed<0){
             speed=-speed;
-            //vel.z=-vel.z;
         }
     }else if(onramp){
         
-       // if(speed>0)speed+=10;
-       // else if(speed<0)speed-=10;
         speed*=1.2f;
-        //printg("speed on ramp %f",speed);
         
-        
-            
     } else if(inLiquid){
             float f=speed;
             speed=f*cos(D2R(pitch));
@@ -912,36 +842,14 @@ bool Player::update(float etime){
         hspeed*=10*FLY_ACCEL_MULT;
     }
     
-	static int mcc=0;
-    mcc++;
-   // if(mcc%5==0)
-   //   printf("onground:%d  climbing:%d  inLiquid:%d  onramp:%d  onIce:%d\n",onground,climbing,inLiquid,onramp,onIce);
-    
-	/*if(World::getWorld->hud.mode==MODE_BURN){
-	speed=MOVE_SPEED*10;
-	vel.y=0;
-	[World::getWorld->terrain buildBlock:arc4random()%T_SIZE:arc4random()%T_SIZE:arc4random()%T_HEIGHT];
-	[World::getWorld->terrain destroyBlock:arc4random()%T_SIZE:arc4random()%T_SIZE:arc4random()%T_HEIGHT];
-	[World::getWorld->terrain burnBlock:arc4random()%T_SIZE:arc4random()%T_SIZE:arc4random()%T_HEIGHT];
-	}*/
-	/*if(once<=0){
-	for(int i=0;i<10000;i++){
-		[World::getWorld->terrain buildBlock:arc4random()%T_SIZE:arc4random()%T_SIZE:arc4random()%T_HEIGHT];
-		
-	}
-		once++;
-	}*/
-	
 	if(yaw>=360)yaw-=360;
 	if(yaw<=-360)yaw+=360;
 	if(pitch<=-80)pitch=-80;
 	if(pitch>=80)pitch=80;
-	//NSLog(@"yaw: %f",yaw);
 	float cosYaw=cos(D2R(yaw));
 	float sinYaw=sin(D2R(yaw));
 	float cosYaw90=cos(D2R(yaw+90));
 	float sinYaw90=sin(D2R(yaw+90));
-	//float sinPitch=2*sin(D2R(pitch));	
 	accel.x=cosYaw*speed;
 	accel.z=sinYaw*speed;	
 	accel.x+=cosYaw90*hspeed;
@@ -951,12 +859,11 @@ bool Player::update(float etime){
         int z=pos.z+sinYaw*1.25f;
         int y=pos.y-boxheight/2+.01;
         int type=getLandc2(x,z,y);
-        if(autojump_option&&onground&&!jumping&&!World::getWorld->hud->m_jump&&type!=TYPE_NONE&&!trait_climbable(type)&&type!=TYPE_FLOWER&&type!=TYPE_LAVA&&type!=TYPE_GOLDEN_CUBE&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc2(x,z,y+1)<=0&&(type!=TYPE_CUSTOM||hostTopRowFull(world->terrain->hostAt(x,z,y)))){
+        if(autojump_option&&onground&&!jumping&&!World::getWorld->hud->m_jump&&type!=TYPE_NONE&&!trait_climbable(type)&&type!=TYPE_FLOWER&&type!=TYPE_LAVA&&type!=TYPE_GOLDEN_CUBE&&!(blockinfo[type]&IS_DOOR)&&type>0&&!(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_SIDE4)&&!(blockinfo[type]&IS_WATER)&&getLandc2(x,z,y+1)<=0&&(type!=TYPE_CUSTOM||hostTopRowFull(world->terrain->hostAt(x,z,y)))){
             // K.2-2: climbables (ladder, vine) never trigger an autojump
             
             if(getLandc2(x,z,y+2)<=0&&getLandc2(pos.x,pos.z,pos.y+2)<=0&&speed>18){
                hud->m_jump=true;
-              // printg("autojump");
             }
         }
             
@@ -993,7 +900,6 @@ bool Player::update(float etime){
         vel.z*=max_walk_speed;
         vel.y*=max_walk_speed;
         }
-       // NSLog(@"vlength: %f, max_walk %f",sqrt(v_length2(vel)),max_walk_speed);
     }
         
         
@@ -1010,7 +916,6 @@ bool Player::update(float etime){
         vel.z*=.95;
         
         Vector flowdir=getFlowDirection(pos.x,pos.z,pos.y-boxheight/2+.01);
-       // printg("flowdir (%f,%f)\n",flowdir.x,flowdir.z);
         vel.x+=flowdir.x*FLOW_SPEED*etime;
         vel.z+=flowdir.z*FLOW_SPEED*etime;
         
@@ -1029,8 +934,6 @@ bool Player::update(float etime){
         }
     }
     
-	//if(sinPitch*speed>0)vy=sinPitch*speed;
-    
     if(climbing){
        
         accel.y+=vspeed;
@@ -1042,13 +945,11 @@ bool Player::update(float etime){
             if(ladderCount>=.4f){
                 ladderCount=0;
                 if(ladderSound){
-                    //NSLog(@"1");
                     if(ladderIsVine)
                         Resources::getResources->playSound(S_VINE);
                     else
                     Resources::getResources->playSound(S_LADDER);
                 }else{
-                   // NSLog(@"2");
                     if(ladderIsVine)
                         Resources::getResources->playSound(S_VINE);
                     else
@@ -1088,10 +989,6 @@ bool Player::update(float etime){
         else
             accel.y+=-gravity;
     }
-    //if(!v_equals(pos,lpos)){
-        //player pos log
-    //    printg("player pos: %f, %f, %f\n",pos.x,pos.z,pos.y);
-    //}
 	
 	lpos.x=pos.x;
 	lpos.y=pos.y;
@@ -1121,14 +1018,14 @@ bool Player::postMove(float etime){
         }
     }
     updateSkyColor2(this,false,etime);
-	//NSLog(@"%f %f %f",pos.x,pos.y,pos.z);
 	
 	Camera* cam=world->cam;
 	cam->px=pos.x;
-	{   // MB.13: a grounded step of up to 1/2 moves the body at once and the eye catches up over EYE_STEP_TIME
-		const float dy=pos.y-lpos.y;
+	{   // MB.13: a step onto small blocks lifts the body at once and the eye catches up over EYE_STEP_TIME.
+		// Only that lift counts: a ramp also changes pos.y while grounded, every frame, and must not lag the eye.
 		if(FLY_MODE||!onground)player_eye_offset=0;
-		else if(eyeWasGround&&fabsf(dy)>0.01f&&fabsf(dy)<=0.55f)player_eye_offset-=dy;
+		else if(eyeWasGround)player_eye_offset-=eyeStepLift;
+		eyeStepLift=0;
 		eyeWasGround=onground;
 		const float k=etime/EYE_STEP_TIME;
 		player_eye_offset=k>=1?0:player_eye_offset*(1-k);
@@ -1140,9 +1037,7 @@ bool Player::postMove(float etime){
 	cam->pitch=pitch;
     
 	cam->mode=0;
-	//NSLog(@"%d %d %d",pos.x,pos.y,pos.z);
 	if(THIRD_PERSON){
-	//cam->pitch=0;   // H.12: stock had no vertical look in third person
 	cam->mode=CAMERA_VIEW;
 	}
 	// H.12: here, not in Camera::update (which runs before preupdate and would see last frame's pos).
@@ -1194,7 +1089,6 @@ bool Player::postMove(float etime){
 
                         int type=getLandc2(xx,zz,y+h);
                         if(type>=0&&((blockinfo[type]&IS_WATER)||blockinfo[type]&IS_LAVA)){
-                            //  foundWater=TRUE;
                             spos.x=xx+.5f;
                             spos.y=y+h+.5f;
                             spos.z=zz+.5f;
@@ -1204,7 +1098,7 @@ bool Player::postMove(float etime){
                                 Resources::getResources->soundEventProximity(AMBIENT_LAVA,spos);
                             }
                             foundProx=true;
-                        }//else
+                        }
                         // World::getWorld->terrain setColor:x,z,y+h)
                     }
                 }
@@ -1311,7 +1205,6 @@ bool Player::postMove(float etime){
             }else if((ppx==3||ppx==2||ppx==1)&&ppz==0){
                 Resources::getResources->soundEventBed(AMBIENT_GRASSBADLANDS,pos);
             }else
-           // printg("region: %d,%d\n",ppx,ppz);
          Resources::getResources->soundEventBed(isNight?AMBIENT_NIGHT:AMBIENT_OPEN,pos);
         }
     }
@@ -1329,13 +1222,12 @@ bool hitLadder=false;
 bool ladderExists=false;
 extern Vector colorTable[256];
 extern Vector tranDist;
-//extern Vector minTranDist;
 extern uint8_t blockColor[BLOCK_IDS][3];
 float poffsetx=0;
 float poffsetz=0;
 bool Player::vertc(){
     nest_count++;
-    if(nest_count>10){/*printg("hit nest limit");*/ nest_count--; return false;}
+    if(nest_count>10){ nest_count--; return false;}
 	Terrain* ter=world->terrain;
     float bot=pos.y-boxheight/2;
     float top=pos.y+boxheight/2;
@@ -1357,7 +1249,6 @@ bool Player::vertc(){
                         ladderExists=true;
                         
                     }
-                    // [ter updateChunks:x :z :y :TYPE_GRASS];
                     
                 }
             }
@@ -1386,7 +1277,11 @@ bool Player::vertc(){
                         const int ct=hh->type(sh_index(hh->n,cx,cz,cy));
                         if(ct<=0)continue;
                         const float cx0=x+cx*cs,cz0=z+cz*cs,cy0=y+cy*cs;
-                        Polyhedra cbox=makeBox(cx0-poffsetx,cx0+cs-poffsetx,cz0+cs-poffsetz,cz0-poffsetz,cy0,cy0+cs);
+                        const float bx0=cx0-poffsetx,bx1=cx0+cs-poffsetx,bz0=cz0-poffsetz,bz1=cz0+cs-poffsetz;
+                        // A cell apart from the player's box cannot collide: for two boxes the test's axes are x, y, z
+                        const Vector &lo=pbox.points[0],&hi=pbox.points[6];
+                        if(bx0>hi.x||bx1<lo.x||bz0>hi.z||bz1<lo.z||cy0>hi.y||cy0+cs<lo.y)continue;
+                        Polyhedra cbox=makeBox(bx0,bx1,bz1,bz0,cy0,cy0+cs);
                         if(!collidePolyhedra(pbox,cbox))continue;
                         const float rise=cy0+cs-bot;
                         if(!FLY_MODE&&!inLiquid&&minTranDist.y==0&&rise>0&&rise<=.5f){
@@ -1412,7 +1307,6 @@ bool Player::vertc(){
                 if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
                     
                     pbox2=makeRamp(bleft-poffsetx,bright-poffsetx,bback-poffsetz,bfront-poffsetz,bbot,btop,type%4);
-                   // NSLog(@"yop");
                     
                 }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
                    
@@ -1420,38 +1314,12 @@ bool Player::vertc(){
                     
                 }else if(blockinfo[type]&IS_LIQUID){
                     pbox2=makeBox(bleft-poffsetx,bleft+1-poffsetx,bback-poffsetz,bfront-poffsetz,bbot,bbot+getLevel(type)/4.0f);
+                }else if(blockinfo[type]&IS_DOOR){
+                    Terrain::DoorPanel p;
+                    if(!ter->doorBlocks(x,z,y,&p))continue;
+                    pbox2=makeBox(p.x0-poffsetx,p.x1-poffsetx,p.z1-poffsetz,p.z0-poffsetz,bbot,btop);
                 }else
                 pbox2=makeBox(bleft-poffsetx,bright-poffsetx,bback-poffsetz,bfront-poffsetz,bbot,btop);
-               /* int cx=x/CHUNK_SIZE;
-                int cy=y/CHUNK_SIZE;
-                int cz=z/CHUNK_SIZE;
-                
-                TerrainChunk* chunk;
-                hashmap_get(World::getWorld->terrain.chunkMap, threeToOne(cx,cy,cz),(any_t)&chunk);
-                if(!chunk){
-                    continue;                    
-                }
-                int vis=[chunk getVisibility:x :y :z];
-                for(int f=0;f<6;f++){                    
-                    if(vis&(1<<f)){
-                        pbox2.faces[f].sharedface=true;
-                    }else{
-                        pbox2.faces[f].sharedface=false; 
-                       // NSLog(@"a;sdkfj");
-                    }
-                }
-                Vector bp;
-                bp.x=bleft+.5f;
-                bp.z=bfront+.5f;
-                bp.y=bbot+.5f;
-                bp.x-=pos.x;
-                bp.y-=pos.y;
-                bp.z-=pos.z;*/
-               /* if(fabs(bp.x) <= (boxbase/2 + .5f)
-                &&                
-                fabs(bp.y) <= (boxheight/2 + .5f)                
-                &&                
-                fabs(bp.z) <= (boxbase/2 + .5f))*/
                 
                 if(collidePolyhedra(pbox,pbox2)){
                     if(trait_climbable(type)){   // K.2-1
@@ -1498,15 +1366,12 @@ bool Player::vertc(){
                         World::getWorld->terrain->updateChunks(x,z,y,TYPE_NONE);
                     }else if(type==TYPE_FLOWER){
                         continue;
-                    }else if(blockinfo[type]&IS_DOOR){
-                        continue;
                     }else if(blockinfo[type]&IS_PORTAL){
                         if(absf(v_length2(minTranDist))>.000000000001){
                             float eps=.000000000001;
                             int pt=type;
                             if(type==TYPE_PORTAL_TOP){
                                 pt=getLandc2(x,z,y-1);
-                               // printg("bot:  %f  y:  %d\n",bot,y);
                                 if(bot+.1f>y)pt=-1;
                             }
                             
@@ -1519,15 +1384,12 @@ bool Player::vertc(){
                             }else if(pt==TYPE_PORTAL4&&minTranDist.x<-eps){
                                 continue;
                             }
-                     //   printg("mtd: (%f, %f, %f) pt: %d\n",minTranDist.x,minTranDist.y,minTranDist.z,pt);
                         }
-                       // continue;
                     }
 
                     if(v_length2(minTranDist)>v_length2(minminTranDist)){
                         if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
                             
-                           // NSLog(@"points: %d   faces:%d",pbox2.n_points,pbox2.n_faces);
                         }
                        
                         
@@ -1536,7 +1398,6 @@ bool Player::vertc(){
                     }
                     
                     
-               // [ter updateChunks:x :z :y :TYPE_CRYSTAL];
                                    }
             }
         }
@@ -1549,6 +1410,7 @@ bool Player::vertc(){
             pos.y-=stepLift+.002f;
             if(v_length2(stepMtd)>v_length2(minminTranDist)){collided=stepType;minminTranDist=stepMtd;}
         }else{
+            eyeStepLift+=stepLift;
             if(vel.y<0)vel.y=0;
             onground=true;
             collided=0;   // the lift replaced the sideways push
@@ -1566,11 +1428,6 @@ bool Player::vertc(){
         
         if(!onIce&&!lastOnIce&&(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4)){//ugly hack to prevent stickage at bottom of ramps
             if(minminTranDist.y==0){
-               // float pytemp=pos.y-(int)pos.y;
-                //if(pytemp>0.92f&&pytemp<0.925f){
-                //printf("hit ramp mmtd: (%f,%f,%f)  player.y=%f\n",minminTranDist.x,minminTranDist.y,minminTranDist.z,pos.y);
-                //minminTranDist.y=.002763;
-                //}
             }
             
         }
@@ -1580,14 +1437,12 @@ bool Player::vertc(){
         NormalizeVector(&normal);
         float n=dotProduct(vel,normal);
         
-      //  NSLog(@"before-vel:(%f,%f,%f)  normal:(%f,%f,%f) dotp: %f",vel.x,vel.y,vel.z,normal.x,normal.y,normal.z,n);
         if(blockinfo[collided]&IS_LAVA){
             
             takeDamage(.08f,DEATH_LAVA);
             n*=1.8;
             
             Resources::getResources->playSound(S_LAVA_BURN);
-            printg(@"n:%f",n);
             if(minminTranDist.y>0){
                 if(n>-10&&n<0)n=-5;
                 jumping=false;
@@ -1596,7 +1451,6 @@ bool Player::vertc(){
         if(trait_bouncy(collided)){   // K.2-1
             n*=2;
               Resources::getResources->playSound(S_BOUNCE);
-            printg(@"n:%f vel.y:%f",n,vel.y);
 
             if(minminTranDist.y>0){
                 
@@ -1607,12 +1461,8 @@ bool Player::vertc(){
         
         Vector vel2=v_mult(normal,n);
         
-       // if(!onIce&&!lastOnIce){
-       // if(collided==)
             vel=v_sub(vel,vel2);
         
-           // NSLog(@"after-vel:(%f,%f,%f)  vel2:(%f,%f,%f)",vel.x,vel.y,vel.z,vel2.x,vel2.y,vel2.z);
-       // }
         if(minminTranDist.y>0&&(vel.y<=0||(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4))){
             
            
@@ -1620,13 +1470,10 @@ bool Player::vertc(){
             if(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4){
                 if(collided>=TYPE_ICE_RAMP1&&collided<=TYPE_ICE_RAMP4){
                     onIce=true;
-                    //onIceRamp=TRUE;
                 }
                 if(absf(lpos.y-pos.y)<.1f||(collided<TYPE_ICE_RAMP1||collided>TYPE_ICE_RAMP4)){
                     if(!onIce){
                         onramp=true;
-                        //NSLog(@"hit");
-                       // vel.y=0;
                         onground=true;
                         
                     }
@@ -1636,8 +1483,6 @@ bool Player::vertc(){
                 
             }else{
                 if(!onIce){
-                    //NSLog(@"t.t2");
-                   // vel.y=0;
                     onground=true;
                 }
                 
@@ -1658,11 +1503,6 @@ bool Player::vertc(){
        
        
       
-        //pbox=makeBox(left,right,back,front,bot,top);
-        
-        
-       // printg("collison recursion nest count: %d  type:%d\n",nest_count,collided);
-        
         vertc();
         
         
@@ -1673,33 +1513,17 @@ bool Player::vertc(){
     }
     if(nest_count==1){
         testbox=makeBox(left,right,back,front,bot,top);
-      /*  if(onIce){
-            printg("-");
-            
-        }else printg(".");
-        */
         if(onIce){
-            //onramp=false;
-            //NSLog(@"hit");
-            // vel.y=0;
-            //onground=false;
             
         }
 
-       // printg("on ramp!\n");
     if((climbing&&vspeed!=0&&!ladderExists)||ladderExists==false){
-        if(climbing&&!ladderExists&&vspeed>0){
-            // vel.y=GRAVITY*-0.2f;
-            printg(@"dismount");
-        }
-       // printg("dismounting ");
         climbing=false;
         
         
     }
     
     if(!endClimb&&hitLadder){
-       // NSLog(@"hitladder");
         if(speed<0&&!climbing)
             climbing=false ;
         else if(!inLiquid){
@@ -1711,137 +1535,12 @@ bool Player::vertc(){
     }
     endClimb=false;
         
-       // printg("vspeed=%f speed=%f  hit ladder:%d and ",vspeed,speed,hitLadder);
-        //if(climbing)printg("climbing\n");
-        //else printg("not climbing\n");
     }
     
     
     nest_count--;
 	return collided;
     
-    /*
-	int bh=(int)floorf(bot/BLOCK_SIZE);
-	int th=(int)floorf(top/BLOCK_SIZE);
-   
-	
-	left=pos.x-boxbase/2;
-	right=pos.x+boxbase/2;
-	front=pos.z-boxbase/2;
-	back=pos.z+boxbase/2;
-	float ddirx[4]={
-        left,right,right,left
-    };
-	int underBlocksx[4];
-	int underBlocksz[4];
-	underBlocksx[0]=(int)(left);
-	underBlocksz[0]=(int)(front);
-	underBlocksx[1]=(int)(right);
-	underBlocksz[1]=(int)(front);
-	underBlocksx[2]=(int)(right);
-	underBlocksz[2]=(int)(back);
-	underBlocksx[3]=(int)(left);
-	underBlocksz[3]=(int)(back);
-	const float PUSH=boxbase/4;
-	left+=PUSH;
-	right-=PUSH;
-	front+=PUSH;
-	back-=PUSH;
-	int overBlocksx[4];
-	int overBlocksz[4];
-	overBlocksx[0]=(int)roundf(left/BLOCK_SIZE-.5f);
-	overBlocksz[0]=(int)roundf(front/BLOCK_SIZE-.5f);
-	overBlocksx[1]=(int)roundf(right/BLOCK_SIZE-.5f);
-	overBlocksz[1]=(int)roundf(front/BLOCK_SIZE-.5f);
-	overBlocksx[2]=(int)roundf(right/BLOCK_SIZE-.5f);
-	overBlocksz[2]=(int)roundf(back/BLOCK_SIZE-.5f);
-	overBlocksx[3]=(int)roundf(left/BLOCK_SIZE-.5f);
-	overBlocksz[3]=(int)roundf(back/BLOCK_SIZE-.5f);
-	
-//	int mx=(int)nearbyintf(pos.x/BLOCK_SIZE-.5f);
-	//int mz=(int)nearbyintf(pos.z/BLOCK_SIZE-.5f);
-	
-	if(vel.y<0){
-		
-		for(int i=0;i<4;i++){	
-			
-            int type=[ter getLand:underBlocksx[i] :underBlocksz[i] :bh];
-            int type2=[ter getLand:underBlocksx[i] :underBlocksz[i] :bh+1];
-            if(type2==TYPE_WATER||type2==TYPE_LAVA)inLiquid=TRUE;
-			if(type<=0||(type2>0&&type2!=TYPE_WATER&&type2!=TYPE_LAVA)){
-			   // NSLog(@"dcvc(%d,%f)",[ter getLand:overBlocksx[i] :overBlocksz[i] :bh],vel.y);
-
-				continue;
-			}
-            if(type==TYPE_WATER||type==TYPE_LAVA){
-                inLiquid=TRUE;
-                continue;
-            }
-            float h=BLOCK_SIZE*(bh+1);
-			//[ter setLand:underBlocksx[i] :underBlocksz[i] :bh :STONE];
-            if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
-               // float rtop=h;
-                float rbot=bh;
-                float pct=ddirx[i]-underBlocksx[i];
-                if(pct<0)pct=0;
-                if(pct>1)pct=1;
-                
-                h=rbot+pct;
-                
-                printg(@"bot:%f  rbot:%f h:%f",bot,rbot,h);
-               
-            }
-				
-			//NSLog(@"%f %f",bot,h);
-			if(pos.y-boxheight/2<=h&&((lpos.y-boxheight/2)>=h)||(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4)){
-				if(jumping){
-					Resources::getResources->playSound(SOUND_LAND];			
-				}
-				jumping=FALSE;
-                //NSLog(@"vc(%d,%f)",i,vel.y);
-
-                if(climbing){
-                    climbing=FALSE;
-                    endClimb=TRUE;
-                }
-				pos.y+=h-(pos.y-boxheight/2)+.001f;
-				//	NSLog(@"vel.y:%f",vel.y);
-				bot=pos.y-boxheight/2;
-				vel.y=0;
-				break;
-			}		
-		}
-	}else{
-		 
-
-		for(int i=0;i<4;i++){	
-            int type2=[ter getLand:underBlocksx[i] :underBlocksz[i] :bh];
-            if(type2==TYPE_WATER||type2==TYPE_LAVA){
-                inLiquid=TRUE;
-            }
-            
-            int type=[ter getLand:overBlocksx[i] :overBlocksz[i] :th];
-			if(type>0){
-				if(type2==TYPE_WATER||type2==TYPE_LAVA){
-                    inLiquid=TRUE;
-                    continue;
-                }
-				float h=BLOCK_SIZE*(th);	
-				if(top>=h&&lpos.y+boxheight/2<=h){
-					
-					pos.y=lpos.y;
-					
-					//NSLog(@"vel.y:%f",vel.y);
-					top=pos.y+boxheight/2;
-					vel.y=0;
-					break;
-				}		
-			}
-			
-		}
-	}*/
-	
-	
 }
 
 bool Player::checkCollision(){
@@ -1852,7 +1551,7 @@ bool Player::checkCollision(){
 	float bot=pos.y-boxheight/2;
 	int bh=(int)floorf(bot/BLOCK_SIZE);
 	for(int k=0;k<2;k++){
-		int ih=bh+k;//[ter getHeight:bx :bz];
+		int ih=bh+k;
 		for(int i=0;i<3;i++){
 			for(int j=0;j<3;j++){
 				int cx=i+bx-1;
@@ -1885,9 +1584,9 @@ void Player::groundPlayer(){
 }
 // FM.2: is the player's box inside something vertc() would push it out of? Only the blocks the
 // box overlaps (checkCollision()'s 3x3 would also count a wall beside the player). Liquids,
-// flowers, doors, portals, golden cubes and ladders/vines don't count, so leaving noclip under
+// flowers, open doors, portals, golden cubes and ladders/vines don't count, so leaving noclip under
 // water stays under water.
-bool Player::boxBlocked(float pad){
+bool Player::boxBlocked(float pad,bool doors){
     float bot=pos.y-boxheight/2;
     float top=pos.y+boxheight/2;
     for(int x=(int)floorf(pos.x-boxbase/2-pad);x<=(int)floorf(pos.x+boxbase/2+pad-.001f);x++){
@@ -1895,7 +1594,11 @@ bool Player::boxBlocked(float pad){
             for(int y=(int)floorf(bot);y<=(int)floorf(top-.001f);y++){
                 int type=getLandc2(x,z,y);
                 if(type<=0)continue;
-                if(blockinfo[type]&(IS_LIQUID|IS_DOOR|IS_PORTAL))continue;
+                if(blockinfo[type]&(IS_LIQUID|IS_PORTAL))continue;
+                if(blockinfo[type]&IS_DOOR){
+                    Terrain::DoorPanel p;
+                    if(!doors||!world->terrain->doorBlocks(x,z,y,&p)||!touches(p.x0,p.x1,p.z0,p.z1,y,y+1,pad))continue;
+                }
                 if(type==TYPE_FLOWER||type==TYPE_GOLDEN_CUBE||trait_climbable(type))continue;   // K.2-2: climbables pass
                 if(type==TYPE_CUSTOM&&!hostOverlaps(world->terrain,x,z,y,pos.x-boxbase/2-pad,pos.x+boxbase/2+pad,pos.z-boxbase/2-pad,pos.z+boxbase/2+pad,bot,top))continue;
                 return true;
@@ -1905,10 +1608,11 @@ bool Player::boxBlocked(float pad){
     return false;
 }
 // FM.2: leaving noclip inside solid pops straight up to air. Not groundPlayer(): its first loop
-// drops the player to the floor, which would snap a mid-air exit down.
+// drops the player to the floor, which would snap a mid-air exit down. A shut door doesn't count: vertc() pushes the
+// player off its panel sideways, not two blocks up onto its top.
 void Player::unstick(){
     bool moved=false;
-    while(boxBlocked()&&pos.y<=T_HEIGHT+36){
+    while(boxBlocked(0,false)&&pos.y<=T_HEIGHT+36){
         pos.y+=1;
         moved=true;
     }
@@ -1983,8 +1687,6 @@ static int icesound=0;
 
 
 void Player::move(float etime){
-//	Terrain* ter=world.terrain;
-	
 	
 	bool last=lastInLiquid=inLiquid;
     lastOnIce=onIce;
@@ -1996,7 +1698,6 @@ void Player::move(float etime){
     vel.x+=accel.x*etime;
     vel.y+=accel.y*etime;
     vel.z+=accel.z*etime;
-  //  NSLog(@"vel(%f,%f,%f) acc(%f,%f,%f)",vel.x,vel.y,vel.z,accel.x,accel.y,accel.z);
 
     if(climbing&&vel.y>CLIMB_SPEED)vel.y=CLIMB_SPEED;
     if(climbing&&vel.y<-CLIMB_SPEED)vel.y=-CLIMB_SPEED;
@@ -2005,13 +1706,11 @@ void Player::move(float etime){
         if(vel.z>.30f)vel.z=.30;
         if(vel.x<-.30f)vel.x=-.30f;
         if(vel.z<-.30f)vel.z=-.30f;
-       // NSLog(@"vel.y: %f",vel.y);
     }
     if(onground){
         if(absf(vel.x)>.1f||absf(vel.z)>.1f)
         walkCount+=etime;
         float vv2=sqrtf(vel.x*vel.x+vel.z*vel.z);
-        //printg("(%f,%f)\n",vv2,vel.z);
         if(walkCount>.35+(6.0f-vv2)/12.0f){
             
           
@@ -2027,23 +1726,13 @@ void Player::move(float etime){
             walkCount=0;
 
         }
-        /*if(absf(vel.x)<.0001)vel.x=0;
-        if(absf(vel.z)<.0001)vel.z=0;
-        if(vel.y<-.0000000000001){
-            vel.y=-.001;
-             //NSLog(@"STOP RIGHT THERE");
-        }*/
-        
-       
         
     }
        
     
     float mag=0;
     mag=sqrt(v_length2(vel));
-   // NSLog(@"speed: %f, hspeed: %f",accel.z, hspeed);
     extern int flamecount;
-    //if(flamecount%2==0)vel.y=0;
 	pos.y+=vel.y*etime;
     pos.x+=vel.x*etime;
 	pos.z+=vel.z*etime;
@@ -2055,7 +1744,6 @@ void Player::move(float etime){
     vertc();
     
     if(inLiquid)onIce=false;
-   // if(onground)NSLog(@"grounded sucka");
     static float iceTimer=.15f;
     if(!onIce&&!lastOnIce){
         if(icesound!=0){
@@ -2118,25 +1806,15 @@ void Player::move(float etime){
             iceTimer=.15f;
             lastOnIce=true;
         }
-        //Vector dir=v_sub(pos,lpos);
         float dp=dotProduct(lvel,vel);
         if(dp>0){
         NormalizeVector(&vel);
         vel.x*=mag;
         vel.z*=mag;
         vel.y*=mag;
-       // vel=dir;
         }else{
-             //vel=v_div(v_sub(pos,lpos),etime);
         }
-       // NSLog(@"icy");
-        //if(!onground)NSLog(@"wtf");
     }else if(!onground){
-       /* Vector vel2=v_div(v_sub(pos,lpos),etime);
-        if(v_length2(vel2)<v_length2(vel)){
-            vel=vel2;
-        }*/
-       // if(onground)
        
     }else{
         if(onground&& accel.x==0&&accel.z==0&&v_length2(v_sub(pos,lpos))<.002&&mag<2){
@@ -2144,11 +1822,9 @@ void Player::move(float etime){
             vel.x=0;
             vel.z=0;
             vel.y=0;
-           // printg("stopping\n");
         }
        // 
     }
-	//[self horizc];
     if(last){
         jumping=false;
     }
@@ -2175,8 +1851,6 @@ void Player::move(float etime){
 
 	dirv.x=cosYaw;
 	dirv.z=sinYaw;	
-    //  NormalizeVector(&blah);
-    
     
     type=World::getWorld->terrain->getLand(pos.x +dirv.x/5.3f
                                               ,pos.z +dirv.z/5.3f
@@ -2187,7 +1861,6 @@ void Player::move(float etime){
             pos.x=pos.x+dirv.x/5.3f;
             pos.z=pos.z+dirv.z/5.3f;
             inPortal=true;
-            printg("entering portal (%d, %d, %d)  ", (int)pos.x,(int)(pos.y+boxbase/2),(int)pos.z);
             Resources::getResources->playSound(S_ENTER_PORTAL);
             Vector2 ret=World::getWorld->terrain->portals->enterPortal(pos.x
                                              ,pos.y+boxbase/2
@@ -2211,14 +1884,10 @@ void Player::move(float etime){
             vel.z=ret.z2;
             MpWorld::intentMine(pos.x,pos.z,pos.y);   // MP.4: the exit clears room, and says so in a session
             MpWorld::intentMine(pos.x,pos.z,pos.y-1);
-            printg("exiting at:(%d, %d, %d) \n",(int)pos.x,(int)(pos.y+boxbase/2),(int)pos.z);
             
         }
     }else inPortal=false;
     
-	//[self horizc];
-		
-   
 	if(pos.y <-10){ //darn, popped out of bounds
 		pos.y=T_HEIGHT+3;
         vel.y=0;
@@ -2245,14 +1914,11 @@ void Player::render(){
         // (was glDisable/glEnable(GL_CULL_FACE) around it; drawCube sets its own colour).
         R::State noCull = { R::B_ALPHA, true, true, false, 0.0f, 0.0f };
         R::setState(noCull);
-	//glScalef(0, <#float y#>, <#float z#>)
         R::mv().push();
       
-        //Graphics::drawCube(bx,by,bz,TYPE_GRADIENT,1);
         Graphics::drawCube(bx,by,bz,TYPE_CLOUD,-1);
        
         R::mv().pop();
-	//[Graphics drawTexCube:bx:by:bz:boxbase:Resources::getResources->getTex:0]];
 
         noCull.cull = true;
         R::setState(noCull);
@@ -2278,7 +1944,6 @@ void Player::render(){
 							  ,(touches[i].preview.z+touches[i].previewcell[2]*cs)*BLOCK_SIZE
 							  ,touches[i].previewtype
                               ,pd);
-                //printg("%d:(%d,%d)\n",i,touches[i].preview.x,touches[i].preview.z);
             }
         }
 		

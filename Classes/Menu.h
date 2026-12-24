@@ -162,14 +162,7 @@ public:
     void a_deleteConfirm();
     Menu();
     
-	//CGRect rcam
 };
-/*
-@property(nonatomic,assign) int loading;
-@property(nonatomic,assign) BOOL showsettings;
-@property(nonatomic,readonly) statusbar* sbar;
-@property(nonatomic,readonly) WorldNode* selected_world;
-*/
 
 #endif
 

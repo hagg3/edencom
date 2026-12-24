@@ -51,7 +51,8 @@ public:
     // Puts slot i in the hand (Hud::applyHand). false: out of range, empty, or the item is refused (a mod
     // block this world lacks: applyHand has shown the toast); the selection is then unchanged.
     bool select(int i);
-    // The next (dir > 0) / previous slot that can be held, wrapping; empty and unavailable slots are skipped.
+    // The next (dir > 0) / previous slot that can be held, wrapping; empty and unavailable slots are skipped. With an
+    // empty hand (MODE_NONE, which hides the bar) it takes the selected slot again instead of stepping.
     bool scroll(int dir);
     // The hand changed outside the bar. With a picker target: the item lands there (swapping with the slot
     // that already held it). Else smart replace (H2): the slot holding exactly this item is selected, else

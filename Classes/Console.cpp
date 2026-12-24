@@ -198,7 +198,8 @@ std::string mdValues(const CvarRec& r) {
         for (size_t i = 0; i < r.opts.size(); ++i) s += (i ? ", " : "") + r.opts[i];
         return s;
     }
-    default: return r.lname.compare(0, 5, "keys.") == 0 ? "a key name, or none" : "text";
+    default: return r.lname.compare(0, 5, "keys.") == 0 ? "a key name, or none"
+                  : r.lname.compare(0, 4, "pad.") == 0 ? "a button name, or none" : "text";
     }
 }
 
@@ -273,6 +274,24 @@ bool keySet(int tag, const char* text) {
 }
 void keyReset(int tag) { eden_keybind_set(tag, eden_keybind_default(tag)); }
 
+const char* padText(int tag) {
+    const char* l = eden_padbind_code_label(eden_padbind_get(tag));
+    return *l ? l : "none";
+}
+bool padSet(int tag, const char* text) {
+    const std::string t = squash(text);
+    int code = EDEN_PAD_NONE;
+    if (t != "none" && t != "unbound") {
+        for (code = 0; code < EDEN_PAD_CODES; ++code) {
+            const char* l = eden_padbind_code_label(code);
+            if (*l && squash(l) == t) break;
+        }
+    }
+    eden_padbind_set(tag, code);
+    return eden_padbind_get(tag) == code;
+}
+void padReset(int tag) { eden_padbind_set(tag, eden_padbind_default(tag)); }
+
 void bridgeSettings() {
     const int n = eden_settings_count();
     for (int i = 0; i < n; ++i) {
@@ -314,6 +333,19 @@ void bridgeSettings() {
         c.getText = keyText;
         c.setText = keySet;
         c.reset = keyReset;
+        addCvar(c);
+    }
+    for (int i = 0; i < eden_padbind_count(); ++i) {
+        Cvar c = {};
+        const std::string name = std::string("pad.") + eden_padbind_action(i);
+        c.name = name.c_str();
+        c.label = c.help = eden_padbind_label(i);
+        c.kind = KIND_TEXT;
+        c.apply = APPLY_LIVE;
+        c.tag = i;
+        c.getText = padText;
+        c.setText = padSet;
+        c.reset = padReset;
         addCvar(c);
     }
 }
@@ -1022,6 +1054,7 @@ std::string cvarSet(int i, const char* text, std::string* note) {
         if (!c.setText || !c.setText(c.tag, t.c_str())) {
             if (r.lname == "world.name") return "world.name needs 1 to 49 characters in an open world";
             if (r.lname.compare(0, 5, "keys.") == 0) return "Not a key name: " + t + " (try F1, Space, LShift, `, or none)";
+            if (r.lname.compare(0, 4, "pad.") == 0) return "Not a button that can be bound: " + t + " (try A, LB, RT, D-pad up, or none)";
             return r.name + " can't take that";
         }
         break;
@@ -1098,6 +1131,9 @@ Completion complete(const std::string& line) {
         case ARG_KEY:
             for (int code = 1; code < 512; ++code) { const char* l = eden_keybind_code_label(code); if (l && *l) cand.push_back(l); }
             break;
+        case ARG_BUTTON:
+            for (int code = 0; code < EDEN_PAD_CODES; ++code) { const char* l = eden_padbind_code_label(code); if (*l) cand.push_back(l); }
+            break;
         default: break;
         }
     };
@@ -1114,6 +1150,7 @@ Completion complete(const std::string& line) {
                 if (v->c.kind == KIND_TOGGLE) { cand.push_back("on"); cand.push_back("off"); }
                 else if (v->c.kind == KIND_ENUM) for (const std::string& s : v->opts) cand.push_back(s);
                 else if (v->lname.compare(0, 5, "keys.") == 0) addKinds(ARG_KEY);
+                else if (v->lname.compare(0, 4, "pad.") == 0) addKinds(ARG_BUTTON);
             }
         }
     }

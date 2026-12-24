@@ -135,6 +135,7 @@ struct ModsImpl {
     GLW::RowList rl;
     GLW::Label pageTitleL, pageNote;
     std::string shownNote;
+    int pageRow = -1;                         // >= 0: the next layout scrolls to this row and highlights it
     int choiceRow;                            // >= 0: the page shows that choice setting's radio rows
     float noteY;
     std::string pageTitleText, shownPageTitle;
@@ -426,7 +427,7 @@ struct ModsImpl {
         const int row = choiceRow;
         choiceRow = -1;
         buildPage();
-        rl.showRow(row);
+        pageRow = row;
     }
     // What the player changed on the page since the last call.
     void drainPage() {
@@ -444,7 +445,7 @@ struct ModsImpl {
                 choiceRow = row;
                 buildPage();
                 const int n = (int)pagePack.settings[(size_t)row].options.size();
-                for (int k = rl.count() - n; k < rl.count(); k++) if (rl.row(k).on) rl.showRow(k);
+                for (int k = rl.count() - n; k < rl.count(); k++) if (rl.row(k).on) pageRow = k;
                 return;
             }
             else saveRow(row);
@@ -673,7 +674,15 @@ static void mm_layout(ModsImpl* d) {
         d->noteY = rf.rail.origin.y + d->pageNote.height();
         const float top = rf.content.origin.y + rf.content.size.height, bottom = d->noteY + pad;
         d->pageContent = CGRectMake(x, bottom, w - barColumn(18) - barColumn(4), std::max(d->pitch, top - bottom));
-        d->rl.layout(d->pageContent, CGRectMake(rf.bar.origin.x, bottom, rf.bar.size.width, d->pageContent.size.height));
+        const CGRect pageBar = CGRectMake(rf.bar.origin.x, bottom, rf.bar.size.width, d->pageContent.size.height);
+        d->rl.layout(d->pageContent, pageBar);
+        if (d->pageRow >= 0) {
+            CGRect r;
+            d->rl.showRow(d->pageRow);
+            d->rl.layout(d->pageContent, pageBar);
+            if (d->rl.rowRect(d->pageRow, &r)) Focus::restart(&d->rl, &r);
+            d->pageRow = -1;
+        }
         const float tw = std::max(osPt(60), (float)(rf.titlebar.size.width - 2.0f * (d->back.rect().size.width + gap)));
         const std::string titleKey = d->pageTitleText + "|" + std::to_string((int)(txt(TXT_TITLE) * 10.0f)) + "|" + std::to_string((int)tw);
         if (titleKey != d->shownPageTitle) {
@@ -958,7 +967,9 @@ void ModsMenu::render() {
     if (!d->open) return;
     mm_layout(d);
     Graphics::kitState();
-    Focus::screen(this);   // UX.7
+    Focus::screen(d->page ? (const void*)&d->rl : this);   // UX.7: the settings page is a screen of its own
+    if (!d->page && d->tab == TAB_INSTALLED) Focus::hint(Focus::PAD_X, d->shownToggle.c_str(), &d->toggle);
+    else if (!d->page) Focus::hint(Focus::PAD_X, d->shownInstall.c_str(), &d->install);
 
     fill(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, kScrim);
     bevel(d->panel, BEVEL_WINDOW);

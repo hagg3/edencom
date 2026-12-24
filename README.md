@@ -39,7 +39,7 @@ Default controls on desktop (rebindable in Settings):
 | Crouch / fly down | Ctrl |
 | Sprint / walk | Shift / Alt |
 | Hotbar | Mouse wheel, or 1–9 |
-| Block / colour picker | E / C |
+| Block / colour picker | Q / C |
 | Fire | F |
 | Fly mode | V |
 | Menu | Esc |

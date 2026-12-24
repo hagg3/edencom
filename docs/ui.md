@@ -238,12 +238,10 @@ Responsibilities:
   liquid below level 4, not inside the player), unpainted `TYPE_STEEL` through `buildBlock`, plus a
   record with an empty script and `flags` 0 — refused with a toast at 512 per world. No prompt on
   placing: tap it again to write the script. The skin is docs/rendering.md's.
-  **Pushing a command block (D.4c, `Classes/CmdScript.{h,cpp}`):** a build tap with a *block* armed
-  (not a tool, not holding a creature) whose `FC_DESTROY` hit is a command block runs its script —
-  `CmdScript::tap`, checked in `Player::processInput` right after the tool branch — plays the door
-  sound (the 2026 game's), and builds nothing. A tap on a block whose script is still running (a
-  `wait`) does nothing. SIGN armed still hangs a sign on it, CMD armed still edits it. The
-  hold-to-act pulse re-presses every 200 ms while held, like a held build. The language and every
+  **Pushing a command block (D.4c, `Classes/CmdScript.{h,cpp}`):** the *Use* action
+  (player-input-camera.md "Use") on one runs its script (`CmdScript::press`) and plays the door
+  sound (the 2026 game's). Using a block whose script is still running (a
+  `wait`) does nothing. A build tap on it builds against it; SIGN armed hangs a sign on it, CMD armed edits it. The language and every
   rule Emod chose where cmd.html is silent: the header comment of `CmdScript.h`;
   docs/eden-file-format.md "Command-block scripts".
   **Multi-line prompts (D.4b):** `GLDialog::prompt(..., lines)` / `GLW::TextField::setLines(n)`
@@ -291,7 +289,7 @@ Responsibilities:
 them — the ordering in `World::update` is the arbitration.
 
 **Crosshair.** `Hud::render` draws a gapped dark+light cross at the screen centre after `sb->render()` when
-Settings › Interface › Crosshair (`eden_get_crosshair()`) is on (default ON on keyboard+mouse, OFF on touch: seeded once from the input profile, FT.13), `mode` is not `MODE_NONE`/`MODE_PICK_BLOCK`/
+Settings › Interface › Crosshair (`eden_get_crosshair()`) is on (default ON on keyboard+mouse, OFF on touch: seeded once from the input profile, FT.13), `mode` is not `MODE_NONE` (unless the *Use* hint shows)/`MODE_PICK_BLOCK`/
 `MODE_PICK_COLOR`, and no picker is fading (`at2`/`at3`). Camera mode and `hideui` return earlier, so it is hidden there too.
 
 ### Block icon (`Classes/BlockIcon.{h,cpp}`, UX.8-1/-2)
@@ -352,8 +350,8 @@ Nine slots per world; the strip and its interaction are the next two sections.
   target** set (`setPickerTarget`, for UX.8-5's re-select) the item lands in the target and, if another slot held
   it, the two swap. A new place that changes the hand must call `noteHand()`.
 - `Hotbar::select(i)` (the keys go through `eden_hotbar_key`, see UX.8-5) refuses an empty slot; `scroll(dir)` (wheel, pad
-  shoulders, d-pad left/right) steps to the next slot `handAvailable` accepts, wrapping. `selected()` is -1 when the
-  hand matches no slot.
+  shoulders) steps to the next slot `handAvailable` accepts, wrapping; with an empty hand
+  (`MODE_NONE`) it takes the selected slot again instead. `selected()` is -1 when the hand matches no slot.
 - **Persistence** is the sidecar `Worlds/<id>/hotbar.json` (`docs/save-load.md`), read in
   `FileManager::finishLoadOnMain`, written by `saveIfDirty()` after a world save and in `World::exitToMenu`. A bar
   read from the world's own file puts its selected slot back in the hand with the mode kept; a world without one
@@ -371,7 +369,7 @@ Nine slots per world; the strip and its interaction are the next two sections.
   at an end mean more slots). Sized from the free width, never from the profile name.
 - **Look**: dark plate, 2u `#646464` keyline, 2u hard shadow; the selected cell is lifted 2u with a 3u lime ring
   (dim lime while the hand is mine/burn). Icons are `BlockIcon` (block + colour chip, swatch, tool art, dim `+`);
-  a slot `handAvailable` refuses is dimmed. Desktop cells carry the live binding of `hotbarN` as a key hint.
+  a slot `handAvailable` refuses is dimmed. Desktop cells carry the live binding of `hotbarN` as a key hint; while a controller is in use the number goes, and a slot with a button of its own shows its picture instead.
 - **Name label** 1.5 s after a selection change (not on the first frame of a world), above (desktop) / below (touch)
   the strip: `Hotbar::label` ("Stone ramp 1", "Sign", "Colour 12", painted adds " (colour N)").
 - **Hidden** with F1, camera mode, the pause menu, and under a picker when the picker panel (`rpaintframe`)
@@ -728,14 +726,16 @@ top screen drew last frame.
 - **Opting in is one call** at the top of a screen's `render()`: `GLW::Focus::screen(this, &defaultButton)`.
   The last `screen()` call of a frame wins (painter's order), so a `GLDialog` over a screen, or Settings
   over the pause column, takes the focus without the screen under it knowing. Controls drawn under another
-  owner are not focusable and not hovered. `keys = false` (the Console) gives hover only: its code field
-  owns Tab and the arrows. Wired: home, My Worlds, About, Settings (+ Keys), New World, World Properties,
-  Mods, Get Worlds, the server list, its form and Connecting window, `GLDialog`, the pause menu, the Console.
+  owner are not focusable and not hovered. `keys = false` (the Console) gives the keyboard hover only: its code
+  field owns Tab and the arrows. A controller navigates it like any other screen. Wired: home, My Worlds, About, Settings (+ Keys), New World, World Properties,
+  Mods, Get Worlds, the server list, its form and Connecting window, `GLDialog`, the pause menu, the Console, and the block and colour pickers (controller only, below).
 - **Keys** (from `Input_native.cpp`, only while the cursor is free and a keys screen is up; they then win
   over play bindings such as Space = jump): Tab / Shift-Tab step through the stops, sorted top to bottom
   then left to right; a list's rows, a `TabRail` and an `IconRail` are **one stop each**, entered at the
-  selected member. Arrows go to the nearest control that way; inside a list Up/Down also **select** the row
-  and scroll at the edge (then leave the list when there is no more to show); Left/Right on a `Slider`
+  selected member. Arrows go to the nearest control that way, one on the same line first; a list or tab strip is entered at its
+  selected member. Inside a list Up/Down take the next line, **select** a list row (a row already selected is not
+  tapped: that would open it) and scroll at the edge (then leave the list when there is no more to show), and
+  Left/Right stay on the line; Left/Right on a `Slider`
   changes the value. **Return** activates a focused button, otherwise the screen's default button
   (Play, Join, Save, Download, Resume, a prompt's or a one-button dialog's button 0); **Space** activates
   the focused control. A two-button confirm has **no** Return default (Delete / Cancel needs a focused
@@ -752,12 +752,26 @@ top screen drew last frame.
   left of it (that is how Up/Down know which list to scroll): draw a list's rows before its `ScrollView`.
   A row a screen draws itself (the server list) calls `GLW::Focus::row()` after its background.
 - **The ring** is 2u of `--eden-green-700`, 2u outside the control (inside a list row), drawn by the
-  control's own `render()`. It shows only after a navigation key and goes at the next click or touch.
+  control's own `render()`. It shows only after a navigation key and goes at the next click or touch. While a
+  controller is in use it shows as soon as a screen opens: on the field with the caret, else the default button,
+  else the first stop, without tapping or selecting anything.
+- **A controller** feeds the same model from `gamepad_menu_tick()` (`Input_native.cpp`); no screen has pad code. The
+  D-pad or left stick is the arrows (repeating after 0.4 s, 10 a second), A is Space (never Return, so it can't press
+  what is not highlighted), LB / RB are `K_PREVTAB` / `K_NEXTTAB` (the topmost tab strip, no wrap), and the right stick
+  scrolls through `eden_ui_take_scroll()`. Its highlight never goes out while a screen is up:
+  - It starts on the caret, else the control `Focus::screen()`'s `first` names, else the default button, else the top of
+    the list. A dialog with two buttons or a danger button starts on its last one, the safe one.
+  - Leaving a screen puts it back on the control that opened it (`Focus` keeps the owners under the current one).
+  - A screen that shows something else under the same owner (a tab, a page of choices, the next dialog) calls
+    `Focus::restart(owner, at)`: `at` is the row to highlight, none = the top.
+  - A control that goes away hands it to the nearest one left in its list.
+  - Arriving on a text field does not start typing (a phone would raise its keyboard); A does. New World and the server
+    form don't take the caret on open, and the Console's buttons don't give it back.
 - **Hover** is a TINT wash (lime; white on a toned button) in each control's `render()` while
   `eden_ui_pointer()` reports the mouse inside its hit box: cursor free, no button down, last input not a
   finger. Pressed, selected and disabled controls do not tint.
 - **Touch shows neither.** On the touch input profile (`GLW::touchFloor() > 0`) there is no ring, no tint
-  and the keys are not consumed.
+  and the keys are not consumed, except that a controller in use (`eden_pad_in_use()`) brings the ring and keys back.
 - `Focus::frame()` runs once a frame from `eden_native_input_tick()` (before `World::update`): it swaps the
   collected list in, ends a pending tap, then acts on queued keys. A harness mode that does not run the
   input tick (`--shot`) therefore draws no ring and no tint, except its `menu-focus` page, which steps the
@@ -765,9 +779,66 @@ top screen drew last frame.
 - Gate: `--ui-selftest` (pointer: hover counts, Tab order on My Worlds, wrap, arrows move
   `selected_world` and scroll, dialog focus, Tab cycles, the New World field, Settings Space/Right, Return
   plays; `--touch-profile`: zero rings, zero tints, keys untouched). Headless has no pixels, so the touch
-  leg asserts the kit's ring/tint draw counters (`Focus::debugCounts`) rather than a pixel.
-- Not done: the block/colour pickers and the HUD's own buttons are not kit screens and have no
-  focus or hover.
+  leg asserts the kit's ring/tint draw counters (`Focus::debugCounts`) rather than a pixel. `--gamepad-selftest` sweeps
+  every screen with a virtual controller: the D-pad must reach every control that registers, the hint bar must be clear of
+  them all, and B must leave. A new
+  row in `Menu.cpp`'s `kScreens[]` fails it until the sweep's `kOpen[]` can open it.
+- **The pickers** (`Hud::renderBlockScreen` / `renderColorPickScreen`) register their cells with `Focus::button`
+  (ring outside the cell) under `keys = false`, so the keyboard and mouse keep their own picker controls. The
+  highlight opens on the current block or colour. A is the usual synthetic tap on the cell, so `handlePick*` runs
+  unchanged. `Focus::sideways` hands Left / Right to `Hud::pickerSideways`: off a row's end the block picker turns
+  its page and the highlight enters from the other side. During Block-TNT's second pick only the cells it takes are
+  registered. LT / RT turn pages and X puts the highlighted cell in the slot being chosen for, else the selected one
+  (`Hud::pickerAssignFocused`; into the selected slot it also becomes the hand); B or Y closes.
+- Not done: the HUD's own buttons are not kit screens and have no focus or hover.
+
+### Button pictures and the hint bar
+- **Pictures** are cells of `media/ui/pad_glyphs.png` (`port/tools/pad-glyphs.py`, which also writes `Classes/PadGlyphs.h`),
+  one set each for Xbox, PlayStation and Switch. `eden_pad_kind()` (`Input_native.cpp`) picks the set from SDL's type of
+  the pad, a face button's from what is printed on it; an unknown pad is Xbox, and the *Button pictures* row overrides it. Face
+  buttons go by position: the bottom one selects on every pad.
+- `GLW::padGlyph("jump")` asks by action, so a rebind changes the picture; `padGlyphOf(code)` is for a menu's fixed
+  buttons. -1 = no picture (unbound, a paddle, PlayStation's Share): show `eden_padbind_code_label()`. `drawPadGlyph()` draws
+  at a whole number of device pixels a texel, about 16 OS pt; `Button::setGlyph()` and `RowList::Row::glyph` put one on a button.
+- **The hint bar** is drawn once a frame by `Focus::drawHints()` at the end of `World::render`, only while a pad is in use
+  and a `Focus::screen()` is up. A, B and LB / RB come from what the screen draws (on a slider, Left / Right *Change*). After
+  `screen()`, a screen calls `Focus::hint(PAD_X, "New world", &create)`: that names X **and** makes X tap that control
+  (`K_SECOND`), and both are gone while the control is disabled or not drawn. `hint(PAD_B, "Close")` renames, NULL removes; `PAD_LB` names LB and RB together.
+  Settings gives X nothing, because its *Defaults* resets without asking. What does not fit is dropped from the end.
+- **Typing with a pad** is the system's keyboard where there is one. Where there isn't (`eden_screen_keyboard()` is 0), the
+  bar says *Use a keyboard to type* in place of A while a field has the caret. Nothing needs the field: New World has a name ready.
+- **Hints in play** (`Hud::renderPadHints`), only while a pad is in use and *Button hints in play* is on: the
+  `hotbarPrev` / `hotbarNext` pictures at the ends of the hotbar, and a row of up to three hints (Mine; Build, Paint or
+  Burn as the hand has it; Pick) above the strip at the bottom of the screen, below it at the top. With the hotbar off the
+  row stays at the bottom. An unbound action has no hint. None with the HUD hidden or in a menu or picker; an empty hand has
+  only the wheel's. `Hud::padHints()` says what was drawn (`--gamepad-selftest`). The *Use* hint is separate: player-input-camera.md "Use".
+- **Controls card** (`eden_pad_card_show()`, `Classes/Hud.cpp`): a `GLDialog` with `setPadList()`, two columns of button
+  picture and name, read from the live bindings (the sticks and Start are fixed). `gamepad_tick()` opens it once, the first
+  time a pad is in use in play (stored marker `pad_card_v1`); *Settings > Controls > Controller > Controls card*
+  (`gamepad_card`, the one `KIND_ACTION` row) opens it any time. With *Fullscreen* on, off the touch profile, it also offers
+  *Bigger text*: one step up *UI scale*, then the card again.
+- **Tool wheel** (`Classes/ToolWheel`), on the `toolWheel` button (D-pad down): paint in the last colour, build with the last
+  block and *No tool* in the top half; whole, half and quarter blocks in the bottom half. Without Small blocks, or in
+  multiplayer, the sizes are not there and the tools keep their places, so a flick learned once stays right. The tool in hand and the
+  size in use have a lime border. It takes no input itself: `pad_wheel_tick()` (`Input_native.cpp`) opens, aims and
+  closes it, and `World`'s update runs on.
+  - The press opens it. **Let go within 0.2 s, it stays open** (the D-pad and the left stick share a thumb): A takes the item
+    aimed at, B or the button again closes. **Held longer, letting go takes** it. The aim outlives the stick's return to
+    the middle by 150 ms, so a flick counts; after that a centred stick takes nothing.
+  - While it is open the right stick aims instead of looking, walking goes on, mining stops, A and B neither jump nor crouch, and
+    every other button but the menu's waits. A menu or another input taking over closes it. After it closes the stick turns the view
+    again once it has been at rest, or after 0.3 s.
+  - `ToolWheel::choose()`: paint and build select the hotbar slot that holds the item (`Hotbar::select`), else set the mode and leave
+    the bar alone. A size is set, not cycled (`Hud::setBuildDiv`), and keeps the tool; with an empty hand it arms build.
+  - *No tool* is `MODE_NONE`: no hotbar, no crosshair, and the triggers do nothing. The hints then show the wheel's button alone (*Tools*).
+    The first LB or RB takes the selected slot again without stepping (`Hotbar::scroll`, so the mouse wheel too).
+  - It opens with an empty hand, not with the HUD hidden. It is laid out in `Hud::playRect()`, clear of the hotbar and its
+    hints, whose row says *A Take, B Cancel* meanwhile.
+- **The tool's menu** (`toolMenu`, Y; `Hud::openToolMenu`): the colour picker with paint in hand, else the block picker. It asks
+  `eden_build_tool_mode()`, because mining sets `mode` to `MODE_MINE` with paint still in hand. In either picker LB / RB open the other
+  (`Hud::switchPicker`). Closing without a pick returns to `Hud::pickerBack`, the mode it was opened from, an empty hand included.
+- **The hint bar's room:** lay a menu window out in `menuRect()`, the safe rect less the bar while a pad is in use. Over play
+  (the pickers, the Console's strip) `hintsUnder(panel)` puts the bar under the panel, clear of the hotbar.
 
 ## Common pitfalls
 - Layout constants are absolute points written for specific devices; the port derives the point
@@ -811,11 +882,28 @@ changing anything here; the summary:
   "clear the other binding" rule would fight the shipped configuration on the first rebind. The
   lookup is therefore an iterator (`eden_keybind_action_after(prev, code)`), and every caller must
   walk it rather than stop at the first hit.
-- **Gate:** `./build/eden_native --keybind-selftest` (manual; not in CI) asserts both directions of a rebind — that the
+- **One-time reset (`use_key_v1`).** E is *Use*, so the block picker's default is Q. The first load
+  without the marker returns the stored `blockPicker` key, and any other binding stored on Q or E, to its default;
+  a rebind made after that stays, and an action put on E then shares it with *Use*.
+- **Gate:** `./build/eden_native --keybind-selftest` asserts both directions of a rebind — that the
   new key works *and* that the old one has stopped — because a test of only the new key would pass
   against an input path that still had its hard-coded `switch (sc)` and merely also consulted the
   model. It measures "stopped" against an unbound control key rather than a fixed epsilon, since a
   flying player drifts and the drift is a property of the world, not of the binding.
+
+### Controller buttons
+`kPadbinds[]`, beside `kKeybinds[]` in `Settings.cpp`, is the same model for a controller (`eden_padbind_*`), stored as
+`padbind.<action>`; an action both devices have keeps one name, and the console calls them `pad.<action>`. What differs:
+- **A code** is an `SDL_GamepadButton` value (asserted in `Input_native.cpp`) or `EDEN_PAD_LT` / `EDEN_PAD_RT`. A is 0, so
+  unbound is `EDEN_PAD_NONE` (-1).
+- **Start is fixed:** it always opens the pause menu (`eden_padbind_fixed()`), can't be bound to anything else, and cancels
+  a capture. B, Start and Back keep their menu jobs whatever they are bound to in play.
+- **Capture** (`eden_padbind_capture_*`) takes the next press, a trigger included. The button the action already has clears
+  it, which is how a player frees one that two actions share. It gives up after 5 s, since the controller may be gone.
+- **The screen** is Settings › Controls › *Controller* (`kPages[]` id `controller`): its `kSettings[]` rows, then a button row
+  per action, built by `SettingsMenu::buildRows()`. While a pad is in use a row shows its button's picture. A row says which other actions share its button. *Defaults* resets the
+  page's rows and all the buttons. Harness: `SettingsMenu::padRect(action, &r)`.
+- **Gate:** `--gamepad-selftest`.
 
 ## Fly buttons (FM.3)
 Bottom-right row, right to left: **jump**, **crouch**, **fly-cycle**, 10 pt apart (`flyGap` in

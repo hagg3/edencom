@@ -13,6 +13,7 @@
 #include "Util.h"
 #include "Input.h"
 #include "World.h"
+#include "eden_settings.h"
 
 extern float SCREEN_WIDTH;
 extern float SCREEN_HEIGHT;
@@ -29,7 +30,7 @@ GLDialog::GLDialog() {
     m_onEnd = NULL;
     m_hasLink = false;
     m_footerTop = 0.0f;
-    m_layoutU = 0.0f;
+    m_layoutU = m_layoutY = 0.0f;
     m_panel = CGRectMake(0, 0, 0, 0);
 }
 
@@ -65,6 +66,7 @@ void GLDialog::reset() {
     m_footerText.clear();
     m_linkText.clear();
     m_bodyShown.clear();
+    m_pad.clear();
 }
 
 // K.7-1b: a dialog that ends without one of its buttons tells its owner (the owner's record, never script code).
@@ -105,6 +107,7 @@ void GLDialog::show(const char* title, const char* body,
     GLDialog* d = getDialog();
     const int oldTok = d->m_active ? d->m_owner : 0;   // C-7: a show() over a mod's dialog resolves its waiter
     void (*oldEnd)(int, int) = d->m_onEnd;
+    GLW::Focus::restart(d);        // one dialog straight after another: its own first highlight
     d->reset();
     if (oldTok && oldEnd) oldEnd(oldTok, END_REPLACED);
     d->m_active = true;
@@ -114,6 +117,18 @@ void GLDialog::show(const char* title, const char* body,
     d->m_bodyText  = body  ? body  : "";
     for (int j = 0; j < n; j++) d->m_btn[j].setLabel(buttons[j] ? buttons[j] : "", GLW::TXT_BTN_L);
     d->m_btn[n - 1].setTone(GLW::Button::TONE_CANCEL);   // the last button is Escape's: the grey face
+    d->layout();
+}
+
+void GLDialog::setPadList(const std::vector<PadLine>& lines) {
+    GLDialog* d = getDialog();
+    if (!d->m_active) return;
+    d->m_pad.clear();
+    for (const PadLine& l : lines) {
+        d->m_pad.emplace_back();
+        PadRow& r = d->m_pad.back();
+        r.code = l.code; r.code2 = l.code2; r.text = l.text;
+    }
     d->layout();
 }
 
@@ -187,8 +202,9 @@ void GLDialog::layout() {
     const float linkH = tok(TOK_BAR_BTN);
     const float lastGap = osPt(16);                        // above a stack's last button
 
-    float pw = osPt(m_hasField && m_field.lines() > 1 ? 420 : 276);   // a script wants the longer line
-    const CGRect safe = GLW::safeRect();   // I.2: centred clear of the island and home bar
+    float pw = osPt(!m_pad.empty() || (m_hasField && m_field.lines() > 1) ? 420 : 276);   // a script, or two columns
+    const CGRect safe = GLW::menuRect();   // I.2: centred clear of the island and home bar
+    m_layoutY = safe.origin.y;
     const float maxW = safe.size.width - osPt(6) * 2.0f;
     if (pw > maxW) pw = maxW;
     const float innerW = pw - pad * 2.0f;
@@ -210,7 +226,20 @@ void GLDialog::layout() {
     const float fieldGap = !m_hasField ? osPt(14) : std::max(osPt(14), touchFloor() > 0.0f ? touchFloor() - (fieldH + rowH) * 0.5f : 0.0f);
     // The footer link's and the last button's too.
     const float footGap = m_hasLink ? std::max(osPt(10), touchFloor() - (linkH + rowH) * 0.5f) : osPt(10);
-    const float chromeH = pad + m_title.height()
+    // PAD.12: the button list, a column per half.
+    const int padRows = ((int)m_pad.size() + 1) / 2;
+    m_padColW = colW;
+    m_padGlyphW = GLW::padGlyphSize() * 2.0f + osPt(2);
+    float lineH = GLW::padGlyphSize();
+    for (PadRow& r : m_pad) {
+        r.label.set(r.text.c_str(), TXT_BODY, UITextAlignmentLeft, std::max(osPt(40), colW - m_padGlyphW - osPt(6)));
+        r.none.set(r.code < 0 ? "-" : GLW::padGlyphOf(r.code) < 0 ? eden_padbind_code_label(r.code) : "", TXT_BODY, UITextAlignmentLeft);
+        lineH = std::max(lineH, r.label.height());
+    }
+    m_padRowH = lineH + osPt(3);
+    const float padH = m_pad.empty() ? 0.0f : osPt(8) + padRows * m_padRowH;
+
+    const float chromeH = pad + m_title.height() + padH
              + (m_hasField ? osPt(12) + fieldH : 0.0f)
              + fieldGap + pad
              + (footerRowH > 0.0f ? footGap + footerRowH : 0.0f);
@@ -259,7 +288,8 @@ void GLDialog::layout() {
         if (m_hasLink) m_link.setRect(CGRectMake(px + pw - pad - linkW, py + pad, linkW, footerRowH));
     }
 
-    float rowTop = (m_body.empty() ? m_titleTop - m_title.height()
+    m_padTop = m_titleTop - m_title.height() - osPt(8);
+    float rowTop = (m_body.empty() ? m_titleTop - m_title.height() - padH
                                    : m_bodyTop - m_body.height()) - osPt(14);
     if (m_hasField) {
         rowTop += osPt(14) - osPt(12);
@@ -331,19 +361,21 @@ void GLDialog::update(float etime) {
 bool GLDialog::escape() {
     GLDialog* d = getDialog();
     if (!d->m_active) return false;
-    if (!d->m_hasField) d->choose(d->m_nButtons - 1);
+    if (!d->m_field.focused()) d->choose(d->m_nButtons - 1);
     return true;
 }
 
 void GLDialog::render() {
     if (!m_active) return;
-    if (m_layoutU != GLW::osPt(1)) layout();
+    if (m_layoutU != GLW::osPt(1) || m_layoutY != GLW::menuRect().origin.y) layout();
 
     GLW::begin2D();
     // UX.7: the dialog draws last, so it takes the focus from the screen under it. Return is button 0
     // only where that was already the rule (a prompt) or there is nothing else to choose; a two-button
-    // confirm (Delete / Cancel) wants its button focused first.
-    GLW::Focus::screen(this, (m_hasField || m_nButtons == 1) ? &m_btn[0] : NULL);
+    // confirm (Delete / Cancel) wants its button focused first. A controller starts on the safe button of a confirm.
+    bool confirm = m_nButtons == 2;
+    for (int j = 0; j < m_nButtons; j++) confirm = confirm || m_btn[j].tone() == GLW::Button::TONE_DANGER;
+    GLW::Focus::screen(this, (m_hasField || m_nButtons == 1) ? &m_btn[0] : NULL, true, confirm ? &m_btn[m_nButtons - 1] : NULL);
 
     GLW::fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), GLW::kScrim);
     GLW::debugDropRecorded();
@@ -353,6 +385,22 @@ void GLDialog::render() {
     m_title.drawShadowed(tx, m_titleTop, GLW::kText, GLW::kWhite);
     if (!m_body.empty()) m_body.drawShadowed(tx, m_bodyTop, GLW::kText, GLW::kWhite);
 
+    const int padRows = ((int)m_pad.size() + 1) / 2;
+    for (int k = 0; k < (int)m_pad.size(); k++) {
+        PadRow& r = m_pad[k];
+        const float x = tx + (k / padRows) * (m_padColW + GLW::osPt(6));
+        const float yMid = m_padTop - (k % padRows + 0.5f) * m_padRowH;
+        const int codes[2] = { r.code, r.code2 };
+        for (int n = 0; n < 2; n++) {
+            const int g = codes[n] >= 0 ? GLW::padGlyphOf(codes[n]) : -1;
+            if (g < 0) continue;
+            Pen::textured(true);
+            Pen::color(1, 1, 1, 1);
+            GLW::drawPadGlyph(g, x + n * (GLW::padGlyphSize() + GLW::osPt(2)), yMid);
+        }
+        if (!r.none.empty()) r.none.draw(x, yMid + r.none.height() * 0.5f, GLW::kText);
+        r.label.draw(x + m_padGlyphW + GLW::osPt(6), yMid + r.label.height() * 0.5f, GLW::kText);
+    }
     if (m_footer.empty() == false) m_footer.draw(tx, m_footerTop, GLW::kTextSecondary);
     if (m_hasLink) m_link.render();
     if (m_hasField) m_field.render();

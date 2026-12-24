@@ -35,6 +35,7 @@
 #include <string>
 #include <cstdlib>   // getenv (S.5e: EDEN_UPGRADE_256Z)
 #include "DisplayProfile.h"
+#include "ActiveInput.h"
 #include "../shim/foundation/platform_shims.h"   // (Phase N Stage 1)
 #include "../../../Classes/Renderer.h"           // G.5b-4: Original lighting
 #include <cstdio>
@@ -143,25 +144,33 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   { "mouse_sensitivity", "Mouse sensitivity", "Controls",  KIND_RANGE,  .25f,  3, .05f,  1,  NULL,                         NULL },
   { "mouse_sensitivity_y", "Mouse sensitivity (Y)", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  NULL,  NULL },
   { "invert_look",       "Invert look",       "Controls",  KIND_TOGGLE, 0,   1,   1,   0,  NULL,                                                               NULL },
+  { "key_hints",         "Key hints in play", "Controls",  KIND_TOGGLE, 0,   1,   1,   1,  "Names the key when there is something to use.", NULL },
   // Stage L: touch drag-camera rows (Classes/TouchLook.h). Shown only with touch input; the mouse rows are
   // hidden then (eden_settings_native_hidden). Smoothing 0 = raw exactly. Glide is a half-life in seconds, 0 = off (default).
   { "touch_look_speed",  "Touch look speed (X)",  "Controls",  KIND_RANGE,  .25f,  3, .05f,  1,  NULL, NULL },
   { "touch_look_speed_y", "Touch look speed (Y)", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  NULL, NULL },
   { "touch_look_smoothing", "Touch look smoothing", "Controls", KIND_RANGE, 0,   1, .05f, .2f, NULL, NULL },
   { "touch_look_glide", "Touch look glide", "Controls", KIND_RANGE, 0, .6f, .05f,  0,  NULL, NULL },
-  // Row #24 (gamepad). Two translators read these now — public/eden-gamepad.js on web and
-  // port/src/seam/Input_native.cpp (Phase N Stage 2) on native — both of them pure translators
-  // over the existing input entry points. The rows deliberately do
-  // not touch the engine (engine >= 0). ON by default because the module is inert until a pad is
-  // actually connected AND has been interacted with, so it costs a disconnected player nothing.
-  { "gamepad",           "Gamepad",           "Controls",  KIND_TOGGLE, 0,   1,   1,   1,  "Use a connected controller.", NULL },
-  { "gamepad_look_sensitivity", "Gamepad look speed", "Controls", KIND_RANGE, .25f,  3, .05f,  1,  NULL,        NULL, "gamepad" },
-  { "gamepad_deadzone",  "Gamepad deadzone",  "Controls",  KIND_RANGE,  .05f, .5f, .05f, .15f, "Raise it if the camera drifts.", NULL, "gamepad" },
+  // Controls > Controller. Read by Input_native.cpp's gamepad_tick(); the page's button list is kPadbinds[] below.
+  { "controller_open",   "Controller",        "Controls",  KIND_PAGE,   0,   0,   0,   0,  "Look, sticks, triggers and buttons.", "controller" },
+  { "gamepad",           "Use controller",    "Controls",  KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL, NULL, "controller" },
+  { "gamepad_look_sensitivity",   "Look speed (X)", "Controls", KIND_RANGE, .25f, 3, .05f, 1, NULL, NULL, "gamepad", "controller" },
+  { "gamepad_look_sensitivity_y", "Look speed (Y)", "Controls", KIND_RANGE, .25f, 3, .05f, 1, NULL, NULL, "gamepad", "controller" },
+  { "gamepad_invert_look", "Invert look",     "Controls",  KIND_TOGGLE, 0,   1,   1,   0,  "Up and down only.", NULL, "gamepad", "controller" },
+  { "gamepad_deadzone",  "Left stick deadzone", "Controls", KIND_RANGE, .05f, .5f, .05f, .15f, "Raise it if you walk without touching the stick.", NULL, "gamepad", "controller" },
+  { "gamepad_deadzone_right", "Right stick deadzone", "Controls", KIND_RANGE, .05f, .5f, .05f, .15f, "Raise it if the camera drifts.", NULL, "gamepad", "controller" },
+  { "gamepad_trigger_point", "Trigger point", "Controls",  KIND_RANGE,  .1f, .9f, .05f, .5f, "How far a trigger is pulled before it acts.", NULL, "gamepad", "controller" },
+  { "gamepad_toggle_crouch", "Toggle crouch", "Controls",  KIND_TOGGLE, 0,   1,   1,   0,  "Press once to crouch, again to stand.", NULL, "gamepad", "controller" },
+  { "gamepad_vibration", "Vibration",         "Controls",  KIND_ENUM,   0,   2,   1,   2,  "Breaking blocks, getting hurt and explosions.", "Off,Low,High", "gamepad", "controller" },
+  { "gamepad_aim_slowdown", "Aim slowdown",   "Controls",  KIND_TOGGLE, 0,   1,   1,   1,  "Turning slows a little as the crosshair reaches a new block.", NULL, "gamepad", "controller" },
+  { "gamepad_pictures",  "Button pictures",   "Controls",  KIND_ENUM,   0,   3,   1,   0,  "Auto picks them from the controller.", "Auto,Xbox,PlayStation,Switch", "gamepad", "controller" },
+  { "gamepad_hints",     "Button hints in play", "Controls", KIND_TOGGLE, 0,  1,   1,   1,  "Shown while you play with a controller.", NULL, "gamepad", "controller" },
+  { "gamepad_card",      "Controls card",     "Controls",  KIND_ACTION, 0,   0,   0,   0,  "What each button does.", NULL, NULL, "controller" },
 
   { "heading_video_quality", "Quality", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
   // B.8: a shortcut over render_radius + render_scale + atmosphere (see kPresets[]). Stored like any row, but
   // moving a knob by hand drops it to Custom. Default reproduces the pre-B.8 look exactly.
-  { "graphics_preset",   "Graphics preset",   "Video",     KIND_ENUM,   0,   3,   1,   2,  "Sets render distance, horizon, scale and atmosphere.", "Custom,Low,Default,High" },
+  { "graphics_preset",   "Graphics preset",   "Video",     KIND_ENUM,   0,   3,   1,   2,  "Sets render distance, scale and atmosphere.", "Custom,Low,Default,High" },
   // SIM.T3: the B.5a "view_distance" row (draw cull, Auto/4-9) merged into this one; its stored value is read
   // once by eden_settings_init (view_distance_merged) and never written. The far plane follows this row live
   // (Graphics::viewDistanceZFAR), so a lower value culls at once inside a world.
@@ -174,10 +183,6 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // indexes 0-3 = new 5-8), migrated once in eden_settings_init.
   // N.6-2b: this is the desktop list; a mobile device class drops the 16 (kMobileRows[] below).
   { "render_radius",     "Render distance",   "Video",     KIND_ENUM,   0,   8,   1,   7,  NULL, "4,5,6,7,8,9,10,12,16" },
-  // RD.7f: low-detail land past the window, to 512 (Near) or 1024 (Far) blocks (Classes/Horizon). Read live, unlike
-  // the radius; no effect in a multiplayer session. Default Near, Off on a plain mobile class (kMobileRows[]); a preset
-  // knob (kPresets[].horizon). --horizon= overrides it for one run.
-  { "horizon",           "Horizon",           "Video",     KIND_ENUM,   0,   2,   1,   1,  NULL, "Off,Near,Far" },
   // Audit item #6 (§4a/§4c.1-2): the drawable used to be pinned to 1136x640 with devicePixelRatio
   // never read at all, so on any modern display the game was a small buffer upscaled — permanently
   // blurry. These two rows are the knobs on the now-dynamic drawable that public/eden-st.html
@@ -241,6 +246,10 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // point-sized (1x), which saved 0.4-0.8 W on the Air 2 (PW.4 G2); read at window creation, so a change applies on
   // relaunch. Console name stays video.sharp_ui; drawn on the Experiments tab.
   { "sharp_ui",          "Force sharp UI",    "Video",     KIND_TOGGLE, 0,   1,   1,   1,  NULL, NULL, NULL, "Experiments" },
+  // RD.7f: low-detail land past the window, to 512 (Near) or 1024 (Far) blocks (Classes/Horizon). Read live, unlike
+  // the radius; no effect in a multiplayer session. Off by default on every device and left alone by the presets.
+  // --horizon= overrides it for one run.
+  { "horizon",           "Horizon",           "Video",     KIND_ENUM,   0,   2,   1,   0,  "Low-detail land past the render distance.", "Off,Near,Far", NULL, "Experiments" },
   // MB.4: the small-blocks size control (Build long-press, key X) exists only while this is on (default off).
   { "small_blocks",      "Small blocks",      "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Half and quarter blocks (Build long-press, key X). Off hides the size control; existing small blocks stay.", NULL },
   { "developer_tools",   "Developer tools",   "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Developer console and debug menu", NULL },
@@ -275,7 +284,6 @@ static const int kSettingCount = (int)(sizeof(kSettings) / sizeof(kSettings[0]))
 struct MobileRow { const char* key; float max; const char* options; float def; };
 static const MobileRow kMobileRows[] = {
     { "render_radius", 7, "4,5,6,7,8,9,10,12", 5 },       // no 16 (P.4 decision 5); default stays radius 9
-    { "horizon",       2, "Off,Near,Far", 0 },            // RD.7f (D3): default Off, but Near on mobile_high
     { "render_scale",  2, "50%,75%,100%", 2 },            // no 125% (N.4.11b)
     { "fps_cap",       2, "Uncapped,30,60", 0 },          // no 45 (P.14)
 };
@@ -287,8 +295,7 @@ static bool eden_apply_device_rows(void) {
                 if (eden_device_class() != EDEN_DEVICE_MOBILE_HIGH || std::strcmp(m.key, "render_radius")) {
                     kSettings[i].max = m.max; kSettings[i].options = m.options;   // MOBILE_HIGH keeps the desktop list (16)
                 }
-                if (eden_device_class() != EDEN_DEVICE_MOBILE_HIGH || std::strcmp(m.key, "horizon"))
-                    kSettings[i].def = m.def;   // MOBILE_HIGH keeps the desktop horizon default too
+                kSettings[i].def = m.def;
             }
     return true;
 }
@@ -342,14 +349,20 @@ float eden_ui_scale         = 0.0f;      // index into {Auto,100%,125%,150%,175%
 extern "C" void eden_window_set_fullscreen(int on);   // port/src/seam/WindowState_native.cpp (UX.5)
 extern "C" int  eden_host_can_quit(void);
 float eden_display_layout   = 0.0f;      // index into {Auto,Classic 16:9,Adaptive}
-// Row #24's three gamepad rows, mirrored into C for the same reason every other row above is:
-// there is now a SECOND consumer. On web the translator is public/eden-gamepad.js and reads them
-// through the settings bridge; on native it is port/src/seam/Input_native.cpp, which has no JS
-// to read anything through. The rows themselves are unchanged, and their schema comment's "no
-// C-side gamepad code" note is what these three lines retire.
+// Controls > Controller, read live by Input_native.cpp.
 float eden_gamepad_enabled  = 1.0f;
 float eden_gamepad_look_sensitivity = 1.0f;
-float eden_gamepad_deadzone = 0.15f;
+float eden_gamepad_look_sensitivity_y = 1.0f;
+float eden_gamepad_invert_look = 0.0f;
+float eden_gamepad_deadzone = 0.15f;         // left stick
+float eden_gamepad_deadzone_right = 0.15f;
+float eden_gamepad_trigger_point = 0.5f;
+float eden_gamepad_toggle_crouch = 0.0f;
+float eden_gamepad_vibration = 2.0f;         // 0 = off, 1 = low, 2 = high
+float eden_gamepad_aim_slowdown = 1.0f;
+float eden_gamepad_pictures = 0.0f;          // 0 = from the pad, else a PadKind + 1
+float eden_gamepad_hints = 1.0f;             // read by Classes/Hud.cpp
+float eden_key_hints = 1.0f;                 // likewise
 // S.5e: read once per conversion through eden_get_upgrade_256z(). Default ON (the user's decision).
 float eden_upgrade_256z     = 1.0f;
 float eden_auto_lamp_light  = 1.0f;   // LM.3
@@ -458,9 +471,34 @@ static int eden_atmo_device_default(void) {
     return 2;
 }
 static bool g_profileDefaultsApplied = false;
+static bool g_seeding = false;
 static void eden_seed_profile_default(const char* key, int optionIndex) {
     int i = eden_setting_index(key);
-    if (i >= 0 && !g_hadStored[i]) eden_settings_set(i, (float)optionIndex);
+    if (i < 0 || g_hadStored[i]) return;
+    g_seeding = true;
+    eden_settings_set(i, (float)optionIndex);
+    g_seeding = false;
+}
+
+// PAD.3: the crosshair and the hotbar are off by default on the touch profile, but a pad player needs both.
+// The seed above is stored like a choice, so a player's own Off is remembered apart, and only that one holds
+// while a pad is in use. (On the desktop profile both default to on: a stored Off is always a choice.)
+static const char* const kPadShownKeys[2] = { "crosshair", "hotbar" };
+static const char* const kPadShownOffPrefs[2] = { "crosshair_off_chosen", "hotbar_off_chosen" };
+static bool g_padShownOff[2];
+static int pad_shown_row(int i) {
+    static int idx[2] = { -1, -1 };
+    for (int k = 0; k < 2; ++k) {
+        if (idx[k] < 0) idx[k] = eden_setting_index(kPadShownKeys[k]);
+        if (i == idx[k]) return k;
+    }
+    return -1;
+}
+// The row's value as the game uses it now: the stored one, except for those two.
+static float eden_value_in_use(int i) {
+    if (g_value[i] != 0.0f || !eden_pad_in_use() || !eden_profile_touch_chrome()) return g_value[i];
+    const int k = pad_shown_row(i);
+    return k >= 0 && !g_padShownOff[k] ? 1.0f : g_value[i];
 }
 static void eden_apply_profile_defaults(void) {
     if (g_profileDefaultsApplied || !g_loaded) return;
@@ -524,11 +562,11 @@ static SettingsMenu* eden_engine_settings(void) {
 // and 10 on iOS (P.4 decision 6, after T.B16 measured R10 on the Air 2; R12 is opt-in only there).
 // SIM.T3: view_distance is gone; Low was a 4-chunk cull at radius 9 and is now radius 5 (index 1), whose
 // meshed edge (56 blocks) is the old cull's 64 less half a chunk, with a smaller window as well.
-// AT.1a: atmosphere -1 = the device default. RD.7f: horizon (0 Off, 1 Near, 2 Far), -1 = the row's default.
-struct GfxPreset { int render_scale, render_distance, atmosphere, horizon; };
-static const GfxPreset kPresetsDesktop[] = { {0, 5, 0, 0}, {1, 1, 0, 0}, {2, 7, -1, -1}, {2, 8, 2, 2} };   // Custom, Low, Default (radius 12), High
-static const GfxPreset kPresetsMobile[]  = { {0, 5, 0, 0}, {0, 1, 0, 0}, {2, 5, -1, -1}, {2, 6, 2, 1} };   // N.6-2b: picked by device class
-static const GfxPreset kPresetsMobileHigh[] = { {0, 5, 0, 0}, {0, 1, 0, 0}, {2, 5, -1, -1}, {2, 8, 2, 2} };   // RD.5: >= 6 GB, High = radius 16
+// AT.1a: atmosphere -1 = the device default.
+struct GfxPreset { int render_scale, render_distance, atmosphere; };
+static const GfxPreset kPresetsDesktop[] = { {0, 5, 0}, {1, 1, 0}, {2, 7, -1}, {2, 8, 2} };   // Custom, Low, Default (radius 12), High
+static const GfxPreset kPresetsMobile[]  = { {0, 5, 0}, {0, 1, 0}, {2, 5, -1}, {2, 6, 2} };   // N.6-2b: picked by device class
+static const GfxPreset kPresetsMobileHigh[] = { {0, 5, 0}, {0, 1, 0}, {2, 5, -1}, {2, 8, 2} };   // RD.5: >= 6 GB, High = radius 16
 static const int kPresetCount = 4;
 static const GfxPreset* const kPresets =
     eden_device_class() == EDEN_DEVICE_MOBILE_HIGH ? kPresetsMobileHigh : eden_is_mobile() ? kPresetsMobile : kPresetsDesktop;
@@ -538,9 +576,6 @@ static int eden_preset_render_scale(int p) {
 }
 static int eden_preset_atmosphere(int p) {
     return kPresets[p].atmosphere < 0 ? eden_atmo_device_default() : kPresets[p].atmosphere;
-}
-static int eden_preset_horizon(int p) {
-    return kPresets[p].horizon < 0 ? (int)kSettings[eden_setting_index("horizon")].def : kPresets[p].horizon;
 }
 static int g_horizonOverride = -1;   // --horizon=: -1 none, else the mode
 static void eden_preset_sync(int changedKnob);
@@ -635,7 +670,17 @@ static const SettingBinding kBindings[] = {
   { "touch_look_glide", nullptr, [](int, float v, bool) { TOUCH_LOOK_GLIDE = v > 0.0f ? v : 0.0f; } },
   { "gamepad",         &eden_gamepad_enabled },
   { "gamepad_look_sensitivity", &eden_gamepad_look_sensitivity },
+  { "gamepad_look_sensitivity_y", &eden_gamepad_look_sensitivity_y },
+  { "gamepad_invert_look", &eden_gamepad_invert_look },
   { "gamepad_deadzone", &eden_gamepad_deadzone },
+  { "gamepad_deadzone_right", &eden_gamepad_deadzone_right },
+  { "gamepad_trigger_point", &eden_gamepad_trigger_point },
+  { "gamepad_toggle_crouch", &eden_gamepad_toggle_crouch },
+  { "gamepad_vibration", &eden_gamepad_vibration },
+  { "gamepad_aim_slowdown", &eden_gamepad_aim_slowdown },
+  { "gamepad_pictures", &eden_gamepad_pictures },
+  { "gamepad_hints",   &eden_gamepad_hints },
+  { "key_hints",       &eden_key_hints },
 
   { "graphics_preset", nullptr, [](int, float v, bool commit) {
         // Only a deliberate change applies the knobs; the load-time pass must not overwrite stored knobs
@@ -646,7 +691,6 @@ static const SettingBinding kBindings[] = {
         eden_settings_set(eden_setting_index("render_radius"), (float)kPresets[p].render_distance);
         eden_settings_set(eden_setting_index("render_scale"), (float)eden_preset_render_scale(p));
         eden_settings_set(eden_setting_index("atmosphere"), (float)eden_preset_atmosphere(p));
-        eden_settings_set(eden_setting_index("horizon"), (float)eden_preset_horizon(p));
         g_presetApplying = false;
     } },
   { "render_radius",   &eden_render_distance, [](int i, float, bool) {
@@ -654,9 +698,8 @@ static const SettingBinding kBindings[] = {
         if (World::getWorld) Graphics::setZFAR(0);
         eden_preset_sync(i);
     } },
-  { "horizon",         nullptr, [](int i, float v, bool) {
+  { "horizon",         nullptr, [](int, float v, bool) {
         horizon::g_mode = (horizon::Mode)(g_horizonOverride >= 0 ? g_horizonOverride : (int)lroundf(v));
-        eden_preset_sync(i);
     } },
   { "render_scale",    &eden_render_scale, apply_preset_knob },
   { "shadows",         nullptr, [](int, float v, bool) { shadow_setSetting((int)lroundf(v)); } },   // re-meshes if the mode changed
@@ -806,8 +849,6 @@ static void eden_preset_sync(int changedKnob) {
     // AT.1a: a player who never touched the tier keeps the preset they had (the row's default is not a choice)
     const int ai = eden_setting_index("atmosphere");
     if (ai >= 0 && g_hadStored[ai]) match = match && (int)lroundf(g_value[ai]) == eden_preset_atmosphere(p);
-    const int hi = eden_setting_index("horizon");
-    if (hi >= 0 && g_hadStored[hi]) match = match && (int)lroundf(g_value[hi]) == eden_preset_horizon(p);
     if (!match) { g_value[pi] = 0.0f; g_hadStored[pi] = true; eden_persist_setting(pi); }
 }
 
@@ -859,6 +900,7 @@ void eden_settings_init(void) {
             if (g_value[i] > kSettings[i].max) g_value[i] = kSettings[i].max;
         }
     }
+    for (int k = 0; k < 2; ++k) g_padShownOff[k] = eden_prefs_get_int(kPadShownOffPrefs[k], 0) != 0;
     // Migration (Phase 2): "touch_joystick" was an independent toggle before input_mode existed
     // (pass 28-30). If a player had explicitly turned it ON and never saw an "input_mode" pref
     // (i.e. this is their first run since the upgrade), honor that as an explicit Touch choice
@@ -922,13 +964,16 @@ void eden_settings_init(void) {
             eden_prefs_set_int("ui_scale_v2", 1000);
         }
     }
-    {   // RD.7f: a Low or High preset chosen before the row existed brings its horizon, once
-        const int hi = eden_setting_index("horizon"), pi = eden_setting_index("graphics_preset");
-        const int p = (int)lroundf(g_value[pi]);
-        if (!g_hadStored[hi] && g_hadStored[pi] && p >= 1 && p < kPresetCount && kPresets[p].horizon >= 0) {
-            g_value[hi] = (float)kPresets[p].horizon; g_hadStored[hi] = true;
-            eden_persist_setting(hi);
+    if (!eden_prefs_has("gamepad_split_v1")) {   // the controller got rows of its own: once, start each from the row it shared
+        static const char* const kSplit[][2] = { { "gamepad_look_sensitivity_y", "gamepad_look_sensitivity" },
+            { "gamepad_deadzone_right", "gamepad_deadzone" }, { "gamepad_invert_look", "invert_look" } };
+        for (const auto& k : kSplit) {
+            const int to = eden_setting_index(k[0]), from = eden_setting_index(k[1]);
+            if (g_hadStored[to] || !g_hadStored[from]) continue;
+            g_value[to] = g_value[from]; g_hadStored[to] = true;
+            eden_persist_setting(to);
         }
+        eden_prefs_set_int("gamepad_split_v1", 1000);
     }
     {   // B.8: a preset nobody chose is whatever the knobs add up to (Default, unless a seed moved them)
         int pi = eden_setting_index("graphics_preset");
@@ -938,8 +983,6 @@ void eden_settings_init(void) {
                           && (int)lroundf(g_value[ri]) == eden_preset_render_scale(2);
             const int ai = eden_setting_index("atmosphere");
             if (ai >= 0 && g_hadStored[ai]) isDefault = isDefault && (int)lroundf(g_value[ai]) == eden_preset_atmosphere(2);
-            const int hi = eden_setting_index("horizon");
-            if (hi >= 0 && g_hadStored[hi]) isDefault = isDefault && (int)lroundf(g_value[hi]) == eden_preset_horizon(2);
             g_value[pi] = isDefault ? 2.0f : 0.0f;
         }
     }
@@ -1007,7 +1050,7 @@ const char* eden_settings_schema(void) {
 
 float eden_settings_get(int i) {
     if (i < 0 || i >= kSettingCount) return 0.0f;
-    return g_value[i];
+    return eden_value_in_use(i);
 }
 
 // AT.1a: what the renderer and Classes/Weather read. A tier of Off gates every element (Off = absent, G1).
@@ -1056,6 +1099,11 @@ void eden_settings_set(int i, float v) {
     g_hadStored[i] = true;   // an explicit change now counts the same as a persisted one (row #14)
     eden_apply_setting(i, true);
     eden_persist_setting(i);
+    const int k = v == 0.0f && !g_seeding ? pad_shown_row(i) : -1;
+    if (k >= 0) {
+        g_padShownOff[k] = true;
+        eden_prefs_set_int(kPadShownOffPrefs[k], 1);
+    }
 }
 
 // MP.8: a KIND_TEXT row's string. The setter stores whatever it is given (the caller validates:
@@ -1067,12 +1115,14 @@ const char* eden_mods_catalogue_url(void) {
     return "";
 }
 
-// SX.6: World > Weather tuning > Defaults (snowline, mist height).
-void eden_weather_tuning_reset(void) {
+// A sub-page's Defaults: its own rows only.
+static void settings_reset_page(const char* page) {
     for (int i = 0; i < kSettingCount; ++i)
-        if (kSettings[i].page && !std::strcmp(kSettings[i].page, "weathertune") && kSettings[i].kind < KIND_TEXT)
+        if (kSettings[i].page && !std::strcmp(kSettings[i].page, page) && kSettings[i].kind < KIND_TEXT)
             eden_settings_set(i, kSettings[i].def);
 }
+void eden_weather_tuning_reset(void) { settings_reset_page("weathertune"); }   // SX.6
+void eden_controller_reset(void) { settings_reset_page("controller"); eden_padbind_reset_all(); }
 
 const char* eden_settings_text(int i) {
     if (i < 0 || i >= kSettingCount || kSettings[i].kind != KIND_TEXT) return "";
@@ -1100,6 +1150,7 @@ void eden_settings_reset_all(void) {
         eden_settings_set(i, kSettings[i].def);
     }
     eden_keybind_reset_all();   // Stage 5.2: keybinds moved into C, so "reset everything" means it
+    eden_padbind_reset_all();
 }
 
 // Convenience for the port's own keyboard shortcuts (B, F): keeps the key and the panel in sync
@@ -1108,7 +1159,7 @@ void eden_settings_reset_all(void) {
 // side already holds the schema (which carries every key -> index mapping) for free.
 float eden_settings_toggle(int i) {
     if (i < 0 || i >= kSettingCount) return 0.0f;
-    eden_settings_set(i, g_value[i] != 0.0f ? 0.0f : 1.0f);
+    eden_settings_set(i, eden_value_in_use(i) != 0.0f ? 0.0f : 1.0f);
     return g_value[i];
 }
 
@@ -1169,8 +1220,8 @@ void eden_settings_menu_open_now(void) {
 // polled-every-frame value than round-tripping through the schema's key->index lookup each time —
 // that path is for the settings PANEL, which only needs it once per open.
 int eden_get_hold_to_act(void) { return eden_hold_to_act != 0.0f; }
-int eden_get_crosshair(void) { return eden_crosshair != 0.0f; }
-int eden_get_hotbar_shown(void) { return eden_hotbar_shown != 0.0f; }
+int eden_get_crosshair(void)    { static const int i = eden_setting_index("crosshair"); return eden_value_in_use(i) != 0.0f; }
+int eden_get_hotbar_shown(void) { static const int i = eden_setting_index("hotbar");    return eden_value_in_use(i) != 0.0f; }
 // S.5e: "Convert to 256 high". EDEN_UPGRADE_256Z=0|1 wins over the setting:
 // a harness pins the height so a gate does not depend on whatever the save directory's settings say
 // (port/src/harness/ sets it to 0 for every scripted mode unless --upgrade-256z is given).
@@ -1338,6 +1389,7 @@ int eden_settings_native_hidden(int i) {
     if (std::strcmp(s->key, "touch_controls_sound") == 0) return touch ? 0 : 1;   // SX.3
     if (std::strncmp(s->key, "touch_look_", 11) == 0) return touch ? 0 : 1;
     if (std::strncmp(s->key, "mouse_sensitivity", 17) == 0) return touch ? 1 : 0;
+    if (std::strcmp(s->key, "key_hints") == 0) return touch ? 1 : 0;
     return 0;
 }
 
@@ -1433,7 +1485,7 @@ static const char* eden_keybind_code_name_internal(int code) {
 // These are the same numbers SDL's headers give; native asserts the identity in its selftest so a
 // future SDL that renumbered scancodes would fail loudly instead of rebinding everyone's keyboard.
 enum {
-    KC_A = 4, KC_C = 6, KC_D = 7, KC_E = 8, KC_F = 9, KC_L = 15, KC_O = 18,
+    KC_A = 4, KC_C = 6, KC_D = 7, KC_E = 8, KC_F = 9, KC_L = 15, KC_O = 18, KC_Q = 20,
     KC_S = 22, KC_T = 23, KC_V = 25, KC_W = 26, KC_X = 27, KC_B = 5,
     KC_1 = 30, KC_2 = 31, KC_3 = 32, KC_4 = 33, KC_5 = 34,
     KC_6 = 35, KC_7 = 36, KC_8 = 37, KC_9 = 38,
@@ -1482,9 +1534,10 @@ static const Keybind kKeybinds[] = {
   { "flyDown",     "Fly down",              "Movement",  KC_LCTRL,   KC_RCTRL,  KB_CONTINUOUS, KB_BOTH },
   { "crouch",      "Crouch",                "Movement",  KC_LCTRL,   KC_RCTRL,  KB_CONTINUOUS, KB_BOTH },
 
+  { "use",         "Use",                   "Actions",   KC_E,       0,         KB_MOMENTARY,  KB_NATIVE },
   { "fireTool",    "Fire tool",             "Actions",   KC_F,       0,         KB_MOMENTARY,  KB_BOTH },
   { "flyToggle",   "Cycle fly mode",        "Actions",   KC_V,       0,         KB_MOMENTARY,  KB_BOTH },
-  { "blockPicker", "Block picker",          "Actions",   KC_E,       0,         KB_MOMENTARY,  KB_BOTH },
+  { "blockPicker", "Block picker",          "Actions",   KC_Q,       0,         KB_MOMENTARY,  KB_BOTH },
   { "colorPicker", "Colour picker",         "Actions",   KC_C,       0,         KB_MOMENTARY,  KB_BOTH },
 
   { "menu",        "Menu / pause",          "Interface", KC_ESCAPE,  0,         KB_MOMENTARY,  KB_BOTH },
@@ -1538,7 +1591,19 @@ static void eden_keybinds_load(void) {
         // "a stale index should look like default, not like a clamp" rule the video rows follow.
         if (v == 0 || eden_keybind_code_name_internal(v)) g_keyCode[i] = v;
     }
+    if (!eden_prefs_has("use_key_v1")) {   // E became Use and the block picker moved to Q: once, free both keys
+        for (int i = 0; i < kKeybindCount; ++i) {
+            const char* key = eden_keybind_prefs_key(i);
+            if (eden_prefs_type(key) != 1) continue;
+            if (g_keyCode[i] != KC_Q && g_keyCode[i] != KC_E && std::strcmp(kKeybinds[i].action, "blockPicker")) continue;
+            g_keyCode[i] = kKeybinds[i].def;
+            eden_prefs_set_int(key, g_keyCode[i]);
+        }
+        eden_prefs_set_int("use_key_v1", 1000);
+    }
 }
+
+void eden_keybinds_reload_for_test(void) { g_keybindsLoaded = false; eden_keybinds_load(); }
 
 // ---------------------------------------------------------------------------------------------
 // Public API. Everything crossing to JS passes INTS only, in both directions — the settings
@@ -1641,6 +1706,127 @@ int eden_keybind_capture_feed(int code) {
     if (!eden_keybind_code_name_internal(code)) return 1;   // unknown key: swallow, change nothing
     eden_keybind_set(row, code);
     return 1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// CONTROLLER BUTTONS: the same model for a pad, stored as `padbind.<action>`. An action both devices have keeps
+// one name. A code is an SDL_GamepadButton value or EDEN_PAD_LT / EDEN_PAD_RT (Input_native.cpp asserts the
+// numbers); EDEN_PAD_NONE is unbound, since 0 is A. As with keys, one button may drive several actions.
+// Start is fixed: it always opens the pause menu, so no rebind can lock a player out.
+// ---------------------------------------------------------------------------------------------
+enum { PB_A = 0, PB_B, PB_X, PB_Y, PB_BACK, PB_START = 6, PB_L3, PB_R3, PB_LB, PB_RB, PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT };
+static const struct { int code; const char* label; } kPadCodes[] = {
+    {PB_A, "A"}, {PB_B, "B"}, {PB_X, "X"}, {PB_Y, "Y"}, {PB_BACK, "Back"}, {PB_START, "Start"}, {PB_L3, "L3"}, {PB_R3, "R3"},
+    {PB_LB, "LB"}, {PB_RB, "RB"}, {PB_UP, "D-pad up"}, {PB_DOWN, "D-pad down"}, {PB_LEFT, "D-pad left"}, {PB_RIGHT, "D-pad right"},
+    {15, "Share"}, {16, "Paddle 1"}, {17, "Paddle 3"}, {18, "Paddle 2"}, {19, "Paddle 4"}, {20, "Touchpad"},
+    {EDEN_PAD_LT, "LT"}, {EDEN_PAD_RT, "RT"},
+};
+struct Padbind { const char* action; const char* label; const char* group; int def; };
+static const Padbind kPadbinds[] = {
+  { "jump",         "Jump / fly up",        "Movement",  PB_A },
+  { "crouch",       "Crouch",               "Movement",  PB_B },
+  { "flyDown",      "Fly down",             "Movement",  PB_B },
+  { "sprint",       "Sprint",               "Movement",  PB_L3 },
+  { "flyToggle",    "Cycle fly mode",       "Movement",  EDEN_PAD_NONE },
+
+  { "mine",         "Mine",                 "Actions",   EDEN_PAD_RT },
+  { "build",        "Build, paint or burn", "Actions",   EDEN_PAD_LT },
+  { "use",          "Use",                  "Actions",   PB_X },
+  { "pickBlock",    "Pick block",           "Actions",   PB_R3 },
+  { "toolMenu",     "Blocks or colours",    "Actions",   PB_Y },
+  { "toolWheel",    "Tool wheel",           "Actions",   PB_DOWN },
+  { "blockPicker",  "Block picker",         "Actions",   EDEN_PAD_NONE },
+  { "colorPicker",  "Colour picker",        "Actions",   EDEN_PAD_NONE },
+  { "fireTool",     "Fire tool",            "Actions",   PB_LEFT },
+  { "buildSize",    "Cycle block size",     "Actions",   EDEN_PAD_NONE },
+
+  { "menu",         "Menu / pause",         "Interface", PB_BACK },
+  { "cameraView",   "Camera view",          "Interface", PB_UP },
+  { "chat",         "Chat",                 "Interface", PB_RIGHT },
+  { "console",      "Console",              "Interface", EDEN_PAD_NONE },
+  { "hideHud",      "Hide HUD",             "Interface", EDEN_PAD_NONE },
+  { "screenshot",   "Screenshot",           "Interface", EDEN_PAD_NONE },
+  { "blockPreview", "Toggle block preview", "Interface", EDEN_PAD_NONE },
+
+  { "hotbarPrev",   "Hotbar left",          "Hotbar",    PB_LB },
+  { "hotbarNext",   "Hotbar right",         "Hotbar",    PB_RB },
+  // in this order: Input_native.cpp counts on from hotbar1
+  { "hotbar1", "Hotbar 1", "Hotbar", EDEN_PAD_NONE }, { "hotbar2", "Hotbar 2", "Hotbar", EDEN_PAD_NONE },
+  { "hotbar3", "Hotbar 3", "Hotbar", EDEN_PAD_NONE }, { "hotbar4", "Hotbar 4", "Hotbar", EDEN_PAD_NONE },
+  { "hotbar5", "Hotbar 5", "Hotbar", EDEN_PAD_NONE }, { "hotbar6", "Hotbar 6", "Hotbar", EDEN_PAD_NONE },
+  { "hotbar7", "Hotbar 7", "Hotbar", EDEN_PAD_NONE }, { "hotbar8", "Hotbar 8", "Hotbar", EDEN_PAD_NONE },
+  { "hotbar9", "Hotbar 9", "Hotbar", EDEN_PAD_NONE },
+};
+static const int kPadbindCount = (int)(sizeof(kPadbinds) / sizeof(kPadbinds[0]));
+static int g_padCode[kPadbindCount];
+
+static const Padbind* padbind_row(int i) { return i >= 0 && i < kPadbindCount ? &kPadbinds[i] : NULL; }
+static bool padbind_bindable(int code) {
+    return code == EDEN_PAD_NONE || (code != PB_START && *eden_padbind_code_label(code));
+}
+static void padbinds_load(void) {
+    static bool loaded = false;
+    if (loaded) return;
+    loaded = true;
+    for (int i = 0; i < kPadbindCount; ++i) {
+        const std::string key = std::string("padbind.") + kPadbinds[i].action;
+        const int v = eden_prefs_type(key.c_str()) == 1 ? eden_prefs_get_int(key.c_str(), 0) : kPadbinds[i].def;
+        g_padCode[i] = padbind_bindable(v) ? v : kPadbinds[i].def;
+    }
+}
+
+int         eden_padbind_count(void)   { return kPadbindCount; }
+const char* eden_padbind_action(int i) { const Padbind* p = padbind_row(i); return p ? p->action : ""; }
+const char* eden_padbind_label(int i)  { const Padbind* p = padbind_row(i); return p ? p->label  : ""; }
+const char* eden_padbind_group(int i)  { const Padbind* p = padbind_row(i); return p ? p->group  : ""; }
+int         eden_padbind_default(int i) { const Padbind* p = padbind_row(i); return p ? p->def : EDEN_PAD_NONE; }
+int eden_padbind_fixed(int i) {
+    const Padbind* p = padbind_row(i);
+    if (p && !std::strcmp(p->action, "menu")) return PB_START;
+    return EDEN_PAD_NONE;
+}
+int eden_padbind_index(const char* action) {
+    for (int i = 0; i < kPadbindCount; ++i) if (!std::strcmp(kPadbinds[i].action, action)) return i;
+    return -1;
+}
+const char* eden_padbind_code_label(int code) {
+    for (const auto& c : kPadCodes) if (c.code == code) return c.label;
+    return "";
+}
+int eden_padbind_get(int i) {
+    padbinds_load();
+    return padbind_row(i) ? g_padCode[i] : EDEN_PAD_NONE;
+}
+void eden_padbind_set(int i, int code) {
+    if (!padbind_row(i) || !padbind_bindable(code)) return;
+    padbinds_load();
+    g_padCode[i] = code;
+    eden_prefs_set_int((std::string("padbind.") + kPadbinds[i].action).c_str(), code);
+}
+void eden_padbind_reset_all(void) {
+    for (int i = 0; i < kPadbindCount; ++i) eden_padbind_set(i, kPadbinds[i].def);
+}
+
+// Capture, as for keys, with two differences: it gives up by itself (the pad may be gone), and the button the
+// action already has clears it, the only way to free one from the screen.
+static int    g_padCaptureRow = -1;
+static double g_padCaptureEndMs = 0.0;
+static const double kPadCaptureMs = 5000.0;
+void eden_padbind_capture_begin(int i) {
+    g_padCaptureRow = padbind_row(i) ? i : -1;
+    g_padCaptureEndMs = eden_platform_now_ms() + kPadCaptureMs;
+}
+void eden_padbind_capture_cancel(void) { g_padCaptureRow = -1; }
+int  eden_padbind_capture_active(void) {
+    if (g_padCaptureRow >= 0 && eden_platform_now_ms() >= g_padCaptureEndMs) g_padCaptureRow = -1;
+    return g_padCaptureRow;
+}
+void eden_padbind_capture_feed(int code) {
+    const int row = eden_padbind_capture_active();
+    if (row < 0) return;
+    if (code != PB_START && !padbind_bindable(code)) return;   // a button with no name: keep waiting
+    g_padCaptureRow = -1;
+    if (code != PB_START) eden_padbind_set(row, code == eden_padbind_get(row) ? EDEN_PAD_NONE : code);
 }
 
 }  // extern "C"

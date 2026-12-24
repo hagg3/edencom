@@ -177,69 +177,32 @@ int compare_objects_back2front (const void *a, const void *b)
         return 0;
 }
 extern float SCREEN_WIDTH;
-extern bool SUPPORTS_OGL2;
 extern float SCREEN_HEIGHT;
-static int frame_counter=0;
 static int frame=0;
-
 
 static bool last_skycolor_was_defaultblue=false;
 
 // -------------------------------------------------------------------------------------------------
-// Persistent dynamic VBOs for the per-frame object batches (perf-audit row 23/E3, 2026-08-06).
+// Staging for the per-frame object batches.
 //
-// Doors, golden cubes, portal frames, portal swirls and flowers are still REBUILT ON THE CPU every
-// frame -- they animate (door swing angle, cube rotation, portal UV swirl, flower billboard yaw) and
-// none of that geometry logic changed. What changed is where the result lives.
+// Doors, golden cubes, portal frames, portal swirls and flowers are rebuilt on the CPU every frame
+// (door swing, cube rotation, portal UV swirl, flower billboard yaw). Each batch fills its own heap
+// array and is drawn from client memory, so the renderer copies it into its streaming ring. Do not give
+// a batch a buffer it rewrites between draws (doors draw once per colour): every write would wait for
+// the draw before it.
 //
-// Each batch used to fill a fixed-size `vertexObject objVertices[max_render_objects*6*6]` STACK
-// local (~380 KB) and hand it to GL as four CLIENT-SIDE arrays. On real ES 1.1 that was free. On
-// WebGL it is not: client-side vertex data is forbidden outright, so the GL shim
-// (web-port-final:web/src/shim/gl/gl_es1_shim.cpp, eden_gl_setup_attributes) had to copy the span into a streaming
-// VBO once per ENABLED ARRAY per draw -- four uploads of the same interleaved bytes every frame,
-// plus a fresh glVertexAttribPointer each time because the buffer it latched kept changing.
-//
-// Now each batch owns one persistent GL_DYNAMIC_DRAW buffer plus a heap staging array. The frame
-// fills the staging array exactly as before, uploads it ONCE with glBufferSubData, and specifies the
-// four arrays as byte offsets into that buffer. The shim then takes its VBO-resident path: zero
-// uploads, and offsets that are identical frame to frame, so the specifications elide too.
-//
-// Measured in real Safari with tools/safari-objbatch-probe.js (24 doors + 24 golden cubes +
-// 24 portals + 144 flowers in view, against an empty-flat-world control):
-//     before   47 glBufferData/frame, 756.5 KB/frame  = 44.3 MB/s at 60 fps
-//     after     8 glBufferData + 5 glBufferSubData/frame, 176.6 KB/frame = 10.3 MB/s
-// i.e. the object batches' per-frame upload traffic dropped 4.3x, which is the 4-uploads-of-the-
-// same-bytes redundancy plus the tail of the array the old fixed-size span always carried.
-//
-// Three things to know before touching this:
-//  - One buffer PER BATCH, deliberately, not one shared buffer. A shared buffer would make all four
-//    offset specifications byte-identical and therefore fully elidable, but it would also make each
-//    batch's glBufferSubData a write to memory the previous batch's draw is still reading, i.e. an
-//    implicit driver sync every batch. Separate buffers trade ~16 elidable setup calls for zero
-//    write-after-read hazards; the uploads were the expensive half.
-//  - (Until G.5b-6, when the batches became R:: draws that bind nothing for the ES 1.1 code:)
-//    objBatchDraw() must be called with GL_ARRAY_BUFFER at the engine's own binding (0 at every
-//    call site here), and it restores that before returning. docs/rendering.md: every pass assumes
-//    its predecessor restored state, and a leaked non-zero GL_ARRAY_BUFFER silently reinterprets the
-//    NEXT client-array glVertexPointer as a byte offset -- that does not fail, it draws garbage.
-//  - Growing is REAL now, which retires three latent stack overruns the old fixed 10800-vertex
-//    array had. A golden cube emits 144 vertices (6 faces x tess^2 x 6), so 76 visible cubes used to
-//    write past the end of it; MAX_FLOWERS is 10000 flowers x 6 vertices = 60000; and `doorso`/
-//    `portalso` were themselves unbounded writes into 500/200-entry stack arrays (now clamped).
-//    objBatchStage() reallocs instead, and returns NULL rather than lying if that fails, which is
-//    what the `objVertices&&` loop guards at each call site are for.
+// objBatchStage() grows the array to fit (a golden cube is 144 vertices, a full flower list 60000) and
+// returns NULL if it cannot, and every caller checks.
 struct ObjectBatch {
-    R::Buf buffer;             // renderer buffer (G.5b-6), 0 until the first draw
-    int gpuCapacity;           // vertices the GL buffer is currently sized for
-    vertexObject* staging;     // CPU staging array (was a stack local)
+    vertexObject* staging;     // CPU staging array
     int stagingCapacity;
 };
 
-static ObjectBatch g_doorBatch   = {0,0,NULL,0};
-static ObjectBatch g_goldenBatch = {0,0,NULL,0};
-static ObjectBatch g_portalBatch = {0,0,NULL,0};
-static ObjectBatch g_swirlBatch  = {0,0,NULL,0};
-static ObjectBatch g_flowerBatch = {0,0,NULL,0};
+static ObjectBatch g_doorBatch   = {NULL,0};
+static ObjectBatch g_goldenBatch = {NULL,0};
+static ObjectBatch g_portalBatch = {NULL,0};
+static ObjectBatch g_swirlBatch  = {NULL,0};
+static ObjectBatch g_flowerBatch = {NULL,0};
 
 // Returns a staging array good for `verts` vertices, or NULL if it could not be had. Never shrinks:
 // these are per-frame scratch buffers whose high-water mark is what matters.
@@ -254,410 +217,250 @@ static vertexObject* objBatchStage(ObjectBatch* b,int verts){
     return b->staging;
 }
 
-// Upload `verts` staged vertices into the batch's buffer and draw them as one R:: draw (G.5b-6): the
+// Draw `verts` staged vertices as one R:: draw (G.5b-6): the
 // world program, or with `lit` R::drawLit under the LightSet the caller stated (doors, golden cubes;
 // Settings > Video > Original lighting decides inside the renderer). kFmtObject carries the normals
 // either way; the world program does not read them.
 static void objBatchDraw(ObjectBatch* b,int verts,R::Tex tex,bool lit){
     if(verts<=0||b->staging==NULL)return;
-    if(b->buffer==0){
-        b->buffer=R::bufCreate(R::BK_VERTEX,R::U_DYNAMIC);
-        if(b->buffer==0)return;
-        b->gpuCapacity=0;
-    }
-    if(verts>b->gpuCapacity){
-        // Powers of two so a scene drifting up in object count reallocates a handful of times per
-        // session rather than every frame. Dynamic, not the static usage TerrainChunk::prepareVBO
-        // uses -- this whole span is rewritten every single frame.
-        int cap=b->gpuCapacity?b->gpuCapacity:1024;
-        while(cap<verts)cap*=2;
-        R::bufData(b->buffer,NULL,(size_t)cap*sizeof(vertexObject));
-        b->gpuCapacity=cap;
-    }
-    R::bufSubData(b->buffer,0,b->staging,(size_t)verts*sizeof(vertexObject));
     R::Geometry g={};
-    g.fmt=&R::kFmtObject; g.vbuf=b->buffer; g.itype=R::I_NONE; g.first=0; g.count=verts; g.prim=R::TRIANGLES;
+    g.fmt=&R::kFmtObject; g.vmem=b->staging; g.itype=R::I_NONE; g.first=0; g.count=verts; g.prim=R::TRIANGLES;
     const R::Rgba white={1,1,1,1};
     if(lit)R::drawLit(g,tex,white);
     else R::drawWorld(g,tex,white);
 }
 // -------------------------------------------------------------------------------------------------
 
-void Terrain::render(){
-    { Vector at; World::getWorld->cam->viewPoints(&g_cullEye,&at); }   // Q.1 F19, before render2 too
-   //  NSLog(@"rendering!!");
-    Graphics::beginTerrain();
-	
-	vertices_rendered=0;
-	chunks_rendered=chunks_rendered2=0;
-    
-    R::uv().scale(1,1.0f/ATLAS_TILES,1);
-   // glPushMatrix();
-	R::mv().push();
-	//float pushx=World::getWorld->fm.chunkOffsetX*CHUNK_SIZE*BLOCK_SIZE;
-	//float pushz=World::getWorld->fm.chunkOffsetZ*CHUNK_SIZE*BLOCK_SIZE;
-	//glTranslatef(-pushx, 0, -pushz);
-   // printg("-------------start renderTree------------\n");
-    pass_begin(P_R_CULL);
-	renderTree(0);
-    pass_end(P_R_CULL);
-   //printg("--------x--x--x----end----x--x--x--------\n");
-    
-   // qsort (renderList, chunks_rendered, sizeof (TerrainChunk*), compare_front2back);
-  //  glDisable(GL_TEXTURE_2D);
-    int chunksr=chunks_rendered;
-    // DN.5: with the day/night cycle on, each chunk is drawn under the world light that matches the
-    // night bit its colours were baked with (SkyCycle::worldLight). Off: never set, (1,1,1).
-    // AT.2a: also on with Gameplay > Weather (the overcast multiplier rides in worldLight).
-    const bool dnLight=SkyCycle::lightActive();
+// -------------------------------------------------------------------------------------------------
+// Terrain::render's passes: chunks, then the per-frame objects (doors, golden cubes, portal frames),
+// the horizon, the sky and last the portal swirls.
+
+extern const int16_t cubeShortVertices[36*3];
+extern const int16_t cubeTexture[36*2];
+extern const float cubeNormals[36*3];
+
+// DN.5: with the day/night cycle on, each chunk is drawn under the world light that matches the night
+// bit its colours were baked with (SkyCycle::worldLight). Off: never set, (1,1,1). AT.2a: also on
+// with Gameplay > Weather (the overcast multiplier rides in worldLight).
+static void drawChunks(bool dnLight){
     float wlDay[3],wlNight[3];
     if(dnLight){ SkyCycle::worldLight(false,wlDay); SkyCycle::worldLight(true,wlNight); }
-    pass_begin(P_R_CHUNKS);
     for(int i=0;i<chunks_rendered&&!pexp(EDEN_PEXP_NOCHUNKS);i++){
         if(dnLight){ const float* w=renderList[i]->bakedNight?wlNight:wlDay; R::setWorldLight(w[0],w[1],w[2]); }
-      
         vertices_rendered+=renderList[i]->render();
-        /*if(vertices_rendered>=max_vertices&&World::getWorld->hud.fps<40){
-            if(World::getWorld->hud.mode!=MODE_CAMERA){
-            [Graphics setZFAR:P_ZFAR-.5f];
-            chunks_rendered-=(chunks_rendered-i+1);
-            break;
-            }
-        }*/
     }
-    pass_end(P_R_CHUNKS);
-    pass_begin(P_R_OBJECTS);
-    // DN.5: doors and golden cubes are not baked; with Original lighting off they draw on program 1, so
-    // they take the day-baked world light (with it on, the LightSets below carry the clock instead).
-    if(dnLight){
-        float wl[3]; SkyCycle::worldLight(false,wl); R::setWorldLight(wl[0],wl[1],wl[2]);
+}
+
+// The doors, golden cubes and portals of the chunks in view, in renderList order. The caps are stock.
+enum{MAX_DOORS_DRAWN=500,MAX_GOLDEN_DRAWN=300,MAX_PORTALS_DRAWN=300,MAX_SWIRLS_DRAWN=200};
+struct ObjectsInView {
+    StaticObject* door[MAX_DOORS_DRAWN];
+    StaticObject* golden[MAX_GOLDEN_DRAWN];
+    StaticObject* portal[MAX_PORTALS_DRAWN];
+    int doors,goldens,portals;
+};
+
+static void collectObjects(ObjectsInView& in){
+    in.doors=in.goldens=in.portals=0;
+    for(int i=0;i<chunks_rendered;i++){
+        for(int j=0;j<renderList[i]->num_objects;j++){
+            StaticObject* o=&renderList[i]->objects[j];
+            if(o->type==TYPE_DOOR_TOP){ if(in.doors<MAX_DOORS_DRAWN)in.door[in.doors++]=o; }
+            else if(o->type==TYPE_GOLDEN_CUBE){ if(in.goldens<MAX_GOLDEN_DRAWN)in.golden[in.goldens++]=o; }
+            else if(o->type==TYPE_PORTAL_TOP){ if(in.portals<MAX_PORTALS_DRAWN)in.portal[in.portals++]=o; }
+        }
     }
-#define max_render_objects 300
-    // G.5b-6: doors and golden cubes are R::drawLit (smooth shaded, as here); the lights below go into
-    // R::LightSets. Their positions were loaded under an identity modelview: eye space as written.
+}
+
+// Which way a door or portal panel faces: `rot` plus its quarter turns, and the shift (in quarter
+// blocks) that brings the turned panel back inside its cell.
+struct Facing { float rot,x,z; };
+static Facing facingOf(int dir,float rot){
+    Facing f={rot,0,0};
+    if(dir==0){ f.x=4; f.rot+=M_PI/2; }
+    else if(dir==1){ f.rot+=M_PI; f.x=4; f.z=4; }
+    else if(dir==2){ f.rot+=M_PI+M_PI/2; f.z=4; }
+    if(f.rot>2*M_PI)f.rot-=(int)(f.rot/(2*M_PI))*(2*M_PI);
+    return f;
+}
+// A portal's frame and its swirl.
+static Facing portalFacing(const StaticObject* portal){ return facingOf((portal->dir+3)%4,0); }
+
+// `vc` (quarter blocks from the object's corner) in the window's vertex space.
+static void placeVertex(vertexObject& out,const StaticObject* o,Vector vc){
+    out.position[0]=4*(o->pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+vc.x;
+    out.position[1]=4*o->pos.y+vc.y;
+    out.position[2]=4*(o->pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+vc.z;
+}
+static void setColour(vertexObject& out,Vector c){
+    out.colors[0]=c.x*255;
+    out.colors[1]=c.y*255;
+    out.colors[2]=c.z*255;
+    out.colors[3]=255;
+}
+// The colour a painted object is multiplied by.
+static Vector paintTint(int color){
     extern Vector colorTable[256];
-    bool isNight=sky_isNight();
-    float lightPosition[4] = {0.0f,0.0f, 0.0f, 1.0f};
-    float lightAmbient[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
-    float lightDiffuse[4]  = {0.7f, 0.7f, 0.7f, 1.0f};
-    
-    float lightPosition2[4] = {1.0f,1.0f, 0.0f, 1.0f};
-    float lightAmbient2[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
-    float lightDiffuse2[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
-    
-    
+    return color==0?MakeVector(1,1,1):colorTable[color];
+}
+// Vertex k of a door or portal frame: the two broad faces take the whole tile (the first mirrored),
+// the edges a line of it.
+static void panelUV(vertexObject& out,int k){
+    out.texs[0]=k<6?1-cubeTexture[k*2]:cubeTexture[k*2];
+    out.texs[1]=k>=12?0:cubeTexture[k*2+1]*ATLAS_TILES;
+}
+
+// G.5b-6: doors and golden cubes are R::drawLit (smooth shaded); this is the doors' LightSet, which
+// drawGoldenCubes then changes. The positions were loaded under an identity modelview: eye space.
+static R::LightSet objectLights(){
+    const bool isNight=sky_isNight();
+    float position[4] = {0.0f,0.0f, 0.0f, 1.0f};
+    float ambient[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
+    float diffuse[4]  = {0.7f, 0.7f, 0.7f, 1.0f};
+    float position2[4] = {1.0f,1.0f, 0.0f, 1.0f};
+    float ambient2[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
+    float diffuse2[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
+
     if(SkyCycle::enabled()){   // the cycle itself, not lightActive(): weather alone keeps the stock pick
         // DN.5: the stock day and night values below, blended for the clock (SkyCycle::blendLight).
         const float NA[3]={0.17f,0.17f,0.17f}, ND[3]={0.3f,0.3f,0.3f};
         const float NA2[3]={0.15f,0.15f,0.15f}, ND2[3]={0.15f,0.15f,0.15f};
-        SkyCycle::blendLight(lightAmbient,NA,lightAmbient);
-        SkyCycle::blendLight(lightDiffuse,ND,lightDiffuse);
-        SkyCycle::blendLight(lightAmbient2,NA2,lightAmbient2);
-        SkyCycle::blendLight(lightDiffuse2,ND2,lightDiffuse2);
+        SkyCycle::blendLight(ambient,NA,ambient);
+        SkyCycle::blendLight(diffuse,ND,diffuse);
+        SkyCycle::blendLight(ambient2,NA2,ambient2);
+        SkyCycle::blendLight(diffuse2,ND2,diffuse2);
     }else if(!LOW_MEM_DEVICE&&isNight){
-        float NlightPosition[4] = {0.0f,0.0f, 0.0f, 1.0f};
-        float NlightAmbient[4]  = {0.17f, 0.17f, 0.17f, 1.0f};
-        float NlightDiffuse[4]  = {0.3f, 0.3f, 0.3f, 1.0f};
-        
-        float NlightPosition2[4] = {1.0f,1.0f, 0.0f, 1.0f};
-        float NlightAmbient2[4]  = {0.15f, 0.15f, 0.15f, 1.0f};
-        float NlightDiffuse2[4]  = {0.15f, 0.15f, 0.15f, 1.0f};
-        for(int i=0;i<4;i++){
-            lightPosition[i]=NlightPosition[i];
-            lightAmbient[i]  =NlightAmbient[i];
-            lightDiffuse[i]  =NlightDiffuse[i];
-            
-            lightPosition2[i] =NlightPosition2[i];
-            lightAmbient2[i]  =NlightAmbient2[i];
-            lightDiffuse2[i]  =NlightDiffuse2[i];
+        for(int c=0;c<3;c++){
+            ambient[c]=0.17f; diffuse[c]=0.3f;
+            ambient2[c]=0.15f; diffuse2[c]=0.15f;
         }
     }
-    
+
     if(Weather::active()){   // AT.2a: the overcast multiplier for the LightSet-lit doors (1.0 when clear)
         const float m=Weather::lightMul();
-        for(int c=0;c<3;c++){ lightAmbient[c]*=m; lightDiffuse[c]*=m; lightAmbient2[c]*=m; lightDiffuse2[c]*=m; }
+        for(int c=0;c<3;c++){ ambient[c]*=m; diffuse[c]*=m; ambient2[c]*=m; diffuse2[c]*=m; }
     }
-    //PVRTVec4 lightSpecular = PVRTVec4(0.2f, 0.2f, 0.2f, 1.0f);
-    
+
     // Doors: LIGHT0 at the eye, LIGHT1 off, ES 1.1's default model ambient 0.2 and material specular 0
     // (the golden cube puts it back to 0 after itself), so no highlight.
     R::LightSet lights={};
     lights.light[0].on=true;
     for(int i=0;i<4;i++){
-        lights.light[0].pos[i]=lightPosition[i];
-        lights.light[0].ambient[i]=lightAmbient[i];
-        lights.light[0].diffuse[i]=lightDiffuse[i];
-        lights.light[1].pos[i]=lightPosition2[i];
-        lights.light[1].ambient[i]=lightAmbient2[i];
-        lights.light[1].diffuse[i]=lightDiffuse2[i];
+        lights.light[0].pos[i]=position[i];
+        lights.light[0].ambient[i]=ambient[i];
+        lights.light[0].diffuse[i]=diffuse[i];
+        lights.light[1].pos[i]=position2[i];
+        lights.light[1].ambient[i]=ambient2[i];
+        lights.light[1].diffuse[i]=diffuse2[i];
         lights.modelAmbient[i]=i<3?0.2f:1.0f;
     }
-    R::setLights(lights);
-    extern const int16_t cubeShortVertices[36*3];
-    extern const int16_t cubeTexture[36*2];
-    extern const float cubeNormals[36*3];
-    const int16_t* cubeVertices=cubeShortVertices;
-    const int16_t* cubeTextureCustom=cubeTexture;
-    StaticObject* doorso[500];
-    int num_doors=0;
-    for(int i=0;i<chunksr;i++){
-        for(int j=0;j<renderList[i]->num_objects;j++){
-            if(renderList[i]->objects[j].type!=TYPE_DOOR_TOP)continue;
-            if(num_doors<500)doorso[num_doors++]=&renderList[i]->objects[j];
+    return lights;
+}
+
+// Doors, one draw per paint colour (each has its own texture). The swing advances here, and in a
+// multiplayer session so does the sound.
+static void drawDoors(Terrain& terrain,const ObjectsInView& in){
+    vertexObject* out=objBatchStage(&g_doorBatch,in.doors*6*6);
+    if(!out)return;
+    enum{COLOURS=60};   // a door of a colour past these is neither drawn nor swung
+    // Group by colour, keeping the list's order within one: colour c is byColour[first[c]..first[c+1]).
+    int first[COLOURS+1]={0},next[COLOURS];
+    StaticObject* byColour[MAX_DOORS_DRAWN];
+    for(int i=0;i<in.doors;i++){ const int c=in.door[i]->color; if(c<COLOURS)first[c+1]++; }
+    for(int c=0;c<COLOURS;c++){ first[c+1]+=first[c]; next[c]=first[c]; }
+    for(int i=0;i<in.doors;i++){ const int c=in.door[i]->color; if(c<COLOURS)byColour[next[c]++]=in.door[i]; }
+
+    for(int clr=0;clr<COLOURS;clr++){
+        int vert=0;
+        for(int i=first[clr];i<first[clr+1];i++){
+            StaticObject* door=byColour[i];
+            const int ani=terrain.doorIsOpen(door->pos.x,door->pos.z,door->pos.y)?-1:1;
+            if(ani!=door->ani&&MpWorld::active())   // elsewhere toggleDoor() plays it
+                Resources::getResources->playSound(ani<0?S_DOOR_OPEN:S_DOOR_CLOSED);
+            door->ani=ani;
+            const Facing face=facingOf(door->dir,door->rot);   // the swing as it stood last frame
+            door->rot+=6*last_etime*ani;
+            if(door->rot<0)door->rot=0;
+            if(door->rot>M_PI/2)door->rot=M_PI/2;
+            const Rotation turn(MakeVector(0,face.rot,0));
+
+            for(int k=0;k<6*6;k++){
+                Vector vc=turn.apply(MakeVector(cubeShortVertices[k*3]*4,cubeShortVertices[k*3+1]*2*4,cubeShortVertices[k*3+2]*.60f-.30));
+                vc.x+=face.x;
+                vc.z+=face.z;
+                if(vc.x<0)vc.x=0;
+                if(vc.z<0)vc.z=0;
+                if(vc.x>4)vc.x=4;
+                if(vc.z>4)vc.z=4;
+                placeVertex(out[vert],door,vc);
+                const Vector vn=turn.apply(MakeVector(cubeNormals[k*3],cubeNormals[k*3+1],cubeNormals[k*3+2]));
+                out[vert].normal[0]=vn.x;
+                out[vert].normal[1]=vn.y;
+                out[vert].normal[2]=vn.z;
+                panelUV(out[vert],k);
+                setColour(out[vert],MakeVector(1,1,1));
+                vert++;
+            }
         }
+        if(vert!=0)objBatchDraw(&g_doorBatch,vert,Resources::getResources->getDoorTex(clr),true);
     }
-    vertexObject* objVertices=objBatchStage(&g_doorBatch,num_doors*6*6);
-   // printg("chunksr %d   num doors:%d\n",chunksr,num_doors);
+}
+
+// The golden cubes: each face cut into TESS x TESS quads so the sphere map bends across it. Golden
+// cubes are LIGHT1 alone, white specular on light and material, shininess 100 (the UVs come from
+// CalcEnvMap, which needs setViewNow() this frame).
+static void drawGoldenCubes(const ObjectsInView& in,R::LightSet lights){
+    enum{TESS=2,CUBE_VERTS=6*TESS*TESS*6};
+    const float tessf=1.0f/(float)TESS;
+    // Q.1 F9: every cube turns together, so the turned corners and normals are built once a frame.
+    Vector corner[CUBE_VERTS],normal[CUBE_VERTS];
+    const Rotation turn(gcrot);
+    int idx=0;
+    for(int f=0;f<6;f++)
+        for(int x=0;x<TESS;x++){
+            const float xoff=x*tessf;
+            for(int y=0;y<TESS;y++){
+                const float yoff=y*tessf;
+                for(int qc=0;qc<6;qc++){
+                    const int k=f*6+qc;
+                    const int16_t* v=&cubeShortVertices[k*3];
+                    Vector vc;
+                    if(f==0||f==1){
+                        vc=MakeVector(v[0]*tessf+xoff-.5f,v[1]*tessf+yoff-.5f,v[2]-.5f);
+                    }else if(f==2||f==3){
+                        vc=MakeVector(v[0]-.5f,v[1]*tessf+yoff-.5f,v[2]*tessf+xoff-.5f);
+                    }else{
+                        vc=MakeVector(v[0]*tessf+yoff-.5f,v[1]-.5f,v[2]*tessf+xoff-.5f);
+                    }
+                    corner[idx]=turn.apply(vc);
+                    normal[idx]=turn.apply(MakeVector(cubeNormals[k*3],cubeNormals[k*3+1],cubeNormals[k*3+2]));
+                    idx++;
+                }
+            }
+        }
+
+    vertexObject* out=objBatchStage(&g_goldenBatch,in.goldens*CUBE_VERTS);
     int vert=0;
-    int object=0;
-    
-    
-   
-        setViewNow();
-    Vector ppos=World::getWorld->player->pos;
-    for(int clr=0;clr<60;clr++){
-        vert=0;
-        object=0;
-    for(int i=0;objVertices&&i<num_doors;i++){
-        StaticObject* door=doorso[i];
-        if(door->color!=clr){
-            continue;
-        }
-        int dir=door->dir;
-        Vector v1=door->pos;
-        v1.x+=.5f;
-        v1.z+=.5f;
-        v1.y=ppos.y;
-        Vector vdist=v_sub(ppos,v1);
-        
-        int dist=v_length2(vdist);
-        int prev_ani=door->ani;
-        if(ppos.y>=door->pos.y&&ppos.y<=door->pos.y+2&&dist<2*2){
-            door->ani=-1;
-        }else
-            door->ani=1;
-        
-        if(prev_ani!=door->ani){
-            if(door->ani<0){
-                Resources::getResources->playSound(S_DOOR_OPEN);
-            }else if(door->ani > 0){
-                Resources::getResources->playSound(S_DOOR_CLOSED);
-            }
-        }
-        float rot=door->rot;
-        /*if(renderList[i].objects[j].ani==0){
-         renderList[i].objects[j].ani=1;
-         }*/
-        if(door->ani==1){
-            door->rot+=6*last_etime;
-        }else if(door->ani==-1){
-            door->rot-=6*last_etime;
-        }
-        if(door->rot<0){
-            
-            door->rot=0;
-            
-           
-            
-        }
-        if(door->rot>M_PI/2){
-            
-            
-
-            door->rot=M_PI/2;
-            
-        }
-        Vector offsets=MakeVector(0,0,0);
-        if(dir==0){
-            offsets.x=4;
-            rot+=M_PI/2;
-        }else if(dir==1){
-            rot+=M_PI;
-            offsets.z=4;
-            offsets.x=4;
-            
-            
-        }else if(dir==2){
-            rot+=M_PI+M_PI/2;
-            offsets.z=4;
-            
-        }else if(dir==3){
-            
-        }
-        
-        if(rot>2*M_PI)rot-=(int)(rot/(2*M_PI))*(2*M_PI);
-        
-        
-        for(int k=0;k<6*6;k++){
-            Vector vc;
-            
-            vc=MakeVector(cubeVertices[k*3]*4,cubeVertices[k*3+1]*2*4,cubeVertices[k*3+2]*.60f-.30);
-            
-            
-            
-            vc=rotateVertice(MakeVector(0,rot,0),vc);
-            vc.x+=offsets.x;
-            vc.z+=offsets.z;
-            if(vc.x<0)vc.x=0;
-            if(vc.z<0)vc.z=0;
-            if(vc.x>4)vc.x=4;
-            if(vc.z>4)vc.z=4;
-            /*if(vc.x>4)vc.x=4;
-             if(vc.z>4)vc.z=4;*/
-            objVertices[vert].position[0]=4*(door->pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+vc.x;
-            objVertices[vert].position[1]=4*door->pos.y+vc.y;
-            objVertices[vert].position[2]=4*(door->pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+vc.z;
-            if(k==0){
-                /* printg("door objVertices[%d]= (%d,%d,%d) suggested offsets(%d,%d),\n",j,door->pos[0]
-                 ,door->pos[1]
-                 ,door->pos[2],
-                 -World::getWorld->fm.chunkOffsetX,-World::getWorld->fm.chunkOffsetZ);*/
-                
-            }
-            Vector vn=MakeVector(cubeNormals[k*3],cubeNormals[k*3+1],cubeNormals[k*3+2]);
-            
-            vn=rotateVertice(MakeVector(0,rot,0),vn);
-            objVertices[vert].normal[0]=vn.x;
-            objVertices[vert].normal[1]=vn.y;
-            objVertices[vert].normal[2]=vn.z;
-            /*
-             for(int coord=0;coord<3;coord++){
-             if(coord==1)
-             objVertices[vert].position[coord]=4*renderList[i].objects[j].pos[coord]+4*cubeVertices[k*3+coord]*2;
-             else if (coord==2)
-             objVertices[vert].position[coord]=4*renderList[i].objects[j].pos[coord]+.5f*cubeVertices[k*3+coord];
-             else
-             objVertices[vert].position[coord]=4*renderList[i].objects[j].pos[coord]+4*cubeVertices[k*3+coord];
-             }*/
-            if(k>=12){
-                objVertices[vert].texs[0]=cubeTextureCustom[k*2+0];
-                objVertices[vert].texs[1]=0;
-            }else{
-                if(k>=6){
-                    objVertices[vert].texs[0]=cubeTextureCustom[k*2+0];
-                    objVertices[vert].texs[1]=cubeTextureCustom[k*2+1]*ATLAS_TILES;
-                }
-                else{
-                    objVertices[vert].texs[0]=1-cubeTextureCustom[k*2+0];
-                    objVertices[vert].texs[1]=cubeTextureCustom[k*2+1]*ATLAS_TILES;
-                    
-                    
-                }
-            }
-            extern Vector colorTable[256];
-            Vector color=colorTable[door->color];
-            if(true||door->color==0){
-                color.x=color.y=color.z=1;
-                
-            }
-            objVertices[vert].colors[0]=color.x*255;
-            objVertices[vert].colors[1]=color.y*255;
-            objVertices[vert].colors[2]=color.z*255;
-            objVertices[vert].colors[3]=255;
+    for(int i=0;out&&i<in.goldens;i++){
+        const StaticObject* cube=in.golden[i];
+        const Vector tint=paintTint(cube->color);
+        for(int g=0;g<CUBE_VERTS;g++){
+            Vector vc=corner[g];
+            vc.x+=.5f;
+            vc.y+=.5f;
+            vc.z+=.5f;
+            out[vert].normal[0]=normal[g].x;
+            out[vert].normal[1]=normal[g].y;
+            out[vert].normal[2]=normal[g].z;
+            out[vert].position[0]=4*(cube->pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+1+2.3*vc.x;
+            out[vert].position[1]=4*cube->pos.y+1+2.3*vc.y;
+            out[vert].position[2]=4*(cube->pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+1+2.3*vc.z;
+            CalcEnvMap(&out[vert]);
+            setColour(out[vert],tint);
             vert++;
-            
         }
     }
-        if(vert!=0){
-        objBatchDraw(&g_doorBatch,vert,Resources::getResources->getDoorTex(clr),true);
-        }
-    }
-    
-    //float lightDiffuse[4]  = {0.7f, 0.7f, 0.7f, 1.0f};
-    
-    cubeVertices=cubeShortVertices;
-   cubeTextureCustom=cubeTexture;
-    vert=0;
-    object=0;
-    
-    int tess=2;
 
-    float tessf=1.0f/(float)tess;
-    // A cube emits 6 faces x tess^2 subquads x 6 vertices; at tess=2 that is 144 per object, which
-    // is why max_render_objects of them never fitted the old max_render_objects*6*6 array.
-    // Q.1 F9: the rotated unit-cube corners/normals are the same for every golden cube; rotate once per frame.
-    static Vector gcV[144],gcN[144];
-    {
-        int idx=0;
-        for(int f=0;f<6;f++)
-            for(int x=0;x<tess;x++){
-                float xoff=x*tessf;
-                for(int y=0;y<tess;y++){
-                    float yoff=y*tessf;
-                    for(int qc=0;qc<6;qc++){
-                        int k=f*6+qc;
-                        Vector vc;
-                        if(f==0||f==1){
-                            vc=MakeVector(cubeVertices[k*3]*tessf+xoff-.5f,cubeVertices[k*3+1]*tessf+yoff-.5f,cubeVertices[k*3+2]-.5f);
-                        }else if(f==2||f==3){
-                            vc=MakeVector(cubeVertices[k*3]-.5f,cubeVertices[k*3+1]*tessf+yoff-.5f,cubeVertices[k*3+2]*tessf+xoff-.5f);
-                        }else{
-                            vc=MakeVector(cubeVertices[k*3]*tessf+yoff-.5f,cubeVertices[k*3+1]-.5f,cubeVertices[k*3+2]*tessf+xoff-.5f);
-                        }
-                        gcV[idx]=rotateVertice(gcrot,vc);
-                        gcN[idx]=rotateVertice(gcrot,MakeVector(cubeNormals[k*3],cubeNormals[k*3+1],cubeNormals[k*3+2]));
-                        idx++;
-                    }
-                }
-            }
-    }
-    objVertices=objBatchStage(&g_goldenBatch,max_render_objects*6*tess*tess*6);
-    for(int i=0;objVertices&&i<chunksr;i++){
-        for(int j=0;j<renderList[i]->num_objects;j++){
-            if(renderList[i]->objects[j].type!=TYPE_GOLDEN_CUBE)continue;
-            int gidx=0;
-            for(int f=0;f<6;f++)
-                
-                for(int x=0;x<tess;x++){
-                    for(int y=0;y<tess;y++){
-                        for(int qc=0;qc<6;qc++){
-                            Vector vc=gcV[gidx];
-                            Vector vn=gcN[gidx];
-                            gidx++;
-                            vc.x+=.5f;
-                            vc.y+=.5f;
-                            vc.z+=.5f;
-                            objVertices[vert].normal[0]=vn.x;
-                            objVertices[vert].normal[1]=vn.y;
-                            objVertices[vert].normal[2]=vn.z;
-                            
-                            
-                            objVertices[vert].position[0]=4*(renderList[i]->objects[j].pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+1+2.3*vc.x;
-                            objVertices[vert].position[1]=4*renderList[i]->objects[j].pos.y+1+2.3*vc.y;
-                            objVertices[vert].position[2]=4*(renderList[i]->objects[j].pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+1+2.3*vc.z;
-                            
-                            //objVertices[vert].texs[0]=xoff;
-                            //objVertices[vert].texs[1]=yoff;
-                          
-                            CalcEnvMap(&objVertices[vert]);
-                            
-                            
-                           
-                            
-                            
-                            extern Vector colorTable[256];
-                            Vector color=colorTable[renderList[i]->objects[j].color];
-                            if(renderList[i]->objects[j].color==0){
-                                color.x=color.y=color.z=1;
-                                
-                            }
-                            objVertices[vert].colors[0]=color.x*255;
-                            objVertices[vert].colors[1]=color.y*255;
-                            objVertices[vert].colors[2]=color.z*255;
-                            objVertices[vert].colors[3]=255;
-                            vert++;
-                        } 
-                    }
-                }
-            
-            object++;
-            if(object==max_render_objects)break;
-        }
-        if(object==max_render_objects)break;
-    }
-    
-    // Golden cubes: LIGHT1 alone, white specular on light and material, shininess 100 (the sphere-map
-    // UVs come from CalcEnvMap above). The stock code then put material and LIGHT0 specular back to 0.
     lights.light[0].on=false;
     lights.light[1].on=true;
     for(int i=0;i<4;i++){
@@ -665,158 +468,92 @@ void Terrain::render(){
         lights.matSpecular[i]=1.0f;
     }
     lights.shininess=100.0f;
-   // glDisable(GL_TEXTURE_2D);
     R::setLights(lights);
     objBatchDraw(&g_goldenBatch,vert,Resources::getResources->getTex(ICO_SPHEREMAP)->name,true);
-    if(dnLight)R::setWorldLight(1,1,1);   // DN.5: the portals glow at any hour
-   // glEnable(GL_TEXTURE_2D);
-    
-    cubeVertices=cubeShortVertices;
-     cubeTextureCustom=cubeTexture;
-    vert=0;
-   object=0;
-    objVertices=objBatchStage(&g_portalBatch,max_render_objects*6*6);
-    for(int i=0;objVertices&&i<chunksr;i++){
-        for(int j=0;j<renderList[i]->num_objects;j++){
-            if(renderList[i]->objects[j].type!=TYPE_PORTAL_TOP)continue;
-           // printg("drawing portal\n");
-            
-            float rot=0;
-            int dir=(renderList[i]->objects[j].dir+3)%4;
-            Vector offsets=MakeVector(0,0,0);
-            if(dir==0){
-                offsets.x=4;
-                rot+=M_PI/2;
-            }else if(dir==1){
-                rot+=M_PI;
-                offsets.z=4;
-                offsets.x=4;
-                
-                
-            }else if(dir==2){
-                rot+=M_PI+M_PI/2; 
-                offsets.z=4;
-                
-            }else if(dir==3){
-                
-            }
-            
-            if(rot>2*M_PI)rot-=(int)(rot/(2*M_PI))*(2*M_PI);
-            
-            
-          //  for(int k=0;k<6*6;k++){
-               // Vector vc;
-                
-                //vc=MakeVector(cubeVertices[k*3]*4,cubeVertices[k*3+1]*2*4,cubeVertices[k*3+2]*.50f-.25);
-                
-                
-               
-            
-            
-            for(int k=0;k<6*6;k++){
-                Vector vc=MakeVector(cubeVertices[k*3]*4,cubeVertices[k*3+1]*2*4,cubeVertices[k*3+2]*.25f-.25f);
-                
-                vc=rotateVertice(MakeVector(0,rot,0),vc);
-                vc.x+=offsets.x;
-                vc.z+=offsets.z;
-               // if(vc.x<0)vc.x=0;
-                //if(vc.z<0)vc.z=0;
-                //if(vc.x>4)vc.x=4;
-                //if(vc.z>4)vc.z=4;
-               // vc=rotateVertice(MakeVector(0,rot,0),vc);
-                objVertices[vert].position[0]=4*(renderList[i]->objects[j].pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+vc.x;
-                objVertices[vert].position[1]=4*renderList[i]->objects[j].pos.y+vc.y;
-                objVertices[vert].position[2]=4*(renderList[i]->objects[j].pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+vc.z;
-                
-               
-                if(k>=12){
-                    objVertices[vert].texs[0]=cubeTextureCustom[k*2+0];     
-                    objVertices[vert].texs[1]=0;
-                }else{
-                    if(k>=6){
-                        objVertices[vert].texs[0]=cubeTextureCustom[k*2+0];
-                        objVertices[vert].texs[1]=cubeTextureCustom[k*2+1]*ATLAS_TILES;
-                    }
-                    else{
-                        objVertices[vert].texs[0]=1-cubeTextureCustom[k*2+0];
-                        objVertices[vert].texs[1]=cubeTextureCustom[k*2+1]*ATLAS_TILES;
-                        
-                        
-                    }
-                }
-                extern Vector colorTable[256];
-                Vector color=colorTable[renderList[i]->objects[j].color];
-                if(true||renderList[i]->objects[j].color==0){
-                    color.x=color.y=color.z=1;
-                    
-                }
-                objVertices[vert].colors[0]=color.x*255;
-                objVertices[vert].colors[1]=color.y*255;
-                objVertices[vert].colors[2]=color.z*255;
-                objVertices[vert].colors[3]=255;
-                vert++;
-            }
-            
-            object++;
-            if(object==max_render_objects)break;
+}
+
+// The portals' stone frames. Returns the texture it bound (or would have).
+static R::Tex drawPortalFrames(const ObjectsInView& in){
+    vertexObject* out=objBatchStage(&g_portalBatch,in.portals*6*6);
+    int vert=0;
+    for(int i=0;out&&i<in.portals;i++){
+        const StaticObject* portal=in.portal[i];
+        const Facing face=portalFacing(portal);
+        const Rotation turn(MakeVector(0,face.rot,0));
+        for(int k=0;k<6*6;k++){
+            Vector vc=turn.apply(MakeVector(cubeShortVertices[k*3]*4,cubeShortVertices[k*3+1]*2*4,cubeShortVertices[k*3+2]*.25f-.25f));
+            vc.x+=face.x;
+            vc.z+=face.z;
+            placeVertex(out[vert],portal,vc);
+            panelUV(out[vert],k);
+            setColour(out[vert],MakeVector(1,1,1));
+            vert++;
         }
-        if(object==max_render_objects)break;
     }
-    
-  
-    
-    const R::Tex portalTex=Resources::getResources->getTex(ICO_PORTAL)->name;
-    objBatchDraw(&g_portalBatch,vert,portalTex,false);
-    pass_end(P_R_OBJECTS);
-    const bool far=horizon::drawn();
-    if(far){
-        pass_begin(P_R_HORIZON);
-        horizon::render();
-        pass_end(P_R_HORIZON);
-        R::depthRange(0,1);   // the sky, the sun and the clouds stay at the back, behind the horizon
+    const R::Tex tex=Resources::getResources->getTex(ICO_PORTAL)->name;
+    objBatchDraw(&g_portalBatch,vert,tex,false);
+    return tex;
+}
+
+// The spinning face inside each frame: no blend, unfogged (see drawSky). Returns the last texture
+// bound: its own, or `bound` when there is nothing to draw.
+static R::Tex drawPortalSwirls(const ObjectsInView& in,R::Tex bound){
+    R::setState(R::State{R::B_OFF,true,true,true,0.0f,0.0f});
+    const int portals=in.portals<MAX_SWIRLS_DRAWN?in.portals:MAX_SWIRLS_DRAWN;
+    vertexObject* out=objBatchStage(&g_swirlBatch,portals*6);
+    const Rotation spin(portal_rot);
+    int vert=0;
+    for(int i=0;out&&i<portals;i++){
+        const StaticObject* portal=in.portal[i];
+        const Facing face=portalFacing(portal);
+        const Rotation turn(MakeVector(0,face.rot,0));
+        const Vector tint=paintTint(portal->color);
+        for(int k=0;k<6;k++){
+            Vector vc=MakeVector((cubeShortVertices[k*3]-cubeShortVertices[k*3]*20.0f/64.0f+10.0f/64.0f)*4,
+                                 (cubeShortVertices[k*3+1]*2-(cubeShortVertices[k*3+1]*(6.0f/64.0f+4.0f/64.0f))+4.0f/64.0f)*4,
+                                 cubeShortVertices[k*3+2]*.25f-.26f);
+            vc=turn.apply(vc);
+            vc.x+=face.x;
+            vc.z+=face.z;
+            placeVertex(out[vert],portal,vc);
+            const Vector uv=spin.apply(MakeVector((cubeTexture[k*2+0]*(.723-.276f)+.276f)-.5f,(cubeTexture[k*2+1]*(.947-.053f)+.053f)-.5f,0));
+            out[vert].texs[0]=uv.x+.5f;
+            out[vert].texs[1]=(uv.y+.5f)*ATLAS_TILES;
+            setColour(out[vert],tint);
+            vert++;
+        }
     }
-    
-    
-    
-    
-    pass_begin(P_R_SKY);
-    ///////////sky
-    // G.5b-6: the sky's ortho bracket and state on R::. Fog stays off from here to the end of the pass
-    // (the swirls too), as the stock glDisable(GL_FOG) left it. Depth test and write and cull as the
-    // pass; the BW layer alpha-blends over the first one. (Stock used whatever blend func the last frame's
-    // HUD left: SA,1-SA, or with the HUD hidden beginHud's ONE,ONE, an accident; docs/rendering.md.)
+    if(vert!=0){
+        bound=Resources::getResources->getTex(ICO_SWIRL)->name;
+        objBatchDraw(&g_swirlBatch,vert,bound,false);
+    }
+    return bound;
+}
+
+// The sky, sun and moon, in an ortho bracket. Fog stays off from here to the end of Terrain::render
+// (the swirls too). Depth test and write and cull as the pass; the BW layer alpha-blends over the
+// first one. `handoffColor` gets the colour of the blended layer, when one was drawn.
+static void drawSky(Vector skycolor,Vector final_skycolor,float handoffColor[4]){
     R::fogOff();
     R::waterTintOff();     // AT.8
     R::proj().push();
     R::proj().loadIdentity();
-/*	if(World::getWorld->FLIPPED)
-		glRotatef(90,0,0,1);
-	else
-		glRotatef(270,0,0,1);*/
-    if(IS_IPAD){
-        if(IS_RETINA)
-            R::proj().ortho(0, SCREEN_WIDTH*2, 0, SCREEN_HEIGHT*2, -1, P_ZFAR);
-        else
-            R::proj().ortho(0, IPAD_WIDTH, 0, IPAD_HEIGHT, -1, P_ZFAR);
-	}else
-        R::proj().ortho(0, SCREEN_WIDTH, 0, SCREEN_HEIGHT, -1, P_ZFAR);
-	R::mv().push();
+    const float skyW=SCREEN_WIDTH*2,skyH=SCREEN_HEIGHT*2;   // every target is an iPad with a Retina screen
+    R::proj().ortho(0, skyW, 0, skyH, -1, P_ZFAR);
+    R::mv().push();
     R::mv().loadIdentity();
     const R::State skyOpaque={R::B_OFF,true,true,true,0.0f,0.0f};
     const R::State skyBlend={R::B_ALPHA,true,true,true,0.0f,0.0f};
-    float handoffColor[4]={1,1,1,1};   // the current colour the stock glColor4f calls left behind
-    //skycolor.x=0;
+    const CGRect screen=CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT);
     extern Vector colorTable[256];
     if(SkyCycle::enabled()){
         // DN.3: the day/night cycle owns the sky: keyframed gradient + horizon glow + stars (SkyLook.cpp).
         // The painted region sky and its blend state are left as they are (plan D6).
-        const float skyW=IS_IPAD?(IS_RETINA?SCREEN_WIDTH*2:IPAD_WIDTH):SCREEN_WIDTH;
-        const float skyH=IS_IPAD?(IS_RETINA?SCREEN_HEIGHT*2:IPAD_HEIGHT):SCREEN_HEIGHT;
         SkyLook::drawSky(skyW,skyH,P_ZFAR);
     }else if(v_equals(final_skycolor,colorTable[14])){
         last_skycolor_was_defaultblue=true;
         R::setState(skyOpaque);
-        Resources::getResources->getTex(ICO_SKY_BOX)->drawSky(CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT) ,-P_ZFAR/1.000001,1,1,1,1);
+        Resources::getResources->getTex(ICO_SKY_BOX)->drawSky(screen,-P_ZFAR/1.000001,1,1,1,1);
         if(  blending_alpha>0&&
            (blending||
             !v_equals(final_skycolor,skycolor)  )
@@ -825,20 +562,17 @@ void Terrain::render(){
                 blending=true;
                 blending_alpha=1.0f;
             }
-            Vector v=skycolor;
-          //  Vector v2=World::getWorld->terrain.final_skycolor;
-           // float alpha=1.0;
+            const Vector v=skycolor;
             R::setState(skyBlend);
-            Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT) ,-P_ZFAR/1.000004,v.x,v.y,v.z,blending_alpha);
+            Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(screen,-P_ZFAR/1.000004,v.x,v.y,v.z,blending_alpha);
             handoffColor[0]=v.x; handoffColor[1]=v.y; handoffColor[2]=v.z; handoffColor[3]=blending_alpha;
-           // blending_alpha-=.04f;
             if(blending_alpha<0){
                 blending=false;
             }
         }else{
             if(v_equals(final_skycolor,skycolor)){
-            blending_alpha=1.0f;
-            blending=false;
+                blending_alpha=1.0f;
+                blending=false;
             }
         }
     }else{
@@ -847,21 +581,18 @@ void Terrain::render(){
             blending_alpha=0.0f;
             last_skycolor_was_defaultblue=false;
         }
-        //    extern Vector colorTable[256];
+        const Vector v=skycolor;
         if(blending){
             R::setState(skyOpaque);
-            Resources::getResources->getTex(ICO_SKY_BOX)->drawSky(CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT),-P_ZFAR/1.000001,1,1,1,1);
-            Vector v=skycolor;
-           // blending_alpha+=.04f;
+            Resources::getResources->getTex(ICO_SKY_BOX)->drawSky(screen,-P_ZFAR/1.000001,1,1,1,1);
             if(blending_alpha>1.0f){
                 blending=false;
             }
             R::setState(skyBlend);
-            Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT),-P_ZFAR/1.000004,v.x,v.y,v.z,blending_alpha);
+            Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(screen,-P_ZFAR/1.000004,v.x,v.y,v.z,blending_alpha);
         }else{
-        Vector v=skycolor;
-        R::setState(skyOpaque);
-        Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT),-P_ZFAR/1.000001,v.x,v.y,v.z,1.0f);
+            R::setState(skyOpaque);
+            Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(screen,-P_ZFAR/1.000001,v.x,v.y,v.z,1.0f);
         }
     }
     if(!SkyCycle::enabled()&&Weather::active()&&Weather::skyGrey()>0){
@@ -869,157 +600,86 @@ void Terrain::render(){
         // tinted ICO_SKY_BOX_BW pass a hair nearer than the stock overlays. Only while the sky is greyed.
         Vector v=skycolor;
         if(v_equals(final_skycolor,colorTable[14]))v=MakeVector(0.5,0.72,0.9);   // the stock fog's blue
-        float g[3]={v.x,v.y,v.z};
         const float t=Weather::skyGrey();
-        const float luma=0.8f*(0.299f*g[0]+0.587f*g[1]+0.114f*g[2]);
+        const float luma=0.8f*(0.299f*v.x+0.587f*v.y+0.114f*v.z);
         R::setState(skyBlend);
-        Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(CGRectMake(0,0, SCREEN_WIDTH,SCREEN_HEIGHT),-P_ZFAR/1.000006,luma,luma,luma,t);
+        Resources::getResources->getTex(ICO_SKY_BOX_BW)->drawSky(screen,-P_ZFAR/1.000006,luma,luma,luma,t);
     }
     if(SkyCycle::enabled()){ R::setState(skyBlend); SkyCycle::drawSunMoon(); }   // DN.4: no-op unless Gameplay > Day/night cycle
     R::mv().pop();
     R::proj().pop();
-    Clouds::render();   // AT.6: after the sky, sun and moon, depth-tested against the opaque terrain (plan P5)
-    if(far)R::depthRange(0,horizon::kVoxelDepth);
-    ////////////////sky
-    pass_end(P_R_SKY);
+}
+
+void Terrain::render(){
+    { Vector at; World::getWorld->cam->viewPoints(&g_cullEye,&at); }   // Q.1 F19, before render2 too
+    Graphics::beginTerrain();
+
+    vertices_rendered=0;
+    chunks_rendered=chunks_rendered2=0;
+
+    R::uv().scale(1,1.0f/ATLAS_TILES,1);
+    R::mv().push();
+    pass_begin(P_R_CULL);
+    renderTree(0);
+    pass_end(P_R_CULL);
+
+    const bool dnLight=SkyCycle::lightActive();
+    pass_begin(P_R_CHUNKS);
+    drawChunks(dnLight);
+    pass_end(P_R_CHUNKS);
+
     pass_begin(P_R_OBJECTS);
-    R::setState(skyOpaque);   // the swirls: no blend, unfogged (see the sky above)
-    R::Tex handoffTex=portalTex;
-    StaticObject* portalso[200];
-    int num_portals=0;
-    for(int i=0;i<chunksr;i++){
-        for(int j=0;j<renderList[i]->num_objects;j++){
-            if(renderList[i]->objects[j].type!=TYPE_PORTAL_TOP)continue;
-            if(num_portals<200)portalso[num_portals++]=&renderList[i]->objects[j];
-        }
+    // DN.5: doors and golden cubes are not baked; with Original lighting off they draw on program 1, so
+    // they take the day-baked world light (with it on, the LightSets carry the clock instead).
+    if(dnLight){
+        float wl[3]; SkyCycle::worldLight(false,wl); R::setWorldLight(wl[0],wl[1],wl[2]);
     }
-    objVertices=objBatchStage(&g_swirlBatch,num_portals*6);
-
-   // for(int clr=0;clr<60;clr++){
-        vert=0;
-        object=0;
-
-
-    for(int i=0;objVertices&&i<num_portals;i++){
-        StaticObject* portal=portalso[i];
-       // if(portal->color!=clr){
-       //     continue;
-       // }
-            float rot=0;
-            int dir=(portal->dir+3)%4;
-            Vector offsets=MakeVector(0,0,0);
-            if(dir==0){
-                offsets.x=4;
-                rot+=M_PI/2;
-            }else if(dir==1){
-                rot+=M_PI;
-                offsets.z=4;
-                offsets.x=4;
-                
-                
-            }else if(dir==2){
-                rot+=M_PI+M_PI/2; 
-                offsets.z=4;
-                
-            }else if(dir==3){
-                
-            }
-            
-            if(rot>2*M_PI)rot-=(int)(rot/(2*M_PI))*(2*M_PI);
-            
-                        
-            
-            
-            
-            for(int k=0;k<6;k++){
-                
-                Vector vc=MakeVector((cubeVertices[k*3]-cubeVertices[k*3]*20.0f/64.0f+10.0f/64.0f)*4,
-                                     (cubeVertices[k*3+1]*2-(cubeVertices[k*3+1]*(6.0f/64.0f+4.0f/64.0f))+4.0f/64.0f)*4,
-                                     
-                                     cubeVertices[k*3+2]*.25f-.26f);
-                
-                vc=rotateVertice(MakeVector(0,rot,0),vc);
-                vc.x+=offsets.x;
-                vc.z+=offsets.z;
-                
-                
-                objVertices[vert].position[0]=4*(portal->pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+vc.x;
-                objVertices[vert].position[1]=4*portal->pos.y+vc.y;
-                objVertices[vert].position[2]=4*(portal->pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+vc.z;
-                
-                
-                vc=MakeVector((cubeTextureCustom[k*2+0]*(.723-.276f)+.276f)-.5f,(cubeTextureCustom[k*2+1]*(.947-.053f)+.053f)-.5f,0);
-                vc=rotateVertice(portal_rot,vc);
-                objVertices[vert].texs[0]=vc.x+.5f;
-                objVertices[vert].texs[1]=(vc.y+.5f)*ATLAS_TILES;
-                        
-                
-                extern Vector colorTable[256];
-                Vector color=colorTable[portal->color];
-                if(portal->color==0){
-                    color.x=color.y=color.z=1;
-                    
-                }
-                objVertices[vert].colors[0]=color.x*255;
-                objVertices[vert].colors[1]=color.y*255;
-                objVertices[vert].colors[2]=color.z*255;
-                objVertices[vert].colors[3]=255;
-                vert++;
-                
-            }
-           
-        
-        if(object==max_render_objects)break;
-    }
-        
-        
-        
-        if(vert!=0){
-        handoffTex=Resources::getResources->getTex(ICO_SWIRL)->name;
-        objBatchDraw(&g_swirlBatch,vert,handoffTex,false);
-        }
+    const R::LightSet lights=objectLights();
+    R::setLights(lights);
+    ObjectsInView inView;
+    collectObjects(inView);
+    setViewNow();
+    drawDoors(*this,inView);
+    drawGoldenCubes(inView,lights);
+    if(dnLight)R::setWorldLight(1,1,1);   // DN.5: the portals glow at any hour
+    const R::Tex portalTex=drawPortalFrames(inView);
     pass_end(P_R_OBJECTS);
 
-   // }
-    
-       
+    const bool far=horizon::drawn();
+    if(far){
+        pass_begin(P_R_HORIZON);
+        horizon::render();
+        pass_end(P_R_HORIZON);
+        R::depthRange(0,1);   // the sky, the sun and the clouds stay at the back, behind the horizon
+    }
 
+    pass_begin(P_R_SKY);
+    float handoffColor[4]={1,1,1,1};   // the current colour the stock glColor4f calls left behind
+    drawSky(skycolor,final_skycolor,handoffColor);
+    Clouds::render();   // AT.6: after the sky, sun and moon, depth-tested against the opaque terrain (plan P5)
+    if(far)R::depthRange(0,horizon::kVoxelDepth);
+    pass_end(P_R_SKY);
 
-    
-      
-        // glEnable(GL_TEXTURE_2D);
-    /*if(World::getWorld->hud.fps<55){
-        if(World::getWorld->hud.mode!=MODE_CAMERA){
-            [Graphics setZFAR:P_ZFAR-.4f];
-            
-            
-        }
-    }*/
-	R::mv().pop();
+    pass_begin(P_R_OBJECTS);
+    const R::Tex handoffTex=drawPortalSwirls(inView,portalTex);
+    pass_end(P_R_OBJECTS);
+
+    R::mv().pop();
     R::uv().scale(1,(float)ATLAS_TILES,1);
     // What the stock pass left for the HUD's pen (G.5b-7): the last texture bound and the sky's last
-    // colour. (Its lighting and normal-array lines fed only the shim.)
+    // colour.
     Pen::texture(handoffTex);
     Pen::color(handoffColor[0],handoffColor[1],handoffColor[2],handoffColor[3]);
-    //if(!SUPPORTS_OGL2)
-       	frame_counter++;
-   
-    
+
     firstframe=false;
     if(pendingRespawnSound){pendingRespawnSound=false;Resources::getResources->playSound(S_RESPAWN);}   // H.9
-	if(frame_counter==120){
-	//printg("chunks: %d, faces: %d, vertices: %d\n",chunks_rendered,faces_rendered,vertices_rendered);
-		frame_counter=0;
-	}
     Graphics::endTerrain();
-	
 }
 int getFlowerIndex(int color){
     if(color==0)return 31;
     color--;
     int hue=color%9;
     int sat=color/9;
-    
     
     return hue*3+sat/2;
 }
@@ -1035,16 +695,10 @@ void Terrain::render2(){
 	R::mv().push();
 	R::mv().scale(.25f,.25f,.25f);
     R::uv().scale(1,1.0f/ATLAS_TILES,1);
-    // glPushMatrix();
-    // if(!SUPPORTS_OGL2)
-  //  glEnable(GL_FOG);
     R::mv().push();
     frame=(frame+1)%128;
     R::uv().translate(0,(int)(frame/16),0);
     
-	//float pushx=World::getWorld->fm.chunkOffsetX*CHUNK_SIZE*BLOCK_SIZE;
-	//float pushz=World::getWorld->fm.chunkOffsetZ*CHUNK_SIZE*BLOCK_SIZE;
-	//glTranslatef(-pushx, 0, -pushz);
     secondPass=true;
     pass_begin(P_R_CULL);
     //P.7: renderList2 was filled by the single renderTree walk above
@@ -1065,22 +719,11 @@ void Terrain::render2(){
     pass_begin(P_R_OBJECTS);
     R::uv().translate(0,-(int)(frame/16),0);
     R::uv().scale(1,(float)ATLAS_TILES,1);
-    
-    extern const int16_t cubeShortVertices[36*3];
-    extern const int16_t cubeTexture[36*2];
-    extern const float cubeNormals[36*3];
-    const int16_t* cubeVertices=cubeShortVertices;
-    const int16_t* cubeTextureCustom=cubeTexture;
-    int vert=0;
-    int object=0;
+
     setViewNow();
-    cubeVertices=cubeShortVertices;
-    cubeTextureCustom=cubeTexture;
 #define MAX_FLOWERS 10000
     static StaticObject flowerList[MAX_FLOWERS];   // main thread only; 320 KB is too much stack for iOS/Windows
     
-    vert=0;
-    object=0;
     int flowers=0;
     for(int i=0;i<chunks_rendered;i++){
         for(int j=0;j<renderList[i]->num_objects;j++){
@@ -1095,54 +738,35 @@ void Terrain::render2(){
     extern Vector colorTable[256];
     bool isNight=sky_isNight();
     // 6 vertices per billboard. MAX_FLOWERS of them is 60000, which never fitted the old
-    // max_render_objects*6*6 (10800) stack array -- 1801 visible flowers overran it.
+    // 300*6*6 (10800) stack array -- 1801 visible flowers overran it.
     vertexObject* objVertices=objBatchStage(&g_flowerBatch,flowers*6);
+    int vert=0;
     for(int i=0;objVertices&&i<flowers;i++){
-        
-        
-        // printg("rendering flower?\n");
+        // The billboard turns to face the player: one angle for all six vertices.
+        Vector dir;
+        dir.y=0;
+        dir.x=flowerList[i].pos.x+.5f-World::getWorld->player->pos.x;
+        dir.z=flowerList[i].pos.z+.5f-World::getWorld->player->pos.z;
+        const float targetangle=(atan2(dir.z,dir.x)-atan2(0,1))-M_PI_2;
+        const Rotation turn(MakeVector(0,targetangle,0));
         for(int k=0;k<6;k++){
-            Vector vc=MakeVector((cubeVertices[k*3]-.5f)*.5f,cubeVertices[k*3+1],cubeVertices[k*3+2]);
-            Vector dir;
-            dir.y=0;
-            dir.x=flowerList[i].pos.x+.5f-World::getWorld->player->pos.x;
-            dir.z=flowerList[i].pos.z+.5f-World::getWorld->player->pos.z;
-            
-            float targetangle=(atan2(dir.z,dir.x)-atan2(0,1))-M_PI_2;
-            
-            
-            
-            
-            vc=rotateVertice(MakeVector(0,targetangle,0),vc);
+            Vector vc=MakeVector((cubeShortVertices[k*3]-.5f)*.5f,cubeShortVertices[k*3+1],cubeShortVertices[k*3+2]);
+            vc=turn.apply(vc);
             vc.x+=.5f;
             vc.z+=.5f;
-            /*
-             Vector vn=MakeVector(cubeNormals[k*3],cubeNormals[k*3+1],cubeNormals[k*3+2]);
-             
-             vn=rotateVertice(gcrot,vn);
-             objVertices[vert].normal[0]=vn.x;
-             objVertices[vert].normal[1]=vn.y;
-             objVertices[vert].normal[2]=vn.z;*/
             
             objVertices[vert].position[0]=4*(flowerList[i].pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+4*vc.x;
             objVertices[vert].position[1]=4*flowerList[i].pos.y+4*vc.y;
             objVertices[vert].position[2]=4*(flowerList[i].pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+4*vc.z;
             
-            
             int sidx=getFlowerIndex(flowerList[i].color);
-          //  vert_array[vert_c].texs[0]=cubeTextureCustom[st]*size;
             
-           // printg("picking flower:%d\n",sidx);
-            
-            
-            
-           // vert_array[vert_c].texs[1]=cubeTextureCustom[st+1]*tp.y+tp.x;
             int row=sidx/8;
             int col=sidx%8;
             float width=1/8.0f;
             float height=1/4.0f;
-            objVertices[vert].texs[0]=cubeTextureCustom[k*2+0]*width+col*width;
-            objVertices[vert].texs[1]=cubeTextureCustom[k*2+1]*height+row*height;
+            objVertices[vert].texs[0]=cubeTexture[k*2+0]*width+col*width;
+            objVertices[vert].texs[1]=cubeTexture[k*2+1]*height+row*height;
             
             extern Vector colorTable[256];
             Vector color=colorTable[flowerList[i].color];
@@ -1161,24 +785,15 @@ void Terrain::render2(){
                 light[2]=1;
             }
             
-           // if(!isNight){
             objVertices[vert].colors[0]=color.x*255*light[0];
             objVertices[vert].colors[1]=color.y*255*light[1];
             objVertices[vert].colors[2]=color.z*255*light[2];
-           //}else{
-                
-            //    objVertices[vert].colors[0]=color.x*255*.65f;
-             //   objVertices[vert].colors[1]=color.y*255*.65f;
-              //  objVertices[vert].colors[2]=color.z*255*.65f;
-         //   }
             objVertices[vert].colors[3]=255;
             vert++;
         }
         
     }
     
-    
-    //glDepthMask(GL_FALSE);
     const R::Tex flowerTex=Resources::getResources->getTex(ICO_FLOWER)->name;
     // DN.5: the flowers are lit every frame with today's night bit, so they take that bit's world light.
     if(dnLight){ const float* w=(isNight&&!LOW_MEM_DEVICE)?wlNight:wlDay; R::setWorldLight(w[0],w[1],w[2]); }
@@ -1186,14 +801,11 @@ void Terrain::render2(){
     if(dnLight)R::setWorldLight(1,1,1);
     pass_end(P_R_OBJECTS);
 
-    
-   
     secondPass=false;
 	R::mv().pop();
     // The flower texture stays the pen's binding, as the stock pass left it (G.5b-7).
     Pen::texture(flowerTex);
     Pen::depthWrite(true);
     Graphics::endTerrain();
-    
     
 }

@@ -13,6 +13,8 @@
 #define Eden_GLDialog_h
 
 #include "GLWidgets.h"
+#include <deque>
+#include <vector>
 
 #define GLDIALOG_MAX_BUTTONS 8   // 8 since the Debug menu (four rows)
 
@@ -42,6 +44,10 @@ public:
     // UX.4: call right after show()/prompt(): button j draws with the danger tone (a destructive choice).
     static void setDanger(int j);
     static bool textEntryAvailable();
+    // PAD.12: call right after show(): a two-column list of controller buttons between the title and the buttons,
+    // filled down the left column first. `code2` draws a second picture (LB RB); -1 = none, or unbound.
+    struct PadLine { int code, code2; const char* text; };
+    static void setPadList(const std::vector<PadLine>& lines);
     // MP.6: call right after prompt() for a password -- the field draws bullets and raises the
     // secure keyboard (GLW::TextField::setSecure). Cleared when the dialog closes.
     static void setPromptSecure(bool on);
@@ -76,6 +82,7 @@ private:
     GLDialog();
     void reset();
     void layout();
+    float m_layoutY;                                // menuRect()'s bottom then: a controller's hint bar moves it
     float m_layoutU;                                // osPt(1) the last layout ran at: a menu scale change re-lays out
     void choose(int j);
     void endOwned(int why);
@@ -98,6 +105,9 @@ private:
     void      (*m_onEnd)(int, int);
     std::string m_footerText, m_linkText, m_bodyShown;
     GLW::Label  m_footer;
+    struct PadRow { int code, code2; std::string text; GLW::Label label, none; };   // none: a button with no picture
+    std::deque<PadRow> m_pad;             // a Label does not move
+    float m_padTop = 0, m_padRowH = 0, m_padColW = 0, m_padGlyphW = 0;
     GLW::Button m_link;
     bool        m_hasLink;
     float       m_footerTop;

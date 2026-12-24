@@ -1,0 +1,26 @@
+Controller button pictures (media/ui/pad_glyphs.png): "Input Prompts Pixel 16x" by Kenney.
+Source: https://opengameart.org/content/input-prompts-pixel-16%C3%97 (uploaded by Kenney), also kenney.nl.
+The pack's own License.txt follows.
+
+
+
+Input Prompts Pixel 16× (1.0)
+
+Created/distributed by Kenney (www.kenney.nl)
+Creation date: 23-09-2021
+
+------------------------------
+
+License: (Creative Commons Zero, CC0)
+http://creativecommons.org/publicdomain/zero/1.0/
+
+This content is free to use in personal, educational and commercial projects.
+Support us by crediting Kenney or www.kenney.nl (this is not mandatory)
+
+------------------------------
+
+Donate:   http://support.kenney.nl
+Patreon:  http://patreon.com/kenney/
+
+Follow on Twitter for updates:
+http://twitter.com/KenneyNL

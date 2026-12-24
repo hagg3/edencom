@@ -72,6 +72,8 @@ Classes/MpWorld.cpp
 Classes/ChatFeed.cpp
 Classes/BlockIcon.cpp
 Classes/Hotbar.cpp
+Classes/ToolWheel.cpp
+Classes/UseAction.cpp
 Classes/ServerListMenu.cpp
 Classes/ServerFormMenu.cpp
 Classes/TouchLook.cpp

@@ -68,16 +68,6 @@ float density() const { return _density; }      // UI.1: texels per ortho unit a
 Texture2D(const void* data ,Texture2DPixelFormat pixelFormat, int width, int height, CGSize size);
 ~Texture2D();
 Texture2D(const void* data ,Texture2DPixelFormat pixelFormat, int width, int height, CGSize size,bool genMips);
-/*@property(readonly) Texture2DPixelFormat pixelFormat;
-@property(readonly) NSUInteger pixelsWide;
-@property(readonly) NSUInteger pixelsHigh;
-
-@property(readonly) uint32_t name;
-
-@property(readonly, nonatomic) CGSize contentSize;
-@property(readonly) float maxS;
-@property(readonly) float maxT;*/
-
 
 /*
 Drawing extensions to make it easy to draw basic quads using a Texture2D object.

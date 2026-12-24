@@ -200,7 +200,7 @@ full-window reload burst did ~1,500 buffer create/delete calls in a couple of se
 `chunkUploadArray()` keeps each name, tracks its byte capacity (`vbCapacity`/`vb2Capacity`)
 and re-uploads with `glBufferSubData` when the new geometry fits, `glBufferData` to grow; a buffer
 whose capacity exceeds twice the need is recreated, and a chunk that meshes to nothing (or is
-`dropGeometry`'d) frees its buffers — the same pattern row E3 gave the object batches. The names are also deleted in the destructor and the `clearOldVerticesOnly` clear path. `render()`
+`dropGeometry`'d) frees its buffers. The names are also deleted in the destructor and the `clearOldVerticesOnly` clear path. `render()`
 early-returns on `n_vertices==0` and `render2()` only runs for chunks with `n_vertices2>0`,
 so a name left allocated with stale contents is never drawn. Done for driver/CPU churn, not
 memory — on the web build, where this was done, the buffers lived in the browser's GPU process
@@ -240,7 +240,7 @@ stock's over-read of a 32,768-entry identity array, OPT.F8 replaced the per-chun
 flowchart TD
     A[Terrain::render — pass 1] --> A1[renderTree: one linear scan, one frustum test per chunk<br/>→ renderList AND renderList2 (P.7)]
     A1 --> A2[chunk render: directional face culling —<br/>camera-vs-bounds picks visible buckets,<br/>one glDrawElements over the visible span of the shared quad list]
-    A2 --> A3[Doors: rebuilt as float verts per frame,<br/>swing animation by player proximity, GL_LIGHT0]
+    A2 --> A3[Doors: rebuilt as float verts per frame,<br/>swinging to Terrain::doorIsOpen, GL_LIGHT0]
     A3 --> A4[Golden cubes: tessellated, rotating,<br/>spheremap texture + specular GL_LIGHT1]
     A4 --> A7[Horizon, while on: far land in the back tenth of the depth buffer]
     A7 --> A5[Sky: ortho pass — colored skybox and/or BW skybox<br/>tinted skycolor, alpha-blended transitions]
@@ -336,7 +336,7 @@ covers them; cycle off, no extra draw. Chunk, transparent, flower and door draws
 
 `Classes/HorizonDraw.cpp` draws low-detail land past the voxels from the horizon grid
 ([world-and-terrain.md](world-and-terrain.md) "The horizon grid"), called by `Terrain::render` between the opaque pass's
-objects and the sky. Settings > Video > *Horizon* turns it on. `horizon::drawn()` is the one switch, false
+objects and the sky. Settings > Experiments > *Horizon* turns it on. `horizon::drawn()` is the one switch, false
 until every patch has been built once since the horizon opened; while it is false a frame is exactly the one without a
 horizon. It stays true while the grid follows the player: a patch not built yet shows the sky through the fog.
 - **Mesh:** patches of 128×128 blocks, each one vertex buffer (12 bytes a vertex: `Vert`) drawn through the shared quad
@@ -409,33 +409,22 @@ against a view it was not drawn with. Keep the two lookAts the same pair. Detail
 optimization. Chunks failing entirely are skipped; there is no hierarchy (octree
 removed).
 
-## Object batch upload (perf-audit row 23/E3, 2026-08-06)
-Doors, golden cubes, portal frames, portal swirls and flowers are still rebuilt on the
-CPU every frame (animation — door swing, cube rotation, portal UV swirl, flower
-billboard yaw — is unavoidable), but each batch now owns a persistent
-`GL_DYNAMIC_DRAW` buffer (an `R::Buf` with `U_DYNAMIC` since G.5b-6, drawn with `R::drawWorld`, or
-`R::drawLit` for doors and golden cubes; `TerrainRender.cpp`: `ObjectBatch`/`objBatchStage`/`objBatchDraw`,
-`g_doorBatch`/`g_goldenBatch`/`g_portalBatch`/`g_swirlBatch`/`g_flowerBatch`) instead of
-filling a stack-local `vertexObject objVertices[]` and handing GL four client-side
-array pointers. The frame still fills a staging array exactly as before; the change is
-one `glBufferSubData` upload per batch (growing via `glBufferData` in power-of-two
-steps) instead of the GL shim silently re-uploading all four client arrays' worth of
-the same bytes per draw (`gl_fixed_function.cpp`, `eden_gl_setup_attributes` — client-side
-vertex data isn't legal in the core/ES3 contexts the shim targeted; since Q.5 the client-memory path (the shim's until G.5b-7, now `R::`'s for every `vmem` draw) copies an interleaved struct once, only the vertices used, into shared rings: `port/docs/history/gl-shim.md`). One buffer per batch, not a shared one — a shared
-buffer would make its `glBufferSubData` a write the previous batch's draw is still
-reading (driver sync stall each batch); five small elidable rebinds cost less than
-that. Measured live in Safari on the retired web build (`web-port-final:web/tools/safari-objbatch-probe.js`;
-no native twin), 24 doors + 24
-golden cubes + 24 portals + 144 flowers): upload traffic dropped from 47
-`glBufferData`/frame, 756.5 KB/frame (44.3 MB/s @ 60fps) to 8 `glBufferData` + 5
-`glBufferSubData`/frame, 176.6 KB/frame (10.3 MB/s) — a 4.3× drop.
+## Object batch upload
+Doors, golden cubes, portal frames, portal swirls and flowers are rebuilt on the CPU every
+frame (door swing, cube rotation, portal UV swirl, flower billboard yaw). Each batch fills a
+heap staging array (`TerrainRender.cpp`: `ObjectBatch`/`objBatchStage`/`objBatchDraw`,
+`g_doorBatch`/`g_goldenBatch`/`g_portalBatch`/`g_swirlBatch`/`g_flowerBatch`) and draws it
+from client memory (`R::Geometry::vmem`, with `R::drawWorld`, or `R::drawLit` for doors and
+golden cubes), so the renderer copies it into its streaming ring (`gl_stream.h`), which never
+writes a range the GPU may still be reading. Don't give a batch a buffer of its own: doors draw
+once per colour, and rewriting one buffer between those draws makes each write wait for the
+draw before it, several milliseconds a frame with many doors in view.
 
-This also retired three latent stack-overrun bugs the old fixed `max_render_objects*6*6`
-(10800-vertex) array had: golden cubes emit 144 vertices each (76 visible cubes
-overran it), flowers emit 6 each against `MAX_FLOWERS=10000` (1801 visible overran
-it), and `doorso`/`portalso` were unbounded writes into 500/200-entry stack arrays
-(now clamped). The new staging arrays `realloc` to fit and return `NULL` on failure
-rather than lying — every call site guards its loop with `objVertices&&`.
+The arrays `realloc` to the count in view and return `NULL` on failure; every call site
+checks. One walk (`collectObjects`) lists the doors, golden cubes and portals in view for
+`Terrain::render`'s passes, one function each. Caps (`MAX_*_DRAWN`): golden cubes (144
+vertices each) and portal frames 300, doors 500, swirls 200. Each object's turn is one
+`Rotation` (`VectorUtil.h`), built once and applied to all its vertices.
 
 Instancing for the non-animated subset (portal frames, which reuse regular cube
 geometry) is a separate future item (row 24/C2, ES3 instancing) — not done.
@@ -452,7 +441,7 @@ geometry) is a separate future item (row 24/C2, ES3 instancing) — not done.
   Pixels: the same triangles, but sharing vertices moves 1/255 in a few pixels on Apple's GL (a `--scene-shot` A/B
   against 6-vertex faces: 16 of 66 frames, ≤ 30 px each; with the opaque faces expanded back to 6 vertices as arrays
   every opaque frame is byte-identical, so the vertex data is the same and the delta is the driver's).
-- `max_render_objects = 300` caps doors/cubes/portals per frame; `MAX_FLOWERS 10000`.
+- `Terrain::render` draws at most 500 doors, 300 golden cubes and 300 portals a frame; `MAX_FLOWERS 10000`.
 - Non-mip textures upload no mip chain and sample `GL_NEAREST` (P.15, `Texture2D.cpp` `initData`).
   A texture that sets a mip filter must be loaded with mips, or it samples an incomplete texture
   and draws black (the UI icon atlas, `GLWidgets.cpp` `iconAtlas()`, did until 2026-10-14).
@@ -498,9 +487,8 @@ time becomes an upper bound that includes its own GPU work.
 ## Common pitfalls
 - Terrain vertex positions are shorts in quarter-block units — forgetting the ×4/×0.25
   produces subtly misplaced geometry.
-- Object batches used to allocate `vertexObject objVertices[300*36]` on the stack;
-  since row 23/E3 (2026-08-06) they're heap-backed persistent VBOs (`ObjectBatch`,
-  above) that `realloc` to fit, so this is no longer a stack-overflow risk.
+- Object batches stage into heap arrays that grow to fit (`ObjectBatch`, above), not
+  fixed-size stack arrays.
 - GL state leaks easily: every pass assumes the previous one restored texture-matrix
   scale, fog, blend, and client arrays. Match every `glScalef` on `GL_TEXTURE` with
   its inverse (the code does this manually: the `glScalef(1,(float)ATLAS_TILES,1)` pairs in `Terrain::render`).

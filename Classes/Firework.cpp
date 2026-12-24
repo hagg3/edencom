@@ -22,7 +22,6 @@ void Firework::addFirework(int x,int y,int z,int color){
     int n=n_firework<MAX_FIREWORK?n_firework++:MAX_FIREWORK-1;   // Q.1 F15: overwrite the last slot when full
     fireworks[n].pos=MakeVector(x,y,z);
     fireworks[n].vel=MakeVector(0,27,0);
-   // fireworks[n].vel=MakeVector(0,0,0);
     fireworks[n].color=color;
     if(color==0)fireworks[n].color=arc4random()%53+1;
     
@@ -74,11 +73,6 @@ void Firework::render(){
     ls.flat = false;
     R::setLights(ls);
      for(int i=0;i<n_firework;i++){
-     /*[Graphics drawCube:fireworks[i].pos.x
-                      :fireworks[i].pos.y
-                      :fireworks[i].pos.z
-                      :TYPE_FIREWORK
-                      :1];*/
          Graphics::drawFirework(fireworks[i].pos.x,
                                 fireworks[i].pos.y,
                                 fireworks[i].pos.z,

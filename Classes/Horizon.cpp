@@ -173,6 +173,8 @@ std::unique_ptr<Live> live;
 const Grid noGrid;
 const Stats noStats;
 
+constexpr int kSkipsPerLook = 256;   // columns fill() passes over between looks at the clock
+
 int atlasUploads() { return Resources::getResources->atlasUploads(1) + Resources::getResources->atlasUploads(2); }
 }  // namespace
 
@@ -224,23 +226,32 @@ static void follow(const Vector& eye) {
     live->land.centre(live->cx, live->cz);
 }
 
-// At least one column if any is left, then until the deadline. Returns how many landed.
+// Until the deadline: at least one column that needs cells, or kSkipsPerLook that do not. Returns how many landed.
 static int fill(FileManager* fm, double deadline) {
     Grid& grid = live->grid;
     const size_t n = live->order.size();
-    int done = 0;
+    int done = 0, skipped = 0;
     while (live->next < 2 * n) {
         const std::pair<int8_t, int8_t> o = live->order[live->next % n];
         const bool savedPass = live->next++ >= n;
         const int cx = live->cx + o.first, cz = live->cz + o.second;
         const Grid::State s = grid.state(cx, cz);
+        bool landed = false;
         if (!savedPass && s == Grid::UNKNOWN) {
-            if (fm->hasSavedColumn(cx, cz)) { grid.owe(cx, cz); continue; }
-            grid.put(cx, cz, live->gen.column(cx, cz));
+            if (fm->hasSavedColumn(cx, cz)) grid.owe(cx, cz);
+            else {
+                grid.put(cx, cz, live->gen.column(cx, cz));
+                landed = true;
+            }
         } else if (savedPass && s == Grid::OWED) {
             // A column that does not decode loads as air, so it has no land here either.
             grid.put(cx, cz, summarise(fm->readSavedColumn(cx, cz), CHUNKS_PER_COLUMN));
-        } else continue;
+            landed = true;
+        }
+        if (!landed) {
+            if (++skipped % kSkipsPerLook == 0 && g_clock() >= deadline) break;
+            continue;
+        }
         live->land.changed(cx, cz);
         ++done;
         if (g_clock() >= deadline) break;
@@ -254,8 +265,10 @@ void update() {
     if (live && live->mode != g_mode) close();
     const double budget = g_budget_ms >= 0 ? g_budget_ms : eden_device_class() == EDEN_DEVICE_DESKTOP ? 2.0 : 1.0;
     const double deadline = g_clock() + budget;
-    if (!live) open(w);
-    else follow(w->player->pos);
+    // A PNG decode a frame: open() has the default map's, then the atlases'.
+    if (!live) { open(w); return; }
+    if (live->land.loadAtlas()) return;
+    follow(w->player->pos);
     // A block registered since (rows 128..255), or a pack's tiles put in the atlases.
     const int registry = BlockRegistry::resolveCount(), atlases = atlasUploads();
     if (registry != live->registry || atlases != live->atlases) {

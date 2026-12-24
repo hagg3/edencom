@@ -44,10 +44,10 @@ public:
     bool capturing() const;
     // --ui-selftest: scroll model row `mi` into view and return its key button's rect.
     bool keyRect(int mi, CGRect* r);
-    void cancelCapture();
 
     void render();                     // rows + scrollbar; the caller has set up the GL state
     void renderCapture(CGRect panel);  // the "Press a key" modal, over the whole screen
+    static void captureBox(CGRect panel, const GLW::Label& text);   // its box, for the Controller page too
 
 private:
     KeybindsMenu(const KeybindsMenu&);

@@ -11,6 +11,7 @@
 #include "Graphics.h"
 #include "Globals.h"
 #include "Input.h"
+#include "ActiveInput.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -170,7 +171,7 @@ void ServerFormMenu::open(Mode m){
     m_snap=snapshot();
     // Under a pointer the first field is one keystroke away; on touch the keyboard would cover the
     // screen unasked (New World's rule).
-    if(GLW::touchFloor()==0.0f){
+    if(GLW::touchFloor()==0.0f&&!eden_pad_in_use()){
         if(m==MODE_PROFILE) m_rl.field(m_iName)->focus();
         else if(m==MODE_ADD) m_rl.field(m_iAddr)->focus();
     }
@@ -515,6 +516,7 @@ void ServerFormMenu::render(){
     GLW::begin2D();
     using namespace GLW;
     Focus::screen(this, &m_save);   // UX.7
+    Focus::hint(Focus::PAD_X, "Save", &m_save);
     fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
     bevel(m_panel, BEVEL_WINDOW);
     titlebarFace(m_panel);

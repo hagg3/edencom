@@ -41,11 +41,10 @@ void Joystick::layoutForScreen(){
 }
 static const int usage_id=TOUCH_JOYSTICK;
 
-extern "C" int eden_pad_stick_moving(void);   // Input_native.cpp (PAD.1)
+#include "ActiveInput.h"   // eden_pad_stick_moving (PAD.1)
 
 bool Joystick::update(float etime){
 	Input* input=Input::getInput();
-	//Hud* hud=World::getWorld->hud;
     itouch* touches=input->getTouches();
 	bool handled=false;	
 	for(int i=0;i<MAX_TOUCHES;i++){
@@ -59,14 +58,11 @@ bool Joystick::update(float etime){
 						Resources::getResources->playSound(S_JOYSTICK_BEGIN);
 				}
 				if(touches[i].mx>padbounds.origin.x+padbounds.size.width){
-					//touches[i].mx=padbounds.origin.x+padbounds.size.width;
 				}
 				if(touches[i].my>padbounds.origin.y+padbounds.size.height){
-					//touches[i].my=padbounds.origin.y+padbounds.size.height;
 				}
 				joystick_pos.origin.x=touches[i].mx-joystick_pos.size.width/2;
 				joystick_pos.origin.y=touches[i].my-joystick_pos.size.height/2;
-				//NSLog(@"%f",joystick_pos.origin.x);
 				// I.2: stock's clamps are absolute (the pad sat at 20,20); keep them relative to
 				// the pad so a safe-area inset moves the knob's range with it. dx = dy = 0 stock.
 				const float dx=padbounds.origin.x-20, dy=padbounds.origin.y-20;
@@ -81,14 +77,10 @@ bool Joystick::update(float etime){
 				// bottom inset different from the left one would make the stick drift.
 				pos.y=touches[i].my-(default_pos.origin.y+default_pos.size.height/2);
 				float mag=sqrt(pos.x*pos.x+pos.y*pos.y);
-				//NSLog(@"%f",mag);
 				NormalizeVector(&pos);
 				mag/=65;
                 if(mag>1.3f)mag=1.3f;
-				//pos.x*=mag;
-				//pos.y*=mag;
 				World::getWorld->player->setSpeed(pos,mag);
-               // printg("magnitude:%f\n",mag);
 				handled=true;	
 				touches[i].inuse=usage_id;	
 			}		
@@ -111,7 +103,6 @@ bool Joystick::update(float etime){
 		}
 		
 	}
-	//[World::getWorld->player setSpeed:MakeVector(0,1,0),40];
 
 	return false;
 }
@@ -120,17 +111,11 @@ void Joystick::render(){
 	
 	Texture2D* gamepad=res->getTex(ICO_JOYSTICK_FRONT);
 	Pen::color(1.0, 1.0, 1.0, 0.35f);	
-	//glDisable(GL_BLEND);
-	
-	//glBlendFunc (GL_SRC_ALPHA, GL_ONE);
 	
 	gamepad->drawInRect2(padbounds);
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
 	Texture2D* joystick=res->getTex(ICO_JOYSTICK_BACK);
 	joystick->drawInRect2(joystick_pos);
-	//glEnable(GL_BLEND);
 
-	
-	
 }
 

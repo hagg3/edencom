@@ -88,7 +88,6 @@ Vector2 Portal::enterPortal(int x,int y,int z,Vector vel){
     vec.x=-9;
     
     for(int i=0;i<n_portal;i++){
-      //  printg(" portal[%d] %d, %d, %d ",i,portals[i].x,portals[i].y,portals[i].z);
         if(portals[i].x==x&&portals[i].y==y&&portals[i].z==z){
             int color=portals[i].color;
             for(int j=0;j<n_portal;j++){

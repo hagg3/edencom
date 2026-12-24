@@ -623,6 +623,7 @@ void WorldPropertiesMenu::render(){
 
     using namespace GLW;
     Focus::screen(this, &m_save);   // UX.7
+    Focus::hint(Focus::PAD_X, "Save", &m_save);
     fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
     bevel(m_panel, BEVEL_WINDOW);
     m_back.render();

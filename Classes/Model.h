@@ -41,6 +41,7 @@ int CreatureSlots();                               // the pool size (slots 0..n-
 uint32_t CreatureGen(int slot);
 bool CreatureHandleLive(int slot,uint32_t gen);
 bool CreatureRead(int slot,int* type,Vector* pos);  // false unless the slot holds a live creature
+bool CreatureTouches(float x0,float x1,float z0,float z1,float y0,float y1);   // is a live creature in this box?
 bool RemoveCreature(int slot);                      // silent (no sound, no puff); false unless live
 // K.6-4b: move a live creature (docs/entities-and-creatures.md "Script handles"). The caller refuses non-finite values.
 #define CREATURE_SPEED_MAX 16.0f                    // h:setvel's clamp (blocks/s): one Move sub-step stays <= 0.4 blocks

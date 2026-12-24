@@ -4,7 +4,7 @@
 //  https://db.edengame.net/cmd.html).
 //
 //  A script is one line of statements separated by ';'. An optional trigger header comes first:
-//  @touch (the default: a build tap on any face of the block), @step (a player stands on it),
+//  @touch (the default: the player uses the block), @step (a player stands on it),
 //  @near N (a player comes within N blocks; re-arms when they leave), @timer N (every N seconds,
 //  only while a player is within 48 blocks). Coordinates are X HEIGHT Z, relative to the block that
 //  owns the script -- so a script's (a, b, c) is the ENGINE's (x + a, y_up + b, z + c), i.e. Terrain
@@ -159,10 +159,7 @@ public:
     // ---- runtime (main thread, in play)
     static void freshWork();             // K.6-2: ModScript::leaving() gets one WORK_PER_FRAME of its own
     static void update(float etime);     // World::update, once a frame: resume waits, fire triggers
-    // A build tap at (mx, my) with a block (not a tool) armed: if it lands on a command block, press
-    // it and return true -- the tap is used up and builds nothing.
-    static bool tap(int mx, int my);
-    // @touch on this block (file-order anchor). The harness's entry point too.
+    // @touch on this block (file-order anchor): the Use action (UseAction.h), and the harness's entry point.
     static int press(const TrailerPos& block);
     enum { PRESS_NONE = 0, PRESS_STARTED, PRESS_BUSY, PRESS_REFUSED };
     static void reset();                 // a world closed or warped: every instance stops

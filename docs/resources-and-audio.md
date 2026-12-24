@@ -18,7 +18,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   layers streamed), decoding and streaming through `PortableAudio_native.cpp` on every platform. Gate: `--audio-selftest` (CI; decoders, mixer, slider vs fade).
 - Sound assets: the hundreds of `.caf`/`.mp3` files under `media/` (block break/build per material
   with up to 8 variants, footsteps, creature voice sets per species×emotion×5, ambience loops, UI
-  clicks, music: only `media/music/title-new.mp3`, the Suno-made title track; the stock Eden tracks were removed in LG.5).
+  clicks, music: only `media/music/ether-vox.mp3`, the title track ("Ether Vox" by Kevin MacLeod, CC BY 4.0); the stock Eden tracks were removed in LG.5).
 
 ## Textures
 - `atlas` — the opaque block atlas: a vertical strip of `ATLAS_TILES` (128) tiles; the mesher stores
@@ -130,9 +130,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   `loadTerrain()`, which sets the file-scope `firstframe=TRUE` for the rest of that
   frame — and `Resources::playSound`'s `!firstframe` guard silently drops everything
   while it's set, so the sound never played; fixed by playing it first (`Hud.cpp`).
-  `S_DOOR_CLOSED` (`door_close.mp3`, already mapped) had its call site commented out in
-  `TerrainRender.cpp`'s door-animation code, symmetric with the (working) `S_DOOR_OPEN` call
-  right above it — uncommented. `S_EXPLODE` and `S_ATTEMPT_FIRE` both had more files
+  `S_EXPLODE` and `S_ATTEMPT_FIRE` both had more files
   listed in `soundFiles[]` than `sfxNumVariations[]` allowed (1 each), so only their
   first variation ever played despite the others already existing on disk —
   `S_ATTEMPT_FIRE` now also cycles `attempt_fire.caf`/`attempt_fire_v2.caf` (3
@@ -148,14 +146,9 @@ the entire audio layer (sound effects, ambience, music, creature voices).
     surfaced it) just kept looping since nothing ever called `stopAmbience` again.
     Fixed by forcing every target to 0 and stopping+clearing a channel once it's
     actually faded silent, whenever `game_mode!=GAME_MODE_PLAY`.
-  - The door open/close sounds fired spuriously (a burst of them on world load, on
-    chunk streaming, and on any nearby block edit) because `TerrainChunk.cpp`'s mesher
-    rebuilds each door's `StaticObject` from scratch on every remesh — not just when the
-    door itself changes — and used to hardcode `ani=0`/`rot=M_PI/2` regardless of the
-    player's actual position, a value distinct from both real states (-1 open, 1
-    closed), so `Terrain::render`'s `prev_ani!=ani` transition check fired a sound every
-    single remesh. Fixed by seeding `ani`/`rot` to match `render()`'s own distance test
-    at creation time instead of a fixed sentinel.
+  - The door sounds (`S_DOOR_OPEN`, `S_DOOR_CLOSED`) play once, from `Terrain::toggleDoor`. In a multiplayer session doors go
+    by distance and `Terrain::render` plays them when a drawn door changes; the mesher seeds each rebuilt `StaticObject`
+    from `doorIsOpen`, or every remesh would sound one.
   - Portal proximity ambience (and, more seriously, `Portal::enterPortal` itself —
     actual teleporting) silently stopped finding portals whose chunk hadn't been
     remeshed since the *last* `Terrain::unloadTerrain(FALSE)` call (`warpToHome`, and a
@@ -253,7 +246,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
     While the player is underwater or above `T_HEIGHT−9`, `Player.cpp` skips the proximity scans and
     switches the proximity, portal and golden-cube layers off instead, so they fade out rather than freeze.
 - Music: `playMenuTune/stopMenuTune` — title screen rotates randomly (no immediate
-  repeat) through `NUM_TITLE_SONGS 1` track (`titleSongFiles`: `title-new.mp3`; LG.5 removed the stock tracks),
+  repeat) through `NUM_TITLE_SONGS 1` track (`titleSongFiles`: `ether-vox.mp3`; LG.5 removed the stock tracks),
   cued non-looping and advanced to the next random track by a per-frame
   `GAME_MODE_MENU` poll of `isBackgroundMusicPlaying()` in `update(etime)`; in-game
   music tracks (`NUM_SONGS 0` since LG.5, so the cue is off and in-game is silent until tracks are added; `songFiles`) would rotate the same way via the same engine

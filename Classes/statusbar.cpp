@@ -43,7 +43,6 @@ void statusbar::setStatus(const std::string& status,float time){
     }
 	textlife=time;
    
-	//printg("message set:%s time:%f\n",[message cString],textlife);
 }
 void statusbar::clear(){
     clearText();
@@ -58,7 +57,6 @@ void statusbar::update(float etime){
 	textlife-=etime;
     if(toast)toast->update(etime);
     
-   // printg("message update set:%s time:%f\n",[message cString],textlife);
 }
 void statusbar::render(){
     // The stock raster line (a Texture2D per message, drawn black then white) is gone: Hud's bar

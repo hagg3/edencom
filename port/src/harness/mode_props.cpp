@@ -1257,6 +1257,7 @@ int run_sign_shot() {
 //   readback: the captured prefs file (stock rows under their stock names, port rows in thousandths) loaded
 //             as a boot would -> the dump equals dump.txt.
 extern "C" void  eden_prefs_reset_for_test(const char* path);
+extern "C" void  eden_prefs_set_int(const char* key, int v);
 extern "C" int   eden_settings_index_of(const char* key);
 extern "C" int   eden_get_crouch_enabled(void);
 extern "C" int   eden_get_block_preview(void);
@@ -1266,7 +1267,9 @@ extern "C" int   eden_get_fly_allowed(void);
 extern float eden_look_sensitivity, eden_fov_degrees, eden_render_distance,
     eden_mouse_sensitivity_y, eden_hold_to_act, eden_hotbar_shown, eden_crosshair,
     eden_render_scale, eden_fps_cap, eden_ui_scale, eden_display_layout,
-    eden_gamepad_enabled, eden_gamepad_look_sensitivity, eden_gamepad_deadzone,
+    eden_gamepad_enabled, eden_gamepad_look_sensitivity, eden_gamepad_deadzone, eden_gamepad_look_sensitivity_y,
+    eden_gamepad_invert_look, eden_gamepad_deadzone_right, eden_gamepad_trigger_point, eden_gamepad_toggle_crouch, eden_gamepad_pictures, eden_gamepad_hints, eden_key_hints,
+    eden_gamepad_vibration, eden_gamepad_aim_slowdown,
     eden_upgrade_256z, eden_auto_lamp_light;
 extern float FLY_ACCEL_MULT, FLY_MAX_SPEED, FLY_BRAKING, FLY_VERTICAL_MULT, NOCLIP_SPEED;
 extern float TOUCH_LOOK_SENS_X, TOUCH_LOOK_SENS_Y, TOUCH_LOOK_SMOOTH, TOUCH_LOOK_GLIDE;
@@ -1313,6 +1316,10 @@ static std::string settings_dump() {
         {"eden_display_layout", eden_display_layout},
         {"eden_gamepad_enabled", eden_gamepad_enabled}, {"eden_gamepad_look_sensitivity", eden_gamepad_look_sensitivity},
         {"eden_gamepad_deadzone", eden_gamepad_deadzone},
+        {"eden_gamepad_look_sensitivity_y", eden_gamepad_look_sensitivity_y}, {"eden_gamepad_invert_look", eden_gamepad_invert_look},
+        {"eden_gamepad_deadzone_right", eden_gamepad_deadzone_right}, {"eden_gamepad_trigger_point", eden_gamepad_trigger_point},
+        {"eden_gamepad_toggle_crouch", eden_gamepad_toggle_crouch}, {"eden_gamepad_pictures", eden_gamepad_pictures}, {"eden_gamepad_hints", eden_gamepad_hints}, {"eden_key_hints", eden_key_hints},
+        {"eden_gamepad_vibration", eden_gamepad_vibration}, {"eden_gamepad_aim_slowdown", eden_gamepad_aim_slowdown},
         {"eden_upgrade_256z", eden_upgrade_256z},
         {"eden_auto_lamp_light", eden_auto_lamp_light},
         {"FLY_ACCEL_MULT", FLY_ACCEL_MULT}, {"FLY_MAX_SPEED", FLY_MAX_SPEED}, {"FLY_BRAKING", FLY_BRAKING},
@@ -1412,6 +1419,24 @@ int run_settings_selftest() {
         got = settings_dump();
         std::snprintf(d, sizeof(d), "%s", got == want ? "" : settings_first_diff(got, want).c_str());
         check(got == want, "readback: a pre-QA.19 prefs file loads to the same values and targets", d);
+        // The controller's own rows start from the ones it used to share, once.
+        {
+            const std::string split = g_opt.docs + "/prefs-split";
+            settings_write(split, "");
+            eden_prefs_reset_for_test(split.c_str());
+            eden_prefs_set_int("gamepad_look_sensitivity", 2000);
+            eden_prefs_set_int("gamepad_deadzone", 300);
+            eden_prefs_set_int("invert_look", 1000);
+            eden_settings_test_reinit();
+            const float y = eden_gamepad_look_sensitivity_y, dz = eden_gamepad_deadzone_right, inv = eden_gamepad_invert_look;
+            eden_settings_set(eden_settings_index_of("invert_look"), 0.0f);
+            eden_settings_set(eden_settings_index_of("gamepad_look_sensitivity"), 1.5f);
+            eden_settings_test_reinit();
+            std::snprintf(d, sizeof(d), "y %.2f, right deadzone %.2f, invert %.0f; second load y %.2f, invert %.0f", y, dz, inv,
+                          eden_gamepad_look_sensitivity_y, eden_gamepad_invert_look);
+            check(y == 2.0f && std::fabs(dz - 0.3f) < 1e-4f && inv == 1.0f && eden_gamepad_look_sensitivity_y == 2.0f &&
+                      eden_gamepad_invert_look == 1.0f, "the controller's own rows are seeded from the shared ones, once", d);
+        }
         // leg 3 (SIM.6): "dev_console" + "debug_menu" merged into "developer_tools": on when either old key was stored
         // on, read once; the old keys are never written again; a stored developer_tools wins over them.
         {
@@ -1458,16 +1483,16 @@ int run_settings_selftest() {
                   "SIM.6: the old dev keys are left as they were, never written", "");
             std::remove(pf.c_str());
         }
-        // leg 3c (RD.7f): a Low or High preset stored before the Horizon row existed brings its horizon (desktop:
-        // Off / Far), once; a stored horizon wins; no stored preset leaves the row's default (Near).
+        // leg 3c (RD.7f): the horizon is Off unless stored on, whatever preset is stored, and it never makes a preset
+        // Custom.
         {
             const int hi = eden_settings_index_of("horizon"), pi = eden_settings_index_of("graphics_preset");
             struct Case { const char* prefs; int horizon, preset; };
             const Case cases[] = {
-                {"fly\tn:0\n", 1, 2},
+                {"fly\tn:0\n", 0, 2},
                 {"graphics_preset\tn:1000\nrender_radius\tn:1000\nrender_scale\tn:1000\n", 0, 1},
-                {"graphics_preset\tn:3000\nrender_radius\tn:8000\n", 2, 3},
-                {"graphics_preset\tn:1000\nhorizon\tn:2000\n", 2, 0},   // it no longer matches Low: Custom
+                {"graphics_preset\tn:3000\nrender_radius\tn:8000\n", 0, 3},
+                {"graphics_preset\tn:1000\nrender_radius\tn:1000\nrender_scale\tn:1000\nhorizon\tn:2000\n", 2, 1},
             };
             const std::string pf = g_opt.docs + "/prefs-horizon";
             for (const Case& c : cases) {
@@ -1478,7 +1503,7 @@ int run_settings_selftest() {
                 const int h = (int)eden_settings_get(hi), p = (int)eden_settings_get(pi);
                 std::snprintf(d, sizeof(d), "horizon=%d want %d, preset=%d want %d", h, c.horizon, p, c.preset);
                 check(h == c.horizon && p == c.preset && (int)horizon::g_mode == c.horizon,
-                      "RD.7f: a stored preset from before the Horizon row brings its horizon", d);
+                      "RD.7f: the horizon is off unless stored on, and leaves the preset alone", d);
             }
             std::remove(pf.c_str());
         }

@@ -402,7 +402,7 @@ int run_background_selftest() {
         eden_native_audio_test_other_audio(1);
         a->setBackgroundMusicVolume(1.0f);
         a->setBackgroundMusicFade(1.0f);   // the toggle left Resources' song fade at 0; no in-world songs write it
-        a->playBackgroundMusic("title-new.mp3", true);
+        a->playBackgroundMusic("ether-vox.mp3", true);
         const unsigned int loopId = a->playEffect("block_break_stone_1.caf", true);
         char d[200];
         std::snprintf(d, sizeof d, "bed %s vol %.2f, music vol %.2f, loop voice %u, %d voice(s)", bed.c_str(),

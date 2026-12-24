@@ -43,7 +43,7 @@ matches keep their meaning (a real finger id 0 is valid and the synthetic keyboa
 negative, so an `int` id could not stand for "no touch"); `isReal` is `identity >= 0`. Gates: the
 look/fly/touch selftests and their mutation legs. Keys go through the keybind model
 (docs/ui.md "The keybind model") to movement axes, HUD taps and the picker; `SDL_Gamepad` feeds the
-same paths. `VKeyboard` is seam-excluded; text entry is `GLW::TextField` (docs/ui.md).
+same paths through a table of its own ("Controller buttons" there). `VKeyboard` is seam-excluded; text entry is `GLW::TextField` (docs/ui.md).
 
 Coordinates arrive in screen points; note the axis swap when they reach the raycast
 (`findWorldCoords` swaps mx/my and scales by `SCALE_*` on "iPad"/Retina).
@@ -61,9 +61,9 @@ unreachable, because the iPad branch that would have set those metrics is commen
 `EAGLView initWithCoder:`. A stale `scr_height` inverts the Y of every touch, so anything that changes
 `SCREEN_HEIGHT` owes this call.
 
-## Block picking — `findWorldCoords(mx, my, mode)` (`Util.cpp`)
+## Block picking — `findWorldCoords(mx, my, mode, reach)` (`Util.cpp`)
 1. Rebuilds the camera matrix, `gluUnProject`s the touch at depth 0 and 1 → ray.
-2. Marches the ray in 1/8-block steps up to 15 blocks.
+2. Marches the ray in 1/8-block steps up to `reach` blocks (15 unless given).
 3. Each step first tests creatures (`PointTestModels`) — a hit stores the creature
    index in the global `fwc_result` and returns.
 4. For terrain: precise polyhedron test against the block's actual shape
@@ -96,6 +96,24 @@ A miss returns `(-1,-1,-1)` (FIX.3): nothing in 15 blocks, or the ray starts ins
 and `getLand` answers -1 above the world, so guard `blockinfo[type]` with `type>0`.
 Globals `fwc_result` (creature hit index), `fpoint` (exact hit point) and `fwc_cell` carry side
 results — callers read them immediately after the call.
+
+## Use (`Classes/UseAction`)
+One action on every input (key E, controller X, both rebindable; a round button on touch) that opens and shuts doors
+(`Terrain::toggleDoor`; [world-and-terrain.md](world-and-terrain.md) "Doors"), and presses command blocks (`CmdScript::press`) and mod blocks with the `usable` trait (`MpWorld::intentUse`). A build tap never does.
+- **`UseAction::update()`** runs once a frame in `World::update`, after the player moved and before the command blocks. It
+  finds the target, then acts on it if `press()` was called since the last frame: once a press, however long it is held.
+- **Reach is 3 blocks**, from the eye to the face hit (in third person from the player). With a crosshair the target is what
+  a pick at the screen's centre hits; a creature in front blocks it. With touch controls shown it is, of everything in reach whose
+  centre a pick can see, the one nearest the middle of the screen; it changes only when another is under 0.7 of its
+  distance, and never while a finger is on the button. A door is one target, its bottom half, whichever half is hit.
+- **No target** in a multiplayer session, in a menu, picker, dialog, the Console or a mod's menu, under the tool wheel, in photo mode, or
+  while dead. The tool in hand does not matter, `MODE_NONE` included.
+- **The hint** (`Hud::renderUse`, under the crosshair) names the live binding, and *Open* or *Close* for a door, *Use* for the rest. *Key hints in play* and, for a controller,
+  *Button hints in play* turn it off; Use still works.
+- **The touch button** (`Hud::ruse`, `placeUseButton()`) is 45 points, on the block's middle, moved only as far as the safe area, the hotbar, the stick
+  and the other buttons need. It claims its touch on the press (`TOUCH_HUD_USE`) and acts on release if the finger is still on it, so it
+  never builds or turns the view. It is gone while a controller is in use.
+- **Gates:** `--gamepad-selftest` with and without `--touch-profile` (`use_checks`), `--lua-selftest` (the script event).
 
 ## Player (`Player.cpp`)
 
@@ -142,7 +160,9 @@ results — callers read them immediately after the call.
   `vertc`/`checkCollision` test the surrounding blocks' polyhedra using the
   SAT implementation in `Util.cpp` (`collidePolyhedra` + `minTranDist` minimum
   translation vector). Ramps are walkable because their true sloped polyhedra
-  are tested (`onramp`).
+  are tested (`onramp`). A shut door is a box 0.15 thick on the side it is drawn on (`Terrain::doorBlocks`, read by
+  `vertc`, `canFit` and `boxBlocked`); an open one, and any door in a session, is skipped. `checkCollision` (warps only)
+  still counts every block, doors included. Autojump never takes a door's top for a step.
 - **Damage/health** (`health_option`): lava contact (`takeDamage(.08)/frame`),
   creature hits, TNT; `life` drives the red `flash`; death → `dead`, respawn at home.
 - **Portals** (`Player::move`): standing in a portal block sets `inPortal` once and
@@ -161,8 +181,8 @@ results — callers read them immediately after the call.
   `hud->sb->setStatus` (*Fly ON* / *NOCLIP on* / *Fly OFF*). `fly_cycle_state()` does nothing
   (silently) unless `FLY_ALLOWED`. `Player::reset()` sets Off, so the state is never saved and a
   world load or respawn starts on foot. The Settings › Gameplay row `fly` (default **off**) is
-  now **Allow fly** → `eden_set_fly_allowed` (turning it off while flying drops to Off). V and
-  gamepad Y call `eden_cycle_fly_mode`; Space/Ctrl rise and fall while flying.
+  now **Allow fly** → `eden_set_fly_allowed` (turning it off while flying drops to Off). V calls
+  `eden_cycle_fly_mode`, and a controller's double-tap jump `eden_toggle_fly_mode` (Off <-> Fly); Space/Ctrl rise and fall while flying.
   `eden_set_fly_mode(on)` stays the programmatic switch (on = Fly, ignores *Allow fly*; selftests
   use it); also `eden_get_fly_state/set_fly_state/get_fly_allowed`. Off is stock behaviour.
 - **Noclip** (FM.2): `Player::update` branches right after `processInput` and the yaw animation:
@@ -188,8 +208,8 @@ results — callers read them immediately after the call.
   - **Leaving noclip** (`fly_set_state` to anything else, including *Allow fly* turned off) calls
     `Player::unstick()`: while `boxBlocked()` step up 1 block (cap `T_HEIGHT+36`), then zero `vel` and sync `lpos`, only if it moved the player (SRC.0: momentum survives leaving noclip/fly in open air).
     `boxBlocked()` scans only the cells the box overlaps and counts what `vertc` pushes out of (not
-    liquids, flowers, doors, portals, golden cubes, ladders/vines), so an exit under water stays
-    under water and one beside a wall doesn't climb it. Not `groundPlayer()`: its first loop drops
+    liquids, flowers, open doors, portals, golden cubes, ladders/vines), so an exit under water stays
+    under water and one beside a wall doesn't climb it. `unstick()` leaves out shut doors too: `vertc` pushes the player off the panel sideways. Not `groundPlayer()`: its first loop drops
     the player to the floor. `Player::reset()` clears `NOCLIP_MODE` first, so a load/respawn doesn't
     unstick at the old position.
   - Gate: `--fly-selftest` (`port/docs/harness-modes.md`).
@@ -199,10 +219,9 @@ results — callers read them immediately after the call.
   rate-limited by `canFit()` scanning the slice being added each frame — under a low ceiling the
   animation just freezes at whatever height still fits instead of snapping into the ceiling block
   (the old instant-toggle version could clip the box into terrain and drop the player through the
-  world here). The whole feature is gated by a new `bool CROUCH_ENABLED` global (top of `Player.cpp`,
-  default **`false`**) — `preupdate`'s read site is now
-  `CROUCH_ENABLED && (CROUCH_HELD || hud->m_crouch)`, so both the keyboard key and the HUD button are
-  inert when it's off. `Hud.cpp` additionally wraps the crouch button's hit-test *and* its render call
+  world here). For the keyboard and touch it is gated by `CROUCH_ENABLED` (top of `Player.cpp`,
+  default **`false`**); a controller's crouch button (`CROUCH_PAD`) always works. `preupdate` reads
+  `CROUCH_PAD || (CROUCH_ENABLED && (CROUCH_HELD || hud->m_crouch))`. `Hud.cpp` additionally wraps the crouch button's hit-test *and* its render call
   in `if (CROUCH_ENABLED)` (`extern bool CROUCH_ENABLED`), so the on-screen button is hidden entirely,
   not just non-functional, when disabled. Settings › Gameplay › **Crouch mode** (`crouch`) flips it
   via `eden_set_crouch_enabled` (`Input.cpp`). See
@@ -221,7 +240,9 @@ marker keeps a cloud-block build preview 1×1×1. Otherwise the body is a Green 
 `pos.y - boxheight/2`, so crouching lowers it) and hidden in first person and while dead.
 
 ## Camera (`Camera.cpp`)
-Follows the player exactly: `px/py/pz` = player pos + eye height; `update` smooths
+Follows the player exactly: `px/py/pz` = player pos + eye height, plus `player_eye_offset`: after `vertc()`
+lifts the player onto a small block, the eye catches up over `EYE_STEP_TIME` (0.12 s). Ramps and every other
+height change move the eye at once. `update` smooths
 nothing (direct copy); `render` applies pitch/yaw rotations then translates by
 `-(pos − chunkOffset·16)` and hands the view-projection to `setFrustum` for culling.
 `render2` reproduces the matrix for the picking unproject (in absolute coords: no `chunkOffset`,

@@ -14,7 +14,9 @@
 //  which clamps, applies (the row's kBindings[] entry) and persists.
 //
 
+#include "Hud.h"
 #include "SettingsMenu.h"
+#include "ActiveInput.h"
 #include "GLWidgets.h"
 #include "Graphics.h"
 #include "KeybindsMenu.h"
@@ -170,7 +172,7 @@ static const SMTab kTabs[]={
     { "Experiments", "Experiments", UIICON_FLASK_CONICAL, "experiments" },
     { "World",       "World",       UIICON_TREES,         "world"       },
 };
-enum { SM_TABS=(int)(sizeof(kTabs)/sizeof(kTabs[0])), SM_TAB_GAMEPLAY=0, SM_TAB_KEYS=3, SM_TAB_VIDEO=4, SM_TAB_EXPERIMENTS=5, SM_TAB_WORLD=6 };
+enum { SM_TABS=(int)(sizeof(kTabs)/sizeof(kTabs[0])), SM_TAB_GAMEPLAY=0, SM_TAB_CONTROLS=2, SM_TAB_KEYS=3, SM_TAB_VIDEO=4, SM_TAB_EXPERIMENTS=5, SM_TAB_WORLD=6 };
 
 // SX.1: sub-pages as data. A page has no rail tile: a
 // KIND_PAGE row on its parent tab opens it (the row's `options` is the page `id`), the rail keeps the parent
@@ -180,6 +182,7 @@ enum { SM_TABS=(int)(sizeof(kTabs)/sizeof(kTabs[0])), SM_TAB_GAMEPLAY=0, SM_TAB_
 // page's titlebar Defaults action, as the Keys tab has. Views are indexed tabs first, then pages.
 struct SMPage { const char* id; const char* title; int parent; const char* shot; void (*reset)(void); };
 static const SMPage kPages[]={
+    { "controller", "Controller", SM_TAB_CONTROLS, "controls-controller", eden_controller_reset },            // + the button list (buildRows)
     { "atmosphere", "Atmosphere details", SM_TAB_VIDEO, "video-atmosphere", NULL },                           // SX.5
     { "online",   "Online sources",  SM_TAB_EXPERIMENTS, "experiments-online",   NULL },                      // SX.4
     { "weathertune", "Weather tuning", SM_TAB_WORLD,     "world-weather",        eden_weather_tuning_reset },  // SX.6
@@ -192,6 +195,23 @@ static int sm_parent_tab(int v){ const SMPage* p=sm_page(v); return p?p->parent:
 static int sm_page_view(const char* id){
     for(int p=0;p<SM_PAGES;p++) if(std::strcmp(kPages[p].id,id)==0) return SM_TABS+p;
     return -1;
+}
+
+// The Controller page has a second list under its settings rows: every controller action and its button.
+static bool sm_has_buttons(int v){ const SMPage* p=sm_page(v); return p&&std::strcmp(p->id,"controller")==0; }
+static const char* sm_pad_button(int pad){
+    const char* l=eden_padbind_code_label(eden_padbind_get(pad));
+    return *l?l:"None";
+}
+// What the row must say besides its button: a fixed second one, or the actions that share it.
+static std::string sm_pad_hint(int pad){
+    const int code=eden_padbind_get(pad), fixed=eden_padbind_fixed(pad);
+    if(fixed!=EDEN_PAD_NONE) return std::string("also ")+eden_padbind_code_label(fixed);
+    std::string s;
+    if(code!=EDEN_PAD_NONE)
+        for(int i=0;i<eden_padbind_count();i++)
+            if(i!=pad&&eden_padbind_get(i)==code) s+=(s.empty()?"Shared with ":", ")+std::string(eden_padbind_label(i));
+    return s;
 }
 
 static int sm_tab_of_group(const char* g){
@@ -250,12 +270,13 @@ void SettingsMenu::selectTab(int t){
     build();
     if(t<0||t>=SM_VIEWS||(t!=SM_TAB_KEYS&&m_tabRows[t].empty())) return;
     if(t!=m_tab||m_choice>=0){
-        if(m_keys) m_keys->cancelCapture();
+        cancelCapture();
         m_tab=t;
         m_choice=-1;
         m_rl.setFirst(0);
         if(m_keys) m_keys->list().setFirst(0);
         m_builtTab=-1;
+        GLW::Focus::restart(this);
     }
     m_rail.ensureVisible(sm_parent_tab(t));
 }
@@ -270,8 +291,15 @@ void SettingsMenu::showChoice(int si){
     m_builtTab=-1;
     layout();
     const int k=m_choiceFirst+(int)lroundf(sm_get(si));
+    showAndHighlight(k);
+}
+
+// Row k scrolled into view, with a controller's highlight on it.
+void SettingsMenu::showAndHighlight(int k){
     m_rl.showRow(k);
     layout();
+    CGRect r;
+    if(m_rl.rowRect(k,&r)) GLW::Focus::restart(this,&r);
 }
 
 // SX.1: titlebar Back / Escape on a radio page or sub-page: up one level, scrolled to the row that opened it.
@@ -281,25 +309,26 @@ bool SettingsMenu::upLevel(){
         m_choice=-1;
         m_builtTab=-1;
         layout();
-        m_rl.showRow(listRow(si));
-        layout();
+        showAndHighlight(listRow(si));
         return true;
     }
     const SMPage* pg=sm_page(m_tab);
     if(!pg) return false;
-    if(m_keys) m_keys->cancelCapture();
+    cancelCapture();
     const int parent=pg->parent;
     selectTab(parent);
     layout();
     const std::vector<int>& rows=m_tabRows[parent];
     for(int k=0;k<(int)rows.size();k++)
         if(sm_kind(rows[k])==KIND_PAGE&&!std::strcmp(eden_settings_page_target(rows[k]),pg->id)){
-            m_rl.showRow(listRow(rows[k]));
-            layout();
+            showAndHighlight(listRow(rows[k]));
             break;
         }
     return true;
 }
+
+bool SettingsMenu::capturing() const{ return eden_keybind_capture_active()>=0||eden_padbind_capture_active()>=0; }
+void SettingsMenu::cancelCapture(){ eden_keybind_capture_cancel(); eden_padbind_capture_cancel(); }
 
 bool SettingsMenu::rowMuted(int k) const{
     const int p=eden_settings_parent(m_si[k]);
@@ -366,7 +395,15 @@ void SettingsMenu::syncRows(){
         return;
     }
     char buf[64];
+    static const int usePad=eden_settings_index_of("gamepad");
     for(int k=0;k<(int)m_si.size();k++){
+        if(m_pad[k]>=0){
+            m_rl.setTextLabel(k,sm_pad_button(m_pad[k]));
+            m_rl.setGlyph(k,eden_pad_in_use()?GLW::padGlyphOf(eden_padbind_get(m_pad[k])):-1);
+            m_rl.setHint(k,sm_pad_hint(m_pad[k]));
+            m_rl.setMuted(k,sm_get(usePad)==0.0f);
+            continue;
+        }
         const int si=m_si[k];
         if(si<0) continue;
         switch(sm_kind(si)){
@@ -425,7 +462,8 @@ void SettingsMenu::buildRows(){
     if(m_tab==SM_TAB_KEYS&&m_keys) m_keys->build();
     std::vector<RowList::Row> list;
     m_si.clear();
-    auto add=[&](const RowList::Row& r,int si){ list.push_back(r); m_si.push_back(si); };
+    m_pad.clear();
+    auto add=[&](const RowList::Row& r,int si,int pad=-1){ list.push_back(r); m_si.push_back(si); m_pad.push_back(pad); };
     auto line=[&](const char* text){   // a sentence on its own row
         RowList::Row r;
         r.kind=RowList::PARAGRAPH;
@@ -472,7 +510,7 @@ void SettingsMenu::buildRows(){
         case KIND_PAGE: r.kind=RowList::ITEM; r.arrow=true; break;   // SX.1
         case KIND_TEXT: case KIND_ACTION:   // ACTION: a button row
             r.kind=RowList::TEXT;
-            r.text=sm_kind(si)==KIND_ACTION?"Restore":sm_text_label(si);   // UX.10-2
+            r.text=sm_kind(si)==KIND_ACTION?"Show":sm_text_label(si);   // UX.10-2
             break;
         default:
             r.kind=RowList::SLIDER;
@@ -480,6 +518,27 @@ void SettingsMenu::buildRows(){
             break;
         }
         add(r,si);
+    }
+    if(m_choice<0&&sm_has_buttons(m_tab)){
+        m_padCapture.set("Press a button (same = clear, Start = cancel)", TXT_BTN_L, UITextAlignmentCenter);
+        const char* group="";
+        for(int i=0;i<eden_padbind_count();i++){
+            RowList::Row r;
+            if(std::strcmp(group,eden_padbind_group(i))!=0){
+                group=eden_padbind_group(i);
+                r.kind=RowList::SECTION;
+                r.title=group;
+                if(!list.empty()) list.back().noRule=true;
+                add(r,-1);
+            }
+            r=RowList::Row();
+            r.kind=RowList::TEXT;
+            r.title=eden_padbind_label(i);
+            r.hint=sm_pad_hint(i);
+            r.text=sm_pad_button(i);
+            r.boxW=96;
+            add(r,-1,i);
+        }
     }
     m_rl.setRows(list);
     syncRows();
@@ -531,6 +590,10 @@ void SettingsMenu::applyChange(int k,GLW::RowList::Event ev){
         if(ev==GLW::RowList::EV_CHOICE) sm_set(m_choice,(float)(k-m_choiceFirst));
         return;
     }
+    if(m_pad[k]>=0){
+        if(ev==GLW::RowList::EV_TEXT) eden_padbind_capture_begin(m_pad[k]);
+        return;
+    }
     const int si=m_si[k];
     if(si<0) return;
     switch(ev){
@@ -558,7 +621,7 @@ static void sm_noop(int){}
 
 void SettingsMenu::editText(int k){
     const char* key=eden_settings_key(m_si[k]);
-    if(sm_kind(m_si[k])==KIND_ACTION) return;   // no action rows now (KIND_ACTION stays reserved)
+    if(sm_kind(m_si[k])==KIND_ACTION){ eden_pad_card_show(); return; }   // the one action row: gamepad_card
     if(!GLDialog::textEntryAvailable()) return;
     s_textOwner=this;
     s_textRow=k;
@@ -608,15 +671,15 @@ void SettingsMenu::update(float etime){
     if(keysTab) m_keys->poll();
     rl.update(etime);
     m_rail.update(etime);
-    // While a key capture is armed the screen is inert: a touch cancels it and does nothing else.
+    // While a key or button capture is armed the screen is inert: a touch cancels it and does nothing else.
     // Letting the tap that gets you out of "press a key" also act on what is under it would rebind
     // (or Back out of) whatever you happened to hit.
-    const bool capturing=keysTab&&m_keys->capturing();
+    const bool armed=capturing();
     const SMPage* page=sm_page(m_tab);
     const bool hasDefaults=keysTab||(m_choice<0&&page&&page->reset);   // the titlebar's Defaults action
 
     // The wheel scrolls the rows (wheel away = earlier rows).
-    if(float wheel=eden_ui_take_scroll()) if(!capturing) rl.scrollBy(-wheel);
+    if(float wheel=eden_ui_take_scroll()) if(!armed) rl.scrollBy(-wheel);
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
@@ -624,7 +687,7 @@ void SettingsMenu::update(float etime){
     for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
             touches[i].inuse=usage_id;
-            if(capturing) continue;
+            if(armed) continue;
             const float mx=touches[i].mx, my=touches[i].my;
             m_back.setPressed(m_back.hit(mx,my));
             if(hasDefaults) m_defaults.setPressed(m_defaults.hit(mx,my));
@@ -654,7 +717,7 @@ void SettingsMenu::update(float etime){
             touches[i].down=M_NONE;
             m_back.setPressed(false);
             m_defaults.setPressed(false);
-            if(capturing){ rl.cancelTouches(); m_keys->cancelCapture(); continue; }
+            if(armed){ rl.cancelTouches(); cancelCapture(); continue; }
 
             if(rl.owns(i)){
                 rl.touchUp(i,mx,my);          // a muted (dependent) row still works: muting is display-only (plan §5)
@@ -708,7 +771,7 @@ void SettingsMenu::showKeybinds(){
 }
 
 void SettingsMenu::resetView(){
-    if(m_keys) m_keys->cancelCapture();
+    cancelCapture();
     build();
     selectTab(0);
     m_rl.setFirst(0);
@@ -726,7 +789,7 @@ void SettingsMenu::resetView(){
 // every tab. (Escape during a key capture never gets here: the keybind model consumes it.) SX.1: on a
 // sub-page it goes up to the parent tab, as the titlebar Back does.
 void SettingsMenu::back(){
-    if(m_keys&&m_keys->capturing()){ m_keys->cancelCapture(); return; }
+    if(capturing()){ cancelCapture(); return; }
     if(upLevel()) return;
     eden_settings_menu_close();
 }
@@ -760,6 +823,16 @@ void SettingsMenu::showTab(int t){
 bool SettingsMenu::keyRect(int keybind,CGRect* r){
     showKeybinds();
     return m_keys&&m_keys->keyRect(keybind,r);
+}
+
+bool SettingsMenu::padRect(int padbind,CGRect* r){
+    showTab(sm_page_view("controller"));
+    for(int k=0;k<(int)m_pad.size();k++) if(m_pad[k]==padbind){
+        m_rl.showRow(k);
+        layout();
+        return m_rl.controlRect(k,r);
+    }
+    return false;
 }
 
 bool SettingsMenu::showRow(const char* key,CGRect* control){
@@ -840,6 +913,7 @@ void SettingsMenu::render(){
     }else{
         m_rl.render();
         if(const SMPage* pg=sm_page(m_tab)) if(pg->reset&&m_choice<0) m_defaults.render();   // SX.1
+        if(eden_padbind_capture_active()>=0) KeybindsMenu::captureBox(m_panel,m_padCapture);
     }
 
     GLW::end2D();

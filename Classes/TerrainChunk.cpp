@@ -591,17 +591,8 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                 
 
                 
-                int d;
-                
                 for(int f=0;f<6;f++){
-                    if(isvisible&(1<<f)){                        
-                        if(f==5||f==4||f==0||f==1){//top
-                            d=1;
-                            
-                        }else {
-                            d=5;
-                        }
-                        
+                    if(isvisible&(1<<f)){
                         int size=1;
                         face_size[x*(CHUNK_SIZE*CHUNK_SIZE*6)+z*(CHUNK_SIZE*6)+y*6+f]=size;
                     }
@@ -667,29 +658,11 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
                             objects[objidx].pos.y=y-1+pbounds[1];
                             objects[objidx].pos.z=z+pbounds[2];
                             {
-                                // This StaticObject is rebuilt from scratch on every remesh of this
-                                // chunk (initial streaming in AND any nearby block edit dirtying
-                                // it, not just an actual door open/close) -- ani/rot used to be
-                                // hardcoded to 0/M_PI/2 regardless of the player's actual position,
-                                // a value distinct from both real states (-1 open, 1 closed), so
-                                // Terrain::render's prev_ani!=ani transition check always fired a
-                                // door sound once per remesh. Seed both to match render()'s own
-                                // distance test instead, so a remesh near an already-open (or
-                                // already-closed) door doesn't sound like it just opened/closed.
-                                Vector ppos=World::getWorld->player->pos;
-                                Vector v1;
-                                v1.x=objects[objidx].pos.x+.5f;
-                                v1.z=objects[objidx].pos.z+.5f;
-                                v1.y=ppos.y;
-                                Vector vdist=v_sub(ppos,v1);
-                                int ddist=v_length2(vdist);
-                                if(ppos.y>=objects[objidx].pos.y&&ppos.y<=objects[objidx].pos.y+2&&ddist<2*2){
-                                    objects[objidx].ani=-1;
-                                    objects[objidx].rot=0;
-                                }else{
-                                    objects[objidx].ani=1;
-                                    objects[objidx].rot=M_PI/2;
-                                }
+                                // A remesh makes a new StaticObject: start it where the door already is, or
+                                // Terrain::render would swing it (and in a session sound it) again.
+                                const bool open=World::getWorld->terrain->doorIsOpen(x+pbounds[0],z+pbounds[2],y-1+pbounds[1]);
+                                objects[objidx].ani=open?-1:1;
+                                objects[objidx].rot=open?0:M_PI/2;
                             }
 
                             objidx++;
@@ -1303,8 +1276,7 @@ R::Buf tc_quadIndices(bool u32,int quads){
 // M3(a) (ROADMAP Phase M): persistent chunk VBOs. prepareVBO() used to glDeleteBuffers +
 // glGenBuffers its buffer names on every re-mesh -- a window reload re-meshes every resident chunk,
 // so a reload burst did ~1,500 buffer create/delete calls in a couple of seconds, and a WebGL
-// implementation may keep a deleted buffer alive until the GPU has drained it. Same fix row E3 gave
-// the object batches (TerrainRender.cpp objBatchDraw): keep the name, track its byte capacity, and
+// implementation may keep a deleted buffer alive until the GPU has drained it. So: keep the name, track its byte capacity, and
 // glBufferSubData when the new geometry fits, glBufferData (grow only, never shrink) when it does
 // not. prepareVBO() runs on the main thread.
 // G.5b-6: the buffers are R::Buf (bufCreate/bufData/bufSubData/bufDestroy); same calls underneath.

@@ -230,7 +230,6 @@ extern int regionSkyColors[4][4];
 void updateSkyColor1(Player* player,bool force){
     updateSkyColor2(player,force,0);
 }
-//static float timeSinceLastChange=0;
 void updateSkyColor2(Player* player,bool force,float etime){
     extern int g_offcx;
     if(force){
@@ -240,7 +239,6 @@ void updateSkyColor2(Player* player,bool force,float etime){
    
     if(!loaded_new_terrain)return;
      loaded_new_terrain=false;
-    //if(World::getWorld->terrain.tgen.LEVEL_SEED==DEFAULT_LEVEL_SEED){
        
         int ppx=player->pos.x-4096*CHUNK_SIZE+GSIZE/2;
         int ppz=player->pos.z-4096*CHUNK_SIZE+GSIZE/2;
@@ -252,12 +250,9 @@ void updateSkyColor2(Player* player,bool force,float etime){
         if(ppz<0)ppz=0;
                    
         
-        //printg("region: %d,%d\n",(int)ppx,(int)ppz);
-        
         if(lrx!=ppx||lrz!=ppz){
             if(lrx==-1||regionSkyColors[ppz][ppx]!=regionSkyColors[lrz][lrx]){
                 
-                //timeSinceLastChange=0;
                 int rct=regionSkyColors[(int)(ppz+64)%4][(int)(ppx+64)%4];
                 // DN.5: the painted bit; while the day/night cycle is on it owns the night (and its re-mesh).
                 if(!SkyCycle::enabled()&&((sky_paintedNight()&&rct!=54)||
@@ -275,16 +270,9 @@ void updateSkyColor2(Player* player,bool force,float etime){
             lrz=ppz;
         }
         
-    //}
-
-
-
-    
-    
 }
 void paintSky(int color){
     if( v_equals(World::getWorld->terrain->final_skycolor,colorTable[color]))return;
-   // timeSinceLastChange=0;
     {
         bool wasNight=sky_paintedNight();
         bool willBeNight=(color==54);

@@ -1,5 +1,7 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "shots".
 #include "harness.h"
+#include "../../../Classes/FileManager.h"
+#include "../../../Classes/WorldTrailer.h"
 #include <cmath>
 #include "eden_fs.h"
 #include "eden_text_raster.h"
@@ -12,6 +14,8 @@
 #include "../../../Classes/ModMenuScreen.h"
 #include "../../../Classes/UIIcons.h"
 #include "../../../Classes/Hud.h"
+#include "../../../Classes/Hotbar.h"
+#include "../../../Classes/ToolWheel.h"
 #include "../../../Classes/statusbar.h"
 extern "C" float eden_ui_raster_density(void);   // seam/DisplayProfile.cpp
 extern "C" { int eden_settings_count(void); const char* eden_settings_key(int i); void eden_settings_set_text(int, const char*); }   // K.3-6
@@ -648,6 +652,16 @@ int run_shot() {
             std::snprintf(label, sizeof(label), "settings-%s", sm->tabName(t));
             capture(label);
         }
+        {   // the Controller page's button list, then "Press a button" over it
+            CGRect r;
+            sm->padRect(eden_padbind_index("blockPicker"), &r);
+            tick(4);
+            capture("settings-controls-controller-buttons");
+            eden_padbind_capture_begin(eden_padbind_index("blockPicker"));
+            tick(2);
+            capture("settings-controls-controller-press");
+            eden_padbind_capture_cancel();
+        }
         // UI.24: a radio page (the longest list).
         if (sm->openChoice("camera_view")) { tick(4); capture("settings-video-choice"); }
         sm->resetView();
@@ -686,15 +700,91 @@ int run_shot() {
     }
     capture("hud-status");
     World::getWorld->hud->sb->clear();
+    if (g_opt.padInUse) {   // the tool wheel, on the block in hand; then on a size; then the hint an empty hand leaves
+        Hud* hud = World::getWorld->hud;
+        ToolWheel::open();
+        ToolWheel::aim(0, -1);
+        tick(3);
+        capture("tool-wheel");
+        set_setting_by_key("small_blocks", 1);
+        ToolWheel::aim(0, 1);
+        tick(3);
+        capture("tool-wheel-small");
+        ToolWheel::close();
+        set_setting_by_key("small_blocks", 0);
+        const int mode = hud->mode;
+        hud->mode = MODE_NONE;
+        tick(3);
+        capture("no-tool");
+        hud->mode = mode;
+        tick(3);
+    }
+    {   // Use on a command block: the hint under the crosshair, or on touch the button on the block
+        Player* pl = World::getWorld->player;
+        Hud* hud = World::getWorld->hud;
+        Terrain* ter = World::getWorld->terrain;
+        const Vector home = pl->pos;
+        const float yaw = pl->yaw, pitch = pl->pitch;
+        const int mode = hud->mode, flew = eden_get_fly_mode(), x = (int)home.x, y = (int)home.y + 12, z = (int)home.z;
+        ter->updateChunks(x, z, y, TYPE_STEEL);
+        World::getWorld->fm->trailer()->addCmd(TrailerPos::fromEngine(x, y, z), "");
+        eden_set_fly_mode(1);
+        hud->mode = MODE_BUILD;
+        face_from(x + 0.5f, y + 0.5f, z + 1.0f, 2.5f);
+        tick(3);
+        capture("use");
+        pl->yaw += 40;                    // off to the side: touch moves the button in from the edge, a crosshair has nothing
+        tick(2);
+        capture("use-aside");
+        ter->updateChunks(x, z, y, TYPE_NONE);   // the command goes with its block
+        ter->updateChunks(x, z, y + 1, TYPE_DOOR_TOP);
+        ter->updateChunks(x, z, y, TYPE_DOOR1 + 2);
+        face_from(x + 0.5f, y + 1.0f, z + 1.0f, 2.5f);
+        tick(30);
+        capture("use-door");
+        ter->toggleDoor(x, z, y);
+        tick(60);
+        capture("use-door-open");
+        ter->updateChunks(x, z, y + 1, TYPE_NONE);
+        ter->updateChunks(x, z, y, TYPE_NONE);
+        eden_set_fly_mode(flew);
+        hud->mode = mode;
+        pl->pos = home;
+        pl->yaw = yaw;
+        pl->pitch = pitch;
+        tick(5);
+    }
+    eden_pad_card_show();   // PAD.12
+    tick(20);
+    capture("pad-card");
+    GLDialog::dismiss();
+    tick(2);
+    if (g_opt.padInUse) {   // PAD.3: the pause menu a lost controller opens, with its message
+        World::getWorld->hud->sb->setStatus("Controller disconnected", 30);
+        tap_hud(0);
+        const Uint64 t0 = SDL_GetTicks();
+        do tick(1); while (SDL_GetTicks() - t0 < 600);
+        capture("pad-lost");
+        tap_hud(0);
+        tick(30);
+        World::getWorld->hud->sb->clear();
+    }
 
     // Stage 5.7: the block and colour pickers, opened the way E and C open them (a tap on the
     // HUD's rbuild / rpaint), and closed by the same tap.
+    const auto padRing = [] {   // PAD.6: a --shot runs no input tick; this puts the controller's highlight up
+        if (!g_opt.padInUse) return;
+        eden_ui_focus_frame();
+        tick(1);
+    };
     tap_hud(1);
     tick(20);
+    padRing();
     capture("picker-blocks");
     // D.2p: page 2, turned the way [ ] and the wheel turn it.
     World::getWorld->hud->pickerPageStep(1);
     tick(10);
+    padRing();
     capture("picker-blocks-p2");
     // ...and a page-2 block picked (117, cheese): the HUD's current-block icon and the held block.
     {
@@ -763,6 +853,7 @@ int run_shot() {
     }
     tap_hud(2);
     tick(20);
+    padRing();
     capture("picker-colors");
     tap_hud(2);
     tick(10);

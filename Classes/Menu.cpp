@@ -33,8 +33,6 @@
 #include <vector>
 
 
-//@synthesize loading,showsettings,sbar,is_sharing,
-//			showlistscreen,selected_world,shared_list,shareutil;
 extern float SCREEN_WIDTH; 
 extern float SCREEN_HEIGHT;
 extern float P_ASPECT_RATIO;
@@ -320,7 +318,7 @@ void Menu::layoutHome(){
     using namespace GLW;
     if(!kit->built) layoutKit();
     MenuKit* k=kit;
-    const CGRect safe=safeRect();
+    const CGRect safe=menuRect();
     const float bh=tok(TOK_BTN_L), gap=osPt(6), side=osPt(9), head=k->subtitle.height()+osPt(14);
     const float qh=homeQuitOffered()?bh+gap:0.0f;   // UX.5: a full-width Quit row under the grid, desktop only
     const float ph=head+bh*3.0f+gap*2.0f+qh+side;
@@ -374,6 +372,7 @@ void Menu::renderHome(){
 
     // The window, its heading on the gray surface in the kit's text colour, then the buttons.
     Focus::screen(&k->homePanel,&k->myWorlds);   // UX.7: Return = My Worlds
+    Focus::hint(Focus::PAD_B,NULL);   // B: nowhere to go back to
     bevel(k->homePanel,BEVEL_WINDOW);
     k->subtitle.drawCentered(k->homePanel.origin.x+k->homePanel.size.width*0.5f,k->homeSubY,kText);
     k->myWorlds.render();
@@ -523,20 +522,6 @@ Menu::Menu(){
     showabout=false;
 	
     
-    /*
-     if(g_terrain_type==0){
-     makeDirt();
-     }else if(g_terrain_type==1){
-     makeMars();
-     }else if(g_terrain_type==2){
-     makePonyWorld();
-     }else if(g_terrain_type==3){
-     makeMountains();
-     }else if(g_terrain_type==4){
-     makeDesert();
-     }*/
-    
-	
 }
 void Menu::activate(){
     fade_out=0;
@@ -760,7 +745,7 @@ void Menu::updateHome(float etime){
 static const char* const kAboutText[MenuKit::ABOUT_PARAS]={
     "Eden: Community Edition (Emod) is a fan project. It is not affiliated with or endorsed by Kingly Games or Ari Ronen.",
     "Community Edition is built on Eden: World Builder, (c) Ari Ronen / Kingly Games, whose source code was released under the GNU General Public License v3 (GPLv3). Community Edition is a fork of that code and, as a whole, is distributed under the GPLv3. You may use, study, share and modify it under that licence, and you are entitled to its source code: github.com/hagg3/Edencom. It comes with NO WARRANTY. Full text: gnu.org/licenses/gpl-3.0 (the COPYING file).",
-    "Music: Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 4.0 (creativecommons.org/licenses/by/4.0). The title music was made with Suno.",
+    "Music: \"Ether Vox\" by Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 4.0 (creativecommons.org/licenses/by/4.0).",
     "Additional art by maysunbo.",
     "Third-party code: zstd (BSD 3-Clause), SDL3 (zlib), stb_image / stb_truetype (public domain / MIT), Mesa GLU (SGI Free Software License B), Lucide icons (ISC).",
     "Full notices: the NOTICE file in the source repository.",
@@ -951,6 +936,7 @@ void Menu::renderKit(){
     Pen::blendFunc(R::B_ALPHA);
 
     Focus::screen(k,&k->play);   // UX.7: Return = Play
+    Focus::hint(Focus::PAD_X,"New world",&k->create);
     bevel(k->panel,BEVEL_WINDOW);
     k->back.render();
     k->create.render();
@@ -1035,7 +1021,6 @@ void Menu::render(){
 		}
 	}
 		Pen::color(1.0, 1.0, 1.0, 1.0f);
-	//[Graphics drawRect:20:20:SCREEN_WIDTH-20:SCREEN_HEIGHT-20];
 	
     // I.7: the logo is the home screen's; the world list ("My Worlds") is drawn without it.
     if(showservers){
@@ -1058,29 +1043,16 @@ void Menu::render(){
 				loading=4;   // MP.3a: a session world has no file and no list entry
 			}else if(selected_world!=NULL){
 
-				//NSString* wname=selected_world->file_name;
                 if(World::getWorld->fm->worldExists(selected_world->file_name,true)){
-				//[[World getWorld] loadWorld:wname];
                     loading=4;
                 }
                 else{
                    
-                    //loading=4;
-                    /*new world prompt
-                    if(!World::getWorld->FLIPPED){
-                        [UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeRight;
-                    }
-                    else{
-                        [UIApplication sharedApplication].statusBarOrientation = UIInterfaceOrientationLandscapeLeft;
-                        
-                    }*/
-                    
                     showAlertWorldType();
                     
                     loading++;
                 }
 				
-				//[sbar clear];
 			}
 		}else if(loading==4){
             if(LOW_MEM_DEVICE){
@@ -1097,7 +1069,6 @@ void Menu::render(){
 
             
         }else if(loading<2){
-            //NSLog(@"load world %@",selected_world->file_name);
             loading++;
         }
 		

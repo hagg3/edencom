@@ -254,6 +254,8 @@ pmutant "small-hostcount" all 'count and fill agree on every host mesh' $B --sma
 pgate "horizon selftest"  every $B --horizon-selftest --docs=@DOCS@
 pgate "classic selftest"  all $B --classic-selftest --docs=@DOCS@
 pgate "look selftest"     every     $B --look-selftest --docs=@DOCS@
+# Doors (Classes/Terrain doorIsOpen/doorBlocks/toggleDoor): the state, both collisions, a session.
+pgate "door selftest"     every     $B --door-selftest --docs=@DOCS@
 pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
 pgate "recolor selftest"  all     $B --recolor-selftest --docs=@DOCS@
 pgate "display selftest"  all     $B --display-selftest --docs=@DOCS@

@@ -59,7 +59,6 @@ bool SpecialEffects::update(float etime){
 void SpecialEffects::render(){
 	
 	R::fogOff();
-	//glPointParameterf(GL_POINT_SIZE_MAX,30.0f);
 	fire->render();
 	
 	bb->render();

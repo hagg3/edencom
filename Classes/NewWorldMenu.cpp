@@ -16,6 +16,7 @@
 #include "Texture2D.h"
 #include "TerrainGenerator.h"
 #include "ClassicOptions.h"
+#include "ActiveInput.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -303,8 +304,9 @@ void NewWorldMenu::open(){
     m_builtType=-1;
     layout();
     // With a keyboard the name is one keystroke away; on touch, raising the system keyboard
-    // unasked would cover the screen before the player has seen it.
-    if(nr>=0&&GLW::touchFloor()==0.0f) m_rl.field(nr)->focus();
+    // unasked would cover the screen before the player has seen it, and with a controller B would have to leave
+    // the field first.
+    if(nr>=0&&GLW::touchFloor()==0.0f&&!eden_pad_in_use()) m_rl.field(nr)->focus();
 }
 
 void NewWorldMenu::close(){
@@ -482,6 +484,7 @@ void NewWorldMenu::render(){
 
     using namespace GLW;
     Focus::screen(this, &m_play);   // UX.7
+    Focus::hint(Focus::PAD_X, "Play", &m_play);
     fill(CGRectMake(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT), kScrim);
     bevel(m_panel, BEVEL_WINDOW);
     m_back.render();

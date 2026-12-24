@@ -51,8 +51,6 @@
 #include <sys/statvfs.h>
 #endif   // no <windows.h> here: its `typedef int BOOL` clashes with the engine's signed char BOOL (eden_base.h)
 
-//#import "TestFlight.h"
-
 // G.2b-4: no Foundation left. Every NSString these bodies held was made from an engine string by
 // nsstring(), which read its c_str() and gave nil for bytes with no UTF-8 form; fm_ns is that string
 // ("" for the nil), for the places where it reaches a header field or a display name.
@@ -189,7 +187,6 @@ FileManager::FileManager(){
 	// The save directory is the platform seam's (~/Library/Application Support/Emod, or --docs=); see docs/save-load.md.
 	documents = eden_platform_documents_root();
     docs=documents;
-    printg("!!!!!! %s\n",documents.c_str());
 	oldOffsetX=oldOffsetZ=chunkOffsetX=chunkOffsetZ=-1;
 	indexes=hashmap_new();
     indexes_hmm=indexes;
@@ -209,14 +206,6 @@ bool FileManager::worldExists(std::string na,bool appendArchive){
     // world here and the new-world branch of saveEmodWorld created over it. One file layer, one answer.
     return eden_fs_exists(file_name);
 
-	//NSFileManager* fm=[NSFileManager defaultManager];
-	//if(![fm fileExistsAtPath:file_name]){
-	//	NSLog(@"%@ doesn't exist",file_name);
-	//	return FALSE;
-	//}else{
-	//	NSLog(@"%@ exists",file_name);
-	//	return TRUE;
-	//}
 }
 
 bool FileManager::deleteWorld(const std::string& nameIn){
@@ -238,7 +227,6 @@ bool FileManager::deleteWorld(const std::string& nameIn){
     if(eden_fs_exists(img_name)){
         eden_fs_remove(img_name);
     }
-   // removeFromIndex(name);
 	std::string file_name=documents+"/"+name;
 	// B5: a leftover rollback journal must not outlive the world it belongs to -- a new world
 	// created under the same file name would otherwise be "recovered" back into that stale tail
@@ -267,7 +255,6 @@ bool FileManager::saveWorld(){
 bool FileManager::saveWorld(Vector warp){
     F3Scope _f3save(&g_f3.save_ms); g_f3.save_calls++;
 	World::getWorld->terrain->endDynamics(true);
-	//[World::getWorld->terrain updateAllImportantChunks];
 	writeDirectory=false;
 	Terrain* ter=World::getWorld->terrain;
 	const std::string& name=ter->world_name;
@@ -383,7 +370,6 @@ static bool fm_headerOutside(WorldFileHeader* h){
 
 void FileManager::clearDirectory(){
 	hashmap_remove_all(indexes,true);
-	//NSLog(@"hash %d",hashmap_length(indexes));
 }	
 	/*
  – offsetInFile
@@ -416,7 +402,6 @@ void FileManager::readColumn(int cx,int cz){
 	ColumnIndex* colIndex=NULL;
 	int n= twoToOne(cx,cz);
 	if(n==0){
-		printg("mm\n");
 		return;	
 	}
     if(indexes_hmm!=indexes)printg("FATAL ERROR: indexes pointer corrupted!!!!\n");
@@ -511,7 +496,6 @@ void FileManager::readColumn(int cx,int cz){
 }
 std::string fullPathForFilename(const char* fn){
     return eden_bundle_path(fn);   // G.2b-4: "" on a miss (Apple's nil; cpstring(nil) read garbage)
-    //return docs+"/"+std::string(fn);
 }
 void FileManager::setImageHash(const std::string& hashIn){
     const std::string& name=World::getWorld->terrain->world_name;
@@ -561,15 +545,6 @@ void FileManager::setImageHash(const std::string& hashIn){
 	delete hf;	
    
 }
-/*-(NSString*)getArchiveName:(NSString*)name{
-	if(![World::getWorld->fm worldExists:name:FALSE]) return @"error~";
-    return getArchiveName(name);
-	//NSString* file_name=[NSString stringWithFormat:@"%@/%@",documents,name];
-    
-	//return fname;
-	
-	
-}*/
 
 // N.4.5. The name is 50 bytes inside the 192-byte header that every save rewrites anyway (see
 // saveWorld's sfh->name), so this is the smallest write that can rename a world: no scratch copy
@@ -639,7 +614,6 @@ std::string FileManager::getName(const std::string& nameIn,int* badges){
     WorldFileHeader* fh=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
     if(fread(fh,sizeof(WorldFileHeader),1,sf)!=1){
         
-      //  printf("help");
         fclose(sf);
          free(fh);
         return "error~";
@@ -656,33 +630,8 @@ std::string FileManager::getName(const std::string& nameIn,int* badges){
     
     fclose(sf);
     free(fh);
-    //printf("file_name: %s",res_name.c_str());
     return fm_ns(res_name);
     
-	/*NSString* file_name=[NSString stringWithFormat:@"%@/%@",documents,name];
-	
-	saveFile=[NSFileHandle fileHandleForReadingAtPath:file_name];		
-    NSData* data=[saveFile readDataOfLength:sizeof(WorldFileHeader)];
-                  if([data length]<sizeof(WorldFileHeader)){
-                    
-                      [saveFile closeFile];
-                     
-                       return @"error~";
-                  }
-	WorldFileHeader* fh=(WorldFileHeader*)[data bytes];
-  
-   
-	
-	NSString* fname=[NSString stringWithCString:fh->name encoding:NSUTF8StringEncoding];
-	if([fname length]==0){
-        fname=@"error~";
-       
-    }
-	
-   
-	return @"";*/
-	
-	
 }
 extern bool SUPPORTS_OGL2;
 extern float P_ZFAR;
@@ -904,7 +853,6 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
                     regionSkyColors[i][j]=COLOR_NORMAL_BLUE;
                 }
             }
-            printg("sup!!!\n!");
         }else if(newIsClassic){
             // H.4: 1.x had no regional skies -- the flat world's plain blue grid (generator-plan.md §5.2).
             for(int i=0;i<4;i++){
@@ -919,10 +867,7 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
                 }
             }
         }
-        //(player.pos).y=1;
         
-		//printg("player pos init save: %f %f %f",player.pos.x,player.pos.y,player.pos.z);
-		//NSLog(@"chunkOffsets: %d %d",chunkOffsetX,chunkOffsetZ);
         player->yaw=tempyaw;
         // g_world_height is already whatever World::loadWorld's probeWorldHeight() call decided
         // (64 by default, 256 only if the New World screen parked that choice -- see
@@ -935,7 +880,6 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
         }else{
             file_version=2;
         }
-		//[ter updateAllImportantChunks];
 
         for(int i=0;i<MAX_CREATURES_SAVED;i++){
             creatureData[i].type=-1;

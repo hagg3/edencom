@@ -28,31 +28,29 @@ static const R::VertexFormat kFmtHorizon = {sizeof(Vert), {R::A_S16, 3, 0}, {R::
 static_assert(sizeof(Vert) == 12, "Vert is read by kFmtHorizon at a fixed stride");
 
 // ---- colours ----------------------------------------------------------------------------------
-void Palette::build() {
+void Palette::build(int a) {
     static const char* const files[2] = {"atlas.png", "atlas2.png"};
     const size_t tilePx = 32 * 32;
-    for (int a = 0; a < 2; ++a) {
-        for (auto& tile : avg_[a]) for (float& c : tile) c = 0.6f;
-        const std::vector<uint8_t>& mod = Resources::getResources->atlasModPixels(a + 1);
-        EdenImage* img = nullptr;
-        const uint8_t* px = mod.empty() ? nullptr : mod.data();
-        if (!px) {
-            img = eden_image_load_file(eden_bundle_path(files[a]).c_str());
-            if (img && img->width == 32 && img->height == 32 * ATLAS_TILES) px = img->rgba;
-            else std::fprintf(stderr, "horizon: %s did not decode as 32x%d: flat colours\n", files[a], 32 * ATLAS_TILES);
-        }
-        for (int t = 0; px && t < ATLAS_TILES; ++t) {
-            double sum[3] = {0, 0, 0}, w = 0;
-            for (size_t i = 0; i < tilePx; ++i) {
-                const uint8_t* p = px + (t * tilePx + i) * 4;
-                const double alpha = a ? p[3] : 255;   // atlas.png uploads without alpha
-                for (int k = 0; k < 3; ++k) sum[k] += p[k] * alpha;
-                w += alpha;
-            }
-            if (w > 0) for (int k = 0; k < 3; ++k) avg_[a][t][k] = (float)(sum[k] / w / 255.0);
-        }
-        if (img) eden_image_free(img);
+    for (auto& tile : avg_[a]) for (float& c : tile) c = 0.6f;
+    const std::vector<uint8_t>& mod = Resources::getResources->atlasModPixels(a + 1);
+    EdenImage* img = nullptr;
+    const uint8_t* px = mod.empty() ? nullptr : mod.data();
+    if (!px) {
+        img = eden_image_load_file(eden_bundle_path(files[a]).c_str());
+        if (img && img->width == 32 && img->height == 32 * ATLAS_TILES) px = img->rgba;
+        else std::fprintf(stderr, "horizon: %s did not decode as 32x%d: flat colours\n", files[a], 32 * ATLAS_TILES);
     }
+    for (int t = 0; px && t < ATLAS_TILES; ++t) {
+        double sum[3] = {0, 0, 0}, w = 0;
+        for (size_t i = 0; i < tilePx; ++i) {
+            const uint8_t* p = px + (t * tilePx + i) * 4;
+            const double alpha = a ? p[3] : 255;   // atlas.png uploads without alpha
+            for (int k = 0; k < 3; ++k) sum[k] += p[k] * alpha;
+            w += alpha;
+        }
+        if (w > 0) for (int k = 0; k < 3; ++k) avg_[a][t][k] = (float)(sum[k] / w / 255.0);
+    }
+    if (img) eden_image_free(img);
 }
 
 // The mesher's rule for a block's vertex colour (TerrainChunk::rebuild2), times the tile's average.
@@ -175,8 +173,14 @@ void buildMesh(const Grid& g, const Palette& pal, int px, int pz, const PatchSte
 void Land::open(int reach, int cx, int cz) {
     reach_ = reach;
     built_ = false;
-    pal_.build();
+    atlases_ = 0;
     centre(cx, cz);
+}
+
+bool Land::loadAtlas() {
+    if (atlases_ == 2) return false;
+    pal_.build(atlases_++);
+    return true;
 }
 
 void Land::centre(int cx, int cz) {
@@ -256,7 +260,7 @@ void Land::changed(int cx, int cz) {
 }
 
 void Land::recolour(bool atlases) {
-    if (atlases) pal_.build();
+    if (atlases) for (int a = 0; a < 2; ++a) pal_.build(a);
     for (Patch& p : patches_) p.dirty = true;
 }
 

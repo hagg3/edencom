@@ -42,19 +42,6 @@ void eden_glu_translate(int projection, float x, float y, float z);
 void eden_glu_scale(int projection, float x, float y, float z);
 void eden_glu_ortho(int projection, float l, float r, float b, float t, float n, float f);
 
-/*
-** Make m an identity matrix
-*/
-/*
-static void __gluMakeIdentityd(GLdouble m[16])
-{
-    m[0+4*0] = 1; m[0+4*1] = 0; m[0+4*2] = 0; m[0+4*3] = 0;
-    m[1+4*0] = 0; m[1+4*1] = 1; m[1+4*2] = 0; m[1+4*3] = 0;
-    m[2+4*0] = 0; m[2+4*1] = 0; m[2+4*2] = 1; m[2+4*3] = 0;
-    m[3+4*0] = 0; m[3+4*1] = 0; m[3+4*2] = 0; m[3+4*3] = 1;
-}
-*/
-
 static void __gluMakeIdentityf(GLfloat m[16])
 {
     m[0+4*0] = 1; m[0+4*1] = 0; m[0+4*2] = 0; m[0+4*3] = 0;
@@ -109,8 +96,6 @@ void glhPerspectivef2( float fovyInDegrees, float aspectRatio,
     float ymax, xmax;
  
     ymax = znear * tanf(fovyInDegrees * M_PI / 360.0);
-    //ymin = -ymax;
-    //xmin = -ymax * aspectRatio;
     xmax = ymax * aspectRatio;
     glhFrustumf2( -xmax, xmax, -ymax, ymax, znear, zfar);
 }

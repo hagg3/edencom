@@ -29,7 +29,7 @@ enum { CF_DIAG = 1,      // diagnostics builds only (absent, not refused, otherw
        CF_EDITS = 8 };   // changes the world (a future multiplayer client refuses these in one place)
 
 // More argument kinds than the block verbs have (CmdScript::ARG_* are 1..6).
-enum { ARG_CVAR = 10, ARG_VALUE, ARG_KEY, ARG_VERB, ARG_MODCMD };
+enum { ARG_CVAR = 10, ARG_VALUE, ARG_KEY, ARG_VERB, ARG_MODCMD, ARG_BUTTON };
 
 struct Ctx {                                  // what a command sees
     int ax, ay, az;                           // the anchor, engine order

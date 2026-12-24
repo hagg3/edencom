@@ -1,4 +1,5 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "cmds".
+#include "../../../Classes/UseAction.h"
 #include "harness.h"
 #include "SkyCycle.h"
 
@@ -523,28 +524,21 @@ int run_cmds_selftest() {
 
     // a real screen tap with a block armed pushes a command block and builds nothing
     {
-        const TrailerPos A = make(X, Y, Z, "set 0 2 0 dirt");
+        make(X, Y, Z, "set 0 2 0 dirt");
         tick(4);
         hud->mode = MODE_BUILD;
         hud->blocktype = TYPE_STONE;
-        Camera* cam = World::getWorld->cam;
-        const float fx = X + 0.5f, fy = Y + 0.5f, fz = (float)Z + 1.0f;   // its +z face
-        for (int k = 0; k < 4; ++k) {
-            pl->pos = MakeVector(fx, fy, fz + 3.0f);
-            pl->vel = MakeVector(0, 0, 0);
-            tick(1);
-            const float dx = fx - cam->px, dy = fy - cam->py, dz = fz - cam->pz;
-            pl->yaw = std::atan2(dz, dx) * 180.0f / (float)M_PI;
-            pl->pitch = std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * 180.0f / (float)M_PI;
-        }
-        tick(1);
+        face_from(X + 0.5f, Y + 0.5f, Z + 1.0f, 2.5f);
         const int presses0 = CmdScript::stats().presses;
-        ui_pointer(0, SCREEN_WIDTH * 0.5f, SCREEN_HEIGHT * 0.5f); tick(1);
-        ui_pointer(2, SCREEN_WIDTH * 0.5f, SCREEN_HEIGHT * 0.5f); tick(2);
-        std::snprintf(d, sizeof(d), "presses +%d, dirt %d, built in front %d", CmdScript::stats().presses - presses0,
-                      land(X, Y + 2, Z), land(X, Y, Z + 1));
-        check(CmdScript::stats().presses == presses0 + 1 && land(X, Y + 2, Z) == TYPE_DIRT && land(X, Y, Z + 1) == 0,
-              "a build tap on a command block pushes it (and builds nothing)", d);
+        ui_tap(SCREEN_WIDTH * 0.5f, SCREEN_HEIGHT * 0.5f);
+        const bool built = CmdScript::stats().presses == presses0 && land(X, Y, Z + 1) == TYPE_STONE;
+        put(X, Y, Z + 1, 0);
+        tick(1);
+        UseAction::press();
+        tick(2);
+        std::snprintf(d, sizeof(d), "tap built %d; Use: presses +%d, dirt %d", built, CmdScript::stats().presses - presses0, land(X, Y + 2, Z));
+        check(built && CmdScript::stats().presses == presses0 + 1 && land(X, Y + 2, Z) == TYPE_DIRT,
+              "Use pushes a command block; a build tap builds on it", d);
         park();
         put(X, Y + 2, Z, 0);
         tick(2);

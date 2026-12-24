@@ -36,11 +36,9 @@ void calculateLighting();
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 #include "EdenWorldStore.h"   // MB.2: emod::SMALL_MAX_PER_CHUNK
 #include <algorithm>
+#include <span>
 bool calculateLightingSlice();
 void calculateLightingSliceReset();
-
-//@implementation Terrain
-//@synthesize home,loaded,world_name,level_seed,tgen,counter,skycolor,final_skycolor,chunkTable,portals,fireworks;
 
 #define BEDROCK_LEVEL 3;
 
@@ -51,17 +49,14 @@ int vertices_rendered=0;
 int chunks_rendered=0;
 int chunks_rendered2=0;
 
-// B.5b-2: was [13000] -- enough for any window up to 256z at radius 14, overrun at 16 (16,384 chunks;
-// ASan, R16 256z walk). Sized to the largest window, like prepareAndLoadGeometry's dirty list.
-int idxrl=0;
-TerrainChunk* rebuildList[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX*CHUNKS_PER_COLUMN_MAX];
+// The chunks one mesh pass rebuilds (pickDirtyChunks -> meshPickedChunks). Sized to the largest window: a pass
+// picks each chunk at most once.
+static TerrainChunk* rebuildList[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX*CHUNKS_PER_COLUMN_MAX];
 
 static Terrain* singleton;
 
  bool* columnsToUpdate;
  bool* chunksToUpdate;
-//static BOOL* chunksToUpdatefg;
-
 
 // Puts a chunk back on the dirty lists (ring streaming dropped its geometry).
 static void redirtyChunk(int idxn){
@@ -73,9 +68,7 @@ static void redirtyChunk(int idxn){
 
 
 block8* blockarray;
-//static color8* shadowarray;
 Vector8* lightarray=NULL;   // R.3: only the self-check's dense mirror now (Lighting.h)
-//static map_t chunkMapc;
 TerrainChunk** chunkTablec;
 bool secondPass;
 static double start; // eden_platform_now_ms() at construction (was an NSDate)
@@ -96,7 +89,6 @@ BurnNode* burnList;
 void Terrain::clearBlocks(){
 	
 	memset(blockarray,0,sizeof(block8)*T_SIZE*T_SIZE*T_HEIGHT);
-  //  memset(shadowarray,0,sizeof(color8)*T_SIZE*T_SIZE);
     Precip::reset();  // AT.2b
     Ambient::reset(); // AT.7
     if(!LOW_MEM_DEVICE)
@@ -160,8 +152,6 @@ void Terrain::allocateMemory(){
         chunkTable[i]=new TerrainChunk(tbounds,this);
         
     }
-    //memset(chunkTable,0,sizeof(TerrainChunk*)*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN);
-    printf("allocated and zeroed chunks");
     chunksToUpdate=(bool*)malloc(sizeof(bool)*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN);
     columnsToUpdate=(bool*)malloc(sizeof(bool)*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);
     // REL.3: malloc'd flags were read before written (a reused heap block made stray chunks dirty).
@@ -204,6 +194,7 @@ void Terrain::unloadTerrain(bool exitToMenu){
     CmdScript::reset(); //D.4c: a world that closes or warps stops every command-block script
 	if(exitToMenu){
         ModScript::reset(); //K.4: mod scripts outlive a warp, not the world
+        openDoors.clear();
 
         // Only wipe the portal/firework registries when actually leaving the world. Portal::addPortal only runs when a chunk's mesh is actually rebuilt
         // (TerrainChunk.cpp), which most portals never get again after their first meshing unless
@@ -301,7 +292,6 @@ void Terrain::loadTerrain(const std::string& name,bool fromArchive){
    
     World::getWorld->hud->goldencubes=10;
 	counter=0;
-	//skycolor=MakeVector(-1,-1,-1);
     
     Vector v=skycolor=MakeVector(1.0,1.0,1.0);
      extern Vector colorTable[256];
@@ -318,20 +308,7 @@ void Terrain::loadTerrain(const std::string& name,bool fromArchive){
 	world_name=name;   // G.2b-2: a copy (safe when `name` is world_name itself: warp/reload pass it)
 	World::getWorld->fm->loadWorld(name,fromArchive);
     
-   /* for(int x=0;x<T_SIZE;x++){
-        for(int z=0;z<T_SIZE;z++){
-            for(int y=T_HEIGHT-1;y>=0;y--){
-                if(blockarray[x*T_SIZE*T_HEIGHT+z*T_HEIGHT+y]>0&&blockarray[x*T_SIZE*T_HEIGHT+z*T_HEIGHT+y]!=TYPE_CLOUD){
-                    shadowarray[x*T_SIZE+z]=y;
-                    break;
-                }
-            }
-        }
-    }*/
-    
     firstframe=true;
-    //hashmap_iterate(chunkMap,extraGeneration,NULL);
-	//startDynamics];
    
     void updateLightingBegin();
     updateLightingBegin();
@@ -348,14 +325,8 @@ void Terrain::loadTerrain(const std::string& name,bool fromArchive){
     ring_creatures_owed=false;
     World::getWorld->hud->justLoaded=1;
     
-	//NSLog(@"dict entries: %d",hashmap_length(chunkMap));
-	//NSLog(@"%f",[NSThread threadPriority]);
-    
-    
     float ttime=end_time-start_time;
     ttime++;
-  // printg("loadtime: %f  \n",ttime);
-	
 	
 }
 // QA.5: a warp reloads the whole window from the file, so it goes ahead only on a committed save: on
@@ -365,13 +336,11 @@ bool Terrain::warpToPoint(float x,float z,float y){
 	pp.x=(x+.5f);
 	pp.z=(z+.5f);
 	pp.y=(y+1);
-	//World::getWorld->player.pos=pp;
     f3_begin("E1");
     if(!World::getWorld->fm->saveWorld(pp)&&!(g_save_test_ignore&SAVE_TEST_IGNORE_EXIT))return false;
 	unloadTerrain(false);
     
 	loadTerrain(world_name,false);
-    //[World::getWorld->player reset];
     
     World::getWorld->player->groundPlayer();
     return true;
@@ -387,13 +356,11 @@ bool Terrain::warpToHome(){
 	pp.x=(home.x+.5f);
 	pp.z=(home.z+.5f);
 	pp.y=(home.y+1);
-	//World::getWorld->player.pos=pp;
     f3_begin("E1");
 	if(!World::getWorld->fm->saveWorld(pp)&&!(g_save_test_ignore&SAVE_TEST_IGNORE_EXIT))return false;   // QA.5, as warpToPoint
 	unloadTerrain(false);
     
 	loadTerrain(world_name,false);
-    //[World::getWorld->player reset];
 
     World::getWorld->player->groundPlayer();
     return true;
@@ -497,7 +464,6 @@ bool Terrain::update(float etime){
         float clr[4]={v.x-.03f, v.y-.03f, v.z-.03f, 1.0f};
         
         Graphics::setFogColor(clr);
-       // printg("TRUE\n");
     }
     if(SkyCycle::enabled()){   // DN.3: the fog follows the clock's horizon colour (plan §5)
         float fclr[4];
@@ -511,8 +477,6 @@ bool Terrain::update(float etime){
          
     }else{
        
-        //    extern Vector colorTable[256];
-        
         if(blending){
                        blending_alpha+=.04f*etime*60;
                    }
@@ -595,7 +559,6 @@ int Terrain::dynamicsOutsideWindow(){
         if(!isColumnResident(node->x,node->z))n++;
     return n+liquids->countOutsideWindow();
 }
-static double time1,time2,time3;
 static int hit_load_counter=0;
 
 // How much of a bulk window reload one frame is allowed to do, counted in CHUNKS rather than in
@@ -622,15 +585,27 @@ static int compare_stale_column(const void* a,const void* b){
     return 0;
 }
 
+// The resident window as one prepareAndLoadGeometry sees it: its origin in chunks, and which of its columns are
+// resident RIGHT NOW (the landings below set theirs). The mesh pass reads it too: that is what tells it which
+// chunks are worth meshing yet. Sized to the largest window; only [0,CHUNKS_PER_SIDE) of each axis is used.
+struct ResidentWindow{
+    int ox,oz;
+    int stale;   // columns not resident when the pass began
+    bool resident[CHUNKS_PER_SIDE_MAX][CHUNKS_PER_SIDE_MAX];
+};
+// Toroidal chunk-table index -> window index, on one axis. CHUNKS_PER_SIDE == T_RADIUS*2, so slots map 1:1.
+// (Unlike threeToOne's fixed +50*CHUNKS_PER_SIDE bias, this one really does have to fold the modulus
+// twice: slot is a small toroidal index and origin is an absolute chunk coordinate in the thousands.)
+static int windowIndex(int slot,int origin){
+    return ((slot-origin)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
+}
+
 // Is toroidal chunk-table column (x,z) holding the column the window wants this frame, and are its
 // four laterals? B.5b-1a made this permanent (it used to be asked only mid-bulk-reload) and stopped
 // the laterals folding round the window: an outer-ring column's outward neighbour is outside the
 // window, so the ring is never meshed -- it is data for its inner neighbour. Folding used to mesh an
 // edge column against the OPPOSITE edge's data. Under ring streaming the outer ring is where columns
 // land, so each column is meshed once, when it becomes inner, not on landing and again a row later.
-// (CHUNKS_PER_SIDE == T_RADIUS*2, so a toroidal slot maps 1:1 onto a window slot. Unlike
-// threeToOne's fixed +50*CHUNKS_PER_SIDE bias, this one really does have to fold the modulus
-// twice: x is a small toroidal index and ox is an absolute chunk coordinate in the thousands.)
 //
 // This asks about the column AND the four lateral neighbours rebuild2() reads across, so a chunk
 // is meshed exactly once instead of once per adjacent column that lands later: measured 1296
@@ -649,11 +624,10 @@ static int compare_stale_column(const void* a,const void* b){
 // Keep that in mind before assuming a similar deferral is safe: what makes THIS one safe is that
 // a deferred chunk's geometry still belongs to its own pbounds, and the chunk is now empty rather
 // than garbage until it is meshed.
-static bool columnMeshable(int x,int z,int ox,int oz,
-                           const bool isloaded[CHUNKS_PER_SIDE_MAX][CHUNKS_PER_SIDE_MAX]){
-    int wx=((x-ox)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
-    int wz=((z-oz)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
-    if(!isloaded[wx][wz])return false;
+static bool columnMeshable(int x,int z,const ResidentWindow& win){
+    const int wx=windowIndex(x,win.ox);
+    const int wz=windowIndex(z,win.oz);
+    if(!win.resident[wx][wz])return false;
     // The four laterals -- rebuild2() reads one block across each side face, so a column whose
     // neighbour is still stale would have to be meshed again when it lands. A lateral outside the
     // window is never resident (no fold, see above).
@@ -663,7 +637,7 @@ static bool columnMeshable(int x,int z,int ox,int oz,
         int nx=wx+dx[d];
         int nz=wz+dz[d];
         if(nx<0||nx>=CHUNKS_PER_SIDE||nz<0||nz>=CHUNKS_PER_SIDE)return false;
-        if(!isloaded[nx][nz])return false;
+        if(!win.resident[nx][nz])return false;
     }
     // H.2: with shadows on, a column's top faces read the shadow tops of all 8 neighbours
     // (Shadow.h), so it also waits for the 4 diagonals. Off, this is the stock 4-wait.
@@ -672,7 +646,7 @@ static bool columnMeshable(int x,int z,int ox,int oz,
             const int nx=wx+((d&1)?1:-1);
             const int nz=wz+((d&2)?1:-1);
             if(nx<0||nx>=CHUNKS_PER_SIDE||nz<0||nz>=CHUNKS_PER_SIDE)return false;
-            if(!isloaded[nx][nz])return false;
+            if(!win.resident[nx][nz])return false;
         }
     }
     return true;
@@ -684,301 +658,398 @@ static int g_win_ox=0,g_win_oz=0;
 // Is toroidal column slot (x,z) on the window's outer ring -- the data-only band columnMeshable
 // never meshes, and whose dirty flags therefore stay set for as long as it is on the ring?
 static bool slotOnOuterRing(int x,int z){
-    int wx=((x-g_win_ox)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
-    int wz=((z-g_win_oz)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
+    const int wx=windowIndex(x,g_win_ox);
+    const int wz=windowIndex(z,g_win_oz);
     return wx==0||wx==CHUNKS_PER_SIDE-1||wz==0||wz==CHUNKS_PER_SIDE-1;
 }
 
 // B.5b-1a ring streaming: columns landed per frame while the window is short of 1..140 columns,
 // which is all the time while walking. A straight walk needs < 0.4 a frame (18 columns per chunk
-// crossing, one crossing per ~2.7 s), a diagonal ~0.8. One is the plan's starting point
-// (WORKING/render-distance-runtime-plan-2026-10-11.md §3.2); the device round (T.B15) tunes it from
-// the worst frame. Counted when a read STARTS, like the bulk budget.
+// crossing, one crossing per ~2.7 s), a diagonal ~0.8. Counted when a read STARTS, like the bulk budget.
 #define RING_COLUMN_BUDGET 1
 
-static void f3_frameEnd(bool loaded);   // end of this pass: the F3 event bookkeeping (was the upload pass's tail)
-void Terrain::prepareAndLoadGeometry(){
-    time1=time2=((eden_platform_now_ms()-start)/1000.0);
+// ---- prepareAndLoadGeometry's steps, in the order it runs them ----
+
+extern bool loaded_new_terrain;
+extern bool g_empty_shortcut;
+
+static void scanWindow(ResidentWindow& win){
+    const Player* player=World::getWorld->player;
+    win.ox=g_win_ox=windowOriginChunk(player->pos.x);
+    win.oz=g_win_oz=windowOriginChunk(player->pos.z);
+    win.stale=0;
+    for(int x=0;x<CHUNKS_PER_SIDE;x++){
+        for(int z=0;z<CHUNKS_PER_SIDE;z++){
+            const TerrainChunk* chunk=chunkTablec[threeToOne(x+win.ox,0,z+win.oz)];
+            win.resident[x][z]=chunk&&chunk->pbounds[0]==(x+win.ox)*CHUNK_SIZE
+                                    &&chunk->pbounds[2]==(z+win.oz)*CHUNK_SIZE;
+            if(!win.resident[x][z])win.stale++;
+        }
+    }
+}
+
+// B.5b-1a: once per window shift (a chunk crossing), not once per bulk reload as stock did.
+// fm->chunkOffset is the RENDER origin (camera, chunk translates, creature rebase) and
+// "the window" for creature activation; any value works for drawing because meshes are
+// chunk-local, but it has to change between frames, and this is before render. The sky
+// region check rides on it too; the creature top-up waits for the ring to catch up.
+static void followWindowShift(const ResidentWindow& win){
+    FileManager* fm=World::getWorld->fm;
+    if(fm->chunkOffsetX==win.ox&&fm->chunkOffsetZ==win.oz)return;
+    fm->chunkOffsetX=win.ox;
+    fm->chunkOffsetZ=win.oz;
+    loaded_new_terrain=true;
+    ring_creatures_owed=true;
+}
+
+// The window's stale columns, nearest to the player first. Landing is budgeted, so some columns wait a few
+// frames, and the ones the player is standing in must not be the ones that wait: collision reads blockarray
+// directly, so a far-away column can be late but the player's own column cannot. Valid until the next call.
+static std::span<const StaleColumn> staleNearestFirst(const ResidentWindow& win){
+    static StaleColumn stale[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX];
+    const Player* player=World::getWorld->player;
+    const int pcx=player->pos.x/CHUNK_SIZE;
+    const int pcz=player->pos.z/CHUNK_SIZE;
+    int n=0;
+    for(int x=0;x<CHUNKS_PER_SIDE;x++){
+        for(int z=0;z<CHUNKS_PER_SIDE;z++){
+            if(win.resident[x][z])continue;
+            const int cx=x+win.ox,cz=z+win.oz;
+            stale[n++]={cx,cz,(cx-pcx)*(cx-pcx)+(cz-pcz)*(cz-pcz)};
+        }
+    }
+    qsort(stale,n,sizeof(StaleColumn),compare_stale_column);
+    return {stale,(size_t)n};
+}
+
+// The bulk window reload. This used to save, read EVERY stale column and then mesh all of
+// them inside this one call -- one engine frame -- which tools/headless-mesh-burst-probe.js
+// measured at a 104-124 ms main-thread block on a teleport (324 columns / 1296 chunks:
+// ~60% mesh CPU, ~20-30% column read/decode, the rest the save that precedes it). It is
+// now frame-budgeted: the save still happens once, up front and before anything is
+// overwritten (that ordering is the one correctness rule here), and the read+mesh loop
+// spends BULK_RELOAD_CHUNK_BUDGET chunks' worth of columns per frame until the window is
+// whole again. No new concurrency -- this is cooperative slicing on the same thread.
+//
+// Why a partly-filled window is safe: the engine ALREADY tolerates up to 140 stale slots
+// at all times (that is what this threshold means -- a slot whose pbounds say some other
+// world position, drawn where its pbounds put it, i.e. outside the view distance). A
+// slice only extends that tolerated state by a handful of frames. The one thing that
+// must not wait is the ground under the player, hence staleNearestFirst.
+//
+// Is the window short of so many columns that this is a jump, not a walk? Stock's 140 of 324 slots, kept as a
+// fraction of the window (exactly 140 at the default radius), so a jump is a jump at every radius.
+static bool windowJumped(const ResidentWindow& win){
+    return win.stale*324>140*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE;
+}
+// Starts the reload: the "Loading" status one frame, the save and the latch the next (at once when nearly the
+// whole window is stale: stock's 300 of 324).
+static void startBulkReload(const ResidentWindow& win){
     World* world=World::getWorld;
-    Player* player=world->player;
-    const double passStart=eden_platform_now_ms();
+    hit_load_counter++;
+    if(hit_load_counter==1){
+        world->hud->sb->setStatus("Loading",999);
+        if(win.stale*324>300*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE)hit_load_counter++;
+    }
+    if(hit_load_counter<2)return;
+    // QA.5: the reload overwrites every stale slot, so with edits resident it starts only on a
+    // committed save. A failed one leaves the window as it is and retries after the hold
+    // (hit_load_counter stays 1); with nothing modified a failed save loses nothing here.
+    const bool dirty=world->terrain->anyChunkModified();
+    if(dirty&&world->fm->saveHeld()){
+        hit_load_counter=1;
+        return;
+    }
+    world->hud->sb->clear();
+    f3_begin("E2");
+    const bool saved=world->fm->saveWorld();
+    if(!saved&&dirty&&!(g_save_test_ignore&SAVE_TEST_IGNORE_STREAM)){
+        hit_load_counter=1;
+        return;
+    }
+    hit_load_counter=0;
 
-    int m_chunkOffsetX=0;
-    int m_chunkOffsetZ=0;
-    // Hoisted out of the load block below because the meshing pass reads it too: mid-bulk-reload
-    // it is the record of which columns of the window are resident RIGHT NOW, which is what tells
-    // the mesher which chunks are worth meshing yet (see BULK_RELOAD_CHUNK_BUDGET).
-    // B.5b-2: sized to the largest window; only [0,2*T_RADIUS) of each axis is used.
-    bool isloaded[CHUNKS_PER_SIDE_MAX][CHUNKS_PER_SIDE_MAX];
+    world->fm->chunkOffsetX=win.ox;
+    world->fm->chunkOffsetZ=win.oz;
 
-    ///////////load geom from file or gen
-    if(loaded){
-        m_chunkOffsetX=windowOriginChunk(player->pos.x);
-        m_chunkOffsetZ=windowOriginChunk(player->pos.z);
-        g_win_ox=m_chunkOffsetX;
-        g_win_oz=m_chunkOffsetZ;
+    // Zero the light array NOW, before the first column lands, so every chunk this
+    // reload meshes bakes the same zeroed light the single-frame version gave it.
+    // Only the "recompute the lights" half is deferred to the final slice: running
+    // calculateLighting() against a half-read window would miss every lightbox in
+    // a column that hasn't streamed in yet.
+    updateLightingBegin();
+    update_lighting=false;
+    // The bulk path tops up creatures at its end, which covers anything the ring
+    // still owed.
+    ring_creatures_owed=false;
+    g_bulk_reloads++;
 
-                int r=T_RADIUS;
-        int count=0;
-        //NSLog(@"player p
-        for(int x=0;x<2*r;x++){
-            for(int z=0;z<2*r;z++){
-                //	NSLog(@"lch:%d",asdf++);
-                TerrainChunk* chunk;
-                chunk=chunkTable[threeToOne(x+m_chunkOffsetX,0,z+m_chunkOffsetZ)];
-                // hashmap_get(world.terrain.chunkMap, threeToOne(x+chunkOffsetX, 0, z+chunkOffsetZ), (any_t)&chunk);
-                if(chunk){
-                   // printf("found chunk with wrong bounds");
-                    
-                    if( chunk->pbounds[0]!=(x+m_chunkOffsetX)*CHUNK_SIZE||
-                       chunk->pbounds[2]!=(z+m_chunkOffsetZ)*CHUNK_SIZE)
-                        
-                        
-                    {
-                        
-                        //   printg("(%d,%d)=?=(%d,%d)\n",chunk.pbounds[0],chunk.pbounds[2],(x+chunkOffsetX)*CHUNK_SIZE,(z+chunkOffsetZ)*CHUNK_SIZE);
-                        
-                        count++;
-                        isloaded[x][z]=false;
-                        //  printg("overwriting a chunk\n");
-                        
-                    }
-                    else
-                        isloaded[x][z]=true;
-                    
-                }
-                else{
-                    count++;
-                    isloaded[x][z]=false;
-                }
+    bulk_reload_active=true;
+}
+// One frame of the reload: land what the budgets allow, or finish it.
+static void bulkReloadSlice(ResidentWindow& win,double passStart){
+    World* world=World::getWorld;
+    Terrain* terrain=world->terrain;
+    const std::span<const StaleColumn> stale=staleNearestFirst(win);
+    const int nstale=(int)stale.size();
+    if(nstale==0){
+        // Reads are done. The reload is only over once the geometry they dirtied has
+        // been meshed too, or the deferred backlog would all come due in one frame --
+        // which is the burst again, just moved to the end (measured: it was).
+        if(!mesh_backlog){
+            bulk_reload_active=false;
+            addMoreCreaturesIfNeeded();
+            if(!LOW_MEM_DEVICE)update_lighting=true;
+            loaded_new_terrain=true;
+        }
+        return;
+    }
 
+    int budget=BULK_RELOAD_CHUNK_BUDGET/CHUNKS_PER_COLUMN;
+    if(budget<1)budget=1;
+    // Stage R / R.2b: the read half of the budget, counted in OCCUPIED chunks.
+    // A column that lands costs its non-empty bands (typesEmpty, R.2, refreshed by
+    // addChunk as it lands; at least 1), so a 256z column of 64z-shaped terrain
+    // costs what the 64z column costs and the reload reads ~24 columns a frame
+    // instead of 6. It cannot be known before the read, so the column that crosses
+    // the budget still lands (<= CHUNKS_PER_COLUMN-1 over, as the mesh pass's last
+    // chunk can be). Capped at the 64z column count, so no frame reads more columns
+    // than a 64z frame does and 64z itself is unchanged. What grows is BYTES per
+    // frame at 256z (.eden stores air bands as 8 KB of zeros): up to 4x, which is
+    // the device cost R.4 must time. g_read_budget_bands=false is the old count.
+    const bool byBands=g_read_budget_bands;
+    if(byBands){
+        budget=BULK_RELOAD_CHUNK_BUDGET/(T_HEIGHT_DEFAULT/CHUNK_SIZE);
+        if(budget<1)budget=1;
+    }
+    int spent=0;
+    // H.4: a column the Classic generator makes is charged by measured time, not
+    // chunks -- GEN_FRAME_BUDGET_MS of generation a frame,
+    // always at least one column -- so a jump into unexplored land takes a few more
+    // frames instead of one long one. Saved and bundled columns keep the chunk budget.
+    double genMs=0; int genCols=0;
+    if(budget>nstale)budget=nstale;
+    bool evictSaveFailed=false;
+    int landed=0;
+    for(int i=0,taken=0;i<nstale&&taken<budget&&
+                        (!byBands||spent<BULK_RELOAD_CHUNK_BUDGET);i++){
+        // OPT.F12: out of time. The 3x3 around the player always lands (collision reads
+        // it), and so does one column a frame, so a slow device still makes progress.
+        if(stale[i].d2>2&&landed>0&&Terrain::streamFrameMs>0&&
+           eden_platform_now_ms()-passStart>=Terrain::streamFrameMs){
+            g_stream_time_cuts++;
+            break;
+        }
+        if(world->fm->columnWillGenerate(stale[i].cx,stale[i].cz)){
+            if(genCols>0&&genMs>=GEN_FRAME_BUDGET_MS)continue;
+            double g0=eden_platform_now_ms();
+            if(!terrain->landColumn(stale[i].cx,stale[i].cz,evictSaveFailed))continue;
+            genMs+=eden_platform_now_ms()-g0;
+            genCols++;
+            landed++;
+            win.resident[stale[i].cx-win.ox][stale[i].cz-win.oz]=true;
+            continue;
+        }
+        if(!terrain->landColumn(stale[i].cx,stale[i].cz,evictSaveFailed))continue;
+        win.resident[stale[i].cx-win.ox][stale[i].cz-win.oz]=true;
+        if(byBands){
+            int occupied=0;
+            for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
+                TerrainChunk* c=chunkTablec[threeToOne(stale[i].cx,cy,stale[i].cz)];
+                if(!c||!c->typesEmpty)occupied++;
+            }
+            spent+=occupied>0?occupied:1;
+        }
+        taken++;
+        landed++;
+    }
+}
+
+// B.5b-1a ring streaming: every frame lands the nearest stale columns under RING_COLUMN_BUDGET, so the window
+// keeps up with a walk. The bulk path above is left for jumps (teleport, console tp, ice faster than the
+// budget), and warps stay synchronous.
+static void ringSlice(ResidentWindow& win){
+    bool evictSaveFailed=false;   // QA.5: one failed evict-save a frame, then dirty occupants wait
+    int taken=0;
+    for(const StaleColumn& c:staleNearestFirst(win)){
+        if(taken>=RING_COLUMN_BUDGET)break;
+        if(!World::getWorld->terrain->landColumn(c.cx,c.cz,evictSaveFailed))continue;
+        win.resident[c.cx-win.ox][c.cz-win.oz]=true;
+        g_ring_columns_landed++;
+        taken++;
+    }
+}
+
+// B.5b-1a: the outer ring is data-only (columnMeshable), so nothing on it may be drawn: a
+// trailing column that was inner last crossing still holds its mesh. Drop what is there and
+// leave the chunk dirty, so that when a shift back makes it inner again it is meshed rather
+// than left as a hole. (Belt and braces:
+// a column only turns inner again when the column beyond it re-lands, and that addChunk
+// dirties it too -- the walk gate passes with this redirty removed.) Idempotent and cheap
+// (68 columns of pointer tests) once the ring is clean.
+static void dropOuterRingMeshes(const ResidentWindow& win){
+    const int last=CHUNKS_PER_SIDE-1;
+    for(int x=0;x<=last;x++){
+        for(int z=0;z<=last;z+=(x==0||x==last)?1:last){
+            for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
+                const int n=threeToOne(x+win.ox,cy,z+win.oz);
+                TerrainChunk* c=chunkTablec[n];
+                if(!c||!c->holdsGeometry())continue;
+                c->dropGeometry();
+                redirtyChunk(n);
             }
         }
+    }
+}
 
-        // B.5b-1a: once per window shift (a chunk crossing), not once per bulk reload as stock did.
-        // fm->chunkOffset is the RENDER origin (camera, chunk translates, creature rebase) and
-        // "the window" for creature activation; any value works for drawing because meshes are
-        // chunk-local, but it has to change between frames, and this is before render. The sky
-        // region check rides on it too; the creature top-up waits for the ring to catch up.
-        {
-            FileManager* fm=world->fm;
-            if(fm->chunkOffsetX!=m_chunkOffsetX||fm->chunkOffsetZ!=m_chunkOffsetZ){
-                fm->chunkOffsetX=m_chunkOffsetX;
-                fm->chunkOffsetZ=m_chunkOffsetZ;
-                extern bool loaded_new_terrain;
-                loaded_new_terrain=true;
-                ring_creatures_owed=true;
-            }
+// The dirty columns the mesh pass may mesh, nearest to the player first. cx,cz are the toroidal slot; d2 is
+// measured from its window position. Valid until the next call.
+static std::span<const StaleColumn> dirtyNearestFirst(const ResidentWindow& win){
+    static StaleColumn dirty[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX];
+    const Player* player=World::getWorld->player;
+    const int pcx=player->pos.x/CHUNK_SIZE;
+    const int pcz=player->pos.z/CHUNK_SIZE;
+    int n=0;
+    for(int x=0;x<CHUNKS_PER_SIDE;x++){
+        for(int z=0;z<CHUNKS_PER_SIDE;z++){
+            if(!columnsToUpdate[getColIndex(x,z)])continue;
+            // The window is part-resident all the time (the ring; a bulk reload): a column whose
+            // data or laterals have not landed would be meshed again when they do, and the outer
+            // ring is never meshed (columnMeshable). Its dirty flags stay set until then.
+            if(!columnMeshable(x,z,win))continue;
+            const int cx=win.ox+windowIndex(x,win.ox);
+            const int cz=win.oz+windowIndex(z,win.oz);
+            dirty[n++]={x,z,(cx-pcx)*(cx-pcx)+(cz-pcz)*(cz-pcz)};
         }
+    }
+    qsort(dirty,n,sizeof(StaleColumn),compare_stale_column);
+    return {dirty,(size_t)n};
+}
 
-        // The bulk window reload. This used to save, read EVERY stale column and then mesh all of
-        // them inside this one call -- one engine frame -- which tools/headless-mesh-burst-probe.js
-        // measured at a 104-124 ms main-thread block on a teleport (324 columns / 1296 chunks:
-        // ~60% mesh CPU, ~20-30% column read/decode, the rest the save that precedes it). It is
-        // now frame-budgeted: the save still happens once, up front and before anything is
-        // overwritten (that ordering is the one correctness rule here), and the read+mesh loop
-        // spends BULK_RELOAD_CHUNK_BUDGET chunks' worth of columns per frame until the window is
-        // whole again. No new concurrency -- this is cooperative slicing on the same thread.
-        //
-        // Why a partly-filled window is safe: the engine ALREADY tolerates up to 140 stale slots
-        // at all times (that is what this threshold means -- a slot whose pbounds say some other
-        // world position, drawn where its pbounds put it, i.e. outside the view distance). A
-        // slice only extends that tolerated state by a handful of frames. The one thing that
-        // must not wait is the ground under the player, hence the nearest-first ordering below.
-        // B.5b-2: stock's 140 and 300 of 324 slots, kept as fractions of the window (exactly 140
-        // and 300 at the default radius), so a jump is a jump at every radius.
-        const int ncols=4*r*r;
-        if(count*324>140*ncols||bulk_reload_active) {
-            if(!bulk_reload_active){
-                hit_load_counter++;
-                if(hit_load_counter==1){
-                    World::getWorld->hud->sb->setStatus("Loading",999);
-                    if(count*324>300*ncols){
-                        hit_load_counter++;
-                    }
-
-                }
-                // QA.5: the reload overwrites every stale slot, so with edits resident it starts only on a
-                // committed save. A failed one leaves the window as it is and retries after the hold
-                // (hit_load_counter stays 1); with nothing modified a failed save loses nothing here.
-                bool startBulk=false;
-                if(hit_load_counter>=2){
-                    const bool dirty=anyChunkModified();
-                    if(dirty&&World::getWorld->fm->saveHeld()){
-                        hit_load_counter=1;
-                    }else{
-                        World::getWorld->hud->sb->clear();
-                        f3_begin("E2");
-                        const bool saved=World::getWorld->fm->saveWorld();
-                        if(!saved&&dirty&&!(g_save_test_ignore&SAVE_TEST_IGNORE_STREAM))hit_load_counter=1;
-                        else startBulk=true;
-                    }
-                }
-                if(startBulk){
-                    hit_load_counter=0;
-
-                    World::getWorld->fm->chunkOffsetX=m_chunkOffsetX;
-                    World::getWorld->fm->chunkOffsetZ=m_chunkOffsetZ;
-
-                    // Zero the light array NOW, before the first column lands, so every chunk this
-                    // reload meshes bakes the same zeroed light the single-frame version gave it.
-                    // Only the "recompute the lights" half is deferred to the final slice: running
-                    // calculateLighting() against a half-read window would miss every lightbox in
-                    // a column that hasn't streamed in yet.
-                    void updateLightingBegin();
-                    updateLightingBegin();
-                    update_lighting=false;
-                    // The bulk path tops up creatures at its end, which covers anything the ring
-                    // still owed.
-                    ring_creatures_owed=false;
-                    g_bulk_reloads++;
-
-                    bulk_reload_active=true;
-                }
+// OPT.F1: every pass is budgeted -- a load's first frame, a bulk reload, the ring, a flight, a
+// whole-window re-mesh (the day/night flip, paintSky, a Shadows change) and an edit alike. A
+// whole window in one frame is 37-54 ms at radius 9 and ~140 at 16 on an M2, ~0.2-0.4 s at
+// radius 9 on an Air 2. Two limits, both taken nearest column first so the ground near the
+// player is never what waits: at most BULK_RELOAD_CHUNK_BUDGET counted chunks are picked, and
+// meshPickedChunks stops once meshFrameMs has gone. An edit dirties a few chunks next to
+// the player, so it still meshes in its own frame.
+//
+// Moves this frame's share of the dirty chunks to rebuildList; returns how many.
+static int pickDirtyChunks(const ResidentWindow& win){
+    const int all=CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN;
+    const int frame_max=!Terrain::testUnbudgetedMesh&&BULK_RELOAD_CHUNK_BUDGET<all
+                        ?BULK_RELOAD_CHUNK_BUDGET:all;
+    // Stage R / R.2: what frame_max counts. An all-air chunk (typesEmpty) costs rebuild2() a
+    // few instructions now, not a scan, so it no longer spends the budget: at 256z ~80% of a
+    // reload's dirty chunks are air, and counting them made the mesh span 4x the 64z one for
+    // the same terrain.
+    int budgeted=0;
+    int num=0;
+    mesh_backlog=false;
+    for(const StaleColumn& col:dirtyNearestFirst(win)){
+        // Set if any chunk of this column had to be left dirty (the frame_max deferral below), so
+        // the column flag survives to the next frame.
+        bool column_deferred=false;
+        for(int y=0;y<CHUNKS_PER_COLUMN;y++){
+            const int n=threeToOne(col.cx,y,col.cz);
+            if(!chunksToUpdate[n])continue;
+            TerrainChunk* chunk=chunkTablec[n];
+            const bool budgetFree=g_empty_shortcut&&chunk&&chunk->typesEmpty;
+            if(!budgetFree&&budgeted>=frame_max){
+                // Over budget: leave this one dirty for the next frame, but keep walking (R.2), so
+                // the air chunks further on still clear this frame instead of each waiting behind a
+                // non-empty one.
+                mesh_backlog=true;
+                column_deferred=true;
+                continue;
             }
-            if(bulk_reload_active){
-              //  printf("chunks to load:%d\n",count);
-                // Nearest-first. Budgeting means some columns wait a few frames, and the ones the
-                // player is standing in must not be the ones that wait -- collision reads
-                // blockarray directly, so a far-away column can be late but the player's own
-                // column cannot.
-                static StaleColumn stale[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX];
-                int nstale=0;
-                int pcx=player->pos.x/CHUNK_SIZE;
-                int pcz=player->pos.z/CHUNK_SIZE;
-                for(int x=0;x<2*r;x++){
-                    for(int z=0;z<2*r;z++){
-                        if(!isloaded[x][z]){
-                            int cx=x+m_chunkOffsetX;
-                            int cz=z+m_chunkOffsetZ;
-                            stale[nstale].cx=cx;
-                            stale[nstale].cz=cz;
-                            stale[nstale].d2=(cx-pcx)*(cx-pcx)+(cz-pcz)*(cz-pcz);
-                            nstale++;
-                        }
-                    }
-                }
-
-                if(nstale==0){
-                    // Reads are done. The reload is only over once the geometry they dirtied has
-                    // been meshed too, or the deferred backlog would all come due in one frame --
-                    // which is the burst again, just moved to the end (measured: it was).
-                    if(!mesh_backlog){
-                        bulk_reload_active=false;
-                        addMoreCreaturesIfNeeded();
-                        if(!LOW_MEM_DEVICE)update_lighting=true;
-                        extern bool loaded_new_terrain;
-                        loaded_new_terrain=true;
-                    }
-                }else{
-
-                    qsort(stale,nstale,sizeof(StaleColumn),compare_stale_column);
-
-                    int budget=BULK_RELOAD_CHUNK_BUDGET/CHUNKS_PER_COLUMN;
-                    if(budget<1)budget=1;
-                    // Stage R / R.2b: the read half of the budget, counted in OCCUPIED chunks.
-                    // A column that lands costs its non-empty bands (typesEmpty, R.2, refreshed by
-                    // addChunk as it lands; at least 1), so a 256z column of 64z-shaped terrain
-                    // costs what the 64z column costs and the reload reads ~24 columns a frame
-                    // instead of 6. It cannot be known before the read, so the column that crosses
-                    // the budget still lands (<= CHUNKS_PER_COLUMN-1 over, as the mesh pass's last
-                    // chunk can be). Capped at the 64z column count, so no frame reads more columns
-                    // than a 64z frame does and 64z itself is unchanged. What grows is BYTES per
-                    // frame at 256z (.eden stores air bands as 8 KB of zeros): up to 4x, which is
-                    // the device cost R.4 must time. g_read_budget_bands=false is the old count.
-                    extern bool g_read_budget_bands;
-                    const bool byBands=g_read_budget_bands;
-                    if(byBands){
-                        budget=BULK_RELOAD_CHUNK_BUDGET/(T_HEIGHT_DEFAULT/CHUNK_SIZE);
-                        if(budget<1)budget=1;
-                    }
-                    int spent=0;
-                    // H.4 (generator-plan.md §2.1): a column the Classic generator makes is charged
-                    // by measured time, not chunks -- GEN_FRAME_BUDGET_MS of generation a frame,
-                    // always at least one column -- so a jump into unexplored land takes a few more
-                    // frames instead of one long one. Saved and bundled columns keep the chunk budget.
-                    double genMs=0; int genCols=0;
-                    if(budget>nstale)budget=nstale;
-                    bool evictSaveFailed=false;
-                    int landed=0;
-                    for(int i=0,taken=0;i<nstale&&taken<budget&&
-                                        (!byBands||spent<BULK_RELOAD_CHUNK_BUDGET);i++){
-                        // OPT.F12: out of time. The 3x3 around the player always lands (collision reads
-                        // it), and so does one column a frame, so a slow device still makes progress.
-                        if(stale[i].d2>2&&landed>0&&streamFrameMs>0&&
-                           eden_platform_now_ms()-passStart>=streamFrameMs){
-                            g_stream_time_cuts++;
-                            break;
-                        }
-                        if(world->fm->columnWillGenerate(stale[i].cx,stale[i].cz)){
-                            if(genCols>0&&genMs>=GEN_FRAME_BUDGET_MS)continue;
-                            double g0=eden_platform_now_ms();
-                            if(!landColumn(stale[i].cx,stale[i].cz,evictSaveFailed))continue;
-                            genMs+=eden_platform_now_ms()-g0;
-                            genCols++;
-                            landed++;
-                            isloaded[stale[i].cx-m_chunkOffsetX][stale[i].cz-m_chunkOffsetZ]=true;
-                            continue;
-                        }
-                        if(!landColumn(stale[i].cx,stale[i].cz,evictSaveFailed))continue;
-                        isloaded[stale[i].cx-m_chunkOffsetX][stale[i].cz-m_chunkOffsetZ]=true;
-                        if(byBands){
-                            int occupied=0;
-                            for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
-                                TerrainChunk* c=chunkTable[threeToOne(stale[i].cx,cy,stale[i].cz)];
-                                if(!c||!c->typesEmpty)occupied++;
-                            }
-                            spent+=occupied>0?occupied:1;
-                        }
-                        taken++;
-                        landed++;
-                    }
-                }
+            if(!budgetFree)budgeted++;
+            chunksToUpdate[n]=false;
+            if(!chunk){
+                printg("null chunk marked for updating??\n");
+                continue;
             }
-            time2=((eden_platform_now_ms()-start)/1000.0);
-            
-        }else if(count>0){
-            // B.5b-1a ring streaming. Stock left up to 140 slots stale -- a walk showed bare sky
-            // 1-2 chunks ahead from the 3rd crossing on (plan §1.1) -- and then reloaded ~144 of them
-            // in one burst. Now every frame lands the nearest stale columns under RING_COLUMN_BUDGET,
-            // so the window keeps up with a walk; the bulk path above is left for jumps (teleport,
-            // console tp, ice faster than the budget), and warps stay synchronous.
-            static StaleColumn ring[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX];
-            int nring=0;
-            int pcx=player->pos.x/CHUNK_SIZE;
-            int pcz=player->pos.z/CHUNK_SIZE;
-            for(int x=0;x<2*r;x++){
-                for(int z=0;z<2*r;z++){
-                    if(!isloaded[x][z]){
-                        int cx=x+m_chunkOffsetX;
-                        int cz=z+m_chunkOffsetZ;
-                        ring[nring].cx=cx;
-                        ring[nring].cz=cz;
-                        ring[nring].d2=(cx-pcx)*(cx-pcx)+(cz-pcz)*(cz-pcz);
-                        nring++;
-                    }
-                }
-            }
-            qsort(ring,nring,sizeof(StaleColumn),compare_stale_column);
-            bool evictSaveFailed=false;   // QA.5: one failed evict-save a frame, then dirty occupants wait
-            for(int i=0,taken=0;i<nring&&taken<RING_COLUMN_BUDGET;i++){
-                const int cx=ring[i].cx,cz=ring[i].cz;
-                if(!landColumn(cx,cz,evictSaveFailed))continue;
-                isloaded[cx-m_chunkOffsetX][cz-m_chunkOffsetZ]=true;
-                g_ring_columns_landed++;
-                taken++;
-            }
+            chunk->idxn=n;
+            rebuildList[num++]=chunk;
+        }
+        if(!column_deferred)
+            columnsToUpdate[getColIndex(col.cx,col.cz)]=false;
+    }
+    if(budgeted>Terrain::meshPassWorst)Terrain::meshPassWorst=budgeted;
+    return num;
+}
+// Rebuilds and uploads the picked chunks until the frame's time is up.
+static void meshPickedChunks(int num,double passStart){
+    const double meshStart=eden_platform_now_ms();
+    double meshEnd=meshStart+Terrain::meshFrameMs;
+    if(Terrain::streamFrameMs>0)   // OPT.F12: a frame that also saved or read columns has less left
+        meshEnd=std::min(meshEnd,passStart+Terrain::streamFrameMs+PASS_MESH_AFTER_STREAM_MS);
+    for(int i=0;i<num;i++){
+        // OPT.F1: out of time. What is left is the far end of the list: dirty again, for the next
+        // frame. The first chunk always meshes, so a slow device still makes progress.
+        if(i>0&&Terrain::meshFrameMs>0&&!Terrain::testUnbudgetedMesh&&eden_platform_now_ms()>=meshEnd){
+            for(int j=i;j<num;j++)redirtyChunk(rebuildList[j]->idxn);
+            mesh_backlog=true;
+            g_mesh_time_cuts++;
+            break;
+        }
+        double _f3m0=f3_now();
+        int _f3r=rebuildList[i]->rebuild2();
+        rebuildList[i]->meshed=true;   // RD.7c
+        { double _d=f3_now()-_f3m0;
+          if(rebuildList[i]->n_vertices+rebuildList[i]->n_vertices2==0){g_f3.mesh_e_n++;g_f3.mesh_e_ms+=_d;}
+          else{g_f3.mesh_ne_n++;g_f3.mesh_ne_ms+=_d;}
+          if(g_f3.mesh_first<0)g_f3.mesh_first=g_f3.frames;
+          g_f3.mesh_last=g_f3.frames; }
+        if(_f3r==-1){
+            printg("fail update on chunk: %d    bounds %d %d %d   rebuildCounter: %d\n",i,rebuildList[i]->pbounds[0],rebuildList[i]->pbounds[1],rebuildList[i]->pbounds[2],rebuildList[i]->rebuildCounter);
         }else{
-            // The window is whole. Settle what the ring owes now that every column is resident.
-            if(ring_creatures_owed){
-                ring_creatures_owed=false;
-                addMoreCreaturesIfNeeded();
-            }
+            // Mesh-before-upload by construction: the VBO upload follows its own rebuild2().
+            pass_begin(P_U_UPLOAD);
+            { F3Scope _f3(&g_f3.up_ms); g_f3.up_n++;
+            rebuildList[i]->prepareVBO(); }
+            pass_end(P_U_UPLOAD);
+        }
+    }
+}
+
+// Sliced: the lightbox sweep is O(window volume) and was one unbudgeted ~20ms (64z) /
+// ~80ms (256z) frame per teleport/warp -- the actual 256z bulk-reload spike (the chunk
+// mesh budget was already height-scaled). calculateLightingSlice does a budgeted strip of
+// columns per frame and returns TRUE only once the whole window is swept.
+static void lightingSlice(){
+    double _f3l0=f3_now();
+    bool _f3ld=calculateLightingSlice();
+    g_f3.lit_slice_ms+=f3_now()-_f3l0; g_f3.lit_slice_calls++;
+    if(_f3ld){
+        update_lighting=false;
+        g_f3.lit_done_frame=(int)g_f3.frames;
+    }
+}
+
+static void f3_frameEnd(bool loaded);   // end of this pass: the F3 event bookkeeping (was the upload pass's tail)
+// The step order is load-bearing: save before stream, land before light, light before mesh, mesh before upload.
+void Terrain::prepareAndLoadGeometry(){
+    const double passStart=eden_platform_now_ms();   // the clock a bulk reload's frame shares (streamFrameMs)
+    if(loaded){
+        ResidentWindow win;
+        scanWindow(win);
+        followWindowShift(win);
+
+        if(bulk_reload_active||windowJumped(win)){
+            if(!bulk_reload_active)startBulkReload(win);
+            if(bulk_reload_active)bulkReloadSlice(win,passStart);
+        }else if(win.stale>0){
+            ringSlice(win);
+        }else if(ring_creatures_owed){
+            // The window is whole: settle what the ring owes now that every column is resident.
+            ring_creatures_owed=false;
+            addMoreCreaturesIfNeeded();
         }
 
-        // B.5b-1c: light per landed column (plan §3.3 step 4). Every slot that changed occupant
-        // since its light was computed -- a ring landing above -- has its 3x3 of slots re-lit, and the chunks whose light changed
-        // are dirtied, so this has to run before the meshing pass below. Not while a full sweep is
+        // B.5b-1c: light per landed column. Every slot that changed occupant since its light was
+        // computed -- a ring landing above -- has its 3x3 of slots re-lit, and the chunks whose light
+        // changed are dirtied, so this has to run before the meshing pass below. Not while a full sweep is
         // owed or running (a bulk reload, a load, a warp): that sweep lights the whole window, and
         // whatever lands during it is caught here the frame after it finishes (Lighting.cpp).
         if(!LOW_MEM_DEVICE&&!update_lighting&&!bulk_reload_active){
@@ -986,170 +1057,10 @@ void Terrain::prepareAndLoadGeometry(){
             light_syncLandedColumns();
         }
 
-        // B.5b-1a: the outer ring is data-only (columnMeshable), so nothing on it may be drawn: a
-        // trailing column that was inner last crossing still holds its mesh. Drop what is there and leave the chunk dirty, so that when a
-        // shift back makes it inner again it is meshed rather than left as a hole. (Belt and braces:
-        // a column only turns inner again when the column beyond it re-lands, and that addChunk
-        // dirties it too -- the walk gate passes with this redirty removed.) Idempotent and cheap
-        // (68 columns of pointer tests) once the ring is clean.
-        for(int x=0;x<2*r;x++){
-            for(int z=0;z<2*r;z+=(x==0||x==2*r-1)?1:2*r-1){
-                for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
-                    const int n=threeToOne(x+m_chunkOffsetX,cy,z+m_chunkOffsetZ);
-                    TerrainChunk* c=chunkTable[n];
-                    if(!c||!c->holdsGeometry())continue;
-                    c->dropGeometry();
-                    redirtyChunk(n);
-                }
-            }
-        }
+        dropOuterRingMeshes(win);
+        meshPickedChunks(pickDirtyChunks(win),passStart);
     }
-
-    //////////////////build geom
-    if(loaded){
-        int num=0;
-        // B1: this used to be int list[2000], filled with no bounds check, against a worst case of
-        // CHUNKS_PER_SIDE^2*CHUNKS_PER_COLUMN -- 1296 at 64z (already 65% full, one bulk-dirty
-        // event from overrunning) and 5184 at 256z. Sized to that worst case now, and the fill is
-        // guarded: dropping a dirty chunk costs one stale frame, overrunning the stack costs the tab.
-        static int list[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX*CHUNKS_PER_COLUMN_MAX];
-        const int list_max=CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN;
-        // OPT.F1: every pass is budgeted -- a load's first frame, a bulk reload, the ring, a flight, a
-        // whole-window re-mesh (the day/night flip, paintSky, a Shadows change) and an edit alike. A
-        // whole window in one frame is 37-54 ms at radius 9 and ~140 at 16 on an M2, ~0.2-0.4 s at
-        // radius 9 on an Air 2. Two limits, both taken nearest column first so the ground near the
-        // player is never what waits: at most BULK_RELOAD_CHUNK_BUDGET counted chunks are picked, and
-        // the rebuild loop below stops once meshFrameMs has gone. An edit dirties a few chunks next to
-        // the player, so it still meshes in its own frame.
-        const int frame_max=!testUnbudgetedMesh&&BULK_RELOAD_CHUNK_BUDGET<list_max
-                            ?BULK_RELOAD_CHUNK_BUDGET:list_max;
-        // Stage R / R.2: what frame_max counts. An all-air chunk (typesEmpty) costs rebuild2() a
-        // few instructions now, not a scan, so it no longer spends the budget: at 256z ~80% of a
-        // reload's dirty chunks are air, and counting them made the mesh span 4x the 64z one for
-        // the same terrain. `num` still counts everything, because list[] is sized by list_max.
-        extern bool g_empty_shortcut;
-        int budgeted=0;
-
-        idxrl=0;
-        mesh_backlog=false;
-
-        // The dirty columns the pass may mesh, nearest to the player first.
-        static StaleColumn dirty[CHUNKS_PER_SIDE_MAX*CHUNKS_PER_SIDE_MAX];
-        int ndirty=0;
-        {
-            const int pcx=player->pos.x/CHUNK_SIZE;
-            const int pcz=player->pos.z/CHUNK_SIZE;
-            for(int x=0;x<CHUNKS_PER_SIDE;x++){
-                for(int z=0;z<CHUNKS_PER_SIDE;z++){
-                    if(!columnsToUpdate[getColIndex(x,z)])continue;
-                    // The window is part-resident all the time (the ring; a bulk reload): a column whose
-                    // data or laterals have not landed would be meshed again when they do, and the outer
-                    // ring is never meshed (columnMeshable). Its dirty flags stay set until then.
-                    if(!columnMeshable(x,z,m_chunkOffsetX,m_chunkOffsetZ,isloaded))continue;
-                    const int cx=m_chunkOffsetX+((x-m_chunkOffsetX)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
-                    const int cz=m_chunkOffsetZ+((z-m_chunkOffsetZ)%CHUNKS_PER_SIDE+CHUNKS_PER_SIDE)%CHUNKS_PER_SIDE;
-                    dirty[ndirty].cx=x;   // the toroidal slot; d2 is measured from its window position
-                    dirty[ndirty].cz=z;
-                    dirty[ndirty].d2=(cx-pcx)*(cx-pcx)+(cz-pcz)*(cz-pcz);
-                    ndirty++;
-                }
-            }
-            if(ndirty>1)qsort(dirty,ndirty,sizeof(StaleColumn),compare_stale_column);
-        }
-        for(int k=0;k<ndirty&&num<list_max;k++){
-            const int x=dirty[k].cx,z=dirty[k].cz;
-            // Set if any chunk of this column had to be left dirty (the frame_max deferral below), so
-            // the column flag survives to the next frame.
-            bool column_deferred=false;
-            for(int y=0;y<CHUNKS_PER_COLUMN;y++){
-                const int n=threeToOne(x,y,z);
-                if(!chunksToUpdate[n])continue;
-                const bool budgetFree=g_empty_shortcut&&chunkTable[n]&&chunkTable[n]->typesEmpty;
-                if(num>=list_max){
-                    // Leave chunksToUpdate/columnsToUpdate set for what didn't fit, so the next frame
-                    // picks it up instead of losing it forever.
-                    printg("dirty-chunk list full at %d, deferring the rest\n",num);
-                    mesh_backlog=true;
-                    column_deferred=true;
-                    break;
-                }
-                if(!budgetFree&&budgeted>=frame_max){
-                    // Over budget: leave this one dirty for the next frame, but keep walking (R.2), so
-                    // the air chunks further on still clear this frame instead of each waiting behind a
-                    // non-empty one.
-                    mesh_backlog=true;
-                    column_deferred=true;
-                    continue;
-                }
-                list[num++]=n;
-                if(!budgetFree)budgeted++;
-                chunksToUpdate[n]=false;
-            }
-            if(!column_deferred)
-                columnsToUpdate[getColIndex(x,z)]=false;
-        }
-        if(budgeted>meshPassWorst)meshPassWorst=budgeted;
-
-        for(int i=0;i<num;i++){
-            TerrainChunk* chunk=chunkTable[list[i]];
-            if(chunk){
-                rebuildList[idxrl++]=chunk;
-                chunk->idxn=list[i];
-            }else{
-                printg("null chunk marked for updating??\n");
-            }
-        }
-
-        const double meshStart=eden_platform_now_ms();
-        double meshEnd=meshStart+meshFrameMs;
-        if(streamFrameMs>0)   // OPT.F12: a frame that also saved or read columns has less left
-            meshEnd=std::min(meshEnd,passStart+streamFrameMs+PASS_MESH_AFTER_STREAM_MS);
-        for(int i=0;i<idxrl;i++){
-            // OPT.F1: out of time. What is left is the far end of the list: dirty again, for the next
-            // frame. The first chunk always meshes, so a slow device still makes progress.
-            if(i>0&&meshFrameMs>0&&!testUnbudgetedMesh&&eden_platform_now_ms()>=meshEnd){
-                for(int j=i;j<idxrl;j++)redirtyChunk(rebuildList[j]->idxn);
-                mesh_backlog=true;
-                g_mesh_time_cuts++;
-                break;
-            }
-            double _f3m0=f3_now();
-            int _f3r=rebuildList[i]->rebuild2();
-            rebuildList[i]->meshed=true;   // RD.7c
-            { double _d=f3_now()-_f3m0;
-              if(rebuildList[i]->n_vertices+rebuildList[i]->n_vertices2==0){g_f3.mesh_e_n++;g_f3.mesh_e_ms+=_d;}
-              else{g_f3.mesh_ne_n++;g_f3.mesh_ne_ms+=_d;}
-              if(g_f3.mesh_first<0)g_f3.mesh_first=g_f3.frames;
-              g_f3.mesh_last=g_f3.frames; }
-            if(_f3r==-1){
-                printg("fail update on chunk: %d    bounds %d %d %d   rebuildCounter: %d\n",i,rebuildList[i]->pbounds[0],rebuildList[i]->pbounds[1],rebuildList[i]->pbounds[2],rebuildList[i]->rebuildCounter);
-            }else{
-                // Mesh-before-upload by construction: the VBO upload follows its own rebuild2().
-                pass_begin(P_U_UPLOAD);
-                { F3Scope _f3(&g_f3.up_ms); g_f3.up_n++;
-                rebuildList[i]->prepareVBO(); }
-                pass_end(P_U_UPLOAD);
-            }
-        }
-        idxrl=0;
-    }
-    if(update_lighting){
-        // Sliced: the lightbox sweep is O(window volume) and was one unbudgeted ~20ms (64z) /
-        // ~80ms (256z) frame per teleport/warp -- the actual 256z bulk-reload spike (the chunk
-        // mesh budget was already height-scaled). calculateLightingSlice does a budgeted strip of
-        // columns per frame and returns TRUE only once the whole window is swept.
-        double _f3l0=f3_now();
-        bool _f3ld=calculateLightingSlice();
-        g_f3.lit_slice_ms+=f3_now()-_f3l0; g_f3.lit_slice_calls++;
-        if(_f3ld){
-            update_lighting=false;
-            g_f3.lit_done_frame=(int)g_f3.frames;
-        }
-        // hit_load_counter=0;
-    }
-
-    
-    time3=((eden_platform_now_ms()-start)/1000.0);
+    if(update_lighting)lightingSlice();
     f3_frameEnd(loaded);
 }
 // F3: end-of-frame bookkeeping. An event is over once the window is resident, nothing is dirty,
@@ -1176,8 +1087,5 @@ Terrain::~Terrain(){
 	if(loaded)
         unloadTerrain(false);
 		
-	//free(landscape);
-	//landscape=NULL;
-	
 }
 

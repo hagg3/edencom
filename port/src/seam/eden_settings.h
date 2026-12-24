@@ -45,8 +45,9 @@ void        eden_settings_set(int i, float v);   // clamps, applies (the row's b
 float       eden_settings_toggle(int i);
 const char* eden_settings_text(int i);           // KIND_TEXT rows
 void        eden_settings_set_text(int i, const char* text);
-void        eden_settings_reset_all(void);       // every row and every keybind
+void        eden_settings_reset_all(void);       // every row, keybind and controller button
 void        eden_weather_tuning_reset(void);     // SX.6
+void        eden_controller_reset(void);         // the Controller page: its rows and every controller button
 void        eden_cycle_camera_view(void);        // H.12: F5
 const char* eden_mods_catalogue_url(void);       // K.3-6
 
@@ -85,11 +86,30 @@ const char* eden_keybind_code_label(int code);
 int         eden_keybind_get(int i);
 void        eden_keybind_set(int i, int code);
 void        eden_keybind_reset_all(void);
+void        eden_keybinds_reload_for_test(void);   // forget the bindings and read the prefs again, as a fresh boot would
 int         eden_keybind_action_after(int prev, int code);
 void        eden_keybind_capture_begin(int i);
 void        eden_keybind_capture_cancel(void);
 int         eden_keybind_capture_active(void);
 int         eden_keybind_capture_feed(int code);
+
+// ---- controller buttons (index = position in kPadbinds[]; a code is an SDL_GamepadButton or one of these)
+enum { EDEN_PAD_NONE = -1, EDEN_PAD_LT = 64, EDEN_PAD_RT = 65, EDEN_PAD_CODES = 66 };
+int         eden_padbind_count(void);
+int         eden_padbind_index(const char* action);
+const char* eden_padbind_action(int i);
+const char* eden_padbind_label(int i);
+const char* eden_padbind_group(int i);
+int         eden_padbind_default(int i);
+int         eden_padbind_fixed(int i);           // a second button the player can't change, or EDEN_PAD_NONE
+const char* eden_padbind_code_label(int code);
+int         eden_padbind_get(int i);
+void        eden_padbind_set(int i, int code);
+void        eden_padbind_reset_all(void);
+void        eden_padbind_capture_begin(int i);
+void        eden_padbind_capture_cancel(void);
+int         eden_padbind_capture_active(void);   // the row waiting for a button, or -1; gives up after 5 s
+void        eden_padbind_capture_feed(int code);
 
 #ifdef __cplusplus
 }

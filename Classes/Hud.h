@@ -54,7 +54,6 @@ public:
 	int fps;
 	int fpsc;
 	int mode;
-	float test_a;
     bool hideui;
     bool take_screenshot;
     bool underLiquid;
@@ -74,7 +73,10 @@ public:
     int buildDiv;
     int smallDiv();
     void buildButtonTap();  // a tap on the Build button: the picker, or back to building
+    void fireButtonTap();   // a tap on the Fire button: burning, or an empty hand
+    static const char* buildDivName(int div);   // "Whole blocks", "Half blocks", "Quarter blocks"
     void cycleBuildDiv();   // the Build button's long-press and the buildSize key: 1 -> 1/2 -> 1/4 -> 1; refuses with a status line
+    void setBuildDiv(int div);   // that size, with its status line; refuses as cycleBuildDiv does
 	float flash;
     float fade_out;
     
@@ -88,9 +90,9 @@ public:
     Button rcam,rexit,rsave,rhome,rmenu;
     Button rcons;   // singleplayer developer-console button (same spot as rchat)
     Button rchat;   // MP.7: the touch chat button, right of the pause gear (a session only)
+    Button ruse;    // the round Use button on what a touch player could use; zero-size while there is nothing
     
 	int leftymode;
-	//Gamepad* gamepad;
 	Joystick* joystick;
 	statusbar* sb;
     CGRect rpaintframe;
@@ -109,12 +111,9 @@ public:
     // blockBounds[] is the same grid on both pages; page 2 fills its first 19 cells.
     int pickerPage;
     CGRect pickerPrev,pickerNext;
-	//Texture2D* blockIcons[NUM_DISPLAY_BLOCKS];
     CGRect colorBounds[NUM_COLORS];
-    //Vector hudColor[NUM_COLORS];
     color8 paintColor;
     Vector liquidColor;
-	//Texture2D* colorIcons[NUM_COLORS];
 	float ttime;
 	int use_joystick;
     
@@ -128,7 +127,15 @@ public:
     bool handlePickBlock(int x,int y);
     // D.2p: step the block picker's page by `delta` (wraps). FALSE (and nothing happens) unless
     // the block picker is open — the ◀ ▶ taps, [ ] and the wheel all come through here.
-    bool closePicker();      // PAD.1: false = no picker was open
+    bool closePicker();      // PAD.1: false = no picker was open. Back to the tool it was opened with
+    int pickerBack;          // that tool: the mode closing a picker without a pick returns to
+    void openPicker(bool colours,int back);   // `back`: see pickerBack
+    void openToolMenu();     // the colours with paint in hand, else the blocks; closing gives the hand back as it was
+    bool switchPicker();     // from the block to the colour picker or back; false = no picker is open
+    // PAD.6: the pickers under a controller's highlight (GLW::Focus). Left / Right off a row's end turns the block
+    // picker's page; X puts the highlighted cell in the slot being chosen for, else the selected one.
+    bool pickerSideways(int key,const void* obj);
+    bool pickerAssignFocused();
     bool pickerPageStep(int delta);
     // K.2-5: pages = 2 stock + one per 35 picker-visible mod blocks (none in a session / without packs).
     static int pickerPageCount();
@@ -146,6 +153,7 @@ public:
     bool applyHand(const struct HotbarSlot& s,bool keepMode=false);
     bool handAvailable(const struct HotbarSlot& s);   // could applyHand hold it in this world
     struct HotbarSlot handSlot();                     // the hand as a slot (EMPTY when it is not an item)
+    struct HotbarSlot blockSlot();                    // the block building places, whatever the tool in hand
     void noteHand();                                  // the hand changed outside the bar: Hotbar::noteHand(handSlot())
     // UX.8-5 (docs/ui.md "Hotbar"): number key / tap on slot i. A picker open: retarget it to slot i. The
     // selected (while in use) or an empty slot: open the picker for it (colour slot: the colour picker).
@@ -155,6 +163,10 @@ public:
     bool hotbarAssignAt(int slot,int x,int y);        // 1-9 over a picker cell: that cell -> slot; false = no cell
     int hotbarCellAt(float x,float y);                // the slot under a point (point space, y up), -1 none
     Button hotbarButton(int idx);                     // hit rect: 0-8 slot cells, 9/10 chevrons; zero-size when absent
+    static void drawSlotIcon(const struct HotbarSlot& s,CGRect in);   // a slot's picture filling `in` (point space)
+    void placeUseButton();                            // UseAction::update, once a frame
+    const std::string& useHint() const { return m_useHint; }   // "E Use"; empty while none is drawn
+    CGRect playRect();                                // the safe rect less the hotbar and its hints
     // D.2p: the type in picker cell `i` of `page` (-1 = no cell there).
     static int pickerCell(int page,int i);
     // K.2-3: the stock pack's two pages (ContentPack::commitStock).
@@ -169,6 +181,7 @@ public:
     // Hud::update's parts, one per touch owner (Input.h TouchOwner); update() orders them.
     void updateTimers(float& etime);
     void touchBuildButton(itouch* touches,int i,float etime);   // TOUCH_HUD_BUILD
+    void touchUseButton(itouch* touches,int i);                 // TOUCH_HUD_USE
     void touchHotbar(itouch* touches,int i,float etime);        // TOUCH_HOTBAR
     void touchMenuRelease(itouch* touches,int i);               // TOUCH_HUD2, on release
     int touchClaim(itouch* touches,int i,Input* input);         // a fresh touch: 0 carry on, 1 continue, 2 break
@@ -182,12 +195,19 @@ public:
     static void genColorTable();
     
     bool pauseArtRect(int j,CGRect* out) const;   // where button j is drawn (--fit-selftest); false = not offered
+    const std::string& padHints() const { return m_padHints; }   // "prev next Mine Build Pick ", "prev next Cancel "
+
 private:
     void renderColorPickScreen();
     void renderBlockAndBorder(CGRect recto);
     void renderMenuScreen();
     void layoutPauseMenu();       // Stage 5.5: the six action rects + the panel, from SCREEN_*
     void renderBlockScreen();
+    void renderPadHints();                   // PAD.8
+    bool useHintShown();                     // the hint under the crosshair
+    void renderUse();                        // that hint, or the touch button
+    std::string m_useHint;
+    std::string m_padHints;                  // what it drew this frame, for padHints()
     bool hotbarLayout(struct HbLayout* L);   // UX.8-5: shared by the draw and the hit test
     void renderHotbar();          // UX.8-4: the strip (docs/ui.md "Hotbar"); the toast lift is set here every frame
 
@@ -197,5 +217,8 @@ private:
 
 
 
+
+// PAD.12: the controller's controls card, a dialog drawing the live bindings (docs/ui.md "Controls card").
+void eden_pad_card_show();
 
 #endif

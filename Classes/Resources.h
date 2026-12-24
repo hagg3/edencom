@@ -36,7 +36,6 @@ public:
     ~Resources();
     CGPoint getBlockTex(int type);
     Texture2D* getTex(int idx);
-    //Texture2D* getPaintedTex(int color);
     Texture2D* getMenuTex(int idx);
     int getSkin(int model_type,int color,int state);
     int playSound(int soundid,float gain=1.0f);
@@ -79,7 +78,6 @@ public:
     Texture2D* getPaintedTex(int type,int color);
     Texture2D* getArtTex(int id);   // ART_* below: port art outside the stock table
     void voSound(int action,int type,Vector location);
-    //static Resources* getResources();
     // K.2-4 (data-driven-content plan D10): mod pack tiles in the free atlas slots (atlas.png 66..127,
     // atlas2.png 32..127), 32x32 RGBA each. An atlas whose composition changed is re-uploaded whole
     // (stock pixels + these tiles, mips regenerated); an empty list puts the stock atlases back. The stock
@@ -98,9 +96,6 @@ private:
     void unloadGameTextures();
     void loadGameTextures();
 };
-//@property(nonatomic, readonly) Texture2D* atlas,*atlas2;
-//@property(nonatomic, assign) int playmusic,playsound;
-
 
 #define NUM_AMBIENT 17
 #define AMBIENT_NONE -1
@@ -396,16 +391,6 @@ enum ICON_TYPES{
     SMALL_ICO_MASK2=91,
     SMALL_ICO_MASK3=92,
     SMALL_ICO_MASK4=93,
-    /*
-     temp=[[Texture2D alloc] initWithImagePath:@"goldcube_icon_active.png" sizeToFit:FALSE];
-     [textures addObject:temp];
-     temp=[[Texture2D alloc] initWithImagePath:@"flower_icon_active.png" sizeToFit:FALSE];
-     [textures addObject:temp];
-     temp=[[Texture2D alloc] initWithImagePath:@"door_icon2_active.png" sizeToFit:FALSE];
-     [textures addObject:temp];
-     temp=[[Texture2D alloc] initWithImagePath:@"portal_icon2_active.png" sizeToFit:FALSE];
-     [textures addObject:temp];
-*/
     ICOICO_GOLDCUBE_ACTIVE=94,
     ICOICO_FLOWER_ACTIVE=95,
     ICOICO_DOOR_ACTIVE=96,

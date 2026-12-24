@@ -133,9 +133,6 @@ Polyhedra makeSide(float left,float right,float back,float front,float bot,float
     box.points[3]=MakeVector(right,top,front);
     box.points[4]=MakeVector(right,bot,back);
     box.points[5]=MakeVector(right,top,back);
-    // box.points[6]=MakeVector(left,bot,back);    
-    // box.points[7]=MakeVector(left,top,back);
-    
     
     int hiddenface=-1;
     int sideface;
@@ -166,9 +163,7 @@ Polyhedra makeSide(float left,float right,float back,float front,float bot,float
         sideface=1;
         box.points[4]=MakeVector(left,bot,back);    
         box.points[5]=MakeVector(left,top,back);
-      //  NSLog(@"hi");
        
-        
     }
     
     
@@ -198,8 +193,6 @@ Polyhedra makeSide(float left,float right,float back,float front,float bot,float
             else if(j==1)
             box.faces[i].points[0]=v_add(box.points[4],v_mult(MakeVector(left,bot,back),-1));
            
-            //box.faces[i].points[0]=box.points[3];
-            
         }
         i++;
         
@@ -290,7 +283,6 @@ Polyhedra makeRamp(float left,float right,float back,float front,float bot,float
         }
         if(j==4){
             box.faces[i].normal=topnormal;
-            //box.faces[i].points[0]=box.points[3];
             
         }
         i++;
@@ -384,22 +376,12 @@ void takeScreenshot(){
     World::getWorld->fm->setImageHash(eden_file_md5_hex(file_name));
 }
 Vector RGBtoYUV(Vector clr){
-  //  return clr;
     Vector ret;
-   /* float h,s,v;
-    RGBtoHSV(clr.x,clr.y,clr.z,&h,&s,&v);
-    return MakeVector(h,s,v);*/
     ret.x = 0.299 * clr.x + 0.587 * clr.y + 0.114 * clr.z;
     
     ret.y = -0.1147 * clr.x - 0.289* clr.y + 0.436 * clr.z ;
     
     ret.z = 0.615 * clr.x - 0.515 * clr.y - 0.1 * clr.z ;
-   /* ret.x = (1/0.017697)*(0.49 * clr.x + 0.31 * clr.y + 0.2 * clr.z);
-    
-    ret.y = (1/0.017697)*(0.17697 * clr.x + 0.81240* clr.y + 0.01063 * clr.z) ;
-    
-    ret.z = (1/0.017697)*(0.00 * clr.x + 0.01 * clr.y + 0.99 * clr.z) ;
-    */
     return ret;
 }
 extern Vector colorTable[256];
@@ -408,28 +390,18 @@ int lookupColor(Vector clr){
     int mini=0;
     for(int i=1;i<256;i++){
         Vector yuv1,yuv2;
-       // yuv1=RGBtoYUV(clr);
-       // yuv2=RGBtoYUV(colorTable[i]);
         
         RGBtoHSV(clr.x,clr.y,clr.z,&yuv1.x,&yuv1.y,&yuv1.z);
         RGBtoHSV(colorTable[i].x,colorTable[i].y,colorTable[i].z,&yuv2.x,&yuv2.y,&yuv2.z);
         
         
         
-      //  float mind=MAX(absf(yuv2.x-yuv1.x),absf(yuv2.y-yuv1.y));
-       // mind=MAX(mind,absf(yuv2.z-yuv1.z));
         float dif=absf(yuv1.x-yuv2.x)+absf(yuv1.y-yuv2.y)/4.0f+absf(yuv1.z-yuv2.z)/4.0f;
         
         if(dif<minDif){
             mini=i;
             minDif=dif;
         }
-        if(dif>10000000){
-            printg("wtf dif\n");
-        }
-    }
-    if(mini==0){
-        //printg("err looking up color\n");
     }
     return mini;
     
@@ -516,7 +488,7 @@ int fwc_result;
 Vector fpoint;
 int offsetdir;
 FwcCell fwc_cell={0,0,0,0};   // MB.4: the small cell the last pick named (m == 0: none, a whole voxel)
-Point3D findWorldCoords(int mx,int my,int mode){
+Point3D findWorldCoords(int mx,int my,int mode,int reach){
      if(IS_IPAD){
          mx*=SCALE_HEIGHT;
          my*=SCALE_WIDTH;
@@ -536,7 +508,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 	GLdouble posX, posY, posZ;
 	GLdouble posX2, posY2, posZ2;
 	R::mv().loadIdentity();   // G.5b-7: Camera::render2's gluLookAt multiplies onto it
-	//glRotatef(270,0,0,1);
 	World::getWorld->cam->render2();
 	
 	// G.5b-3: the renderer's stacks and its pick viewport (point space x SCALE_*), not glGet*.
@@ -551,7 +522,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 	winX = (float)mx;
 	winY = (float)my;
 	
-    //printg("winX: %f, winY: %f viewport[3]:%d\n",winX,winY,viewport[3]);
     
 	gluUnProject( winX, winY, 0, modelview, projection, viewport, &posX, &posY, &posZ);
 	gluUnProject( winX, winY, 1, modelview, projection, viewport, &posX2, &posY2, &posZ2);
@@ -569,7 +539,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 	
 	
 	
-	//NSLog(@"wp1(%.2f,%.2f,%.2f) wp2(%.2f,%.2f,%.2f)",wp1.x,wp1.y,wp1.z,wp2.x,wp2.y,wp2.z);
 	
 	dir.x=wp2.x-wp1.x;
 	dir.y=wp2.y-wp1.y;
@@ -581,7 +550,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 	wp1.y/=BLOCK_SIZE;
 	wp1.z/=BLOCK_SIZE;
 	
-	//printg("wp1.x: %f wp1.z: %f \n",wp1.x,wp1.z);
 	NormalizeVector(&dir);
 	// H.12: behind the player the ray starts at the third-person eye. Slide its origin up to the
 	// player's eye (the camera pivot) so reach is still 15 blocks from the player and the blocks
@@ -597,25 +565,22 @@ Point3D findWorldCoords(int mx,int my,int mode){
 	}
 	
 	
-	for(int i=0;i<8*15;i++){
+	for(int i=0;i<8*reach;i++){
         fpoint.x=wp1.x+dir.x*i/8.0f;
         fpoint.y=wp1.y+dir.y*i/8.0f;
         fpoint.z=wp1.z+dir.z*i/8.0f;
 		int tx=(int)(fpoint.x);
 		int ty=(int)(fpoint.y);
 		int tz=(int)(fpoint.z);
-       // if(i%5==0){
             int idx=PointTestModels(wp1.x+dir.x*i/8.0f,wp1.y+dir.y*i/8.0f,wp1.z+dir.z*i/8.0f);
             if(idx!=-1){
                 fwc_result=idx;
                 point.x=fpoint.x;
                 point.y=fpoint.y;
                 point.z=fpoint.z;
-              //  printg("hit!!! %d\n",idx);
                 return point;
             }
             
-       // }
         fwc_cell.m=0;
 		int type=World::getWorld->terrain->getLand(tx ,tz ,ty);
         
@@ -664,13 +629,11 @@ Point3D findWorldCoords(int mx,int my,int mode){
             if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
                     
                     pbox2=makeRamp(tx,tx+1,tz+1,tz,ty,ty+1,type%4);
-                    // NSLog(@"yop");
                     
                 }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
                     pbox2=makeSide(tx,tx+1,tz+1,tz,ty,ty+1,type%4);
                     
                 }else if(blockinfo[type]&IS_LIQUID){
-                    //printg("sup\n");
                     pbox2=makeBox(tx,tx+1,tz+1,tz,ty,ty+getLevel(type)/4.0f);
                 }else
                     pbox2=makeBox(tx,tx+1,tz+1,tz,ty,ty+1);
@@ -727,7 +690,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 							float distToRay=intersect.x*intersect.x+
 							intersect.y*intersect.y+
 							intersect.z*intersect.z;
-							//printg("hello builder: %f  %f (%f,%f,%f)  (%f,%f,%f)  dist2plane: %f  a:%f\n",distToRay,min,intersect.x,intersect.y,intersect.z,wp1.x,wp1.y,wp1.z,rayPosDist2plane,a);
 							if(distToRay<min){
 								mini=i;
                                 mintersect=intersect;
@@ -736,7 +698,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 						}
 					}
 				}
-                //printg("hello builder: %d\n",mini);
                 // FIX.3: the ray started inside a solid cell (noclip in stone): no face to build on, and fx[-1] is UB.
                 if(mini<0){point.x=-1;point.y=-1;point.z=-1;break;}
                 offsetdir=mini;
@@ -750,7 +711,6 @@ Point3D findWorldCoords(int mx,int my,int mode){
 				point.y=ry;
 				point.z=rz;
 				
-               // printg("pt: %d,%d,%d type:%d\n",rx,ry,rz,getLandc(rx,rz,ry));
 				
 			}
 			
@@ -814,7 +774,6 @@ void NormalizeVector(Vector* v){
 	v->z=v->z/rsqrt;
 }
 bool inbox(float x,float y,CGRect rect){
-//NSLog(@"%f, %f",x,y);
 	float extra=4;
 		if(x+extra>=rect.origin.x&&y+extra>=rect.origin.y&&
 		   x-extra<=rect.origin.x+rect.size.width&&
@@ -828,7 +787,6 @@ bool inbox(float x,float y,CGRect rect){
 	return false;
 }
 bool inbox3(float x,float y,Button* rect){
-    //NSLog(@"%f, %f",x,y);
 	float extra=4;
     if(x+extra>=rect->origin.x&&y+extra>=rect->origin.y&&
        x-extra<=rect->origin.x+rect->size.width&&
@@ -845,18 +803,10 @@ bool inbox3(float x,float y,Button* rect){
 }
 CGRect RectFromButton(Button button){
     CGRect r;
-  /*  if(button.pressed){
-    float offx=button.size.width*.08f;
-    float offy=button.size.height*.08f;
-   r=CGRectMake(button.origin.x+offx,button.origin.y+offy,
-                           button.size.width-offx*2,button.size.height-offy*2);
-    }else{
-    */
     r.origin.x=button.origin.x;
     r.origin.y=button.origin.y;
     r.size.width=button.size.width;
     r.size.height=button.size.height;
-  //  }
     
     return r;
 }
@@ -881,7 +831,6 @@ Button ButtonMake(float x,float y,float width,float height){
 }
 
 bool inbox2(float x,float y,Button* rect){
-    //NSLog(@"%f, %f",x,y);
 	float extra=4;
     if(x+extra>=rect->origin.x&&y+extra>=rect->origin.y&&
        x-extra<=rect->origin.x+rect->size.width&&
@@ -917,36 +866,11 @@ float rsqrt( float number )
     i  = 0x5f3759df - ( i >> 1 );               // what the fuck?
     memcpy(&y, &i, sizeof y);
     y  = y * ( threehalfs - ( x2 * y * y ) );   // 1st iteration
-    //      y  = y * ( threehalfs - ( x2 * y * y ) );   // 2nd iteration, this can be removed
     
     return y;
 }
 
 
-/*int threeToOne(int cx,int cy,int cz){
-    cx+=CHUNKS_PER_SIDE*50;
-    cz+=CHUNKS_PER_SIDE*50;
-    
-    int num=(cx%CHUNKS_PER_SIDE)*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN+(cz%CHUNKS_PER_SIDE)*CHUNKS_PER_COLUMN+cy;
-   
-    if(num>CHUNKS_PER_SIDE*CHUNKS_PER_SIDE*CHUNKS_PER_COLUMN||num<0){
-        printf("wtf\n");
-    }
-    return num;
-    cx+=64;
-    cy+=64;
-    cz+=64;
-	if(cx<0||cy<0||cz<0){
-		printg(@"overflowing! %d,%d,%d ",cx,cz,cy);
-		return 0;		
-	}
-	int n=(cx<<19)+(cz<<7)+cy;
-	if(n<0){
-		printg(@"overflowing! %d,%d,%d %X",cx,cz,cy,n);
-		return 0;
-	}
-	return n;
-}*/
 int twoToOne(int cx,int cz){
 	if(cx<0||cz<0||cx>=(1<<15)||cz>=(1<<15)){
 		printg("overflowing! %d,%d \n",cx,cz);	
@@ -1057,7 +981,7 @@ bool GenerateInverseMatrix4f(float i[16], const float m[16])
 	return true;
 } 
 
-CGPoint CalculateInterval(Vector Axis, Vector* P,int p_length)
+CGPoint CalculateInterval(Vector Axis, const Vector* P,int p_length)
 {
     float d = dotProduct(Axis,P[0]);   
     CGPoint minMax;
@@ -1076,7 +1000,7 @@ CGPoint CalculateInterval(Vector Axis, Vector* P,int p_length)
 
 Vector tranDist;
 Vector minTranDist;
-bool AxisSeparatePolygons(Vector Axis, Vector* A,int a_length, Vector* B,int b_length)
+bool AxisSeparatePolygons(Vector Axis, const Vector* A,int a_length, const Vector* B,int b_length)
 {
     CGPoint minMaxa;
     CGPoint minMaxb;
@@ -1099,7 +1023,7 @@ bool AxisSeparatePolygons(Vector Axis, Vector* A,int a_length, Vector* B,int b_l
 
 
 
-Vector calcCenter(Vector* points,int  n_points)
+Vector calcCenter(const Vector* points,int  n_points)
 {
     Vector min=MakeVector(points[0].x,points[0].y,points[0].z);
     Vector max=MakeVector(points[0].x,points[0].y,points[0].z);
@@ -1127,13 +1051,12 @@ bool TestPoint(Polyhedra* A,float x,float y,float z){
                                             z+.001,z,
                                             y,y+.001),*A);
 }
-bool collidePolyhedra(Polyhedra A,Polyhedra B)
+bool collidePolyhedra(const Polyhedra& A,const Polyhedra& B)
 {
     minTranDist=MakeVector(999999,999999,999999);
     float minLength=v_length2(minTranDist);
     for(int i=0;i<A.n_faces;i++)
     {
-        //if(A.faces[i].sharedface)continue;
         Vector positionedNormal=v_add(A.faces[i].normal,A.faces[i].points[0]);
         if (AxisSeparatePolygons(positionedNormal, A.points,A.n_points, B.points,B.n_points))
             return false;
@@ -1145,7 +1068,6 @@ bool collidePolyhedra(Polyhedra A,Polyhedra B)
     }
     for(int i=0;i<B.n_faces;i++)
     {
-        // if(B.faces[i].sharedface)continue;
         Vector positionedNormal=v_add(B.faces[i].normal,B.faces[i].points[0]);
         if (AxisSeparatePolygons(positionedNormal, A.points,A.n_points, B.points,B.n_points))
             return false;
@@ -1160,64 +1082,7 @@ bool collidePolyhedra(Polyhedra A,Polyhedra B)
     
     Vector D = v_sub(calcCenter(A.points,A.n_points),calcCenter(B.points,B.n_points));
     if (dotProduct(D,minTranDist) < 0.0f)
-        minTranDist=v_mult(minTranDist,-1);//MTD.set(MTD.mult(-1));
-    ////
-    // Test cross product of pairs of edges, one from each polyhedron.
-    /*for (i = 0; i < C0.M; i++)
-     {
-     for (j = 0; j < C1.M; j++)
-     {
-     D = Cross(C0.E(i),C1.E(j));
-     5int side0 = WhichSide(C0.V,D,C0.E(i).vertex);
-     if ( side0 == 0)
-     {
-     continue;
-     }
-     int side1 = WhichSide(C1.V,D,C0.E(i).vertex);
-     if ( side1 == 0 )
-     {
-     continue;
-     }
-     if ( side0*side1 < 0 )
-     { // C0 and C1 are on ‘opposite’ sides of line C0.E(i).vertex+t*D
-     return false;
-     }
-     }
-     }*/
+        minTranDist=v_mult(minTranDist,-1);
     
     return true;
 }
-/*static BOOL convexPolygon(Vector* A,int A_length, Vector* B, int B_length)
- {
- ArrayList<CVector> Axis=new ArrayList<CVector>();
- Vector E;
- Vector N;
- 
- 
- for(int J = A.length-1, I = 0; I < A.length; J = I, I ++)
- {
- E = A[I].vector().sub(A[J].vector());
- N = new CVector(-E.y, E.x);
- Axis.add(N);
- if (AxisSeparatePolygons(N, A, B))
- return false;
- }
- for(int J = B.length-1, I = 0; I < B.length; J = I, I ++)
- {
- E = B[I].vector().sub(B[J].vector());
- N = new CVector(-E.y, E.x);
- Axis.add(N);
- if (AxisSeparatePolygons(N, A, B))
- return false;
- }
- 
- FindMTD(Axis);
- 
- 
- CVector D = calcCenter(A).sub(calcCenter(B));
- if (D.dot(MTD) < 0.0f)
- MTD.set(MTD.mult(-1));
- 
- return true;
- }*/
-

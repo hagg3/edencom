@@ -27,11 +27,16 @@
 #include <functional>
 
 #include "../seam/DisplayProfile.h"
+#include "../../../Classes/Hud.h"
 #include "../../../Classes/World.h"
 #include "../../../Classes/Horizon.h"
 #include "../../../Classes/Liquids.h"     // getLevel: a liquid top is not dry ground (OPT.3)
 #include "../../../Classes/SkyCycle.h"
 #include "../../../Classes/F3Timing.h"   // g_f3's rebuild counts, kept in every build (OPT.3)
+#include "../../../Classes/Model.h"      // SpawnCreatureAt (EFF.2)
+#include "../../../Classes/MpWorld.h"    // the offline session and its peers (EFF.2)
+#include "../../../Classes/SignTool.h"
+#include "../../../Classes/GLDialog.h"
 
 #include <atomic>
 #include <map>
@@ -573,10 +578,179 @@ int run_tour_scenario() {
     return quit_to_menu() ? 0 : 1;
 }
 
+// ---------------------------------------------------------------------------------------------
+// EFF.2: --perf-scenario=busy, a built site holding what the default map has none of, so every object pass has
+// work: a stone platform 64 x 64 over --at with rows of signs, doors and portals in every paint colour, golden
+// cubes, flowers, 1/4-block hosts, and creatures walking on it; the camera looks down the rows from the near edge.
+// `busy` stands still, `busy-edit` builds and breaks a block on it 15 times a second. EDEN_PERF_BUSY=<kinds> builds
+// only those kinds (signs,doors,portals,golden,flowers,small,creatures; `none` = the bare platform), for attribution.
+constexpr int kBusySide = 64, kBusyY = 44;
+
+bool busy_has(const char* kind) {
+    const char* e = std::getenv("EDEN_PERF_BUSY");
+    return !e || !*e || std::strstr(e, kind) != nullptr;
+}
+
+void build_busy_site(int x0, int z0) {
+    Terrain* t = World::getWorld->terrain;
+    const int G = kBusyY;
+    for (int x = x0; x < x0 + kBusySide; ++x)
+        for (int z = z0; z < z0 + kBusySide; ++z) {
+            for (int y = g_opt.height - 1; y > G; --y)
+                if (t->getLand(x, z, y) != TYPE_NONE) eden_console_setblock(x, z, y, TYPE_NONE);
+            eden_console_setblock(x, z, G, TYPE_STONE);
+        }
+    tick(4);
+    auto paint = [](int x, int z, int y, int n) { eden_debug_light_edit(2, x, z, y, 1 + n % 53); };
+    auto object = [&](int x, int z, int type, int n) {
+        eden_debug_build_block(x, z, G + 1, type);
+        if (n % 9 == 0) return;   // some unpainted
+        paint(x, z, G + 1, n);
+        if (type != TYPE_GOLDEN_CUBE) paint(x, z, G + 2, n);
+    };
+    int n = 0;
+    if (busy_has("signs"))
+        for (int row = 0; row < 4; ++row)
+            for (int i = 0; i < 31; ++i) {
+                const int x = x0 + 1 + 2 * i, z = z0 + 2 + 2 * row;
+                eden_console_setblock(x, z, G + 1, TYPE_STONE);
+                SignTool::use(x, z, G + 1, 0, 1, 0, 180.0f);
+                char text[32];
+                std::snprintf(text, sizeof text, "Sign number %d", n++);
+                SignTool::answer(0, text);
+                if (GLDialog::active()) GLDialog::dismiss();
+            }
+    n = 0;
+    if (busy_has("doors"))
+        for (int row = 0; row < 8; ++row)
+            for (int i = 0; i < 31; ++i) object(x0 + 1 + 2 * i, z0 + 11 + 3 * row, TYPE_DOOR_TOP, n++);
+    n = 0;
+    if (busy_has("portals"))
+        for (int row = 0; row < 2; ++row)
+            for (int i = 0; i < 31; ++i) object(x0 + 1 + 2 * i, z0 + 36 + 3 * row, TYPE_PORTAL_TOP, n++);
+    n = 0;
+    if (busy_has("golden"))
+        for (int row = 0; row < 4; ++row)
+            for (int i = 0; i < 31; ++i) object(x0 + 1 + 2 * i, z0 + 42 + 2 * row, TYPE_GOLDEN_CUBE, n++);
+    if (busy_has("flowers"))
+        for (int z = z0 + 50; z < z0 + 58; ++z)
+            for (int x = x0; x < x0 + kBusySide; ++x) eden_console_setblock(x, z, G + 1, TYPE_FLOWER);
+    std::string why;
+    if (busy_has("small"))
+        for (int z = z0 + 58; z < z0 + 63; ++z)
+            for (int x = x0; x < x0 + kBusySide; ++x)
+                for (int k = 0; k < 64; k += 5)
+                    t->setCell(x, z, G + 1, 4, k / 16, k / 4 % 4, k % 4, TYPE_STONE, 0, &why);
+}
+
+// The counts the meshed site really holds, so a refused build can't pass for a cheap one.
+void report_busy_site(int x0, int z0, int creatures) {
+    Terrain* t = World::getWorld->terrain;
+    int doors = 0, portals = 0, golden = 0, flowers = 0;
+    for (int cx = x0 / CHUNK_SIZE; cx <= (x0 + kBusySide - 1) / CHUNK_SIZE; ++cx)
+        for (int cz = z0 / CHUNK_SIZE; cz <= (z0 + kBusySide - 1) / CHUNK_SIZE; ++cz)
+            for (int cy = 0; cy < CHUNKS_PER_COLUMN; ++cy) {
+                const TerrainChunk* c = t->chunkTable[threeToOne(cx, cy, cz)];
+                for (int i = 0; c && i < c->num_objects; ++i) {
+                    const int type = c->objects[i].type;
+                    doors += type == TYPE_DOOR_TOP;
+                    portals += type == TYPE_PORTAL_TOP;
+                    golden += type == TYPE_GOLDEN_CUBE;
+                    flowers += type == TYPE_FLOWER;
+                }
+            }
+    std::printf("[eden-perf] busy-site {\"doors\":%d,\"portals\":%d,\"golden\":%d,\"flowers\":%d,\"creatures\":%d}\n",
+                doors, portals, golden, flowers, creatures);
+}
+
+int run_busy_scenario() {
+    const char* name = g_opt.world.empty() ? "perf-busy" : g_opt.world.c_str();
+    const int settle = g_opt.frames;
+    if (!open_world(name, g_opt.height)) return 1;
+    Player* pl = World::getWorld->player;
+    const int x0 = (int)g_opt.at[0] - kBusySide / 2, z0 = (int)g_opt.at[2] - kBusySide / 2;
+    float pose[5] = {x0 + kBusySide / 2 + 0.5f, kBusyY + 14.0f, z0 - 8 + 0.5f, 90.0f, -28.0f};
+    auto hold = [&] {
+        eden_console_teleport(pose[0], pose[1], pose[2]);
+        pl->yaw = pose[3]; pl->pitch = pose[4];
+    };
+    for (int k = 0; k < settle; ++k) { hold(); tick(1); }
+    World::getWorld->hud->goldencubes = 999;   // the player's supply is 10; a world built over time holds more
+    build_busy_site(x0, z0);
+    int creatures = 0;
+    if (busy_has("creatures"))
+        for (int i = 0; i < 100; ++i)
+            creatures += SpawnCreatureAt(i % NUM_CREATURES, MakeVector(x0 + 4.5f + 6 * (i % 10), kBusyY + 2.5f, z0 + 4.5f + 6 * (i / 10)));
+    for (int k = 0; k < settle * 2; ++k) { hold(); tick(1); }
+    report_busy_site(x0, z0, creatures);
+    Phase still;
+    std::printf("[eden-perf] scenario busy pid=%d seconds=%.1f\n", (int)getpid(), g_opt.perfSeconds);
+    std::fflush(stdout);
+    still.timedFor(g_opt.perfSeconds, [&](int) { hold(); return false; });
+    emit("busy", &still, -1.0);
+    Phase edit;
+    edit.timedFor(g_opt.perfSeconds, [&](int k) {   // on the sign rows' free lanes, so no object is broken
+        hold();
+        if (k % 4) return false;
+        const int e = (k / 4) % 32, x = x0 + 24 + e % 16, z = z0 + 9;
+        if (e < 16) eden_debug_build_block(x, z, kBusyY + 1, TYPE_STONE);
+        else eden_debug_light_edit(1, x, z, kBusyY + 1, 0);
+        return true;
+    });
+    emit("busy-edit", &edit, -1.0);
+    g_pass.on = false;
+    if (!g_opt.headless) SDL_GL_SetSwapInterval(1);
+    return quit_to_menu() ? 0 : 1;
+}
+
+// EFF.2: --perf-scenario=peers, an offline multiplayer session on the default map (--mp-replay's kind: a session
+// world with no socket), timed alone (`peers-none`) and then with 16 peers walking in front of the camera (`peers`).
+int run_peers_scenario() {
+    MpWorld::beginSession("replay", 0, "Perf");
+    MpWorld::setSpawn(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
+    if (!MpWorld::openSession()) { std::fprintf(stderr, "[eden-perf] openSession refused\n"); return 1; }
+    if (!tick_until([] { return game_mode() == 1; }, 60000, "the session world to load")) return 1;
+    Player* pl = World::getWorld->player;
+    eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
+    tick(g_opt.frames);
+    int sx = 0, sz = 0, sy = 0;
+    if (!drySpot((int)g_opt.at[0], (int)g_opt.at[2], 10, &sx, &sz, &sy)) { std::fprintf(stderr, "[eden-perf] no dry patch near --at\n"); return 1; }
+    const float pose[3] = {sx + 5.5f, sy + 8.0f, sz - 12 + 0.5f};
+    auto hold = [&] {
+        eden_console_teleport(pose[0], pose[1], pose[2]);
+        pl->yaw = 90.0f; pl->pitch = -25.0f;
+    };
+    for (int k = 0; k < g_opt.frames; ++k) { hold(); tick(1); }
+    Phase alone;
+    alone.timedFor(g_opt.perfSeconds, [&](int) { hold(); return false; });
+    emit("peers-none", &alone, -1.0);
+    const double t0 = now_ms();
+    auto walk = [&](int) {
+        hold();
+        const double s = (now_ms() - t0) / 1000.0;
+        for (int i = 0; i < 16; ++i) {   // each on a 2-block circle, 4 a row
+            char who[16];
+            std::snprintf(who, sizeof who, "peer%d", i);
+            const double a = s + i, v[6] = {sx - 1.0 + 4 * (i % 4) + 2 * std::cos(a), sy + 1.0, sz + 4.0 * (i / 4) + 2 * std::sin(a),
+                                            -2 * std::sin(a), 0.0, 2 * std::cos(a)};
+            MpWorld::peerSeen(who, i % 11, 2, v);
+        }
+        return false;
+    };
+    for (int k = 0; k < g_opt.frames; ++k) { walk(k); tick(1); }
+    std::printf("[eden-perf] peer-count {\"count\":%d}\n", MpWorld::peerCount());
+    Phase with;
+    with.timedFor(g_opt.perfSeconds, walk);
+    emit("peers", &with, -1.0);
+    g_pass.on = false;
+    if (!g_opt.headless) SDL_GL_SetSwapInterval(1);
+    return quit_to_menu() ? 0 : 1;
+}
+
 int run_perf_scenario() {
     if (!g_opt.haveAt && g_opt.perfScenario != "horizon") { g_opt.at[0] = 65536.5f; g_opt.at[1] = 60.0f; g_opt.at[2] = 65536.5f; }
     const std::string sc = g_opt.perfScenario;
-    static const char* const kKnown[] = {"menu", "still", "walk", "fly", "edit", "lamps", "water", "fire", "pause", "load", "tour", "horizon"};
+    static const char* const kKnown[] = {"menu", "still", "walk", "fly", "edit", "lamps", "water", "fire", "pause", "load", "tour", "horizon", "busy", "peers"};
     alloc_enable();
     if (std::find_if(std::begin(kKnown), std::end(kKnown), [&](const char* k) { return sc == k; }) == std::end(kKnown)) {
         std::fprintf(stderr, "[eden-perf] unknown --perf-scenario=%s\n", sc.c_str());
@@ -597,6 +771,8 @@ int run_perf_scenario() {
     if (sc == "load") return run_load_scenario();
     if (sc == "tour") return run_tour_scenario();
     if (sc == "horizon") return run_horizon_scenario();
+    if (sc == "busy") return run_busy_scenario();
+    if (sc == "peers") return run_peers_scenario();
     if (sc == "menu") {
         Phase m;
         begin("menu");

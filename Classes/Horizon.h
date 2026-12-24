@@ -2,7 +2,7 @@
 //  Horizon.h
 //  RD.7: low-detail land past the resident voxel window, as 4x4-block cells in a grid round the player.
 //  The data (docs/world-and-terrain.md "The horizon grid") is Horizon.cpp's, the meshes and the draw
-//  (docs/rendering.md "The horizon") HorizonDraw.cpp's. Settings > Video > Horizon turns it on (--horizon= overrides).
+//  (docs/rendering.md "The horizon") HorizonDraw.cpp's. Settings > Experiments > Horizon turns it on (--horizon= overrides).
 //  Main thread only.
 //
 #ifndef Eden_Horizon_h
@@ -104,7 +104,7 @@ struct Vert { int16_t x, y, z, pad; uint8_t c[4]; };                     // bloc
 // The one colour a block face shows from afar: the mesher's vertex colour times its tile's average.
 class Palette {
 public:
-    void build();   // reads the two atlases, or the open world's when a mod pack placed tiles in them
+    void build(int atlas);   // 0 or 1: reads that atlas, or the open world's when a mod pack placed tiles in it
     void colour(int type, int paint, Face face, uint8_t out[3]) const;
 
 private:
@@ -145,6 +145,8 @@ struct PatchInfo {   // --horizon-selftest's view of a patch
 class Land {
 public:
     void open(int reachBlocks, int cx, int cz);
+    // One atlas a call, a PNG decode each; false once both are in. No update() before that.
+    bool loadAtlas();
     void centre(int cx, int cz);                    // the grid moved: patches out of reach are freed, new ones wait
     void close();                                   // frees the buffers (not a destructor: GL may be gone by then)
     void changed(int cx, int cz);                   // a column's cells were replaced
@@ -176,6 +178,7 @@ private:
     int reach_ = 0, x_ = 0, z_ = 0;
     bool built_ = false;
     Palette pal_;
+    int atlases_ = 0;                    // how many of the two pal_ has read
     std::vector<Patch> patches_;         // nearest first
     Mesh mesh_;                          // scratch
     std::vector<Vert> apron_, apronTris_;   // per frame
@@ -201,7 +204,9 @@ extern double (*g_clock)();  // the budget's clock in ms (--horizon-selftest swa
 // World::update, after the frame's streaming, saving and meshing. Opens the grid round the player when the mode is
 // on (never in a multiplayer session: the client has no copy of the server's land), follows the player, and within
 // the budget meshes the patches whose columns are in and then fills the grid: generator columns first, then the
-// columns the world has saved, each nearest first. At least one unit of work a frame. Off holds no memory.
+// columns the world has saved, each nearest first. At least one unit of work a frame (a column, or a run of them
+// that needs nothing). The first three frames after opening only decode a PNG each: the default map, then the two
+// atlases. Off holds no memory.
 void update();
 void close();                // the world is being left
 bool active();               // a grid is held

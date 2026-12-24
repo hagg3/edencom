@@ -137,13 +137,14 @@ session both are no-ops ([networking.md](networking.md) "The live world").
 3. `UpdateModels` (creatures) unless dead or `CREATURES_ON==false`.
 4. `player->preupdate` — **this is where input is processed and blocks are edited**.
 5. `effects->update`.
+5a. `UseAction::update()`: finds what the player could use and does it if asked ([player-input-camera.md](player-input-camera.md) "Use").
 5b. **`CmdScript::update(etime)` — not stock (D.4c, 2026-10-10):** command-block scripts resume their
    `wait`s and `@step`/`@near`/`@timer` triggers fire. Their edits go through `updateChunks` like a
-   build, so they land before this frame's meshing (edit-before-mesh). A tap on a command block runs
-   its script earlier, inside step 4's input processing. `Terrain::unloadTerrain` (exit, warp, the
+   build, so they land before this frame's meshing (edit-before-mesh). Using a command block runs
+   its script in step 5a. `Terrain::unloadTerrain` (exit, warp, the
    `do_reload` path — never ordinary streaming) calls `CmdScript::reset()`: no run survives it.
    Console jobs (C.1, [console.md](console.md): typed lines still waiting) resume here too;
-   `CmdScript::runLine` executes a line at once, in the input phase like a tap.
+   `CmdScript::runLine` executes a line at once, in the input phase.
 5c. **`MpWorld::update(etime)` — not stock (MP.3b, 2026-10-17):** a multiplayer session's queued world
    events (`SNAPZ`, `ACTION`, `SIGNP`) in server order, into the overlay and the resident window
    (`Terrain::setCellState`), under a 2 ms / 24-chunk budget, plus reconcile. After this frame's local
@@ -157,7 +158,7 @@ session both are no-ops ([networking.md](networking.md) "The live world").
    starts only if it committed (QA.5, docs/save-load.md "When a save fails").
    Each chunk it re-meshes is uploaded (`prepareVBO`, GL, main thread only) right after its own
    `rebuild2()`, so a chunk never waits between mesh and upload (pass timer `u_upload`, nested in `u_mesh`).
-7. `horizon::update()` — follows the player, builds the horizon's patch meshes and fills its grid within its budget (world-and-terrain.md "The horizon grid"); returns at
+7. `horizon::update()` — follows the player, builds the horizon's patch meshes and fills its grid within its budget (its first three frames decode one PNG each) (world-and-terrain.md "The horizon grid"); returns at
    once while it is off.
 
 ### render() in PLAY mode (`World::renderFrame`)

@@ -1882,9 +1882,9 @@ int run_ui_selftest() {
         // SX.6: on the title screen the This world rows (scope 1) are out, their placeholder heading (2) in
         for (int i = 0; i < eden_settings_count(); ++i) if (!eden_settings_native_hidden(i) && eden_settings_scope(i) != 1) shown++;
         std::snprintf(detail, sizeof(detail), "%d tabs, %d rows on them, %d rows shown", sm->tabCount(), rows, shown);
-        check(sm->tabCount() == 10 && sm->railTabCount() == 7 && rows == shown && sm->tabRowCount(3) == 0 &&
+        check(sm->tabCount() == 11 && sm->railTabCount() == 7 && rows == shown && sm->tabRowCount(3) == 0 &&
               sm->rowHint("world_time") == nullptr && sm->rowHint("heading_world_none") != nullptr,
-              "settings has 7 rail tabs + 3 sub-pages, every native row in scope on one (no world: This world placeholder)", detail);
+              "settings has 7 rail tabs + 4 sub-pages, every native row in scope on one (no world: This world placeholder)", detail);
     }
     {   // SX.1: a sub-page's titlebar Back and Escape go up to the parent tab; on a tab they close the screen
         const int rail = sm->railTabCount();
@@ -1991,25 +1991,23 @@ int run_ui_selftest() {
         const float highD = 6.0f;                              // radius 10 (P.4 decision 6)
         const float lowS = 0.0f;                               // Low is 50% on iOS (FT.16)
         const float defD = 5.0f;                               // Default: radius 9
-        const float highH = 1.0f, defH = 0.0f;                 // RD.7f: Near / Off
 #else
         const float highD = 8.0f;                              // radius 16 (kRenderRadius[8])
         const float lowS = 1.0f;                               // 75%
         const float defD = 7.0f;                               // Default: radius 12 (RD.4)
-        const float highH = 2.0f, defH = 1.0f;                 // RD.7f: Far / Near
 #endif
         bool ok = iP >= 0 && iD >= 0 && iS >= 0 && iH >= 0 && settings_index("view_distance") < 0;
+        // The horizon is an experiment: no preset touches it, and turning it on leaves the preset alone.
         auto horizonIs = [&](float v) { return eden_settings_get(iH) == v && (float)horizon::g_mode == v; };
         if (ok) {
             eden_settings_set(iP, 1.0f);                       // Low
-            ok = eden_settings_get(iD) == 1.0f && eden_settings_get(iS) == lowS && eden_settings_get(iP) == 1.0f && horizonIs(0.0f);
+            ok = eden_settings_get(iD) == 1.0f && eden_settings_get(iS) == lowS && eden_settings_get(iP) == 1.0f && horizonIs(h0);
             eden_settings_set(iP, 3.0f);                       // High: the larger window
-            ok = ok && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f && horizonIs(highH);
+            ok = ok && eden_settings_get(iD) == highD && eden_settings_get(iP) == 3.0f && horizonIs(h0);
             eden_settings_set(iP, 2.0f);                       // Default restores the default radius
-            ok = ok && eden_settings_get(iD) == defD && eden_settings_get(iP) == 2.0f && horizonIs(defH);
-            eden_settings_set(iH, defH == 0.0f ? 2.0f : 0.0f); // RD.7f: the horizon by hand -> Custom
-            ok = ok && eden_settings_get(iP) == 0.0f;
-            eden_settings_set(iP, 2.0f);
+            ok = ok && eden_settings_get(iD) == defD && eden_settings_get(iP) == 2.0f && horizonIs(h0);
+            eden_settings_set(iH, 2.0f);
+            ok = ok && eden_settings_get(iP) == 2.0f && horizonIs(2.0f);
             eden_settings_set(iD, 2.0f);                       // the radius by hand -> Custom
             ok = ok && eden_settings_get(iP) == 0.0f;
             eden_settings_set(iD, d0); eden_settings_set(iS, s0); eden_settings_set(iH, h0); eden_settings_set(iP, p0);

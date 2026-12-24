@@ -301,14 +301,11 @@ void Graphics::beginTerrain(){
     applyHeightFog();   // AT.5: before the x0.25 below (the plane is the camera's view)
 	R::mv().push();
 	R::mv().scale(.25f,.25f,.25f);
-	//glEnable(GL_ALPHA_TEST);
-	//glAlphaFunc(GL_GREATER, 0.50f);
 	
 }
 // Closes beginTerrain (and Terrain::render2's own opening). The stock code also left blend off for the
 // HUD after it: the pen's (G.5b-7; its fog, colour-array and buffer lines fed only the shim).
 void Graphics::endTerrain(){
-	//glDisable(GL_ALPHA_TEST);
     R::mv().pop();
     R::fogOff();
     R::heightFogOff();   // AT.5
@@ -324,7 +321,6 @@ void Graphics::endHud(){
     
    
     
-	//glEnable(GL_LIGHTING);	
 	R::end2D();
 	
 }
@@ -345,7 +341,6 @@ void Graphics::beginHud(){
 	Pen::depthTest(false);   
     Pen::blend(true);
     Pen::blendFunc(R::B_ONE);
-	//glDisableClientState(GL_NORMAL_ARRAY);
 }
 
 // The vertical FOV setting. On web gluPerspective is intercepted by --wrap and fed this same
@@ -355,9 +350,7 @@ void Graphics::beginHud(){
 extern float eden_fov_degrees;
 
 void Graphics::prepareScene(){
-	//glClearColor(.29f, .65f, .79f, 1.0f);
 	R::clear(false, true);
-	//glClear();
     // G.5b-6: gluPerspective's matrix (project.c, the same double math), straight onto R::proj().
     R::proj().loadIdentity();
     {

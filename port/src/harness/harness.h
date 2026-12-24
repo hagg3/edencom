@@ -263,6 +263,7 @@ struct Options {
     int  cycles = 8;                     // --leak-probe / --rejoin-selftest: load/quit cycles in one process
     int  winW = 0, winH = 0;             // --window=WxH: 0 means the built-in default (16:9)
     bool touchProfile = false;           // --touch-profile: pretend to be a touchscreen
+    bool padInUse = false;               // --pad-in-use: as if a controller was the last input used
     float safeL = 0, safeT = 0, safeR = 0, safeB = 0;   // --safe-area=L,T,R,B (window points); I.0 overlay
     std::string docs;
     std::string bundle;
@@ -475,6 +476,7 @@ using g_perf::run_perf_probe;
 using g_weather::run_weather_selftest;
 namespace g_small { int run_smallblocks_selftest(); }   // MB.2
 using g_small::run_smallblocks_selftest;
+namespace g_doors { int run_door_selftest(); }   // USE.3
 namespace g_horizon { int run_horizon_selftest(); int run_horizon_shot(); }   // RD.7b, RD.7c
 using g_horizon::run_horizon_selftest;
 using g_horizon::run_horizon_shot;
@@ -549,6 +551,8 @@ bool tick_until(Pred pred, int timeoutFrames, const char* what) {
 }
 
 // ---- cross-group helpers (each lives in the named group's file) ----
+namespace g_input { void face_from(float x, float y, float z, float dist); }   // stand `dist` south (+z) of a point and look at it
+using g_input::face_from;
 namespace g_ui { void ui_pointer(int phase, float x, float yUp); void ui_tap(float x, float yUp); void ui_tap_rect(CGRect r);
                  void push_text(const char* utf8); void push_tap_key(SDL_Scancode sc); bool read_file(const std::string& path, std::vector<unsigned char>* out);
                  void ui_menu_to(bool home); }

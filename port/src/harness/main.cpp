@@ -88,8 +88,8 @@
 //                        20 s run streaming keeps up with (run at --radius=9 and --radius=16).
 //   --gamepad-selftest   Stage 2: attaches an SDL VIRTUAL gamepad, drives its sticks/buttons, and
 //                        asserts the engine moved — so it needs no physical controller and runs
-//                        headless. Also: menu and picker buttons, held buttons on unplug, a second pad
-//                        taking over; gates.sh runs it again with --touch-profile. Native counterpart of web-port-final:web/tools/headless-gamepad-test.js.
+//                        headless. Also: every menu by highlight (reach each control, leave with B), picker buttons, held buttons on unplug, a second pad
+//                        taking over, and the input in use (ring, touch controls, pause on disconnect); gates.sh runs it again with --touch-profile. Native counterpart of web-port-final:web/tools/headless-gamepad-test.js.
 //   --load-fail-selftest QA.6: a world whose file-header CRC is flipped is refused (status bar says why), and
 //                        the next, good world in the same process reaches PLAY.
 //   --save-fail-selftest QA.5: a save that fails (RLIMIT_FSIZE at the file's size, SIGXFSZ ignored: EFBIG,
@@ -124,6 +124,7 @@
 //                        OPT.4: --perf-scenario=load (the world opened three times, every frame of the load kept) and
 //                        =tour (one tagged play session) end with the worst 1 % of frames and the pass that owns each
 //                        (port/tools/perf-tour-table.py); EDEN_PERF_ALLOC=1 adds malloc counts per frame (macOS).
+//                        EFF.2: --perf-scenario=busy (a built site with every object kind) and peers (16 multiplayer peers).
 //                        RD.7e: --perf-scenario=horizon --horizon=near|far times the horizon's fill and backfill.
 //   --rejoin-selftest[=N] X.32: N (default 8) enter/leave cycles of one world (weather + atmosphere on), then
 //                        at the menu each time: R::'s texture ledger saw no STALE texDestroy, and the UI icon
@@ -432,6 +433,7 @@
 // its own harness::g_<group> namespace) and harness.h (the includes, externs and the declarations they share).
 
 #include "harness.h"
+#include "../seam/ActiveInput.h"
 #ifndef _WIN32
 #include <signal.h>
 #endif
@@ -611,6 +613,7 @@ static const char* const kModeHelp[][2] = {
     {"--convert64-selftest", "the 256-high to 64-high world converter (convertWorldTo64)"},
     {"--creature-selftest", "creature models load, pose and skin"},
     {"--display-selftest", "display profiles, UI scale and letterboxing"},
+    {"--door-selftest", "doors: shut ones block, open ones stay open, creatures, sessions"},
     {"--emod-selftest", "the .emod container and the streaming converter"},
     {"--empty-bit-selftest", "edits inside an all-air chunk"},
     {"--evict-selftest", "ring streaming: evict-save, node dropping, autosave"},
@@ -679,6 +682,7 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--gamepad-selftest")) { g_opt.mode = "gamepad-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--touch-selftest")) { g_opt.mode = "touch-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--look-selftest"))  { g_opt.mode = "look-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--door-selftest"))  { g_opt.mode = "door-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--fly-selftest"))   { g_opt.mode = "fly-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--look-trace"))     eden_look_trace_enable(1);
         else if (starts_with(a, "--fly-mutate="))     g_opt.flyMutate = a + 13;
@@ -892,6 +896,7 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--world="))          g_opt.world = a + 8;
         else if (starts_with(a, "--frames="))         g_opt.frames = atoi(a + 9);
         else if (!std::strcmp(a, "--touch-profile")) g_opt.touchProfile = true;
+        else if (!std::strcmp(a, "--pad-in-use")) g_opt.padInUse = true;
         else if (starts_with(a, "--safe-area=")) {
             float l = 0, t = 0, r = 0, b = 0;
             if (sscanf(a + 12, "%f,%f,%f,%f", &l, &t, &r, &b) == 4) {
@@ -1210,6 +1215,7 @@ static int eden_main_after_args(int argc, char** argv) {
     eden_set_detected_touch(g_opt.touchProfile ? 1 : 0);
     if (g_opt.touchProfile) eden_test_force_touch_input();  // I.0: a saved input_mode must not undo the preview (in-process only)
 #endif
+    if (g_opt.padInUse) eden_debug_set_active_input(EDEN_INPUT_PAD);   // PAD.3: the pad's look in --shot, with no pad
     settings_pump();                // may be too early (needs menu->settings); tick() retries
 
     int rc = 0;
@@ -1263,6 +1269,7 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "gamepad-selftest")) rc = run_gamepad_selftest();
         else if (!std::strcmp(g_opt.mode, "touch-selftest")) rc = run_touch_selftest();
         else if (!std::strcmp(g_opt.mode, "look-selftest")) rc = run_look_selftest();
+        else if (!std::strcmp(g_opt.mode, "door-selftest")) rc = harness::g_doors::run_door_selftest();
         else if (!std::strcmp(g_opt.mode, "fly-selftest")) rc = run_fly_selftest();
         else if (!std::strcmp(g_opt.mode, "empty-bit-selftest")) rc = run_empty_bit_selftest();
         else if (!std::strcmp(g_opt.mode, "newblocks-selftest")) rc = run_newblocks_selftest();

@@ -1,29 +1,39 @@
 # Beta 0.9
 
-## New
-- **See much farther:** *Settings > Video > Horizon* draws simple, far-off land past your render distance, out to 512 (Near) or 1024 (Far) blocks. It's Near to start with on computers and newer iPhones and iPads, off on older ones, and works at once, but not in multiplayer.
-- **New look for every menu:** Home, My Worlds, New World, Settings, Get Worlds, Multiplayer, Mods, pop-ups and the pause menu share one design, with sharper text and more on screen.
-- **Same size everywhere:** menus are the same physical size on every phone, tablet and window. On a computer, *UI scale* now picks a size to suit the window (and shows which), with a new 175% step to choose.
-- **Lists scroll like a phone's:** drag and flick on touch, wheel or bar with a mouse.
-- **My Worlds shows the selected world:** its photo, type, height and file size, with a big Play button.
-- **Get Worlds:** search sits on top of the list, and "Load more worlds" is its last row, with a wide Download button under the chosen world.
+## UI overhaul
+- **New look for every menu** with sharper text, denser layout and visual consistency.
+- **Smooth list scrolling** drag and flick on touch, wheel or bar with a mouse.
 - **Multiplayer:** a Suggested tab with the busiest servers, and an arrow on each server for its details.
-- **Simpler settings:** options show side by side, open as a list, or slide between steps, instead of one at a time with arrows.
-- **Pause menu:** Resume on top, everything else in two columns. The crosshair no longer shows over it.
-- **Pop-ups:** Cancel is always on the left, and long messages wrap to fit.
 - **Easier page arrows** in the block picker on small screens.
-- **Clearer photos at high render distances:** taking a photo now thins the fog at every setting. At 12 and 16 it used to do little or make it thicker.
-- **Mod menus** get the new look too: short lists of choices show side by side, longer ones open as a list, and there's a new `rotate-cw` icon.
-- **Raising render distance now says what to do:** if you raise it inside a world, a pop-up on leaving Settings asks you to reopen the world.
 
-## Controller
-- **The left stick now walks on iPhone and iPad.**
-- **B goes back** in menus, the pause menu and the block and colour pickers. Start and Back work there too.
-- **Other buttons no longer press hidden things** while a menu is open.
-- **No more stuck buttons:** jump ends when you let go of A, and unplugging a controller lets go of everything it held. A second connected controller takes over.
-- **Mining or building at nothing keeps your tool,** with a controller or a mouse.
+
+- **Use:** command blocks and usable mod blocks now have their own action. (E on PC; X on a controller; floating button on touch). Block picker is now Q on PC.
+- **Building no longer presses command blocks:** a build tap on one now places a block against it.
+- **Doors open on command** look at a door within 3 blocks and press *Use* to open or close it.
+
+## Improvements
+- **New title music:** "Ether Vox" by Kevin MacLeod.
+- **Clearer photos at high render distances:** taking a photo now thins the fog at every setting.
+- **Fixed ramps feeling jerky:** the view no longer sinks while you walk up or down a ramp. Small-block steps keep their smoothing.
+
+## Controller support overhaul
+- **New default button layout** 
+- **Ability to remap buttons in settings** 
+- **Tool wheel:** D-pad down opens a radial menu so you can choose between paint mode, build mode, or between block sizes if you have small blocks enabled.
+- **Double-tap A to fly** when *Allow fly* is on, and again to stop.
+- **Independent X Y speeds and and Invert look setting**
+- **Smart controls switching:** touch only buttons hide when controller is being used, and show when screen is touched.
+- **Losing your controller pauses the game** and says so.
+- **Support for controller when browsing menus** 
+- **Floating hint bar with glyphs matching your controller** 
+- **Vibration:** the controller shakes when you break a block, get hurt or stand near an explosion.
+- **Easier aiming:** turning slows a little as the crosshair reaches a new block. *Aim slowdown* turns it off.
+
+## Experimental
+- **See much farther:** *Settings > Experiments > Horizon* draws simple, far-off land past your render distance, like the Minecraft mod Distant Horizons.
 
 ## Performance
+- **Much smoother with lots of doors in view:** they no longer make the graphics driver wait every frame. In a world with about a thousand doors, flowers and portals nearby, frames on a Mac got about four times faster.
 - **Smoother teleports on slower devices:** the first moments after a teleport no longer save, load and build terrain all in one long frame.
 
 # Beta 0.8

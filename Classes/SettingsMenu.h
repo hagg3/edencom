@@ -37,11 +37,12 @@ public:
     // Stage 5.5: open on the first tab of Settings proper — not on whatever child or tab a
     // previous visit left behind. The in-game pause menu calls this as it opens the screen.
     void resetView();
-    // U.3: Escape. Cancels an armed key capture, else closes the whole screen (as Back does).
+    // U.3: Escape. Cancels an armed key or button capture, else closes the whole screen (as Back does).
     void back();
     CGRect backRect() const { return m_back.rect(); }   // --ui-selftest: the titlebar's Back
     CGRect defaultsRect() const { return m_defaults.rect(); }   // the Keys tab's Defaults
     bool keyRect(int keybind, CGRect* r);              // Keys tab: that action's key button
+    bool padRect(int padbind, CGRect* r);              // Controller page: that action's button
     // Harness entry points: --shot captures every tab, and --ui-selftest asks where a row's control
     // is (showRow switches to that row's tab, scrolls it into view and returns the control's
     // rect in point space) instead of hard-coding a layout. The Keys tab has no settings
@@ -72,6 +73,7 @@ public:
 private:
     void build();                      // kSettings[] rows -> tabs, once
     void selectTab(int t);             // switch tab: reset scroll, rebuild that tab's labels
+    void showAndHighlight(int k);
     bool upLevel();                    // SX.1: from a radio page or sub-page, up one level; false on a tab
     void showChoice(int si);           // UI.24: settings row si's radio page, over the current view
     int  listRow(int si) const;        // the list row showing settings row si, -1 none
@@ -82,6 +84,8 @@ private:
     void editText(int k);              // MP.8: the Matchmakers prompt
     static void textPromptCb(int chosen, const char* text);
     bool rowMuted(int k) const;        // its parent toggle is off
+    bool capturing() const;            // waiting for a key (Keys) or a controller button (Controller page)
+    void cancelCapture();
 
     bool m_built;
     int  m_builtWorld;                 // SX.6: world in play when build() ran (-1 never); a change rebuilds
@@ -100,6 +104,8 @@ private:
     int  m_choice;                     // UI.24: the settings row whose radio page is shown, -1 none
     int  m_choiceFirst;                // the list row of option 0 on it (a hint line may sit above)
     std::vector<int> m_si;             // list row k's kSettings[] index, -1 for a line of the screen's own
+    std::vector<int> m_pad;            // list row k's controller action (eden_padbind_*), -1 for the rest
+    GLW::Label m_padCapture;           // "Press a button"
     CGRect m_panel, m_content;
     float  m_titleY;
     float  m_builtU;                   // osPt(1) the labels were built at; a change rebuilds them

@@ -297,7 +297,7 @@ void ServerListMenu::layout(){
     { std::vector<GLW::Button*> hb; hb.push_back(&m_emptyAdd); spreadHits(hb); }
 
     // The Connecting window: an alert, centred in the safe rect, its height set in render.
-    const CGRect safe=safeRect();
+    const CGRect safe=menuRect();
     const float cw=std::min(osPt(276),(float)safe.size.width-osPt(6)*2.0f);
     m_cPanel.size.width=cw;
     m_cPanel.origin.x=safe.origin.x+(safe.size.width-cw)*0.5f;
@@ -682,9 +682,11 @@ void ServerListMenu::render(){
     if(m_connecting){
         // Over the menu backdrop, not the list (UI plan §6).
         Focus::screen(&m_cancel,&m_cancel);   // UX.7: its own owner, so the list's focus does not carry over
+        Focus::hint(Focus::PAD_B,"Cancel");
         renderConnecting();
     }else{
         Focus::screen(this,&m_join);   // UX.7: Return = Join
+        Focus::hint(Focus::PAD_X,"Add server",&m_add);
         fill(CGRectMake(0,0,SCREEN_WIDTH,SCREEN_HEIGHT),kScrim);
         bevel(m_panel,BEVEL_WINDOW);
         titlebarFace(m_panel);
