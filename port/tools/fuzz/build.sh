@@ -11,9 +11,9 @@ F="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sani
 I="-IClasses -Iport/src/shim/foundation -Iport/src/shim/vendor -Iport/src/net -Iport/src/shim/vendor/zstd"
 [ -f "$B/zstd.o" ] || $CC -O2 -g -fsanitize=address -c port/src/shim/vendor/zstd/zstd.c -o "$B/zstd.o"
 for s in Classes/EdenWorldStore.cpp Classes/EdenWorldSource.cpp Classes/ZipReader.cpp Classes/Json.cpp port/src/net/Snapz.cpp \
-         port/src/shim/foundation/eden_fs.cpp port/src/shim/foundation/platform_shims.cpp; do
+         port/src/shim/foundation/eden_fs.cpp port/src/shim/foundation/platform_shims.cpp Classes/StrUtil.cpp; do
   o=$B/$(basename $s .cpp).o; [ "$o" -nt "$s" ] || $CXX -std=c++17 $F $I -c $s -o "$o"; done
 $CXX -std=c++17 $F $I $S/fz_json.cpp "$B/Json.o" $L -o "$B/fz_json"
 $CXX -std=c++17 $F $I $S/fz_net.cpp "$B/Snapz.o" $L -o "$B/fz_net"
-$CXX -std=c++17 $F $I $S/fz_emod.cpp "$B/EdenWorldStore.o" "$B/eden_fs.o" "$B/platform_shims.o" "$B/zstd.o" $L -o "$B/fz_emod"
-$CXX -std=c++17 $F $I $S/fz_eden.cpp "$B/EdenWorldSource.o" "$B/ZipReader.o" "$B/EdenWorldStore.o" "$B/eden_fs.o" "$B/platform_shims.o" "$B/zstd.o" $L -o "$B/fz_eden"
+$CXX -std=c++17 $F $I $S/fz_emod.cpp "$B/EdenWorldStore.o" "$B/StrUtil.o" "$B/eden_fs.o" "$B/platform_shims.o" "$B/zstd.o" $L -o "$B/fz_emod"
+$CXX -std=c++17 $F $I $S/fz_eden.cpp "$B/EdenWorldSource.o" "$B/ZipReader.o" "$B/EdenWorldStore.o" "$B/StrUtil.o" "$B/eden_fs.o" "$B/platform_shims.o" "$B/zstd.o" $L -o "$B/fz_eden"
