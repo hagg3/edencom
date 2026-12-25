@@ -34,6 +34,7 @@ struct Row {
     int type = R_HEADING;
     std::string id, label, hint, detail, action;
     int icon = -1;                          // UIIcons.h id (R_ROW), -1 = none
+    float pictureH = 0;                     // R_ROW, the game's own screens: RowList's, filled by setPicture()
     bool danger = false, enabled = true;
     bool on = false;                        // R_TOGGLE
     double min = 0, max = 1, step = 1, value = 0;   // R_SLIDER
@@ -41,7 +42,11 @@ struct Row {
     int choice = 0;                         // R_CHOICE, 0-based (Lua sees 1-based)
 };
 struct Tab { std::string id, label; int icon = -1; std::vector<Row> rows; };
-struct Spec { std::string id, title, pack; std::vector<Tab> tabs; };
+struct Spec {
+    std::string id, title, pack;
+    std::vector<Tab> tabs;
+    void (*pressed)(int row) = nullptr;     // a screen of the game's own (PrefabMenu, one tab of rows and buttons): not ModScript's
+};
 }
 
 namespace ModMenuScreen {
@@ -53,6 +58,7 @@ bool isOpen();
 int  serial();                       // the open menu's (0 = none)
 void setRow(int tab, int row, const ModMenu::Row& r);
 void showTab(int tab);
+void setPicture(int row, unsigned tex);   // the shown tab's
 int  tab();
 
 // The engine's side.

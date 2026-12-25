@@ -70,6 +70,8 @@ int idOf(const std::string& name);
 // NULL when unassigned (or not a local id).
 const char* nameOf(int id);
 bool assigned(int id);
+// The stock block and paint the palette keeps for an assigned id, whether or not its definition is loaded.
+bool fallbackOf(int id, uint8_t* type, uint8_t* paint);
 // Placeholder test: a local byte drawing as the missing block (unassigned, or its def not loaded).
 bool missing(int id);
 // The lowest free id for a name whose definition is loaded (or its existing id). -1 and `why`:

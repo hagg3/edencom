@@ -1,7 +1,8 @@
 # Mod scripts (Lua) — *Emod only*
 
 K.4 (2026-11-03). Code: `Classes/ModScript.{h,cpp}`
-(the runtime), `CmdScript::runNow` (the back end every world edit goes through), the vendored Lua 5.4.9 in
+(the runtime: Lua states, budgets, coroutines, sandbox, events), `ModScriptApi.cpp` (`eden.*`), `ModScriptStore.cpp`
+(`eden.store`), `ModScriptUi.cpp` (dialogs, menus, the Mods page), `ModScriptInternal.h` (what those four share), `CmdScript::runNow` (the back end every world edit goes through), the vendored Lua 5.4.9 in
 `port/src/shim/vendor/lua/` (`port/tools/vendor-lua.sh`). Gate: `eden_native --lua-selftest --docs=<fresh>`
 (`port/src/harness/mode_lua.cpp`; `--lua-mutate=hook|sandbox|loadearly|caperror|usefilter|signnocache|storenotdirty` must fail it).
 
@@ -118,7 +119,7 @@ any other (`setCell` refuses bedrock, door and portal halves), while `explode` r
 | `eden.store.keys()` | an array of this pack's keys, in byte order | — | 2 |
 | `eden.pack`, `eden.version` | the pack id, `2` | — | 1 |
 
-**Editor support and a checker (K.8-8).** [`docs/eden-api.lua`](eden-api.lua) is a LuaLS stub file for `eden.*` (point `Lua.workspace.library` at it for completion and hover). It is generated: `eden_native --lua-api-dump > docs/eden-api.lua`, and CI fails when it drifts or when an API function has no doc line (`kApiDocs` in `Classes/ModScript.cpp`; the wrappers of the block verbs take theirs from their `kVerbs` row in `Classes/CmdScript.cpp`, and the dump lists them first). `eden_native --check-pack=DIR` validates a pack folder the way the loader does, adds a Lua syntax check of every script (`file:line: message`), prints the lines and exits 1 on any error (warnings alone exit 0).
+**Editor support and a checker (K.8-8).** [`docs/eden-api.lua`](eden-api.lua) is a LuaLS stub file for `eden.*` (point `Lua.workspace.library` at it for completion and hover). It is generated: `eden_native --lua-api-dump > docs/eden-api.lua`, and CI fails when it drifts or when an API function has no doc line (`kApiDocs` in `Classes/ModScriptApi.cpp`; the wrappers of the block verbs take theirs from their `kVerbs` row in `Classes/CmdScript.cpp`, and the dump lists them first). `eden_native --check-pack=DIR` validates a pack folder the way the loader does, adds a Lua syntax check of every script (`file:line: message`), prints the lines and exits 1 on any error (warnings alone exit 0).
 
 Blocks are names (`stone`, `eden:stone`, `mypack:jelly`) or numbers, like the verbs. A mod block with no byte in
 this world yet gets one at its first placement (`BlockRegistry::acquire`, flagging the world, like the console).
@@ -235,7 +236,7 @@ local m = eden.menu{
 
 Each pack has a key-value store **per world**, saved in the world's `.emod` as record 13 `MOD_DATA`
 (`docs/emod-file-format.md`) in the same commit as its blocks, so a crash never leaves the two disagreeing. It
-lives in the host (`ModScript.cpp`), not the Lua state, so it survives `scripts reload` and a warp; it is loaded
+lives in the host (`ModScriptStore.cpp`), not the Lua state, so it survives `scripts reload` and a warp; it is loaded
 when the world opens (`FileManager::finishLoadOnMain`) and dropped when it closes. A set marks it dirty and the
 bytes go out with the next save of any kind (autosave, background save, warp, exit), so keep state there as it
 changes rather than at exit. A multiplayer session has none (no pack loads there).
@@ -320,7 +321,7 @@ in a first script to keep the handlers and call them from an `eden.command`.
 ## Implementation notes (for engine work)
 
 - Lua is compiled as **C++** (`lua_onefile.cpp` includes the 27 `.c` files), so a Lua error is a C++ exception
-  and a C function in `ModScript.cpp` that raises one still runs its destructors. Never include `lua.hpp`
+  and a C function in `ModScript*.cpp` that raises one still runs its destructors. Never include `lua.hpp`
   (`extern "C"` would not link).
 - No Lua call that can allocate runs outside `lua_resume` or `protect()` (a `lua_pcall`'d trampoline): an
   unprotected error would reach Lua's panic, which aborts. What the host reads back after a resume is read without

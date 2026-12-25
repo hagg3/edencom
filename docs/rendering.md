@@ -89,8 +89,8 @@ texture), `setFogColor`/`applyWorldFog` (G.5b-6: the fog colour Terrain sets, ke
 `RenderModels` uses `applyWorldFog` too since G.5b-7),
 `beginHud/endHud` and `prepareMenu/endMenu` (ortho 2D, on `R::begin2D`/`R::end2D` since G.5b-1), `setZFAR` (also re-derives the
 linear fog band: start `ZFAR-ZFAR/1.6`, end `ZFAR-30`). Fog color tracks sky color
-(`Terrain::update`). `setZFAR` ignores its argument: it picks a per-tier value (`LOW_MEM_DEVICE` 90,
-`LOW_GRAPHICS` 115, else 145; the port never sets either flag, so it is 145 on every device) and passes it
+(`Terrain::update`). `setZFAR` ignores its argument: it picks a per-tier value (`LOW_GRAPHICS` 115,
+else 145; the port never sets the flag, so it is 145 on every device) and passes it
 through `Graphics::viewDistanceZFAR`, which follows the **Render distance** setting (`render_radius`,
 [world-and-terrain.md](world-and-terrain.md) "Runtime window radius"). The far plane is `ZFAR-25` (the horizon's reach while [the horizon](#the-horizon) draws), so ZFAR =
 blocks + 25, and blocks are capped at the meshed radius `(R−1)·16−8` (120 at the default radius 9: the old
@@ -112,8 +112,7 @@ were all ZFAR 145, so nothing else moved.)
 shortcut that writes `render_radius`, `render_scale` and `atmosphere` — Low = radius 5 + 75% (50% on iOS since
 FT.16), Default = radius 9 + 100% (the pre-B.8 look; on iOS the device default, 75% on Air 2-class hardware),
 High = radius 16 on desktop, 10 on iOS (P.4 decision 6; T.B16 measured R10/R12 on the Air 2), 100%. Moving any
-knob by hand sets the preset to Custom. It does not touch `LOW_MEM_DEVICE`/`LOW_GRAPHICS`: those pick resources at
-load time and are not switchable mid-session.
+knob by hand sets the preset to Custom. It does not touch `LOW_GRAPHICS`, which is not switchable mid-session.
 
 ## Chunk meshing — `TerrainChunk::rebuild2()` ("here be dragons")
 
@@ -466,7 +465,7 @@ time becomes an upper bound that includes its own GPU work.
   leaves. `render` is the play branch only, so a GL dialog drawn over it is not counted. On the update side `u_mesh`
   (all of `Terrain::prepareAndLoadGeometry`) contains `u_upload`, `u_stream` (`Terrain::landColumn`: evict-save,
   read, decode and publish one column; column streaming happens here, not in `u_terrain`, which is fire, liquids
-  and autosave) and `u_light` (`light_syncLandedColumns`). `u_horizon` is `horizon::update`, beside `u_mesh`.
+  and autosave) and `u_light` (`light_syncLandedColumns`, `light_relightSlice`). `u_horizon` is `horizon::update`, beside `u_mesh`.
 - **One draw per chunk per pass, not six.** The opaque loop draws one span of the shared quad list per chunk
   (the face buckets the camera can see, and any culled ones between them), so `r_chunks.draws` is the number of chunks drawn. On the Mac, at
   the three `--pass-probe` poses: 49–80 draws, 66k–110k vertices (`WORKING/low-end-perf-audit-2026-10-12.md` §4).

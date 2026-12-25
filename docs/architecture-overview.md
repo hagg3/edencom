@@ -130,7 +130,7 @@ sequenceDiagram
 ## Engine vs. game code (summary)
 
 Roughly 60% of the lines in `Classes/` were third-party or generic (the PowerVR SDK until LG.7,
-CocosDenshion, Texture2D, a GLU port, hashmap, math/collision utilities). The
+CocosDenshion, Texture2D, a GLU port, math/collision utilities). The
 game-specific core is ~15k lines concentrated in Terrain/TerrainChunk/FileManager/
 Player/Hud/Model/Menu. A concrete separation roadmap is in
 [engine-vs-game.md](engine-vs-game.md).

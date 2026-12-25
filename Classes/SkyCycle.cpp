@@ -27,7 +27,6 @@ bool sky_isNight(){
 }
 
 void sky_requestNightRemesh(){
-    if(LOW_MEM_DEVICE)return;
     // QA.9: marks the whole window dirty and budgets the mesh pass until it has drained (TerrainStream.cpp).
     terrain_requestWindowRemesh();
 }
@@ -100,7 +99,7 @@ void update(float etime,bool paused){
     const bool eff=sky_isNight();
     if(g_watchValid&&eff!=g_watchNight&&(g_enabled||g_watchEnabled)){
         sky_requestNightRemesh();
-        if(!LOW_MEM_DEVICE)g_flips++;
+        g_flips++;
     }
     g_watchNight=eff;
     g_watchValid=true;
@@ -230,7 +229,7 @@ void worldLight(bool bakedNight,float out[3]){
 
 void blendLight(const float day[3],const float night[3],float out[3]){
     if(!g_enabled){
-        const float* src=(!LOW_MEM_DEVICE&&sky_isNight())?night:day;
+        const float* src=(sky_isNight())?night:day;
         for(int c=0;c<3;c++)out[c]=src[c];
         return;
     }

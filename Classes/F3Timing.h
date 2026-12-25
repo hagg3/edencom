@@ -30,7 +30,6 @@ struct F3State {
     double save_ms=0; int save_calls=0; int save_cols=0; double save_file_mb=0; int save_inplace=0;
     // read / decode / publish, by source
     double rd_ms=0; long rd_bytes=0; int cols_dir=0, cols_def=0, cols_gen=0, cols_empty=0;
-    double dec_ms=0;      // fmh_decodeColumnBands (default-map columns only)
     double pub_ms=0;      // band copy + blockarray mirror + addChunk (dir + default columns)
     double gen_ms=0;      // generateColumn / generateEmptyColumn
     // lighting
@@ -91,13 +90,13 @@ static inline void f3_end(bool timedOut){
     int mesh_n=s.mesh_ne_n+s.mesh_e_n;
     fprintf(stderr,
       "[F3] %s #%d%s wall=%.1fms frames=%ld | save=%.1fms(calls=%d cols=%d file=%.0fMB inplace=%d) "
-      "| read=%.1fms(%ldB dir=%d def=%d gen=%d empty=%d) decode=%.1fms publish=%.1fms gen=%.1fms "
+      "| read=%.1fms(%ldB dir=%d def=%d gen=%d empty=%d) publish=%.1fms gen=%.1fms "
       "| light=begin %.1fms(%d)+slices %.1fms(%d calls, done@frame %d, lightboxes=%d) "
       "| mesh=nonempty %d/%.1fms empty %d/%.1fms span=%ld frames (n=%d) "
       "| upload=%d/%.1fms/%ldB | frame worst=%.1fms >16.7=%d >33.3=%d | mem=%.0fMB peak(ev)=%.0fMB peak(run)=%.0fMB\n",
       s.name,s.seq,timedOut?" TIMEOUT/INTERRUPTED":"",wall,s.frames,
       s.save_ms,s.save_calls,s.save_cols,s.save_file_mb,s.save_inplace,
-      s.rd_ms,s.rd_bytes,s.cols_dir,s.cols_def,s.cols_gen,s.cols_empty,s.dec_ms,s.pub_ms,s.gen_ms,
+      s.rd_ms,s.rd_bytes,s.cols_dir,s.cols_def,s.cols_gen,s.cols_empty,s.pub_ms,s.gen_ms,
       s.lit_begin_ms,s.lit_begin_calls,s.lit_slice_ms,s.lit_slice_calls,s.lit_done_frame,s.lightboxes,
       s.mesh_ne_n,s.mesh_ne_ms,s.mesh_e_n,s.mesh_e_ms,s.mesh_first<0?0L:(s.mesh_last-s.mesh_first+1),mesh_n,
       s.up_n,s.up_ms,s.up_bytes,s.worst_frame,s.over16,s.over33,s.mem_cur_mb,s.mem_peak_ev_mb,s.mem_peak_mb);

@@ -47,6 +47,9 @@ struct ColumnCells {
 // in z-then-x order on a tie. `column` is a saved column: `bands` x 4096 type bytes then 4096 paint bytes.
 ColumnCells summarise(const uint8_t* column, int bands);
 
+// One block column's surface by the same rule (top 0 = none); lx, lz: 0..15.
+Cell surfaceOf(const uint8_t* column, int bands, int lx, int lz);
+
 // The default map's cells, from `eden-4.png` (baked by `emod.py bake-horizon`: R top, G type, B paint).
 class DefaultMap {
 public:
@@ -67,7 +70,10 @@ struct Generator {
     ClassicGen classic{};             // CLASSIC
     int height = 0;                   // CLASSIC: the world's height
     const DefaultMap* map = nullptr;  // MAP
+    Cell at(int x, int z) const;                // a world cell: block coords / kCellBlocks
     ColumnCells column(int cx, int cz) const;   // chunk-column coords
+    // The open world's. The default map's cells are loaded into `m`, which must outlive this; without them the land is empty.
+    void open(DefaultMap* m);
 };
 
 // Toroidal by chunk column: a column keeps its slot while the grid is centred near it.

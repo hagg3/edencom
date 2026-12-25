@@ -6,7 +6,7 @@
 # io, os, package (loadlib), debug, linit and the lua/luac programs are never vendored, so no build can
 # open them by accident (WORKING/mod-scripting-plan-2026-11-03.md S1). lua_onefile.cpp (Emod's, not
 # upstream's) compiles them all as ONE C++ translation unit: Lua errors become C++ exceptions, so a C
-# function in Classes/ModScript.cpp that raises one still runs its destructors.
+# function in Classes/ModScript*.cpp that raises one still runs its destructors.
 # QA.3: then applies vendor-lua-emod.patch (Emod's caps on the C loops a mod script sizes: pattern steps,
 # string.rep, table.move/insert/remove; docs/scripting.md) and stops if it doesn't apply cleanly.
 set -e

@@ -29,6 +29,23 @@ either side and stays shut, an open one lets it by; the open state over a remesh
 on the player or a creature; getting out of a shut panel; autojump and standing up at one; a creature through one; the
 session's distance rule.
 
+`--map-selftest` (headless, about 4 s) checks the map (`docs/ui.md` "The map") in a 64z and a 256z world: the same picture from the loaded area, the
+saved columns and `map.cache`; one surface built again after an edit; damaged, cut, foreign, empty and missing caches; the frame budget on a fake
+clock; the setting, key and pause button; the frozen world; drag, pinch, zoom limits; teleport onto land, water and never-saved land, refused where there
+is none; textures freed; saved places: named, renamed and deleted in the list, saved from a spot, their pins, the exact spot and view again after a
+warp and a reload, lifted out of a new block, flying in the air, the autosave, 64 at most, a newer or damaged record. `--map-mutate=forgetplaces` (a
+place is never owed to the file) must fail it. By controller: `--gamepad-selftest`. Pictures: `--shot` (`map`, `map-spot`, `map-far`, `map-place`, `map-places`).
+
+`--region-selftest` (headless, about 6 s) checks boxes of blocks (`docs/world-and-terrain.md` "Boxes of blocks") in a 64z and a 256z world: read,
+write and read again over chunk borders and the window's seam; turns and flips against `isFaceSolid`, `doorBlocks` and the portals' exits; the mesh
+against the same edit made with `setCellState`; the light against a fresh sweep, in both lamp profiles and while walking; door and portal halves
+under random masked writes; bedrock, fire, water, signs, command blocks, small blocks and the 256 a chunk, mod blocks and stand-ins; undo with a mask;
+`RegionUndo`: a chain of edits undone and redone with its trailer, cells changed since, running water, the memory limit, an area that is not loaded, the lifted player;
+Select mode: the side looked at, nudging and its limits, Clear with undo, a box too big, ended by another tool or a photo, no tools while dead, the setting off;
+prefabs: VuencEdit's files byte for byte, damaged and hostile files, the list with its dialogs and folder, one with a shape;
+refusals that change nothing; save and reopen. It prints the times of a 128³ write and of 64³ and 128³ edits with their undo, without a limit. Its lamp checks run at night, since a day mesh
+shows no lamp light. `--region-mutate=norelight`, `=clobber` (an undo writes over what was changed since) and `=prefabaxes` (prefab files in the wrong order) must fail it.
+
 `--fly-selftest` (headless, FM.2) checks noclip at a fixed 1/60 s: it prints Fly's measured cruise, then
 noclip's cruise (= `NOCLIP_SPEED`) and crisp stop, pitch steering, a wall Fly stops at and noclip passes,
 unstick out of stone vs no drop in open air, lava (noclip unhurt, Fly hurt), the y floor, and a 20 s sprint
@@ -36,6 +53,15 @@ whose own column must be resident every frame. FM.4 adds the V cycle + toast tex
 and the touch slots (hold jump/crouch = fly up/down with `m_jump` never set, fire/blocks taps leave y alone,
 the cycle button only when allowed). `--fly-mutate=move` calls `move()` in noclip again and must FAIL it
 (native.yml linux/windows). Run it at `--radius=9` and `--radius=16`.
+
+`--move-dump[=FILE]` (headless, a new world in `--docs`) is the oracle for refactors of `Player` and `Model`: one line a tick with
+the position, velocity and state of the player and of a creature of each type, over courses of ramps, corner pieces, ice, water, lava,
+ladders and vines, trampolines, doors, small blocks, portals, a low ceiling and pickups, and for the player Fly and noclip. **For a change that must not alter
+movement, write a file before and after it and `cmp` them** (one machine only: libm differs between platforms); the first differing line names
+the leg, the tick and who (`P`, or `C` and the creature type). It is fixed-step and seeded, and calls `Player::setSpeed` itself, since the
+keyboard path scales a walk by the measured frame time. It fails if the courses stop reaching a kind of movement they exist for. Not covered:
+sounds and ambience, touches (`--look-selftest`), building and mining. The gate `move dump` runs it twice (same bytes) and once with
+`--move-mutate=friction` (must differ).
 
 ### Previewing phone layouts on the Mac
 `--device=NAME` = window size in points + touch profile + safe insets: `iphone16` (852×393, insets 59/0/59/21),
@@ -340,7 +366,7 @@ port/tools/hostile-world-gate.sh <eden_native> <abs scratch> [python with zstand
                                                                   # + `frame ms:` wall time per world frame
                                                                   # (worst, >=100 ms; `settled` skips the first 60)
 ./build/eden_native --input-selftest                              # Stage 2: synthetic SDL events
-./build/eden_native --gamepad-selftest                            # Stage 2: SDL VIRTUAL gamepad (also *Use* on every input)
+./build/eden_native --gamepad-selftest                            # Stage 2: SDL VIRTUAL gamepad (also *Use* on every input, Select mode)
 ./build/eden_native --audio-selftest                              # Stage 2: decoders (every bundle sound > 0 frames) + mixer; in a
                                                                   # world: the Music volume setting
                                                                   # survives the engine's crossfade,
@@ -362,7 +388,10 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
 ./build/eden_native --load-fail-selftest --docs=<scratch dir>     # QA.6: a world with a bad header CRC is refused (reason on the status bar); the next good one reaches PLAY; the menu music plays and no window is held; a version 9 `.eden` shows the converter's reason
 ./build/eden_native --save-fail-selftest --docs=<scratch dir>     # QA.5: a save under RLIMIT_FSIZE
                                                                   # fails visibly and loses nothing;
-                                                                  # --save-fail-mutate=exit|stream FAIL it
+                                                                  # --save-fail-mutate=exit|stream FAIL it.
+                                                                  # Warp Home with the file unreadable plays on
+                                                                  # (=reopen FAILs it); a warp whose load fails
+                                                                  # goes to the menu and saves nothing
 ./build/eden_native --ui-selftest --docs=<scratch dir>            # QA.22: Escape-per-screen legs (--ui-mutate=menuback must FAIL); K.7-2b: the pack settings page (--ui-mutate=settingsinpack must FAIL); 
                                                                     # 5.4 + N.4.5: settings Toggle/
                                                                   # Slider drag/radio page via pointer
@@ -600,6 +629,8 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # small,creatures, or `none`) builds only those. NAME `peers`:
                                                                   # an offline multiplayer session, alone (`peers-none`) then
                                                                   # with 16 peers walking in view (`peers`). Use a fresh --docs.
+                                                                  # NAME `build`: the building tools and the map on a COPY of a world (--world=NAME, it pastes,
+                                                                  # undoes and deletes map.cache): `bld-*` frames and `bld-us` costs for 32^3 and 64^3, then `map` lines.
 ./build/eden_native --leak-probe[=N]                              # Stage 3: N load->quit cycles,
                                                                   # live heap must stay FLAT
 ./build/eden_native [--headless] --rejoin-selftest[=N] --docs=DIR  # X.32: N (8) enter/leave cycles (K.7-3c: the pack-icon atlas is checked too; --rejoin-mutate=packatlas); no stale
@@ -690,6 +721,8 @@ and the bed is not; after `WILL_ENTER_BACKGROUND` no voice, no channel and no de
 `DID_ENTER_FOREGROUND` (other app quiet) the same bed plays within 5 frames, the music is audible and an effect
 reopens the device. `--background-mutate=audio` skips the suspend and must FAIL.
 
+Select mode is checked on each input by `--input-selftest`, `--touch-selftest` and `--gamepad-selftest` (`mode_tools.cpp`).
+
 `--input-selftest` pushes real `SDL_Event`s through `SDL_PushEvent` so they come back out of the
 same pump a physical key does, then asserts the ENGINE moved — position, yaw, hotbar selection, HUD
 mode, and a mined block — through the same `eden_debug_*` probes the web harnesses read. It exists
@@ -732,7 +765,7 @@ cd native && cmake -B build-f3 -DCMAKE_BUILD_TYPE=Release -DEDEN_DIAGNOSTICS=ON 
 
 **`--save-bench=1,10,50,144`** (diagnostics builds) is the S.0(a) dirty-column save bench: it times one
 `saveWorld()` per row of dirtied columns and prints `{"ms","read","written"}` (Mac disk-I/O counters;
-zeros on iOS). `SAVEBENCH_THRESHOLD=<bytes>` overrides the in-place threshold.
+zeros on iOS).
 
 The test worlds go in `TESTERS/stage-r/` (gitignored): `src/W256.eden` is
 `TESTERS/Diane-NewDawn256z.eden.zip` unzipped, `src/W64.eden` its `eden-convert.js --to-64` copy, both with

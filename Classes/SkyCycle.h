@@ -16,7 +16,7 @@ bool sky_isNight();
 // compare a new sky colour against. Equal to sky_isNight() while the cycle is off.
 bool sky_paintedNight();
 
-// Re-mesh the whole resident window (a night flip changes every baked skylight). No-op on LOW_MEM_DEVICE.
+// Re-mesh the whole resident window (a night flip changes every baked skylight).
 void sky_requestNightRemesh();
 
 // The clock (plan D2/D3/D7/D8). t in [0,1): 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset.
@@ -74,7 +74,7 @@ namespace SkyCycle {
     bool lightActive();
     // A stock day/night light pair (door, golden cube, creature LightSets) for the clock: blended from
     // day to night as L falls to 0.35, then night scaled by L / 0.35, times the colour. Cycle off: the
-    // stock pick (night when !LOW_MEM_DEVICE && sky_isNight()). rgb only.
+    // stock pick (night when sky_isNight()). rgb only.
     void blendLight(const float day[3], const float night[3], float out[3]);
     // Night flips the watcher has requested (a full-window re-mesh each); --sky-shot's gate counts them.
     int nightFlips();

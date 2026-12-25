@@ -45,7 +45,7 @@
 extern "C" {
 #endif
 
-enum { EDEN_PROFILE_DESKTOP = 0, EDEN_PROFILE_TOUCH = 1, EDEN_PROFILE_LOWMEM = 2 };
+enum { EDEN_PROFILE_DESKTOP = 0, EDEN_PROFILE_TOUCH = 1 };
 
 // Every field is an INDEX into the option list of the identically-named row in Settings.cpp's
 // kSettings[], except `touch_chrome`. Indexes rather than values so the profile table and the
@@ -56,27 +56,19 @@ typedef struct EdenProfile {
     int ui_scale;        // "Auto,100%,125%,150%,200%"        — UI density (see the formula above)
     int display_layout;  // "Auto,Classic 16:9,Adaptive"       — where the aspect comes from
     int fps_cap;         // "Uncapped,30,45,60"
-    int dpr_cap;         // "1x,1.5x,2x"
     int render_scale;    // "50%,75%,100%,125%"
     int touch_chrome;    // 1 = draw the on-screen joystick / jump / crouch buttons
 } EdenProfile;
 
-// EDEN_PROFILE_DESKTOP or EDEN_PROFILE_TOUCH, following the input-mode arbitration. Never returns
-// EDEN_PROFILE_LOWMEM — that one is not an input profile, it is an orthogonal "this device is short
-// on RAM" overlay (ROADMAP Phase M / M5) that only supplies the three video-preset fields and is
-// applied on top of whichever input profile is active. Reach it with eden_profile_get() directly.
+// EDEN_PROFILE_DESKTOP or EDEN_PROFILE_TOUCH, following the input-mode arbitration.
 int eden_active_profile(void);
 const EdenProfile* eden_profile_get(int id);
 const EdenProfile* eden_profile_active(void);
 
-int  eden_low_memory(void);
-
 // N.6-2b: the runtime device class. DESKTOP = macOS/Linux/Windows. MOBILE = iOS (Android next). MOBILE_LOW = a
 // mobile device that is short on RAM: the Air 2-class hardware list (eden_device_air2_class) or <= 3 GB of RAM. Decided once per process; `EDEN_DEVICE_CLASS=desktop|mobile|mobile_low|mobile_high` overrides
 // it (tests: a Mac can show the iOS option lists). It picks the per-platform settings option lists, the Air 2-class
-// defaults and the mod scripts' memory cap (24 vs 64 MiB, ModScript::defaultAllMemBytes). It is NOT LOW_MEM_DEVICE,
-// the stock engine switch, which no class sets: it turns coloured lighting off, and the Air 2 measured under budget
-// without it (main.cpp, N.4.10).
+// defaults and the mod scripts' memory cap (24 vs 64 MiB, ModScript::defaultAllMemBytes).
 // MOBILE_HIGH = a mobile device with >= 6 GB of RAM (recent iPhones, M-series iPads): the mobile lists, but the desktop
 // Render distance list (up to 16) and High = 16.
 enum { EDEN_DEVICE_DESKTOP = 0, EDEN_DEVICE_MOBILE = 1, EDEN_DEVICE_MOBILE_LOW = 2, EDEN_DEVICE_MOBILE_HIGH = 3 };

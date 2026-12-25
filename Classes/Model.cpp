@@ -27,7 +27,6 @@
 #include "SkyCycle.h"
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
 
-int compare_creatures2 (const void *a, const void *b);
 #define START_LIFE 5
 #define C_PI 3.14159f
 #define DEFAULT_DAMAGE 5
@@ -200,15 +199,12 @@ typedef struct _entity{
     float flash;
     float frame;
     float timer;
-    float pitch;
     int fireidx;
     bool onground;
-    bool jumping;
     bool onIce;
     bool alive;
     bool touched;
     int color;
-    bool lastInLiquid;
     bool inLiquid;
     bool onfire;
     bool justhit;
@@ -259,13 +255,9 @@ static Vec3f centers[NUM_CREATURES];
 
 static float mradius[NUM_CREATURES];
 
-static bool firstLoad=true;
 static Polyhedra mpolys[NUM_CREATURES];
 
 CreatureModel		models[NUM_CREATURES];
-
-extern int g_offcx;
-extern int g_offcz;
 
 	// View and Projection Matrices
 	Mat4f			m_mView;
@@ -282,10 +274,6 @@ extern int g_offcz;
 
 	// Array to lookup the textures for each material in the scene
 	
-inline Vec4f vpv4(Vector v){
-    return Vec4f(v.x,v.y,v.z,1);
-}
-
 inline Vec3f vpv(Vector v){
     return Vec3f(v.x,v.y,v.z);
 }
@@ -302,25 +290,12 @@ Vector MakeVector2(Vec3f v2){
     
 }
 
-int lolcounter=0;
 Mat4f envView;
 void setViewNow(){
 	// G.5b-5: the renderer's modelview (what glGetFloatv(GL_MODELVIEW_MATRIX) answered)
 	envView = Mat4f(R::mv().top().m).inverse().transpose();
     
 }
-Vec3f unwrap(Vec3f upos){
-    Vec3f player_pos=MakePVR(World::getWorld->player->pos);
-    player_pos.x=wrapx(player_pos.x);
-    player_pos.z=wrapz(player_pos.z);
-    
-    float tempy=upos.y;
-    upos=upos-player_pos;
-    upos=upos+MakePVR(World::getWorld->player->pos);
-    upos.y=tempy;
-    return upos;
-}
-
 void CalcEnvMap(vertexObject* vert){
  
     // pV, pN and pTC point to the XYZ, Normal and Texture Coordinate attributes of a single vertex.
@@ -366,10 +341,6 @@ extern Vector minTranDist;
 static int renderlistc[nguys];
 extern EntityData creatureData[MAX_CREATURES_SAVED_MAX];  //max-sized, live count is MAX_CREATURES_SAVED
 EntityData inventory;
-void SortModels(){
-    
-    
-}
 bool isFacingPlayer(int idx){
     int a=R2D(guys[idx].angle);
     int b=World::getWorld->player->yaw;
@@ -526,6 +497,15 @@ bool CreatureRead(int slot,int* type,Vector* pos){
     if(!slotLive(slot))return false;
     if(type)*type=guys[slot].model_type;
     if(pos)*pos=MakeVector(guys[slot].pos.x,guys[slot].pos.y,guys[slot].pos.z);
+    return true;
+}
+bool CreatureMotionRead(int slot,CreatureMotion* m){
+    if(slot<0||slot>=nguys||guys[slot].model_type<0)return false;
+    const Entity& e=guys[slot];
+    *m={MakeVector(e.pos.x,e.pos.y,e.pos.z),MakeVector(e.vel.x,e.vel.y,e.vel.z),
+        e.angle,e.targetangle,e.frame,e.timer,e.runaway,e.ragetimer,e.blinktimer,e.life,e.flash,e.knock,
+        e.state,e.gotoDest,
+        e.alive,e.update,e.insideView,e.onground,e.onIce,e.inLiquid,e.onfire,e.justhit,e.greeted,e.state==DEFAULT_WALK,e.state==DEFAULT_JUMP};
     return true;
 }
 bool RemoveCreature(int slot){
@@ -712,10 +692,6 @@ void LoadModels2(){
             ResetModel(gc);
             
             guys[gc].model_type=creatureData[i].type;
-            if(guys[gc].model_type==-1){
-                printg("-1 model type\n");
-                continue;
-            }
             guys[gc].pos=vpv(creatureData[i].pos);
             guys[gc].vel=vpv(creatureData[i].vel);
             guys[gc].color=creatureData[i].color;
@@ -742,9 +718,6 @@ void LoadModels2(){
             
             
             if(gc==nguys)break;
-        }else{
-            if(creatureData[i].type!=-1){
-            }
         }
         
     }
@@ -753,21 +726,14 @@ void LoadModels2(){
     }
     addMoreCreaturesIfNeeded();
     while(totalactive<40&&gc<nguys){
-        if(guys[gc].update==true){
-        
+        if(guys[gc].update){
             totalactive++;
-            gc++;   //infinite loop sometimes
-            continue;
-        }else if(guys[gc].update==false){
-            if(!guys[gc].touched){
+        }else if(!guys[gc].touched){
             ResetModel(gc);
             guys[gc].alive=false;
-                guys[gc].update=false;
-                gc++;}
-            else{
-                gc++;
-            }
-        }else gc++;
+            guys[gc].update=false;
+        }
+        gc++;
     }
    
 }
@@ -799,20 +765,13 @@ void setState(int idx,int state){
     }
     
 }
-float wrapx(float x){
-    return x;
-}
-float wrapz(float z){
-    
-    return z;
-}
 int PointTestModels(float x,float y,float z){
     if(!CREATURES_ON)return -1;   // FIX.8: creatures off (always so in a session) are never drawn, so never picked
     for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
         Entity* e=&guys[i];
-        float ax=e->pos.x-wrapx(x);
-        float az=e->pos.z-wrapz(z);
+        float ax=e->pos.x-x;
+        float az=e->pos.z-z;
         float bot=e->pos.y+dmin[e->model_type].y;
         float top=e->pos.y+dmax[e->model_type].y;
         if(ax*ax+az*az<=mradius[e->model_type]*mradius[e->model_type]&&y>=bot&&y<=top)
@@ -820,14 +779,12 @@ int PointTestModels(float x,float y,float z){
     }
     return -1;
 }
-void MMM::ExplodeModels(Vector p,int color){
+void ExplodeModels(Vector p,int color){
     if(!CREATURES_ON)return;   // FIX.8: as PointTestModels, a blast never reaches a creature nobody sees
     for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
         Entity* e=&guys[i];
         Vec3f pos=Vec3f(p);
-        pos.x=wrapx(pos.x);
-        pos.z=wrapz(pos.z);
         pos=(e->pos+centers[e->model_type])-pos;
         if(pos.lenSqr()<EXPLOSION_RADIUS*EXPLOSION_RADIUS){
             if(color==0){
@@ -856,10 +813,7 @@ void MMM::ExplodeModels(Vector p,int color){
     Player* e=World::getWorld->player;
     Vec3f player_pos=MakePVR(World::getWorld->player->pos);
     Vec3f pos=Vec3f(p);
-    Vec3f ppos=player_pos;
-    
-    
-    pos=ppos-p;
+    pos=player_pos-p;
     extern Vector colorTable[256];
     if(pos.lenSqr()<EXPLOSION_RADIUS*EXPLOSION_RADIUS){
         if(color!=0){
@@ -934,11 +888,7 @@ bool CheckCollision(Entity* e){
         
             Player* ep=World::getWorld->player;
             Vec3f player_pos=MakePVR(World::getWorld->player->pos);
-            player_pos.x=wrapx(player_pos.x);
-            player_pos.z=wrapz(player_pos.z);
-            Vec3f pos=Vec3f(e->pos);
-            Vec3f ppos=player_pos;
-            pos=ppos-e->pos;
+            Vec3f pos=player_pos-e->pos;
             
                 float hit_force=(EXPLOSION_RADIUS*EXPLOSION_RADIUS)/6;
                 pos=pos.normalize();
@@ -970,40 +920,12 @@ bool CheckCollision(Entity* e){
                 int type=getLandc2(x,z,y);
                 if(type<=0)continue;
                 if(type==TYPE_FLOWER||doorOpenAt(x,z,y,type))continue;
-                int bleft=x;
-				int bright=x+1;
-				int bfront=z;
-				int bback=z+1;
-                int bbot=y;
-                int btop=y+1;
-                Polyhedra pbox2;
-                if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
-                    
-                    pbox2=makeRamp(bleft,bright,bback,bfront,bbot,btop,type%4);
-                    
-                }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
-                    pbox2=makeSide(bleft,bright,bback,bfront,bbot,btop,type%4);
-                    
-                }else if(blockinfo[type]&IS_LIQUID){
-                    pbox2=makeBox(bleft,bleft+1,bback,bfront,bbot,bbot+getLevel(type)/4.0f);
-                }else
-                    pbox2=makeBox(bleft,bright,bback,bfront,bbot,btop);
-                
-                
-                
-                if(collidePolyhedra(e->box,pbox2)){
+                if(collidePolyhedra(e->box,blockShape(type,x,x+1,z+1,z,y,y+1))){
                     if(blockinfo[type]&IS_WATER){
-                        if(!e->lastInLiquid&&minTranDist.y>0&&e->vel.y<-6){
-                            e->lastInLiquid=true;
-                            
-                        }
                         e->inLiquid=true;
                         continue;
                     }
                     if(v_length2(minTranDist)>v_length2(minminTranDist)){
-                        if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){                            
-                          
-                        }
                         collided=type;
                         minminTranDist=minTranDist;
                     }            
@@ -1057,7 +979,6 @@ bool CheckCollision(Entity* e){
             }
             if(minminTranDist.y>0){
                 if(n>-10&&n<0)n=-5;
-                e->jumping=false;
             }
         }
         if(trait_bouncy(collided)){   // K.2-1
@@ -1066,7 +987,6 @@ bool CheckCollision(Entity* e){
             if(minminTranDist.y>0){
                 
                 if(n>-12&&n<0)n=-6;
-                e->jumping=false;
             }
         }
         
@@ -1077,9 +997,6 @@ bool CheckCollision(Entity* e){
         if(minminTranDist.y>0&&(e->vel.y<=0||(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4))){
             
             if(collided>=TYPE_STONE_RAMP1&&collided<=TYPE_ICE_RAMP4){
-                if(collided>=TYPE_ICE_RAMP1&&collided<=TYPE_ICE_RAMP4){
-                    
-                }
                 if(absf(e->lpos.y-e->pos.y)<.1||(collided<TYPE_ICE_RAMP1||collided>TYPE_ICE_RAMP4)){
                     if(!e->onIce){
                         e->onground=true;
@@ -1093,11 +1010,6 @@ bool CheckCollision(Entity* e){
                 }
                 
             }
-            
-            
-            if(e->jumping){
-            }
-            e->jumping=false;
         }
         
       
@@ -1112,7 +1024,6 @@ bool CheckCollision(Entity* e){
     
 }
 int nestmove=0;
-static float poffsetx,poffsetz;
 
 void Move(Entity* e,float etime){
    
@@ -1199,12 +1110,9 @@ void Move(Entity* e,float etime){
     
     e->onground=false;
     nest_count=0;
-    e->lastInLiquid=e->inLiquid;
     e->inLiquid=false;
     float mag=0;
     mag=e->vel.length();
-    poffsetx=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
-    poffsetz=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
     CheckCollision(e);  
     
     
@@ -1213,10 +1121,9 @@ void Move(Entity* e,float etime){
         
         float dp=lvel.dot(e->vel);
         if(dp>0){
-            e->vel.normalize();;
+            e->vel.normalize();
             e->vel*=mag;
            
-        }else{
         }
         float EXCITE_SPEED=5.0f;
                if(!e->excited&&e->vel.lenSqr()>=EXCITE_SPEED){
@@ -1239,7 +1146,7 @@ void Move(Entity* e,float etime){
     
     
     if(e->onfire){
-        Vec3f upos=unwrap(e->pos);
+        Vec3f upos=e->pos;
         
         Vector sigh;
         sigh.x=upos.x;
@@ -1258,45 +1165,176 @@ void Move(Entity* e,float etime){
     
 }
 
-float xtimer=0;
-int model_update_count=0;
 int model_render_count=0;
-void UpdateModels(float etime){
-  
-    xtimer+=etime;
-    if(xtimer>5){
-        for(int i=0;i<nguys;i++){
-        }
-        xtimer=0;
+// One tick's timers, blink, animation frame and hit flash; true when the current animation (or idle timer) ran out.
+static bool animateCreature(int i,float etime){
+    bool endCycle=false;
+    guys[i].timer-=etime;
+    guys[i].runaway-=etime;
+    guys[i].ragetimer-=etime;
+    guys[i].blinktimer+=etime;
+    if(guys[i].blinktimer>=.2f){
+        guys[i].blinktimer=-(float)((arc4random()%4+1));
     }
-   model_update_count=0;
-    for(int i=0;i<nguys;i++){     
+    if(guys[i].state!=0){
+        int end=getFrame(guys[i].model_type,guys[i].state,1);
+        int start=getFrame(guys[i].model_type,guys[i].state,0);
+        if(guys[i].runaway>0||guys[i].ragetimer>0){
+            guys[i].frame+=etime*60*2.0f;
+        }else{
+        guys[i].frame+=etime*60;
+        }
+        if(guys[i].frame>=end){
+            guys[i].frame=start+  (guys[i].frame-end);
+            endCycle=true;
+        }
+    }else{
+        if(guys[i].timer<0){
+            endCycle=true;
+        }
+    }
+    if(guys[i].flash>0){
+        guys[i].flash-=etime*2;
+        if(guys[i].flash<0)guys[i].flash=0;
+    }
+    return endCycle;
+}
+// Turns angle towards targetangle the short way round.
+static void turnCreature(int i,float etime){
+    if(guys[i].angle!=guys[i].targetangle){
+        if(guys[i].angle<0)guys[i].angle+=M_PI*2.0f;
+        if(guys[i].targetangle<0)guys[i].targetangle+=M_PI*2.0f;
+        if(guys[i].angle>=M_PI*2.0f)guys[i].angle-=M_PI*2.0f;
+        if(guys[i].targetangle>=M_PI*2.0f)guys[i].targetangle-=M_PI*2.0f;
+        if(guys[i].angle!=guys[i].targetangle){
+            float dir=1;
+            if(guys[i].angle>guys[i].targetangle){
+                if(absf(guys[i].angle-guys[i].targetangle)<absf(guys[i].angle-(guys[i].targetangle+M_PI*2.0f)))
+                dir=-1;
+            }else{
+                if(absf(guys[i].angle-guys[i].targetangle)>absf((guys[i].angle+M_PI*2.0f)-(guys[i].targetangle)))
+                dir=-1;
+            }
+            int before=sign(guys[i].angle-guys[i].targetangle);
+            if(guys[i].runaway>0||guys[i].ragetimer>0){
+               guys[i].angle+=dir*ROTATE_SPEED*etime*2.0f;
+            }else{
+            guys[i].angle+=dir*ROTATE_SPEED*etime;
+            }
+            int after=sign(guys[i].angle-guys[i].targetangle);
+            if(before!=after){
+                guys[i].angle=guys[i].targetangle;
+            }
+        }
+    }
+}
+// What a grounded or swimming creature does next, once its cycle has ended.
+static void decideCreature(int i,bool endCycle){
+    Vec3f player_pos=MakePVR(World::getWorld->player->pos);
+    if((guys[i].onground||guys[i].inLiquid)&&endCycle&&!guys[i].onIce){
+        float distance=(player_pos-guys[i].pos).lenSqr();
+        float distance_fade=4.0f;
+        if(guys[i].model_type==M_STALKER||guys[i].model_type==M_CHARGER){
+            if(distance/2<distance_fade*distance_fade&&guys[i].insideView&&guys[i].ragetimer<=0)
+            guys[i].justhit=true;
+        }else
+        if(distance<distance_fade*distance_fade&&guys[i].insideView&&guys[i].ragetimer<=0){
+            if(!guys[i].greeted){
+                  guys[i].greeted=true;
+                if(isFacingPlayer(i)&&guys[i].ragetimer<=0&&!guys[i].onfire){
+                    PlaySound(i,VO_APPROACH);
+                }
+                Vector dir;
+                dir.x=guys[i].pos.x-player_pos.x;
+                dir.z=guys[i].pos.z-player_pos.z;
+                guys[i].targetangle=(atan2(dir.z,dir.x)-atan2(0,1))+M_PI_2;
+            }
+        }else
+            guys[i].greeted=false;
+        guys[i].timer=0;
+        if(guys[i].justhit){
+            guys[i].justhit=false;
+            int response=arc4random()%6;
+            if(guys[i].model_type==M_CHARGER||guys[i].model_type==M_STALKER){
+                response=1;
+            }
+            if(response==4||response==5){
+                guys[i].runaway=2;
+                 PlaySound(i,VO_SCARED);
+            }else if(response<=2){
+                guys[i].ragetimer=10;
+          PlaySound(i,VO_ANGRY);
+            }
+        }
+        if(guys[i].runaway>0||guys[i].ragetimer>0){
+            if(guys[i].model_type==M_MOOF){
+                guys[i].vel.y=6.0f;
+            }
+            Vector dir;
+            if(guys[i].gotoDest){
+                dir.x=guys[i].pos.x-guys[i].dest.x;
+                dir.z=guys[i].pos.z-guys[i].dest.z;
+            }else{
+            dir.x=guys[i].pos.x-player_pos.x;
+            dir.z=guys[i].pos.z-player_pos.z;
+            }
+            if(guys[i].ragetimer>0||guys[i].gotoDest>0){
+                guys[i].targetangle=(atan2(dir.z,dir.x)-atan2(0,1))+M_PI_2;
+            }
+            else{
+            guys[i].targetangle=(atan2(dir.z,dir.x)-atan2(0,1))-M_PI_2;
+            }
+            setState(i,DEFAULT_WALK);
+        }else{
+            guys[i].gotoDest=0;
+            int decision=arc4random()%7;
+            if(decision==0||decision==1){
+                if(decision==1){
+                    if(arc4random()%3==0)
+                     PlaySound(i,VO_STRETCHING);
+                    else
+                     PlaySound(i,VO_IDLE);
+                }
+                setState(i,DEFAULT_IDLE_START+decision);
+                if(guys[i].model_type==M_BATTY)guys[i].timer=1.5f;
+            }else if(decision==2||decision==3){
+                int degrees=arc4random()%200-100;
+                float radians=DEGREES_TO_RADIANS(degrees);
+                guys[i].targetangle+=radians;
+                guys[i].timer=1.5f;
+                setState(i,DEFAULT_IDLE_START);
+            }else if(decision==4||decision==5){
+                if(guys[i].model_type==M_MOOF){
+                    guys[i].vel.y=6.0f;
+                }
+                setState(i,DEFAULT_WALK);
+                guys[i].timer=1;
+            }else{
+                guys[i].timer=1;
+                setState(i,DEFAULT_IDLE_START);
+            }
+        }
+    }else if(endCycle){
+        guys[i].timer=1;
+        setState(i,DEFAULT_IDLE_START);
+    }
+}
+void UpdateModels(float etime){
+    for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
-        
         float adjx=guys[i].pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
         float adjz=guys[i].pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
-        
-        
-        if(adjx>0&&adjx<T_SIZE&&adjz>0&&adjz<T_SIZE ){
-            
-             model_update_count++;
-        }else {
+        if(!(adjx>0&&adjx<T_SIZE&&adjz>0&&adjz<T_SIZE)){
             guys[i].update=false;
             slotChanged(i);
             continue;
-           
         }
         nestmove=0;
         if(guys[i].insideView||(!guys[i].onground||guys[i].onIce||guys[i].ragetimer>0||guys[i].onfire||guys[i].knock>0))
         Move(&guys[i],etime);
-        
-        
-        
         if(guys[i].model_type<0||guys[i].model_type>NUM_CREATURES){guys[i].alive=false;slotChanged(i);}
     }
-    
-    
-    for(int i=0;i<nguys;i++){  
+    for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
         if(guys[i].onfire){
             guys[i].life-=etime/2;
@@ -1304,71 +1342,8 @@ void UpdateModels(float etime){
                 killCreature(guys[i].idx);
             }
         }
-        bool endCycle=false;
-        guys[i].timer-=etime;
-        guys[i].runaway-=etime;
-        guys[i].ragetimer-=etime;
-        guys[i].blinktimer+=etime;
-        if(guys[i].blinktimer>=.2f){
-            guys[i].blinktimer=-(float)((arc4random()%4+1));
-        }
-        if(guys[i].state!=0){
-            bool inbounds=true;
-            int end=getFrame(guys[i].model_type,guys[i].state,1);
-            int start=getFrame(guys[i].model_type,guys[i].state,0);
-            if(guys[i].frame>=start&&guys[i].frame<end){
-                inbounds=true;
-            }
-            if(guys[i].runaway>0||guys[i].ragetimer>0){
-                guys[i].frame+=etime*60*2.0f;
-            }else{
-            guys[i].frame+=etime*60;
-            }
-            if(guys[i].frame>=end){
-                
-                if(inbounds)
-                    guys[i].frame=start+  (guys[i].frame-end);
-                else{
-                    guys[i].frame=start;
-                }
-                endCycle=true;
-            }
-        }else{           
-            if(guys[i].timer<0){
-                endCycle=true;                
-            }
-        }
-        if(guys[i].flash>0){
-            guys[i].flash-=etime*2;
-            if(guys[i].flash<0)guys[i].flash=0;
-        }
-        
-        if(guys[i].angle!=guys[i].targetangle){
-            if(guys[i].angle<0)guys[i].angle+=M_PI*2.0f;
-            if(guys[i].targetangle<0)guys[i].targetangle+=M_PI*2.0f;
-            if(guys[i].angle>=M_PI*2.0f)guys[i].angle-=M_PI*2.0f;
-            if(guys[i].targetangle>=M_PI*2.0f)guys[i].targetangle-=M_PI*2.0f;
-            if(guys[i].angle!=guys[i].targetangle){
-                float dir=1;
-                if(guys[i].angle>guys[i].targetangle){
-                    if(absf(guys[i].angle-guys[i].targetangle)<absf(guys[i].angle-(guys[i].targetangle+M_PI*2.0f)))
-                    dir=-1;
-                }else{
-                    if(absf(guys[i].angle-guys[i].targetangle)>absf((guys[i].angle+M_PI*2.0f)-(guys[i].targetangle)))
-                    dir=-1;
-                }
-                int before=sign(guys[i].angle-guys[i].targetangle);   
-                if(guys[i].runaway>0||guys[i].ragetimer>0){
-                   guys[i].angle+=dir*ROTATE_SPEED*etime*2.0f;
-                }else{
-                guys[i].angle+=dir*ROTATE_SPEED*etime;
-                }
-                int after=sign(guys[i].angle-guys[i].targetangle); 
-                if(before!=after){
-                    guys[i].angle=guys[i].targetangle;
-                }
-            }
-        }
+        bool endCycle=animateCreature(i,etime);
+        turnCreature(i,etime);
         if(guys[i].onground&&(guys[i].justhit||guys[i].runaway>0||guys[i].ragetimer>0)&&guys[i].state!=DEFAULT_WALK){
             endCycle=true;
         }
@@ -1380,126 +1355,12 @@ void UpdateModels(float etime){
                 endCycle=true;
             }else continue;
         }
-        Vec3f player_pos=MakePVR(World::getWorld->player->pos);
-        player_pos.x=wrapx(player_pos.x);
-        player_pos.z=wrapz(player_pos.z);
-        if((guys[i].onground||guys[i].inLiquid)&&endCycle&&!guys[i].onIce){
-            
-            float distance=(player_pos-guys[i].pos).lenSqr();
-            float distance_fade=4.0f;
-            
-            if(guys[i].model_type==M_STALKER||guys[i].model_type==M_CHARGER){
-                if(distance/2<distance_fade*distance_fade&&guys[i].insideView&&guys[i].ragetimer<=0)
-                guys[i].justhit=true;
-            }else
-            if(distance<distance_fade*distance_fade&&guys[i].insideView&&guys[i].ragetimer<=0){
-                
-                if(!guys[i].greeted){
-                      guys[i].greeted=true;
-                    if(isFacingPlayer(i)&&guys[i].ragetimer<=0&&!guys[i].onfire){
-                       
-                      
-                        PlaySound(i,VO_APPROACH);
-                    }
-                          
-                    Vector dir;
-                    
-                    dir.x=guys[i].pos.x-player_pos.x;
-                    dir.z=guys[i].pos.z-player_pos.z;
-                    
-                    
-                    guys[i].targetangle=(atan2(dir.z,dir.x)-atan2(0,1))+M_PI_2;
-                }
-            }else
-                guys[i].greeted=false;
-            
-            guys[i].timer=0;
-            if(guys[i].justhit){
-                guys[i].justhit=false;
-                int response=arc4random()%6;
-                if(guys[i].model_type==M_CHARGER||guys[i].model_type==M_STALKER){
-                    
-                    response=1;
-                }
-                if(response==4||response==5){
-                    guys[i].runaway=2;
-                    
-                     PlaySound(i,VO_SCARED);
-                    
-                }else if(response<=2){
-                    guys[i].ragetimer=10;                    
-              PlaySound(i,VO_ANGRY);
-                }
-            }
-            if(guys[i].runaway>0||guys[i].ragetimer>0){
-                if(guys[i].model_type==M_MOOF){
-                   
-                    guys[i].vel.y=6.0f;
-                }
-                
-                Vector dir;
-                if(guys[i].gotoDest){
-                    dir.x=guys[i].pos.x-guys[i].dest.x;
-                    dir.z=guys[i].pos.z-guys[i].dest.z;
-                }else{
-                dir.x=guys[i].pos.x-player_pos.x;
-                dir.z=guys[i].pos.z-player_pos.z;
-                }
-                if(guys[i].ragetimer>0||guys[i].gotoDest>0){
-                    guys[i].targetangle=(atan2(dir.z,dir.x)-atan2(0,1))+M_PI_2;
-                }
-                else{
-                guys[i].targetangle=(atan2(dir.z,dir.x)-atan2(0,1))-M_PI_2;
-                }
-                
-                setState(i,DEFAULT_WALK);
-            }else{
-                guys[i].gotoDest=0;
-                int decision=arc4random()%7;
-                if(decision==0||decision==1){
-                    if(decision==1){
-                        if(arc4random()%3==0)
-                         PlaySound(i,VO_STRETCHING);
-                        else
-                         PlaySound(i,VO_IDLE); 
-                    }
-                    setState(i,DEFAULT_IDLE_START+decision);
-                    if(guys[i].model_type==M_BATTY)guys[i].timer=1.5f;
-                    
-                }else if(decision==2||decision==3){
-                    int degrees=arc4random()%200-100;
-                    float radians=DEGREES_TO_RADIANS(degrees);
-                    guys[i].targetangle+=radians;
-                    guys[i].timer=1.5f;
-                    setState(i,DEFAULT_IDLE_START);
-                    
-                }else if(decision==4||decision==5){
-                    if(guys[i].model_type==M_MOOF){
-                        guys[i].vel.y=6.0f;
-                    }
-                    setState(i,DEFAULT_WALK);
-                    guys[i].timer=1;  
-                }else{
-                    guys[i].timer=1;                
-                    setState(i,DEFAULT_IDLE_START);
-                    
-                }
-            }
-            
-        }else if(endCycle){
-            guys[i].timer=0;
-            guys[i].timer=1;                
-            setState(i,DEFAULT_IDLE_START);
-        }
-                           
-                        
+        decideCreature(i,endCycle);
     }
-    
 }
-	
 void LoadVbos(int idx);
 void DrawModel(int idx);
-Polyhedra boxFromBox(Polyhedra* box,Vec3f pos,float angle,float yaw){
+Polyhedra boxFromBox(Polyhedra* box,Vec3f pos,float angle){
     Polyhedra p=*box;
     for(int i=0;i<p.n_points;i++){
         Vec4f pt=Vec4f(box->points[i].x,box->points[i].y,box->points[i].z,1);
@@ -1513,7 +1374,7 @@ Polyhedra boxFromBox(Polyhedra* box,Vec3f pos,float angle,float yaw){
 }
 void UpdateBoxes(Entity* e){
    
-    e->box=boxFromBox(&mpolys[e->model_type],e->pos,e->angle,e->pitch);
+    e->box=boxFromBox(&mpolys[e->model_type],e->pos,e->angle);
     
 }
 
@@ -1539,9 +1400,6 @@ bool LoadModels(const char* pszReadPath)
     for(int i=0;i<NUM_CREATURES;i++){
         cmin[i]=vpv(min[i])*scale;
         cmax[i]=vpv(max[i])*scale;
-        if( cmin[i].x<.45f){
-            
-        }
         if(i==M_MOOF){
             cmin[i].x=-.3f;
             cmax[i].x=.3f;
@@ -1608,20 +1466,14 @@ bool LoadModels(const char* pszReadPath)
         else dmax[i].z=dmax[i].x;
     }
     
-    
-    firstLoad=false;
-    
 	return true;
 }
 
 
 bool UnloadModels()
 {
-	if(CHECK_GL_ERROR()){
-        
-    }
     for(int i=0;i<NUM_CREATURES;i++){
-        for(int j=0;j<models[i].nNumMesh;j++){
+        for(int j=0;j<(int)models[i].nNumMesh;j++){
             R::bufDestroy(m_puiVbo[i][j]);
             R::bufDestroy(m_puiIndexVbo[i][j]);
         }
@@ -1639,8 +1491,7 @@ bool UnloadModels()
     return true;
 }
 extern Vector fpoint;
-extern int offsetdir;
-void PlaceModel(int idx,Vector pos){
+void PlaceModel(int idx){
     if(idx==-2){
         guys[nguys].model_type=-1;
         return;
@@ -1657,9 +1508,9 @@ void PlaceModel(int idx,Vector pos){
     guys[idx].alive=true;
     guys[idx].life=START_LIFE;
     guys[idx].touched=true;
-    guys[idx].pos.x=wrapx(fpoint.x);
+    guys[idx].pos.x=fpoint.x;
     guys[idx].pos.y=fpoint.y;
-    guys[idx].pos.z=wrapz(fpoint.z);
+    guys[idx].pos.z=fpoint.z;
     guys[idx].angle=D2R(World::getWorld->player->yaw+90);
     guys[idx].targetangle=guys[idx].angle;
     guys[idx].color=World::getWorld->hud->creature_color;
@@ -1685,49 +1536,42 @@ void BurnModel(int idx){
     guys[idx].touched=true;
     Entity* e=&guys[idx];
     if(e->onfire)return;
-    Vec3f upos=unwrap(e->pos);
+    Vec3f upos=e->pos;
     e->fireidx=World::getWorld->effects->addFire(upos.x ,e->pos.z ,upos.y+centers[e->model_type].y ,1 ,e->life*2);
     e->onfire=true;
     e->runaway= e->life*2;
     if(e->model_type==M_CHARGER||e->model_type==M_STALKER){
         e->justhit=true;
     }
-   
    if(!e->inLiquid)
       PlaySound(e->idx,VO_ONFIRE);
     Vector vpos=MakeVector(e->pos.x,e->pos.y,e->pos.z);
     int x=vpos.x;
-    int z=vpos.z;    
+    int z=vpos.z;
     int y=min[e->model_type].y*scale+vpos.y+.01;
-    
-   
     e->gotoDest=0;
     for(int h=-1;h<=1;h++){
         for(int size=0;size<SEARCH_SIZE;size++){
             for(int xx=x-size;xx<=x+size;xx++){
-                for(int zz=z-size;zz<=z+size;zz++){
-                    
+                // only the ring at this distance (the smaller squares are read), in the full square's order
+                const int step=(xx==x-size||xx==x+size)?1:2*size;
+                for(int zz=z-size;zz<=z+size;zz+=step){
                     int type=getLandc2(xx,zz,y+h);
                     if(type>=0&&(blockinfo[type]&IS_WATER)){
                         e->dest=Vec3f(xx+.5f,y+h+.5f,zz+.5f);
                         e->gotoDest=1;
                         return;
                     }
-                       // World::getWorld->terrain setColor:x,z,y+h)
                 }
             }
         }
     }
-//doneSearching:
-    
-    
-   
 }
 void killCreature(int idx){
     guys[idx].alive=false;
     slotChanged(idx);
     Resources::getResources->playSound(S_CREATURE_VANISH);
-    Vec3f upos=unwrap(guys[idx].pos);
+    Vec3f upos=guys[idx].pos;
     World::getWorld->effects->addCreatureVanish(upos.x,upos.z,guys[idx].pos.y,guys[idx].color,guys[idx].model_type);
     
     
@@ -1736,8 +1580,8 @@ void HitModel(int idx,Vector hitpoint){
     if(idx>=0&&idx<nguys){
         guys[idx].touched=true;
         Vector dir;
-        dir.x=guys[idx].pos.x-wrapx(hitpoint.x);
-        dir.z=guys[idx].pos.z-wrapz(hitpoint.z);
+        dir.x=guys[idx].pos.x-hitpoint.x;
+        dir.z=guys[idx].pos.z-hitpoint.z;
         dir.y=0;
         NormalizeVector(&dir);
         guys[idx].state=0;
@@ -1888,75 +1732,6 @@ void LoadVbos(int idx)
     }
 }
 
-// G.5b-5: the debug boxes are untextured R::drawWorld lines in g_boxTint (was glColor4f), under
-// RenderModels' state and fog; GL_LINE_LOOP is a closed LINE_STRIP.
-static const R::VertexFormat kFmtPos3={12,{R::A_F32,3,0},{R::A_NONE,0,0},{R::A_NONE,0,0},{R::A_NONE,0,0},
-                                       {R::A_NONE,0,0},{R::A_NONE,0,0},{R::A_NONE,0,0}};
-static R::Rgba g_boxTint={1,1,1,1};
-static void drawLines(const float* verts,int n,R::Prim prim){
-    const R::Geometry g={&kFmtPos3,0,verts,0,nullptr,R::I_NONE,0,n,prim};
-    R::drawWorld(g,0,g_boxTint);
-}
-void DrawBox(Polyhedra*p){
-    float				verts[9*3];
-    int v=0;
-    for(int i=0;i<p->n_points;i++){
-        verts[v]=p->points[i].x;
-        verts[v+1]=p->points[i].y;
-        verts[v+2]=p->points[i].z;
-        v+=3;
-        
-    }
-    
-    
-    
-    
-    
-    verts[24]=verts[0];verts[25]=verts[1];verts[26]=verts[2];   // close the loop
-    drawLines(verts, 9, R::LINE_STRIP);
-    
-}
-
-void DrawBox(Vec3f min,Vec3f max){
-   
-        float				verts[] = {
-            min.x,	min.y,min.z,
-            min.x,	max.y,min.z,
-            max.x,	max.y,min.z,
-            max.x,	min.y,min.z,
-            min.x,	min.y,min.z,
-            
-            min.x,	min.y,max.z,
-            min.x,	max.y,max.z,
-            max.x,	max.y,max.z,
-            max.x,	min.y,max.z,
-            min.x,	min.y,max.z,
-          //  min.x,	min.y,min.z,
-        };
-              
-        
-      
-        float loop[11*3];   // was a GL_LINE_LOOP: the strip plus its first vertex again
-        memcpy(loop, verts, sizeof verts);
-        loop[30]=verts[0];loop[31]=verts[1];loop[32]=verts[2];
-        drawLines(loop, 11, R::LINE_STRIP);
-    float				verts2[] = {
-       
-        min.x,	max.y,min.z,
-        min.x,	max.y,max.z,
-        
-        max.x,	max.y,min.z,
-        max.x,	max.y,max.z,
-        
-        max.x,	min.y,min.z,
-        max.x,	min.y,max.z,
-       
-        //  min.x,	min.y,min.z,
-    };
-      drawLines(verts2, 6, R::LINES);
-    
-}
-extern Vector colorTable[256];
 static int max_render;
 void DrawShadows(){
     // G.5b-5: each shadow is an R::drawWorld strip: alpha-blended, depth-tested but not written, culled,
@@ -2075,43 +1850,6 @@ int compare_creatures (const void *a, const void *b)
         return 0;
 }
 
-int compare_creatures2 (const void *a, const void *b)
-{
-    
-    int first=((Entity*)(a))->idx;
-    int second=((Entity*)(b))->idx;
-    
-    Vector player_pos=World::getWorld->player->pos;
-    player_pos.x=wrapx(player_pos.x);
-    player_pos.z=wrapz(player_pos.z);
-    Vector cam=player_pos;
-    if(first<0||first>nguys||!guys[first].alive){
-        if(second<0||second>nguys||!guys[second].alive)return 0;
-        else 
-            return 1;
-    }
-    if(second<0||second>nguys||!guys[second].alive)return -1;
-    Vector center=MakeVector(guys[first].pos.x,guys[first].pos.y,guys[first].pos.z);
-    
-    float dist=(cam.x-center.x)*(cam.x-center.x)+
-    (cam.y-center.y)*(cam.y-center.y)+
-    (cam.z-center.z)*(cam.z-center.z);
-    
-    center=MakeVector(guys[second].pos.x,guys[second].pos.y,guys[second].pos.z);
-    
-    dist-=((cam.x-center.x)*(cam.x-center.x)+
-           (cam.y-center.y)*(cam.y-center.y)+
-           (cam.z-center.z)*(cam.z-center.z));
-   
-    
-    if (dist > 0)
-        return 1;
-    else if (dist < 0)
-        return -1;
-    else
-        return 0;
-}
-
 // G.5b-5: DrawModel's tint (the glColor4f RenderModels used to set around each DrawModel).
 static R::Rgba g_modelTint={1,1,1,1};
 static void modelTint(float r,float g,float b,float a){ g_modelTint=R::Rgba{r,g,b,a}; }
@@ -2144,7 +1882,7 @@ bool RenderModels()
         SkyCycle::blendLight(dD,nD,d);
         lightAmbient  = Vec4f(a[0], a[1], a[2], 1.0f);
         lightDiffuse  = Vec4f(d[0], d[1], d[2], 1.0f);
-    }else if(!LOW_MEM_DEVICE&&sky_isNight()){
+    }else if(sky_isNight()){
        lightAmbient  = Vec4f(0.2f, 0.2f, 0.2f, 1.0f);
        lightDiffuse  = Vec4f(0.35f, 0.35f, 0.35f, 1.0f);
     }
@@ -2164,16 +1902,11 @@ bool RenderModels()
     float bounds[6];
     int renderidx=0;
     model_render_count=0;
-    int debug_count1=0;
     
     const int creature_slots=MpWorld::active()?0:nguys;   // MP.13: a session has no creatures (LoadModels2 places none)
     for(int i=0;i<creature_slots;i++){
         if(!guys[i].alive)continue;
-        if(!guys[i].update){
-            continue;
-        }else{
-            debug_count1++;
-        }
+        if(!guys[i].update)continue;
        
         Vector AA=min[guys[i].model_type];
         Vector BB=max[guys[i].model_type];
@@ -2199,13 +1932,9 @@ bool RenderModels()
      qsort (renderlistc, renderidx, sizeof (int), compare_creatures);
     max_render=renderidx;
     int mmax=50;
-     if(LOW_MEM_DEVICE){
-         mmax=10;
-    }
     extern bool SUPPORTS_OGL2;
     if(!SUPPORTS_OGL2)mmax=10;
     if(max_render>mmax)max_render=mmax;
-    int models_drawn=0;
     for(int j=0;j<max_render;j++){
           
         int i=renderlistc[j];
@@ -2227,10 +1956,7 @@ bool RenderModels()
                     DrawModel(i); 
             }
         }else{
-            Vector clr;
-            if(guys[i].color<256&&guys[i].color>0)
-            clr= colorTable[guys[i].color];
-            clr=MakeVector(1.0f,1.0f,1.0f);
+            Vector clr=MakeVector(1.0f,1.0f,1.0f);
             if(guys[i].flash!=0){
                 clr.y-=guys[i].flash;
                 clr.z-=guys[i].flash;
@@ -2251,7 +1977,6 @@ bool RenderModels()
             
             
             DrawModel(i);
-            models_drawn++;
             modelTint(1,1,1,1);
         }
         
@@ -2292,61 +2017,21 @@ bool RenderModels()
         r->pos.z+=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
         r->pos.x+=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
     }
-    g_boxTint=R::Rgba{1,0,0,1};
-    R::mv().scale(1/scale,1/scale,1/scale);
-    
-    
-    const R::State boxes = { R::B_OFF, false, true, true, 0.0f, 0.0f };
-    R::setState(boxes);
-    bool DRAW_BOUNDING_BOXES=false;
-    if(DRAW_BOUNDING_BOXES)
-    for(int i=0;i<nguys;i++){
-        if(!guys[i].alive)continue;
-      
-        
-        
-        guys[i].pos.x-=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
-        guys[i].pos.z-=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
-        
-        if(guys[i].insideView)
-        g_boxTint=R::Rgba{1,1,1,1};
-        else{
-            g_boxTint=R::Rgba{1,0,0,1};
-        }
-        
-        Vector AA=min[guys[i].model_type];
-        Vector BB=max[guys[i].model_type];
-       
-        AA.x=guys[i].pos.x+AA.x*scale;
-        AA.y=guys[i].pos.y+AA.y*scale;
-        AA.z=guys[i].pos.z+AA.z*scale;
-         BB.x=guys[i].pos.x+BB.x*scale;
-       BB.y=guys[i].pos.y+BB.y*scale;
-        BB.z=guys[i].pos.z+BB.z*scale;
-        DrawBox(AA,
-               BB);
-        
-        
-        g_boxTint=R::Rgba{0,1,1,1};
-        DrawBox(centers[guys[i].model_type]+guys[i].pos-Vec3f(.1f,.1f,.1f),
-                centers[guys[i].model_type]+guys[i].pos+Vec3f(.1f,.1f,.1f));
-        
-        g_boxTint=R::Rgba{0,1,0,1};
-        DrawBox(guys[i].pos-Vec3f(.1f,.1f,.1f),
-                guys[i].pos+Vec3f(.1f,.1f,.1f));
-        g_boxTint=R::Rgba{1,0,0,1};
-        
-      
-        
-        guys[i].pos.x+=World::getWorld->fm->chunkOffsetX*CHUNK_SIZE;
-        guys[i].pos.z+=World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
-        
-    }
-	
     R::mv().pop();
     DrawShadows();
 		return true;
 }
+
+// Each type's {normal, blink, rage} skin.
+static const int kSkins[NUM_CREATURES][3]={
+    [M_MOOF]   ={SKIN_MOOF,    SKIN_MOOFBLINK,    SKIN_MOOFRAGE},
+    [M_BATTY]  ={SKIN_BATTY,   SKIN_BATTYBLINK,   SKIN_BATTYRAGE},
+    [M_GREEN]  ={SKIN_GREEN,   SKIN_GREENBLINK,   SKIN_GREENRAGE},
+    [M_NERGLE] ={SKIN_NERGLE,  SKIN_NERGLEBLINK,  SKIN_NERGLERAGE},
+    [M_STUMPY] ={SKIN_STUMPY,  SKIN_STUMPYBLINK,  SKIN_STUMPYRAGE},
+    [M_CHARGER]={SKIN_CHARGER, SKIN_CHARGERBLINK, SKIN_CHARGERRAGE},
+    [M_STALKER]={SKIN_STALKER, SKIN_STALKERBLINK, SKIN_STALKERRAGE},
+};
 
 /*******************************************************************************
  * Function Name  : DrawModel
@@ -2370,84 +2055,14 @@ void DrawModel(int mi)
     }
 	models[modelType].SetFrame(frame);
 
+	// Painted creatures use a recoloured skin (normal or blink); unpainted, raging, Charger and Stalker the table.
 	int tex=-1;
-    if(guys[mi].ragetimer<=0&&guys[mi].color!=0&&modelType!=M_CHARGER&&modelType!=M_STALKER){
-        if(guys[mi].blinktimer>0){
-               tex=Resources::getResources->getSkin(modelType,guys[mi].color,1);
-            
-            
-        }else{
-             tex=Resources::getResources->getSkin(modelType,guys[mi].color,0);
-        }
-    }else
-    if(modelType==M_MOOF){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_MOOFRAGE)->name);
-        else if(guys[mi].blinktimer>0){
-            if(guys[mi].color==0)
-                tex=Resources::getResources->getTex(SKIN_MOOFBLINK)->name;
-            else{
-               tex=Resources::getResources->getSkin(M_MOOF,guys[mi].color,1);
-               
-                
-            }
-                     
-        }else{
-            if(guys[mi].color==0)
-            tex=(Resources::getResources->getTex(SKIN_MOOF)->name);
-            else{
-                tex=Resources::getResources->getSkin(M_MOOF,guys[mi].color,0);
-               
-             
-            }
-            
-        }
-    }else if(modelType==M_BATTY){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_BATTYRAGE)->name);
-        else if(guys[mi].blinktimer>0)
-            tex=(Resources::getResources->getTex(SKIN_BATTYBLINK)->name);
-        else
-            tex=(Resources::getResources->getTex(SKIN_BATTY)->name);
-    }else if(modelType==M_GREEN){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_GREENRAGE)->name);
-        else if(guys[mi].blinktimer>0)
-            tex=(Resources::getResources->getTex(SKIN_GREENBLINK)->name);
-        else
-            tex=(Resources::getResources->getTex(SKIN_GREEN)->name);
-        
-    }else if(modelType==M_NERGLE){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_NERGLERAGE)->name);
-        else if(guys[mi].blinktimer>0)
-            tex=(Resources::getResources->getTex(SKIN_NERGLEBLINK)->name);
-        else
-            tex=(Resources::getResources->getTex(SKIN_NERGLE)->name);
-    }else if(modelType==M_STUMPY){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_STUMPYRAGE)->name);
-        else if(guys[mi].blinktimer>0)
-            tex=(Resources::getResources->getTex(SKIN_STUMPYBLINK)->name);
-        else
-            tex=(Resources::getResources->getTex(SKIN_STUMPY)->name);
-    }else if(modelType==M_CHARGER){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_CHARGERRAGE)->name);
-        else if(guys[mi].blinktimer>0)
-            tex=(Resources::getResources->getTex(SKIN_CHARGERBLINK)->name);
-        else
-            tex=(Resources::getResources->getTex(SKIN_CHARGER)->name);
-    }else if(modelType==M_STALKER){
-        if(guys[mi].ragetimer>0)
-            tex=(Resources::getResources->getTex(SKIN_STALKERRAGE)->name);
-        else if(guys[mi].blinktimer>0)
-            tex=(Resources::getResources->getTex(SKIN_STALKERBLINK)->name);
-        else
-            tex=(Resources::getResources->getTex(SKIN_STALKER)->name);
-    }
-    // G.5b-5: every branch above now picks `tex` (the rage/default skins used to be bound in place);
-    // -1 = none picked, which drew with whatever texture was bound: R::drawSkinned then draws untextured.
+    const bool rage=guys[mi].ragetimer>0, blink=guys[mi].blinktimer>0;
+    if(!rage&&guys[mi].color!=0&&modelType!=M_CHARGER&&modelType!=M_STALKER)
+        tex=Resources::getResources->getSkin(modelType,guys[mi].color,blink?1:0);
+    else
+        tex=Resources::getResources->getTex(kSkins[modelType][rage?2:blink?1:0])->name;
+    // -1 = no skin: R::drawSkinned then draws untextured.
     const R::Tex skin = tex!=-1 ? (R::Tex)tex : 0;
 
 	//Iterate through all the mesh nodes in the scene

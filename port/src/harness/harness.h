@@ -9,6 +9,7 @@
 //
 // With no scripted mode it just plays: SDL event pump plus the frame loop.
 
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include "../seam/App.h"
@@ -166,7 +167,6 @@ int eden_debug_shadow_top(int x, int z);                      // on-demand topmo
 const char* eden_debug_top_shade(int x, int z, int y);        // H.2
 const char* eden_debug_chunk_mesh_hash(int x, int z, int y);  // H.2
 int   eden_debug_light_edit(int op, int x, int z, int y, int color);
-void  eden_set_save_inplace_threshold(unsigned long long);   // N.8
 void  eden_debug_set_light_selfcheck(int on);
 void  eden_debug_set_empty_selfcheck(int on);
 long long eden_debug_chunk_empty(int x, int z, int y);
@@ -329,12 +329,16 @@ struct Options {
     std::string convertAnswer;           // --convert-answer=upgrade|keep|cancel: --convert-prompt-selftest
     std::string classicFixture = EDEN_SRC "/port/tools/fixtures/classic/legacy-1315365413.bin.gz";   // --classic-fixture=
     std::string sourceLeg;               // --weather-selftest=<leg>: empty = every leg
+    std::string mapMutate;               // --map-mutate=forgetplaces: --map-selftest's mutation leg (BLD.8)
+    std::string regionMutate;            // --region-mutate=norelight|clobber: --region-selftest's mutation legs (BLD.1, BLD.2)
+    std::string moveDump;                // --move-dump=FILE; empty = stdout
+    std::string moveMutate;              // --move-mutate=friction: the dump must change
     std::string flyMutate;               // --fly-mutate=move: --fly-selftest's mutation leg (FM.4)
     std::string lookMutate;              // --look-mutate=<name>: --look-selftest's mutation legs (Stage L)
     std::string classicMutate;           // --classic-mutate=tables|trunc|noborder: --classic-selftest's mutation legs
     std::string uiMutate;                // --ui-mutate=menuback: --ui-selftest's mutation leg (QA.22: leaves one screen out of Menu::back()'s table)
     std::string propsMutate;             // --props-mutate=nogen: --props-selftest's mutation leg (H.15)
-    std::string saveFailMutate;          // --save-fail-mutate=exit|stream: --save-fail-selftest's mutation legs (QA.5)
+    std::string saveFailMutate;          // --save-fail-mutate=exit|stream|reopen: --save-fail-selftest's mutation legs (QA.5)
     std::string modsMutate;              // --mods-mutate=anyid: --mods-selftest's mutation leg (K.8-3)
     std::string checkPack;               // --check-pack=DIR (K.8-8)
     std::string luaMutate;               // --lua-mutate=hook|sandbox|loadearly|caperror|usefilter|signnocache|storenotdirty|leaveaftersave|toastflood|dialognoqueue|dialognoclamp: --lua-selftest's mutation legs (K.4)
@@ -476,7 +480,11 @@ using g_perf::run_perf_probe;
 using g_weather::run_weather_selftest;
 namespace g_small { int run_smallblocks_selftest(); }   // MB.2
 using g_small::run_smallblocks_selftest;
+namespace g_move { int run_move_dump(); }
 namespace g_doors { int run_door_selftest(); }   // USE.3
+namespace g_tools { void keys_checks(); void touch_checks(const std::function<void(Uint32 type, float x, float yUp)>& finger); void pad_checks(SDL_Joystick* vj); }
+namespace g_map { int run_map_selftest(); void pad_checks(SDL_Joystick* vj); }
+namespace g_region { int run_region_selftest(); }   // BLD.1
 namespace g_horizon { int run_horizon_selftest(); int run_horizon_shot(); }   // RD.7b, RD.7c
 using g_horizon::run_horizon_selftest;
 using g_horizon::run_horizon_shot;

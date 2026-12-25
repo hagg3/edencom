@@ -17,7 +17,7 @@ So at runtime, a normal world's "terrain generation" is *file decompression*: ev
 default world starts as a byte-identical copy-on-write view of the same pre-generated
 2880×2880 map, and only columns the player modifies get written into their own save
 file. This is why all default worlds share the same landscape and the same 10
-hand-picked spawn points (the `spx`/`spz`/`spy` tables in `FileManager::loadWorld`).
+hand-picked spawn points (the `spx`/`spz`/`spy` tables in `FileManager.cpp`'s `fm_scenicSpawn`).
 
 ## The default map
 
@@ -111,20 +111,15 @@ window equals the 16 columns it covers. Design and every constant: `generator-pl
 
 ## Runtime bundle streaming — `FileManagerHelper.cpp`
 Opened once at app start (`fmh_init` from the FileManager constructor): opens the bundled
-`Eden.emod` read-only through `emod::EdenWorldStore` (S.6). The RLE `Eden.eden` fallback (a file handle plus a
-directory hashmap) was deleted: the bundle ships no `Eden.eden`. `--bundled-map-selftest` reads every column back
-from the bake. `fmh_readColumnFromDefault(cx,cz)` decodes a column into the reusable chunks (details in
+`Eden.emod` read-only through `emod::EdenWorldStore` (S.6). The RLE `Eden.eden` fallback was deleted: the bundle ships no `Eden.eden`. `--bundled-map-selftest` reads every column back
+from the bake. `fmh_readColumnFromDefault(cx,cz)` lands a column in the reusable chunks (details in
 [save-load.md](save-load.md)). Thread-consideration: this is called from
 the loading pthread during initial load and from the main thread during streaming.
-
-It is three functions rather than one: a main-thread `fmh_readColumnRawFromDefault` (the store's zstd read, planar
-bands flagged `FMH_LEN_PLANAR`), a pure `fmh_decodeColumnBands` (a copy since S.6) and a main-thread
-`fmh_publishColumnFromDefault`.
 
 ## Seeds
 - `LEVEL_SEED == 0` — flat world. New World's Flat / Normal tiles (U.5, `NewWorldMenu.cpp` `kTypes`)
   set `FileManager::genflat`, i.e. seed 0 vs 333333. The Classic tile (H.4) is "normal" to that seam plus
-  a parked GENERATOR record (`eden_menu_set_pending_generator`); FileManager's new-world branch takes it,
+  a parked GENERATOR record (`eden_menu_set_pending_generator`); `FileManager::loadNewWorld` takes it,
   sets `LEVEL_SEED` to the record's seed (in [1, 2^24), never 333333; `NewWorldMenu::seedFromText`) and
   spawns on the first dry top found spiralling out from block 4096·16+8 (`fm_classicSpawn`).
 - `LEVEL_SEED == DEFAULT_LEVEL_SEED (333333)` — bundled default world.

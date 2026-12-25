@@ -230,7 +230,6 @@ bool TerrainChunk::testNoCeilingTop=false;
 #define SIDE4 7
 
 
-extern map_t wetmap;
 extern bool isRampFaceSolid[4][6];
 extern bool isSideFaceSolid[4][6];
 
@@ -762,7 +761,7 @@ NB_OPEN(GBLOCK(gx+1,gz,gy)))isvisible|=FACE_RIGHT;
     
     float skylight=1.0f;
     float light[3]={1.0f,1.0f,1.0f};
-    if(!LOW_MEM_DEVICE&&sky_isNight())
+    if(sky_isNight())
         skylight=.35f;
     pendingNight=skylight!=1.0f;   // DN.5: published with the upload (prepareVBO)
     // H.2: the shadow tops round this chunk, gathered now. NULL = Off: every colour below is stock.

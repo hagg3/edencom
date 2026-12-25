@@ -16,7 +16,6 @@ Classes/Frustum.cpp
 Classes/Geometry.cpp
 Classes/Globals.cpp
 Classes/Graphics.cpp
-Classes/hashmap.cpp
 Classes/Hud.cpp
 Classes/Input.cpp
 Classes/Json.cpp
@@ -74,6 +73,16 @@ Classes/BlockIcon.cpp
 Classes/Hotbar.cpp
 Classes/ToolWheel.cpp
 Classes/UseAction.cpp
+Classes/Region.cpp
+Classes/RegionUndo.cpp
+Classes/BuildTools.cpp
+Classes/BuildGhost.cpp
+Classes/Prefab.cpp
+Classes/PrefabMenu.cpp
+Classes/MapTiles.cpp
+Classes/MapScreen.cpp
+Classes/Places.cpp
+Classes/PlacesMenu.cpp
 Classes/ServerListMenu.cpp
 Classes/ServerFormMenu.cpp
 Classes/TouchLook.cpp
@@ -84,5 +93,8 @@ Classes/Precip.cpp
 Classes/Clouds.cpp
 Classes/Ambient.cpp
 Classes/ModScript.cpp
+Classes/ModScriptApi.cpp
+Classes/ModScriptStore.cpp
+Classes/ModScriptUi.cpp
 Classes/ModMenuScreen.cpp
 port/src/shim/vendor/lua/lua_onefile.cpp

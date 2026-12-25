@@ -82,6 +82,16 @@ Vector MakeVector(float x,float y,float z);
 Polyhedra makeBox(float left,float right,float back,float front,float bot,float top);
 bool TestPoint(Polyhedra* A,float x,float y,float z);
 Point3D findWorldCoords(int mx,int my,int mode,int reach=15);   // reach: blocks
+// Where a point of the world is on the screen (point space, y up), by the pick's matrices as they are now. It loads the
+// modelview, so not inside a HUD draw. at() is false behind the camera or past the far plane; off the screen is still true.
+class WorldToScreen {
+public:
+    WorldToScreen();
+    bool at(double x,double y,double z,float* sx,float* sy) const;
+private:
+    double mv[16],proj[16];
+    int vp[4];
+};
 // MB.4: when the build size is under 1, findWorldCoords also names the 1/m cell of the returned voxel it picked: for
 // FC_PLACE the cell a new block goes in (the voxel is the one the face points into), for FC_DESTROY the cell hit.
 // m == 0: a whole-voxel pick. Reset by every call.
@@ -89,6 +99,9 @@ struct FwcCell{int m,cx,cz,cy;};
 extern FwcCell fwc_cell;
 Polyhedra makeRamp(float left,float right,float back,float front,float bot,float top,int type);
 Polyhedra makeSide(float left,float right,float back,float front,float bot,float top,int type);
+// The solid a block fills, by type: a ramp, a corner piece, a liquid as high as its level, else the whole box. What to skip, doors
+// (Terrain::doorBlocks) and small-block hosts are the caller's.
+Polyhedra blockShape(int type,float left,float right,float back,float front,float bot,float top);
 bool collidePolyhedra(const Polyhedra& A,const Polyhedra& B);
 Vector calcCenter(const Vector* points,int  n_points);
 bool AxisSeparatePolygons(Vector Axis, const Vector* A,int a_length, const Vector* B,int b_length);

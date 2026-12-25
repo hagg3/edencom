@@ -200,6 +200,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 |---|---|---|---|---|
 | `experiments.crouch` | on / off | off | at once | Crouch mode |
 | `experiments.small_blocks` | on / off | off | at once | Half and quarter blocks (Build long-press, key X). Off hides the size control; existing small blocks stay. |
+| `experiments.build_tools` | on / off | off | at once | Copy, move or clear a box of blocks, with undo: the cube under the gear, or key G. Also a map to teleport with: the pause menu, or key M. Not in multiplayer. |
 | `experiments.developer_tools` | on / off | off | at once | Developer console and debug menu |
 
 #### `weather.`
@@ -341,6 +342,16 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `keys.hotbar7` | a key name, or none | - | at once | Hotbar 7 |
 | `keys.hotbar8` | a key name, or none | - | at once | Hotbar 8 |
 | `keys.hotbar9` | a key name, or none | - | at once | Hotbar 9 |
+| `keys.buildTools` | a key name, or none | - | at once | Building tools |
+| `keys.toolsUndo` | a key name, or none | - | at once | Undo |
+| `keys.toolsRedo` | a key name, or none | - | at once | Redo |
+| `keys.toolsOut` | a key name, or none | - | at once | Side out |
+| `keys.toolsIn` | a key name, or none | - | at once | Side in |
+| `keys.toolsMove` | a key name, or none | - | at once | Move box |
+| `keys.toolsTurn` | a key name, or none | - | at once | Rotate copy |
+| `keys.toolsFlip` | a key name, or none | - | at once | Flip copy |
+| `keys.toolsPlace` | a key name, or none | - | at once | Lock, then place |
+| `keys.map` | a key name, or none | - | at once | Map |
 
 #### `pad.`
 
@@ -361,6 +372,8 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `pad.colorPicker` | a button name, or none | - | at once | Colour picker |
 | `pad.fireTool` | a button name, or none | - | at once | Fire tool |
 | `pad.buildSize` | a button name, or none | - | at once | Cycle block size |
+| `pad.buildTools` | a button name, or none | - | at once | Building tools |
+| `pad.map` | a button name, or none | - | at once | Map |
 | `pad.menu` | a button name, or none | - | at once | Menu / pause |
 | `pad.cameraView` | a button name, or none | - | at once | Camera view |
 | `pad.chat` | a button name, or none | - | at once | Chat |

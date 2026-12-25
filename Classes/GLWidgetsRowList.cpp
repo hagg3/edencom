@@ -175,6 +175,7 @@ void RowList::setRow(int i, const Row& r) {
     if (k == TEXT || k == BUTTON) setTextLabel(i, it->row.text);
 }
 
+unsigned& RowList::picture(int i) { return m_items[(size_t)i]->row.picture; }
 int RowList::count() const { return (int)m_items.size(); }
 const RowList::Row& RowList::row(int i) const { return m_items[(size_t)i]->row; }
 
@@ -283,6 +284,7 @@ static void rowControlSize(RowList::Kind kind, const RowList::Row& r, const Labe
     case RowList::ITEM:
         *w = detail.empty() ? 0.0f : std::min(detail.width(), osPt(kItemDetailW));
         *h = detail.empty() ? 0.0f : detail.height();
+        *h = std::max(*h, osPt(r.pictureH));
         if (r.arrow) { *w += tok(TOK_BTN) + (detail.empty() ? 0.0f : osPt(kArrowGap)); *h = std::max(*h, tok(TOK_BTN)); }
         break;
     case RowList::RADIO:   *w = *h = osPt(kRadio); break;
@@ -398,7 +400,7 @@ void RowList::layout(CGRect C, CGRect bar) {
             it->line.setLast(true);
         } else {
             const bool para = r.kind == PARAGRAPH;
-            const float indent = it->kind == ITEM && r.icon >= 0 ? osPt(kItemIcon + kItemIconGap) : r.child ? osPt(14) : 0.0f;
+            const float indent = it->kind == ITEM && r.pictureH > 0 ? osPt(r.pictureH + kItemIconGap) : it->kind == ITEM && r.icon >= 0 ? osPt(kItemIcon + kItemIconGap) : r.child ? osPt(14) : 0.0f;
             it->line.build(para ? "" : r.title.c_str(), para ? r.title.c_str() : r.hint.c_str(), C.size.width, cw, ch, indent);
             it->line.setLast(v == nv - 1 || r.noRule);
         }
@@ -473,7 +475,10 @@ void RowList::render() {
         switch (it->kind) {
         case ITEM: {   // K.7-3a: the whole row is the control (a Tab stop of its own: a button, not a list row)
             const Color ink = it->row.enabled ? kText : kTextMuted;
-            if (it->row.icon >= 0) {
+            if (it->row.pictureH > 0) {
+                const float s = osPt(it->row.pictureH);
+                GLW::picture(it->row.picture, CGRectMake(rr.origin.x + osPt(kRowPadX), rr.origin.y + (rr.size.height - s) * 0.5f, s, s));
+            } else if (it->row.icon >= 0) {
                 const float s = osPt(kItemIcon);
                 icon(it->row.icon, CGRectMake(rr.origin.x + osPt(kRowPadX), rr.origin.y + (rr.size.height - s) * 0.5f, s, s), ink);
             }

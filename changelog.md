@@ -1,3 +1,16 @@
+# Beta 0.10
+
+## New
+- **Building tools (experiment):** pick two corners, stretch or move the box, then copy, cut, clear, fill or repaint everything in it, replace one block with another, or stack copies of it in a row with a gap of your choosing, all with undo and redo. A copy shows a preview where you look: tap to lock it, nudge, rotate or flip it, then place it as often as you like, in other worlds too. Save a box as a prefab to keep it: *Prefabs* lists them with a picture, and opens `.epfab` files from VuencEdit. Turn on *Building tools* in Settings > Experiments, then use the cube under the gear, key G, or the controller's tool wheel. Single-player only for now.
+- **Map (experiment):** see your whole world from above, drag and zoom it, and tap a spot to teleport there. Turn on Building tools in Settings > Experiments, then press M or choose Map in the pause menu. Single-player only.
+- **Saved places (experiment):** on the map, choose *Places* to save where you stand under a name, or tap a spot and save that. Going back puts you on the exact spot with the same view. Places are kept in the world's file, so they come along when you copy it to another device.
+
+## Fixes
+- **Reset all:** `reset all yes` now gives your device its own defaults, not the desktop ones, and so does resetting a single setting from the console.
+- **iPhone and iPad settings:** a 60 fps cap saved by an old version stays 60, and a first launch on an older device shows the Default graphics preset.
+- **Key names:** the Backslash key is shown with one backslash.
+- **Safer warps:** Warp Home and respawning no longer drop you into an empty world, losing signs and golden cubes, when the world's file can't be opened at that moment. They are a little faster in big worlds too.
+
 # Beta 0.9
 
 ## UI overhaul
@@ -5,8 +18,6 @@
 - **Smooth list scrolling** drag and flick on touch, wheel or bar with a mouse.
 - **Multiplayer:** a Suggested tab with the busiest servers, and an arrow on each server for its details.
 - **Easier page arrows** in the block picker on small screens.
-
-
 - **Use:** command blocks and usable mod blocks now have their own action. (E on PC; X on a controller; floating button on touch). Block picker is now Q on PC.
 - **Building no longer presses command blocks:** a build tap on one now places a block against it.
 - **Doors open on command:** look at a door within 3 blocks and press *Use* to open or close it.

@@ -37,6 +37,11 @@
 #include "../../../Classes/MpWorld.h"    // the offline session and its peers (EFF.2)
 #include "../../../Classes/SignTool.h"
 #include "../../../Classes/GLDialog.h"
+#include "../../../Classes/BuildTools.h"   // BLD.9: --perf-scenario=build
+#include "../../../Classes/MapScreen.h"
+#include "../../../Classes/MapTiles.h"
+#include "../../../Classes/RegionUndo.h"
+#include "../shim/foundation/eden_fs.h"
 
 #include <atomic>
 #include <map>
@@ -517,6 +522,123 @@ int run_load_scenario() {
     return 0;
 }
 
+// ---------------------------------------------------------------------------------------------
+// BLD.9: --perf-scenario=build, the building tools' and the map's budgets on a device. Give it a COPY of a world
+// (--world=NAME): it pastes into it and undoes, and deletes its map.cache. It stands where the player was saved
+// (or --at). Per box of 32^3 and 64^3: the cost of update() and of drawing the buttons (`bld-us`), then frames with the
+// box, the copy's frame, the preview, the placing and the undoing. Then the map at 1, 1/4 and 1/16 point a block,
+// built from nothing and again from its cache.
+int run_build_scenario() {
+    using namespace BuildTools;
+    if (g_opt.world.empty()) { std::fprintf(stderr, "[eden-perf] build needs --world=NAME (a copy)\n"); return 2; }
+    bool found = false;
+    std::string want = g_opt.world;
+    std::replace(want.begin(), want.end(), '_', ' ');
+    for (int i = 0; i < eden_menu_world_count(); ++i)
+        found = found || g_opt.world == eden_menu_world_name(i) || want == eden_menu_world_name(i);
+    if (!found) {   // open_world would make a new one
+        for (int i = 0; i < eden_menu_world_count(); ++i) std::printf("[eden-perf] world \"%s\"\n", eden_menu_world_name(i));
+        std::fprintf(stderr, "[eden-perf] no world of that name\n");
+        return 1;
+    }
+    g_autosave_seconds = 0;
+    const int settle = g_opt.frames;
+    if (!open_world(g_opt.world.c_str(), g_opt.height)) return 1;
+    Player* pl = World::getWorld->player;
+    if (g_opt.haveAt) eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
+    tick(settle);
+    const float at[3] = {pl->pos.x, pl->pos.y, pl->pos.z};
+    const auto stand = [&] {
+        eden_console_teleport(at[0], at[1], at[2]);
+        pl->yaw = 90.0f; pl->pitch = -20.0f;
+    };
+    const Phase::Before hold = [&](int) { stand(); return false; };
+    const auto frames = [&](const std::string& name, int n) { Phase ph; ph.timed(n, hold); emit(name.c_str(), &ph, -1.0); };
+    const auto action = [&](const std::string& name, int a) {   // the press, and the frame that does it
+        Phase ph;
+        ph.timed(1, [&](int) { stand(); press(a); return true; });
+        emit(name.c_str(), &ph, -1.0);
+    };
+    const auto costs = [&](const std::string& name) {
+        std::vector<double> up, draw;
+        for (int i = 0; i < 100; ++i) {
+            tick(1);
+            double t = now_ms(); update(0.0f); up.push_back(1000.0 * (now_ms() - t));
+            t = now_ms(); render(); draw.push_back(1000.0 * (now_ms() - t));
+        }
+        std::printf("[eden-perf] bld-us {\"of\":\"%s\"%s%s}\n", name.c_str(), dist("update_us", up).c_str(), dist("buttons_us", draw).c_str());
+    };
+    frames("bld-off", settle);
+    set_setting_by_key("build_tools", 1);
+    tick(3);
+    enter();
+    tick(30);
+    if (!active()) { std::fprintf(stderr, "[eden-perf] Select mode did not open\n"); return 1; }
+    frames("bld-select", settle);
+    costs("select");
+    for (int n : {32, 64}) {
+        const std::string tag = std::to_string(n);
+        const int x = (int)at[0] - n / 2, z = (int)at[2] + 4, y = std::max(0, std::min((int)at[1] - 8, g_opt.height - n));
+        for (int c = 0; c < 2; ++c) {
+            pl->pos = MakeVector(x + c * (n - 1) + 0.5f, y + c * (n - 1) + pl->boxheight / 2, z + c * (n - 1) + 0.5f);
+            press(HERE);
+        }
+        stand();
+        tick(30);
+        const Region::Box b = box();
+        std::printf("[eden-perf] bld-box {\"asked\":%d,\"got\":[%d,%d,%d],\"at\":[%d,%d,%d]}\n", n, b.nx, b.ny, b.nz, b.x, b.y, b.z);
+        frames("bld-box-" + tag, settle);
+        costs("box-" + tag);
+        action("bld-copy-" + tag, COPY);
+        if (!pasting()) { std::printf("[eden-perf] bld-skip {\"size\":%d,\"why\":\"no copy (over the cap?)\"}\n", n); continue; }
+        frames("bld-ghost-" + tag, settle);
+        costs("ghost-" + tag);
+        press(PLACE);
+        tick(5);
+        action("bld-place-" + tag, PLACE);
+        frames("bld-after-place-" + tag, 120);
+        std::printf("[eden-perf] bld-undo-bytes {\"size\":%d,\"bytes\":%d}\n", n, (int)RegionUndo::bytes());
+        action("bld-undo-" + tag, UNDO);
+        frames("bld-after-undo-" + tag, 120);
+        if (pasting()) press(DONE);
+        tick(5);
+    }
+    leave();
+    tick(30);
+    static const struct { const char* name; float scale; } kZoom[] = {{"near", 1.0f}, {"mid", 0.25f}, {"far", 1.0f / 16}};
+    for (int pass = 0; pass < 2; ++pass)
+        for (const auto& zoom : kZoom) {
+            const std::string name = std::string(pass ? "map-cached-" : "map-fresh-") + zoom.name;
+            if (!pass) {   // from nothing: the file is held open while the map is, so delete it in between
+                MapScreen::open();
+                const std::string cache = MapTiles::cachePath();
+                MapScreen::close();
+                eden_fs_remove(cache);
+                tick(5);
+            }
+            MapScreen::open();
+            tick(1);
+            if (!MapScreen::isOpen()) { std::fprintf(stderr, "[eden-perf] the map did not open\n"); return 1; }
+            MapScreen::lookAt(at[0], at[2], zoom.scale);
+            Phase ph;
+            const double w0 = now_ms();
+            int k = 0;
+            for (; k < 6000 && !(k > 1 && MapScreen::view().ready); ++k) ph.one(k, nullptr, w0);
+            ph.wallMs = now_ms() - w0;
+            const MapTiles::Stats st = MapTiles::stats();
+            emit(name.c_str(), &ph, -1.0);
+            std::printf("[eden-perf] map {\"of\":\"%s\",\"ready\":%d,\"frames\":%d,\"ms\":%.0f,\"built\":%d,\"cached\":%d,\"columns\":%d,\"held\":%d}\n",
+                        name.c_str(), MapScreen::view().ready ? 1 : 0, k, ph.wallMs, st.built, st.fromCache, st.columns, st.held);
+            MapScreen::close();
+            tick(30);
+            emit((name + "-closed").c_str(), nullptr, -1.0);
+        }
+    set_setting_by_key("build_tools", 0);
+    g_pass.on = false;
+    if (!g_opt.headless) SDL_GL_SetSwapInterval(1);
+    return quit_to_menu() ? 0 : 1;
+}
+
 int run_tour_scenario() {
     const char* name = g_opt.world.empty() ? "perf-probe" : g_opt.world.c_str();
     const int settle = g_opt.frames;
@@ -748,9 +870,9 @@ int run_peers_scenario() {
 }
 
 int run_perf_scenario() {
-    if (!g_opt.haveAt && g_opt.perfScenario != "horizon") { g_opt.at[0] = 65536.5f; g_opt.at[1] = 60.0f; g_opt.at[2] = 65536.5f; }
+    if (!g_opt.haveAt && g_opt.perfScenario != "horizon" && g_opt.perfScenario != "build") { g_opt.at[0] = 65536.5f; g_opt.at[1] = 60.0f; g_opt.at[2] = 65536.5f; }
     const std::string sc = g_opt.perfScenario;
-    static const char* const kKnown[] = {"menu", "still", "walk", "fly", "edit", "lamps", "water", "fire", "pause", "load", "tour", "horizon", "busy", "peers"};
+    static const char* const kKnown[] = {"menu", "still", "walk", "fly", "edit", "lamps", "water", "fire", "pause", "load", "tour", "horizon", "busy", "peers", "build"};
     alloc_enable();
     if (std::find_if(std::begin(kKnown), std::end(kKnown), [&](const char* k) { return sc == k; }) == std::end(kKnown)) {
         std::fprintf(stderr, "[eden-perf] unknown --perf-scenario=%s\n", sc.c_str());
@@ -771,6 +893,7 @@ int run_perf_scenario() {
     if (sc == "load") return run_load_scenario();
     if (sc == "tour") return run_tour_scenario();
     if (sc == "horizon") return run_horizon_scenario();
+    if (sc == "build") return run_build_scenario();
     if (sc == "busy") return run_busy_scenario();
     if (sc == "peers") return run_peers_scenario();
     if (sc == "menu") {

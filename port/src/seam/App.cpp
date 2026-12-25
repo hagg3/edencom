@@ -49,7 +49,7 @@ void App::boot() {
     // hand it the shape of the real window and fit the drawable to the aspect it chose.
     eden_native_apply_display_mode();
     eden_window_apply_pending();   // UX.5: the saved Fullscreen setting, now there is a window
-    // 2. The world. LOW_GRAPHICS/LOW_MEM_DEVICE stay at their zero-initialised "best graphics" default.
+    // 2. The world. LOW_GRAPHICS stays at its zero-initialised "best graphics" default.
     g_app = new App();
     g_app->world = new World();
     // 3. Run.

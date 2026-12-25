@@ -96,6 +96,7 @@ A miss returns `(-1,-1,-1)` (FIX.3): nothing in 15 blocks, or the ray starts ins
 and `getLand` answers -1 above the world, so guard `blockinfo[type]` with `type>0`.
 Globals `fwc_result` (creature hit index), `fpoint` (exact hit point) and `fwc_cell` carry side
 results — callers read them immediately after the call.
+The other way round, `WorldToScreen` (`Util.h`) takes a world point to the point space, for a label or button drawn over a block.
 
 ## Use (`Classes/UseAction`)
 One action on every input (key E, controller X, both rebindable; a round button on touch) that opens and shuts doors
@@ -107,7 +108,7 @@ One action on every input (key E, controller X, both rebindable; a round button 
   centre a pick can see, the one nearest the middle of the screen; it changes only when another is under 0.7 of its
   distance, and never while a finger is on the button. A door is one target, its bottom half, whichever half is hit.
 - **No target** in a multiplayer session, in a menu, picker, dialog, the Console or a mod's menu, under the tool wheel, in photo mode, or
-  while dead. The tool in hand does not matter, `MODE_NONE` included.
+  while dead, or in Select mode. The tool in hand does not matter otherwise, `MODE_NONE` included.
 - **The hint** (`Hud::renderUse`, under the crosshair) names the live binding, and *Open* or *Close* for a door, *Use* for the rest. *Key hints in play* and, for a controller,
   *Button hints in play* turn it off; Use still works.
 - **The touch button** (`Hud::ruse`, `placeUseButton()`) is 45 points, on the block's middle, moved only as far as the safe area, the hotbar, the stick
@@ -115,11 +116,82 @@ One action on every input (key E, controller X, both rebindable; a round button 
   never builds or turns the view. It is gone while a controller is in use.
 - **Gates:** `--gamepad-selftest` with and without `--touch-profile` (`use_checks`), `--lua-selftest` (the script event).
 
+## Select mode (`Classes/BuildTools`)
+The building tools' hand, `MODE_SELECT` (Settings › Experiments › *Building tools*, `build_tools`, off by default; single-player only): two
+corners make a box of blocks, its sides are nudged, and a tool acts on it: Copy, Cut, Paste, Stack, Fill, Replace, Repaint, Clear, Undo and Redo, or it is saved as a prefab. What a tool writes goes
+through `RegionUndo` ([world-and-terrain.md](world-and-terrain.md) "Undo for boxes").
+- **Every input ends in the same few calls:** `press(action)`, `hold(action, down, source)`, `moveFocus` / `pressFocus` (controller) and `tap`.
+  They do nothing while dead or under the pause menu, a dialog or the Console. A corner and a nudge act at once; what edits the world is queued and runs in
+  `BuildTools::update()`, in `World::update` after *Use* and before the command blocks and the frame's meshing.
+- **A corner** is the block a tap or click hits, up to 64 blocks away, or *Corner here*: the cell the player's feet are in, for a corner in the air.
+  A third corner starts a new box. The box stays when the mode is left, and goes with the world or the setting. A
+  step half done, a held button and the prefab list end with the mode, also when another tool or a photo ended it (`ended()`). The copy outlives the world too.
+- **Out and In** move the side looked at: the one the view enters the box through; from inside, the one it leaves by; past the box, the one that
+  faces the player. It is tinted. Held, they repeat after 0.4 s, ten a second, and the side is locked until they are let go. *Move box* shifts the
+  whole box along the axis looked along most. A side stops at one block and at the world's floor and top.
+- **Size:** the label over the box, red with "too big" past `Region::maxCells()`; the tools refuse such a box.
+- **The toolbar** is one row where it fits beside the gear. Where it doesn't, it is Copy, Stack, Fill, Clear, *More*, Done, and *More* turns to Cut, Paste, Replace,
+  Repaint, Prefabs. `numberOf(action)` is a button's place in the row shown, which is what the number keys press.
+- **Fill and Repaint** act at once, with what was in hand when Select mode was entered: the block, and the paint colour if the tool was Paint, else the colour a
+  built block would get (0 takes the paint off). A ramp is filled facing the way one built now would. Doors, portals, golden cubes, signs and creatures don't fill.
+  Repaint covers everything but air, small blocks too.
+- **Every tool of the hand is off in it:** no mining, building, painting, *Use*, pick block, hotbar or tool menu. Moving, looking, jumping and flying go on.
+The same setting brings the map and its teleport (key M, the pause menu): [ui.md](ui.md) "The map".
+
+| | Touch | Keyboard and mouse | Controller |
+|---|---|---|---|
+| In and out | the cube under the gear, *Done* | `buildTools` (G) | the tool wheel; the `buildTools` button, unbound |
+| Corner | tap | either mouse button | LT or RT |
+| Corner here | button | the *Use* key (E) | X |
+| Out, In, Move box (Stack: Add, Remove) | buttons | `]` `[` N | D-pad Right, Left, Up |
+| Undo, Redo | buttons | Z, Y | R3 undoes; LB / RB highlight either, Y presses it |
+| Toolbar | buttons | the number keys, from 1 | LB / RB, then Y |
+| Paste: lock, then place | tap locks; *Lock* / *Place* above Jump | a click locks; `toolsPlace` (Enter) or the *Use* key | LT or RT locks; X |
+| Paste: Rotate, Flip | buttons | R, H | D-pad Up rotates; LB / RB, then Y |
+| Stack, Replace: lock or do | tap locks (Stack); *Lock*, *Stack*, *Replace* above Jump | as Paste | as Paste |
+
+### Stack and Replace
+Each is a step with its own toolbar, and ends when it has acted or with *Done*.
+- **Stack** repeats the box N times in a row, the way you look along most (up and down too), a gap apart. Out and In become *Add* and *Remove* (1 to 64 copies),
+  *Gap -* and *Gap +* set the gap (0 to 32), *With air* is the paste step's switch. A tap or *Lock* stops the way following the view, then *Stack* writes it as one
+  edit; the gap cells are left alone. All copies and gaps together must fit `maxCells()` and the loaded area (`Region::repeat`). The preview shows at most four
+  copies' worth of the largest mesh; the outline shows the whole row. Signs and command blocks are not repeated.
+- **Replace** changes one block and colour (*This*) into another (*With*). *This* starts as the block looked at and *With* as the block in hand; a tap on a block
+  sets whichever button is lit. A ramp or corner piece matches all four ways it faces and each keeps its own if *With* is a ramp; a door or portal matches both
+  halves (`Region::replace`). Doors and portals can't be *With*; small blocks can't be tapped, but those inside the box are matched.
+
+### Paste
+Copy and Cut go straight on to the paste step (`BuildTools::pasting()`), which has a toolbar of its own; *Paste* on the first toolbar comes back to it.
+- **It follows, is locked, is placed.** `follow()` rests the copy against the block looked at, up to 64 blocks off, by the line from the eye: on a floor it
+  reaches away from the player, on a wall towards them, centred sideways; with nothing in reach it hangs in front. A tap, *Lock*, Away or Closer stops it
+  there. A tap on a locked copy does nothing: a stray one must not place.
+- **Rotate** turns the copy a quarter round its middle, **Flip** swaps its left and right as the player sees them. Both change the copy itself.
+- **With air** (on) also writes the copy's air, so the result is what was copied; off, the world's blocks stay between. **Place again** (on) stays in the step after
+  Place, following again; off, Place goes back to the box, as Done does. Both keep their state until the game closes.
+- **A copy** is `Region::read` without `EXACT`: half doors at the edge are left out, mod blocks carry their names. Signs and command blocks stay behind, and the status line
+  counts them. Cut empties the box in the same frame, as one edit of its own, so moving something takes two undos.
+- **Where it does not fit** (out of the loaded area, a world too low) the box is red, Place says why, and the copy stays locked.
+- **The preview** (`Classes/BuildGhost`): the faces the outside air reaches, in the horizon's flat colours, equal ones merged into rectangles. Ramps, doors and other shapes
+  are drawn as cubes; small blocks cell by cell. It is meshed once per copy, turn or flip (128³: about 45 ms on a Mac) and freed when the step ends.
+  Past 16,384 rectangles there is only the box, with its footprint darker.
+
+### Prefabs
+*Prefabs* on the toolbar opens a list over the running world (`Classes/PrefabMenu`, a `ModMenuScreen` of the game's own): *Save the box*, the folder on a
+computer, then each `.epfab` file with its size and a picture. The files: [prefab-file-format.md](prefab-file-format.md).
+- **Save** asks for a name (*Prefab 1* and on; without text entry it takes that) and before it replaces one. It says when signs, commands or mod blocks stay behind.
+- **A tap on one** offers Place, Rename, Delete. *Place* makes it the copy and goes to the paste step, so it turns, flips and undoes as a copy does.
+  A prefab with a shape (`Clip::columns`) leaves the world alone outside it, air or not (`Region::shapeMask`).
+- **Pictures** are made one a frame for the rows in view (`BuildGhost::picture`), and go with the list. The folder is looked at again once a second.
+
+- **Adding a tool:** an `Action`, its place in `kSelectBar[]` or `kPasteBar[]`, its name, and its work in `press()` or, if it edits the world, `update()`; every input and the layout follow from the table.
+- **Gates:** `--region-selftest` (the box, Clear, the paste step, the preview's mesh, prefabs); `--input-selftest`, `--touch-selftest` and `--gamepad-selftest` each run it on their input.
+
 ## Player (`Player.cpp`)
 
 ### Update pipeline (`preupdate` → `processInput` → `update` → `move` → collisions)
 - **`processInput`**: walks the touch slots. Touches on HUD controls were
-  already consumed by `Hud::update` (which sets `inuse`). Remaining logic:
+  already consumed by `Hud::update` (which sets `inuse`). Its steps: `placeJumpBuild`, `previewTouch` (touch-down and drag),
+  `tap` (release; then `tapBuild`, `tapCreature` or `smallEdit`), `lookTouch`; every look turns the view through `turn`. Remaining logic:
   - Short tap (not moved, released quickly) in BUILD/MINE/PAINT/BURN mode →
     raycast → `terrain->buildBlock/destroyBlock/paintBlock/burnBlock` (with a
     collision pre-check so you can't build inside yourself: `Player::test` collides
@@ -128,8 +200,7 @@ One action on every input (key E, controller X, both rebindable; a round button 
     `MpWorld::intentBuild/Mine/Paint/Burn` instead, which is the same call outside a
     multiplayer session and also sends the changed cells inside one
     ([networking.md](networking.md) "Edits out and in").
-  - Drag → camera look: the `movecam` branch, rewritten in Stage L (see "Touch look"); stock's
-    `yaw += dx·YAW_SPEED` int arithmetic is kept there as commented archaeology. Pitch is still
+  - Drag → camera look: `lookTouch`, for a `movecam` touch (see "Touch look"). Pitch is
     clamped to ±80 in `Player::update`.
   - "Jump and build" assist (`jumpandbuild`) places a block underneath after a jump (dropped if the mode, block or paint changed since the tap)
     when building below your feet. (There is no long-press-repeat for mine/paint —
@@ -160,7 +231,10 @@ One action on every input (key E, controller X, both rebindable; a round button 
   `vertc`/`checkCollision` test the surrounding blocks' polyhedra using the
   SAT implementation in `Util.cpp` (`collidePolyhedra` + `minTranDist` minimum
   translation vector). Ramps are walkable because their true sloped polyhedra
-  are tested (`onramp`). A shut door is a box 0.15 thick on the side it is drawn on (`Terrain::doorBlocks`, read by
+  are tested (`onramp`). `blockShape` (`Util.cpp`) is the one answer to "what solid is this type" (ramp, corner piece,
+  liquid level, box) for `vertc`, `canFit`, `Player::test`, creature `CheckCollision` and `findWorldCoords`; what to skip stays with each
+  caller. A pass of `vertc` collects the deepest overlap (`collideBlock`, `collideHost`), then `stepUp` or `pushOut` moves
+  the player and it runs again; the first pass ends with `updateClimbing`. A shut door is a box 0.15 thick on the side it is drawn on (`Terrain::doorBlocks`, read by
   `vertc`, `canFit` and `boxBlocked`); an open one, and any door in a session, is skipped. `checkCollision` (warps only)
   still counts every block, doors included. Autojump never takes a door's top for a step.
 - **Damage/health** (`health_option`): lava contact (`takeDamage(.08)/frame`),
@@ -186,9 +260,10 @@ One action on every input (key E, controller X, both rebindable; a round button 
   `eden_set_fly_mode(on)` stays the programmatic switch (on = Fly, ignores *Allow fly*; selftests
   use it); also `eden_get_fly_state/set_fly_state/get_fly_allowed`. Off is stock behaviour.
 - **Noclip** (FM.2): `Player::update` branches right after `processInput` and the yaw animation:
-  `noclipUpdate(etime)` then `postMove(etime)`, and **never calls `move()`**. `postMove` is the old
+  `noclipUpdate(etime)` then `postMove(etime)`, and **never calls `move()`**. `postMove` is the
   tail of `update` after `move()` (map-edge wall, sky colour, camera, third-person body, touch
-  `etime`, ambience), shared by both paths, so a change there reaches noclip too. Because collision
+  `etime`), shared by both paths, so a change there reaches noclip too. Ambience is not a step's business: `preupdate` calls
+  `updateAmbience` once a frame, after the last step. Because collision
   and every trigger live in `move()`/`vertc()`, noclip skips: push-out, gravity, ladders, swimming
   and flow, ramps/ice, trampoline, lava damage, golden-cube pickup, portal entry, footsteps/landing
   sounds, autojump and the `y<-10` respawn; `hud->underLiquid` stays false (no tint/underwater bed).

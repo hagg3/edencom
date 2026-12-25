@@ -100,12 +100,20 @@ static inline const Vector8* light_get(int tx,int tz,int y){
 // the 5x5 around it, so walking keeps the window's light exactly what a fresh load's sweep gives
 // (Lighting.cpp, at light_rebuildNeighbourhood). Returns the neighbourhoods rebuilt.
 int light_syncLandedColumns();
+// A bulk edit (Region.h) put in or took out a lightbox in world chunk column (cx,cz): that column and its 8 neighbours
+// are re-lit from their lightboxes, a few a frame (at least one, then until LIGHT_RELIGHT_FRAME_MS is spent), by
+// light_syncLandedColumns' caller. Never addlight(-1) for this: light clamps at 255, so taking a lamp out of an
+// overlap leaves the lamps beside it too dark.
+#define LIGHT_RELIGHT_FRAME_MS 4.0
+void light_relightAround(int cx,int cz);
+void light_relightSlice();
+int light_relightPending();       // columns still to do
 extern int g_light_rebuilds;        // diagnostics: neighbourhoods rebuilt since launch,
 extern double g_light_rebuild_ms,g_light_rebuild_max_ms;   // their total and worst wall time
 // --ring-light-gate's bug-put-back switch (native --light-mutate=): 1 = never rebuild, 2 = rebuild
 // but do not re-mesh what changed, 3 = let light wrap past the window edge (stock), 4 = never
 // forget a "no lightbox here" slot on a landing or a lightbox edit (P.10), 5 = (LM.1) let New Dawn's
-// radius reach 18, one past LIGHT_RADIUS_MAX. 0 = off.
+// radius reach 18, one past LIGHT_RADIUS_MAX, 6 = light_relightAround does nothing. 0 = off.
 extern int g_light_test_mutation;
 // P.10: a column slot found to hold no lightbox is not scanned again until one of these (or an
 // occupant change, or a full sweep / store clear) says it might hold one now. addChunk takes world

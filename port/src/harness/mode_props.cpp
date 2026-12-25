@@ -1,6 +1,7 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "props".
 #include "harness.h"
 #include "../../../Classes/Horizon.h"       // RD.7f
+#include "../seam/DisplayProfile.h"        // EFF.29: the device class
 #include "../../../Classes/SkyCycle.h"
 #include "../../../Classes/Weather.h"
 
@@ -1347,7 +1348,6 @@ static std::string settings_dump() {
         {"resources.playmusic", (double)Resources::getResources->playmusic},
         {"resources.playsound", (double)Resources::getResources->playsound},
         {"hud.use_joystick", (double)w->hud->use_joystick}, {"tgen.genCaves", (double)w->terrain->tgen->genCaves},
-        {"world.bestGraphics", (double)w->bestGraphics},
     };
     for (auto& e : tg) { std::snprintf(b, sizeof(b), "target %s=%g\n", e.n, e.v); o += b; }
     return o;
@@ -1375,6 +1375,79 @@ static std::string settings_first_diff(const std::string& a, const std::string& 
     const size_t st = s == std::string::npos ? 0 : s + 1;
     return "got '" + a.substr(st, a.find('\n', st) - st) + "' want '" + b.substr(st, b.find('\n', st) - st) + "'";
 }
+// EFF.29: a device's own defaults, from the first run and from `reset all yes`. Runs for every device class
+// (gates.sh runs the mode again with EDEN_DEVICE_CLASS=mobile_low), with keyboard + mouse and with touch.
+static void settings_device_legs() {
+    char d[512];
+    const bool mobile = eden_device_class() != EDEN_DEVICE_DESKTOP, air2 = eden_device_air2_class() != 0;
+    auto val = [](const char* key) { return (int)lroundf(eden_settings_get(eden_settings_index_of(key))); };
+    const std::string pf = g_opt.docs + "/prefs-device";
+    auto boot = [&](const char* prefs) {
+        settings_write(pf, prefs);
+        eden_prefs_reset_for_test(pf.c_str());
+        eden_settings_test_reinit();
+        tick(2);
+    };
+    static const char* const kRows[] = { "graphics_preset", "render_radius", "render_scale", "fps_cap", "atmosphere",
+        "precip", "splash", "clouds", "height_fog", "ambient", "water_tint", "halos", "crosshair", "hotbar" };
+    auto snapshot = [&]() {
+        std::string o;
+        for (const char* k : kRows) o += std::string(k) + "=" + std::to_string(val(k)) + " ";
+        return o;
+    };
+    for (int touch = 0; touch < 2; ++touch) {
+        eden_set_detected_touch(touch);
+        boot("");
+        const std::string first = snapshot();
+        const int fps = air2 ? 1 : !touch ? 0 : mobile ? 2 : 3;
+        const bool right = val("graphics_preset") == 2 && val("fps_cap") == fps && val("render_scale") == (air2 ? 1 : 2) &&
+                           val("atmosphere") == (air2 ? 0 : 2) && val("clouds") == (air2 ? 0 : 1) &&
+                           val("crosshair") == !touch && val("hotbar") == !touch;
+        std::snprintf(d, sizeof(d), "touch=%d %s", touch, first.c_str());
+        check(right, "EFF.29: the first session has the device's defaults and calls them Default", d);
+        for (const char* k : kRows) {
+            const int i = eden_settings_index_of(k);
+            eden_settings_set(i, eden_settings_get(i) == eden_settings_min(i) ? eden_settings_max(i) : eden_settings_min(i));
+        }
+        eden_settings_reset_all();
+        tick(2);
+        std::string after = snapshot();
+        std::snprintf(d, sizeof(d), "touch=%d got %swant %s", touch, after.c_str(), first.c_str());
+        check(after == first, "EFF.29: reset all gives the device's defaults", d);
+        eden_prefs_reset_for_test(pf.c_str());
+        eden_settings_test_reinit();
+        tick(2);
+        after = snapshot();
+        std::snprintf(d, sizeof(d), "touch=%d got %swant %s", touch, after.c_str(), first.c_str());
+        check(after == first, "EFF.29: the defaults after a reset survive a relaunch", d);
+        check(settings_read(pf).find("crosshair_off_chosen\tn:1") == std::string::npos &&
+                  settings_read(pf).find("hotbar_off_chosen\tn:1") == std::string::npos,
+              "EFF.29: a reset is not the player turning the crosshair or hotbar off", "");
+    }
+    // The console's own reset goes to the same default.
+    eden_settings_set(eden_settings_index_of("fps_cap"), air2 ? 0.0f : 1.0f);
+    Console::run("reset video.fps_cap");
+    std::snprintf(d, sizeof(d), "fps_cap=%d", val("fps_cap"));
+    check(val("fps_cap") == (air2 ? 1 : mobile ? 2 : 3), "EFF.29: `reset video.fps_cap` gives the device's default", d);
+    // An old iOS file (no fps_cap_v2) stored an index into {Uncapped,30,45,60}.
+    if (mobile) {
+        struct Case { const char* prefs; int want; };
+        const Case cases[] = { {"fps_cap\tn:1000\n", 1}, {"fps_cap\tn:2000\n", 1}, {"fps_cap\tn:3000\n", 2},
+                               {"fps_cap\tn:2000\nfps_cap_v2\tn:1000\n", 2} };
+        for (const Case& c : cases) {
+            boot(c.prefs);
+            const int once = val("fps_cap");
+            eden_prefs_reset_for_test(pf.c_str());
+            eden_settings_test_reinit();
+            std::snprintf(d, sizeof(d), "%d then %d, want %d", once, val("fps_cap"), c.want);
+            check(once == c.want && val("fps_cap") == c.want, "EFF.29: an old file's frame cap shifts once", d);
+        }
+    }
+    check(!std::strcmp(eden_keybind_code_label(49), "\\"), "EFF.29: the Backslash key is labelled with one backslash",
+          eden_keybind_code_label(49));
+    eden_set_detected_touch(0);
+    std::remove(pf.c_str());
+}
 int run_settings_selftest() {
     g_selftestTag = "eden-settings";
     if (!open_world("settings-selftest", g_opt.height)) return 1;
@@ -1389,6 +1462,9 @@ int run_settings_selftest() {
         const bool ok = settings_write(g_opt.settingsCapture + "/dump.txt", settings_dump());
         check(ok, "capture written", g_opt.settingsCapture.c_str());
         settings_write(g_opt.settingsCapture + "/schema.json", eden_settings_schema());   // N.6-2b: the option lists, per device class
+        eden_prefs_reset_for_test(nullptr);
+    } else if (eden_device_class() != EDEN_DEVICE_DESKTOP) {
+        settings_device_legs();   // the fixtures and the legs below are the desktop lists
         eden_prefs_reset_for_test(nullptr);
     } else {
         const std::string fx = g_opt.settingsFixtures, want = settings_read(fx + "/dump.txt");
@@ -1568,6 +1644,7 @@ int run_settings_selftest() {
                   "SIM.7: the old Srclike keys are left as they were, never written", after.c_str());
             std::remove(pf.c_str());
         }
+        settings_device_legs();
         eden_prefs_reset_for_test(nullptr);
         if (g_opt.settingsDump) std::fputs(got.c_str(), stdout);
     }

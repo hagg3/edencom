@@ -83,6 +83,9 @@
 //                        arbitration, the latched slop. --look-mutate=<name> puts one bug back
 //                        (lastonly int enginepts noflush noslop noclear nodecay unlatched multi);
 //                        each must FAIL it.
+//   --move-dump[=FILE]   the movement oracle: the player and a creature of each type over ramps, ice, water, lava,
+//                        ladders, doors, small blocks, portals, Fly and noclip, one line a tick (mode_move.cpp).
+//                        Same bytes every run; --move-mutate=friction must change them.
 //   --fly-selftest       FM.2: noclip -- Fly's measured cruise, noclip cruise and crisp stop, pitch
 //                        steers, passes a wall Fly stops at, lava-proof, y floor, unstick, and a
 //                        20 s run streaming keeps up with (run at --radius=9 and --radius=16).
@@ -99,7 +102,9 @@
 //                        Save & Quit stays in the world behind a dialog, warp and the bulk reload don't go ahead,
 //                        and with the limit lifted "Try again" saves and the edit reloads. POSIX only (Windows: SKIP).
 //                        --save-fail-mutate=exit (Save & Quit/warp) and =stream (walk/jump) go ahead regardless
-//                        and must FAIL it. Headless.
+//                        and must FAIL it. Also: Warp Home with the file unreadable plays on with its signs and golden
+//                        cubes (a warp keeps its store; =reopen opens the file again and must FAIL it), and a warp whose
+//                        load does fail goes to the menu with the reason and saves nothing. Headless.
 //   --background-selftest Stage 4.2: pushes SDL_EVENT_WILL_ENTER_BACKGROUND and asserts the event
 //                        WATCH (not the poll loop -- see eden_lifecycle_event_watch) reaches
 //                        eden_app_will_background() and a real world file lands on disk. AUD.1: audio leaves
@@ -127,6 +132,7 @@
 //                        =tour (one tagged play session) end with the worst 1 % of frames and the pass that owns each
 //                        (port/tools/perf-tour-table.py); EDEN_PERF_ALLOC=1 adds malloc counts per frame (macOS).
 //                        EFF.2: --perf-scenario=busy (a built site with every object kind) and peers (16 multiplayer peers).
+//                        BLD.9: --perf-scenario=build --world=NAME (a copy) times the building tools and the map.
 //                        RD.7e: --perf-scenario=horizon --horizon=near|far times the horizon's fill and backfill.
 //   --rejoin-selftest[=N] X.32: N (default 8) enter/leave cycles of one world (weather + atmosphere on), then
 //                        at the menu each time: R::'s texture ledger saw no STALE texDestroy, and the UI icon
@@ -291,6 +297,16 @@
 //                        back (each must FAIL).
 //   --smallblocks-selftest=budget MB.3: writes the vertex-budget fixture (A street, A' its full-block twin, B
 //                        the worst chunk) to ../TESTERS/mb/budget/ and prints their counts and B's rebuild ms.
+//   --map-selftest       the map (Classes/MapScreen, MapTiles): the same picture from the loaded area, the saved columns and
+//                        map.cache; which tiles an edit rebuilds; damaged caches; the frame budget; drag, pinch, wheel;
+//                        teleport onto land and water; the frozen world; nothing held once closed. Saved places (Classes/Places):
+//                        --map-mutate=forgetplaces (one is never owed to the file) must FAIL it.
+//   --region-selftest    BLD.1: boxes of blocks (Classes/Region) in a 64z and a 256z world: read, write, turn and
+//                        flip, the mesh and the light against the engine's own, door and portal halves, fire, water,
+//                        signs, small and mod blocks, undo, refusals, save and reopen; prints the 128^3 write's time. BLD.2: the tools' history (Classes/RegionUndo).
+//                        --region-mutate=norelight (a write that moves lamps re-lights nothing) and =clobber (an
+//                        undo writes over what was changed since) and =prefabaxes (prefab files in the wrong
+//                        order) must FAIL it.
 //   --horizon-selftest   RD.7b: the horizon's cells (Classes/Horizon). The cell rule on made-up columns and against
 //                        the baked asset, the generators, the toroidal grid, then worlds in --docs: Off holds
 //                        nothing, a save updates exactly its columns, a reopen reads them back, the `.emod` is
@@ -598,6 +614,7 @@ static const char* const kModeHelp[][2] = {
     {"--pack-selftest", "content packs: loading, validation and installs"},
     {"--rejoin-selftest[=N]", "N leave-and-rejoin cycles; the texture ledger must stay clean"},
     {"--render-selftest-gl", "the renderer against real GL (Mac only)"},
+    {"--move-dump[=FILE]", "the player's and seven creatures' position, velocity and state every tick over set courses; same bytes every run"},
     {"--smoke", "open a window, render a few frames, quit"},
     {"--shot", "capture a UI page or scene to a PNG (see the header for the options)"},
     {"--scene-shot", "capture a world scene to a PNG"},
@@ -642,6 +659,8 @@ static const char* const kModeHelp[][2] = {
     {"--photo-selftest", "the in-game photo PNG encoder and photo mode's fog"},
     {"--props-selftest", "World Properties"},
     {"--recolor-selftest", "block recolouring"},
+    {"--map-selftest", "the map: its pictures, map.cache, drag, zoom, teleport and saved places"},
+    {"--region-selftest", "boxes of blocks: read, write, turn, flip, light, undo, prefabs, refusals"},
     {"--registry-selftest", "the block registry and per-world palette"},
     {"--render-selftest", "the renderer core's invariants (headless)"},
     {"--ring-light-selftest", "per-column light under ring streaming"},
@@ -684,7 +703,14 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--gamepad-selftest")) { g_opt.mode = "gamepad-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--touch-selftest")) { g_opt.mode = "touch-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--look-selftest"))  { g_opt.mode = "look-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--map-selftest")) { g_opt.mode = "map-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--region-selftest")) { g_opt.mode = "region-selftest"; g_opt.headless = true; }
+        else if (starts_with(a, "--map-mutate="))    g_opt.mapMutate = a + 13;
+        else if (starts_with(a, "--region-mutate=")) g_opt.regionMutate = a + 16;
         else if (!std::strcmp(a, "--door-selftest"))  { g_opt.mode = "door-selftest"; g_opt.headless = true; }
+        else if (!std::strcmp(a, "--move-dump"))      { g_opt.mode = "move-dump"; g_opt.headless = true; }
+        else if (starts_with(a, "--move-dump="))      { g_opt.mode = "move-dump"; g_opt.headless = true; g_opt.moveDump = a + 12; }
+        else if (starts_with(a, "--move-mutate="))    g_opt.moveMutate = a + 14;
         else if (!std::strcmp(a, "--fly-selftest"))   { g_opt.mode = "fly-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--look-trace"))     eden_look_trace_enable(1);
         else if (starts_with(a, "--fly-mutate="))     g_opt.flyMutate = a + 13;
@@ -1144,13 +1170,6 @@ static int eden_main_after_args(int argc, char** argv) {
     eden_gl_context_create(g_opt.winW, g_opt.winH);
     eden_window_boot(restoredPos);   // UX.5: min size, saved position
 
-    // N.4.10 (2026-10-04): native never calls eden_set_low_memory(), on purpose — the decision,
-    // not an omission. On web it refuses 256z worlds and seeds 1x DPR / 75% render scale / 45 fps.
-    // On the 2 GB iPad Air 2, once N.4.9's texture flush landed, the F.3 walk peaks at 206 MB at
-    // 64z and 252 MB at 256z, so the refusal would protect nothing. And 75% render scale on native
-    // ADDS an offscreen framebuffer (N.4.11) rather than shrinking the drawable. Revisit only on a
-    // device that measures over criterion 3 (300 MB) with the fix in; the predicate would then be
-    // SDL_GetSystemRAM(). Never LOW_MEM_DEVICE: that turns coloured lighting off.
     // W.2 (b): a window's boot applies the display profile BEFORE World::World() loads textures
     // (App.cpp -> DisplayMode_native.cpp), so IS_IPAD is set and the ipad~ assets load --
     // the only paint mask that ships is ipad~paint_mask.png. Headless has no window and applies it
@@ -1272,7 +1291,10 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "gamepad-selftest")) rc = run_gamepad_selftest();
         else if (!std::strcmp(g_opt.mode, "touch-selftest")) rc = run_touch_selftest();
         else if (!std::strcmp(g_opt.mode, "look-selftest")) rc = run_look_selftest();
+        else if (!std::strcmp(g_opt.mode, "map-selftest")) rc = harness::g_map::run_map_selftest();
+        else if (!std::strcmp(g_opt.mode, "region-selftest")) rc = harness::g_region::run_region_selftest();
         else if (!std::strcmp(g_opt.mode, "door-selftest")) rc = harness::g_doors::run_door_selftest();
+        else if (!std::strcmp(g_opt.mode, "move-dump")) rc = harness::g_move::run_move_dump();
         else if (!std::strcmp(g_opt.mode, "fly-selftest")) rc = run_fly_selftest();
         else if (!std::strcmp(g_opt.mode, "empty-bit-selftest")) rc = run_empty_bit_selftest();
         else if (!std::strcmp(g_opt.mode, "newblocks-selftest")) rc = run_newblocks_selftest();

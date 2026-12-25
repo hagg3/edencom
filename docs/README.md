@@ -51,6 +51,7 @@ reverse-engineering: start with the overview, then jump to your subsystem.
   generator, runtime flat gen, bundle streaming.
 - [eden-file-format.md](eden-file-format.md) — the `.eden` binary format (header,
   columns, creatures, directory, RLE variant, version history).
+- [prefab-file-format.md](prefab-file-format.md) — `.epfab`, the building tools' prefabs, shared with VuencEdit
 - [emod-file-format.md](emod-file-format.md) — **normative spec** of the `.emod` container
   (this fork's append-only, per-column-compressed world file; Stage S). Played by the engine since
   S.4 (S.8: the only world format; `.eden` is import/convert/export only); reference tool `port/tools/emod.py`.

@@ -294,6 +294,13 @@ Polyhedra makeRamp(float left,float right,float back,float front,float bot,float
     return box;
 }
 
+Polyhedra blockShape(int type,float left,float right,float back,float front,float bot,float top){
+    if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4)return makeRamp(left,right,back,front,bot,top,type%4);
+    if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4)return makeSide(left,right,back,front,bot,top,type%4);
+    if(blockinfo[type]&IS_LIQUID)top=bot+getLevel(type)/4.0f;
+    return makeBox(left,right,back,front,bot,top);
+}
+
 
 std::string genhash(){
 	char str[41];
@@ -488,6 +495,20 @@ int fwc_result;
 Vector fpoint;
 int offsetdir;
 FwcCell fwc_cell={0,0,0,0};   // MB.4: the small cell the last pick named (m == 0: none, a whole voxel)
+WorldToScreen::WorldToScreen(){
+    R::mv().loadIdentity();
+    World::getWorld->cam->render2();
+    R::pickViewport(vp);
+    for(int i=0;i<16;i++){ mv[i]=R::mv().top().m[i]; proj[i]=R::proj().top().m[i]; }
+}
+bool WorldToScreen::at(double x,double y,double z,float* sx,float* sy) const{
+    GLdouble wx,wy,wz;
+    if(!gluProject(x,y,z,mv,proj,vp,&wx,&wy,&wz)||wz<=0||wz>=1) return false;
+    *sx=(float)((wx-vp[0])/vp[2])*SCREEN_WIDTH;
+    *sy=(float)((wy-vp[1])/vp[3])*SCREEN_HEIGHT;
+    return true;
+}
+
 Point3D findWorldCoords(int mx,int my,int mode,int reach){
      if(IS_IPAD){
          mx*=SCALE_HEIGHT;
@@ -585,7 +606,6 @@ Point3D findWorldCoords(int mx,int my,int mode,int reach){
 		int type=World::getWorld->terrain->getLand(tx ,tz ,ty);
         
 		if((type!=TYPE_NONE&&type!=-1))	{
-            Polyhedra pbox2;
             Polyhedra pbox=makeBox(fpoint.x,fpoint.x+.001,
                                    
                                    fpoint.z+.001,fpoint.z,
@@ -624,25 +644,8 @@ Point3D findWorldCoords(int mx,int my,int mode,int reach){
                 }
                 break;
             }
-            {
-                
-            if(type>=TYPE_STONE_RAMP1&&type<=TYPE_ICE_RAMP4){
-                    
-                    pbox2=makeRamp(tx,tx+1,tz+1,tz,ty,ty+1,type%4);
-                    
-                }else if(type>=TYPE_STONE_SIDE1&&type<=TYPE_ICE_SIDE4){
-                    pbox2=makeSide(tx,tx+1,tz+1,tz,ty,ty+1,type%4);
-                    
-                }else if(blockinfo[type]&IS_LIQUID){
-                    pbox2=makeBox(tx,tx+1,tz+1,tz,ty,ty+getLevel(type)/4.0f);
-                }else
-                    pbox2=makeBox(tx,tx+1,tz+1,tz,ty,ty+1);
-                
-                if(!collidePolyhedra(pbox,pbox2))
-                    continue;
-            }
-            
-			
+            if(!collidePolyhedra(pbox,blockShape(type,tx,tx+1,tz+1,tz,ty,ty+1)))
+                continue;
 			if(mode==FC_DESTROY||(mode==FC_PLACE&&(blockinfo[type]&IS_LIQUID&&getLevel(type)<4))){	
                 
                 

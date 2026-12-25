@@ -79,9 +79,10 @@ T_MOD_DATA = 13                  # K.6-5: per-pack saved script data, eden.store
 T_LIGHTING = 14                  # LM.2: the lamp light mode (docs/emod-file-format.md "LIGHTING")
 T_SMALL_BLOCKS = 16              # MB.1: a column's small-block hosts, keyed (x, z) (docs/emod-file-format.md "SMALL_BLOCKS");
                                  # 16, not 15: 15 stays the fixtures' example of a reserved type
+T_PLACES = 17                    # BLD.8: the player's saved places (docs/emod-file-format.md "PLACES")
 TYPE_NAMES = {1: 'COLUMN', 2: 'WORLD_HEADER', 3: 'CREATURES', 4: 'SIGN_TRAILER', 5: 'PROVENANCE',
               6: 'SUMMARY', 7: 'COMMIT', 8: 'INDEX', 9: 'GENERATOR', 10: 'BLOCK_PALETTE', 11: 'SKY_CLOCK',
-              12: 'WEATHER', 13: 'MOD_DATA', 14: 'LIGHTING', 16: 'SMALL_BLOCKS'}
+              12: 'WEATHER', 13: 'MOD_DATA', 14: 'LIGHTING', 16: 'SMALL_BLOCKS', 17: 'PLACES'}
 GENERATOR_LEN = 28
 SKY_CLOCK_LEN = 16
 WEATHER_LEN = 32
@@ -91,6 +92,9 @@ MOD_DATA_ID = 24
 MOD_DATA_MAX_PACKS = 64
 MOD_DATA_ENTRY_MAX = 64 << 10
 MOD_DATA_MAX = 1 << 20           # decoded, the whole record
+PLACES_VERSION = 1
+PLACES_ENTRY = '<fffffB3s48s'     # x, y (feet), z, yaw, pitch, kind, 0, name (72 B)
+PLACES_MAX = 64
 RAW_TYPES = (2, 9, 10, 11, 12, 14)   # WORLD_HEADER, GENERATOR, BLOCK_PALETTE, SKY_CLOCK, WEATHER, LIGHTING: codec 0 by spec
 # K.1-2: FileHeader.flags bit 0 -- type bytes 128-255 are defined by the live BLOCK_PALETTE. MB.1: bit 1 -- a type
 # byte 80 is a small-block host whose cells are in its column's live SMALL_BLOCKS. Any other bit is still "written by a
@@ -122,7 +126,8 @@ SUMMARY_FMT = '<IIHHI'           # live_columns, next_ord, band_or, reserved, re
 DECODED_MAX = {T_COLUMN: 16 * BAND, T_WORLD_HEADER: EDEN_HEADER, T_CREATURES: MAX_SLOTS * ENT,
                T_SIGN_TRAILER: TRAILER_MAX, T_SUMMARY: 16, T_COMMIT: 24, T_GENERATOR: GENERATOR_LEN,
                T_BLOCK_PALETTE: 8 + PALETTE_MAX * PALETTE_ENTRY, T_SKY_CLOCK: SKY_CLOCK_LEN, T_WEATHER: WEATHER_LEN,
-               T_MOD_DATA: MOD_DATA_MAX, T_LIGHTING: LIGHTING_LEN, T_SMALL_BLOCKS: SMALL_DECODED_MAX}
+               T_MOD_DATA: MOD_DATA_MAX, T_LIGHTING: LIGHTING_LEN, T_SMALL_BLOCKS: SMALL_DECODED_MAX,
+               T_PLACES: 8 + PLACES_MAX * 72}
 
 # PROVENANCE flags: each names one reason an export cannot be byte-identical to the source.
 PF_NONCANONICAL_LAYOUT = 1       # columns not packed from offset 192 at full stride, or dead bytes
@@ -595,6 +600,48 @@ def parse_mod_data(p):
         last = pid
     if o != n:
         return None, 'MOD_DATA has %d trailing byte(s) after entry %d' % (n - o, count)
+    return out, None
+
+
+def places_payload(entries):
+    """BLD.8: [(name, x, y, z, yaw, pitch, kind)] -> the PLACES record's bytes, in that order (EdenWorldStore.cpp places_build)."""
+    return struct.pack('<II', PLACES_VERSION, len(entries)) + b''.join(
+        struct.pack(PLACES_ENTRY, x, y, z, yaw, pitch, kind, b'', name if isinstance(name, bytes) else name.encode('utf-8'))
+        for name, x, y, z, yaw, pitch, kind in entries)
+
+
+def parse_places(p):
+    """BLD.8 (EdenWorldStore.cpp places_parse): -> ([(name, x, y, z, yaw, pitch, kind)], None), or (None, the first
+    broken rule). The game ignores a record that breaks one, whole."""
+    n = len(p)
+    if n < 8:
+        return None, 'PLACES is %d B, shorter than its 8-byte head' % n
+    version, count = struct.unpack_from('<II', p, 0)
+    if version != PLACES_VERSION:
+        return None, 'PLACES version %d (this reader knows %d)' % (version, PLACES_VERSION)
+    if count > PLACES_MAX:
+        return None, 'PLACES count %d > %d' % (count, PLACES_MAX)
+    if n != 8 + count * 72:
+        return None, 'PLACES is %d B; count %d needs %d' % (n, count, 8 + count * 72)
+    out = []
+    for i in range(count):
+        x, y, z, yaw, pitch, kind, zero, raw = struct.unpack_from(PLACES_ENTRY, p, 8 + i * 72)
+        if not (0 <= x < 524288 and 0 <= z < 524288 and -1024 <= y <= 1024):
+            return None, 'PLACES entry %d: the position is outside any world' % i
+        if not (-360 <= yaw <= 360 and -90 <= pitch <= 90):
+            return None, 'PLACES entry %d: the view is not two angles' % i
+        if zero != bytes(3):
+            return None, 'PLACES entry %d: reserved bytes are not 0' % i
+        name = raw.split(b'\0')[0]
+        if raw[len(name):].count(0) != len(raw) - len(name):
+            return None, 'PLACES entry %d: name not NUL-padded' % i
+        try:
+            text = name.decode('utf-8')
+        except UnicodeDecodeError:
+            text = ''
+        if not text or len(name) > 47 or any(c < 32 or c == 127 for c in name):
+            return None, 'PLACES entry %d: the name is empty, too long or not plain UTF-8' % i
+        out.append((text, x, y, z, yaw, pitch, kind))
     return out, None
 
 
@@ -1385,6 +1432,14 @@ class Store:
                     errs.append(why + ' (the game ignores this MOD_DATA)')
             except Exception:
                 pass                                  # reported by the decode loop below
+        pl = self.live(T_PLACES)
+        if pl:                                        # BLD.8: likewise
+            try:
+                _, why = parse_places(self.decode(pl))
+                if why:
+                    errs.append(why + ' (the game ignores this PLACES)')
+            except Exception:
+                pass
         bp = self.live(T_BLOCK_PALETTE)
         flagged = bool(self.flags & FH_FLAG_BLOCK_PALETTE)
         palette = None
@@ -1409,7 +1464,7 @@ class Store:
                 if lost:
                     errs.append('BLOCK_PALETTE @%d is not a superset of @%d: %s' % (b.off, a.off, ', '.join(lost)))
         for t in (T_CREATURES, T_SIGN_TRAILER, T_PROVENANCE, T_SUMMARY, T_GENERATOR, T_BLOCK_PALETTE, T_SKY_CLOCK, T_WEATHER,
-                  T_MOD_DATA, T_LIGHTING):
+                  T_MOD_DATA, T_LIGHTING, T_PLACES):
             r = self.live(t)
             if r:
                 if r.mask or r.x or r.z:
@@ -1808,6 +1863,12 @@ def dump(path, records=False):
         ents, why = parse_mod_data(st.decode(md))
         print('mod data: ' + (why + ' (ignored by the game)' if why else
                               ', '.join('%s %d B' % (pid, len(b)) for pid, b in ents) or 'no entries'))
+    pl = st.live(T_PLACES)
+    if pl:
+        ents, why = parse_places(st.decode(pl))
+        print('places: ' + (why + ' (ignored by the game)' if why else '%d' % len(ents)))
+        for name, x, y, z, yaw, pitch, kind in ents or ():
+            print('  %-24s at %.1f, %.1f, height %.1f, yaw %.0f pitch %.0f%s' % (name, x, z, y, yaw, pitch, ' kind %d' % kind if kind else ''))
     bp = st.live(T_BLOCK_PALETTE)
     if bp:
         pal, perrs = parse_palette(st.decode(bp))
@@ -2486,6 +2547,10 @@ PALETTE_FIXTURE_V1 = [(128, 1, 7, 'emod:test_glow'), (129, 2, 0, 'stairs:oak')]
 PALETTE_FIXTURE_V2 = PALETTE_FIXTURE_V1 + [(130, 4, 12, 'stairs:oak/r')]
 
 
+PLACES_FIXTURE = [('Harbour', 65536.5, 33.0, 65600.25, 271.5, -15.0, 0), ('Caf\u00e9 roof', 64000.0, 61.5, 66000.0, 0.0, 45.0, 0),
+                  ('x' * 47, 0.0, -2.0, 524287.0, -360.0, 90.0, 9)]
+
+
 def fixtures_pack(d):
     """S.3's checked-in pack (port/tools/fixtures/emod/): every S.1 fixture as a deterministic .eden.gz,
     plus three .emod files only emod.py wrote (two batches; zlib; raw), and expected.txt with the
@@ -2613,6 +2678,16 @@ def fixtures_pack(d):
     shutil.copyfile(sm, t)
     compact(t, quiet=True)
     lines.append('compact %s %s %s' % (os.path.basename(sm), sha256_file(t), state_digest(t)))
+    # BLD.8: PLACES (17) superseded once, beside the reserved types: `compact` keeps the newest, between 15 and 200.
+    pf = os.path.join(d, 'f64-places.emod')
+    shutil.copyfile(rv, pf)
+    append_batch(pf, extra=[(T_PLACES, C_ZSTD, places_payload(PLACES_FIXTURE[:1]), 0, 0, 0)])
+    append_batch(pf, extra=[(T_PLACES, C_ZSTD, places_payload(PLACES_FIXTURE), 0, 0, 0)])
+    lines.append('read %s %s %s' % (os.path.basename(pf), sha256_file(pf), state_digest(pf)))
+    t = os.path.join(tmp, 'pc.emod')
+    shutil.copyfile(pf, t)
+    compact(t, quiet=True)
+    lines.append('compact %s %s %s' % (os.path.basename(pf), sha256_file(t), state_digest(t)))
     open(os.path.join(d, 'expected.txt'), 'w').write('\n'.join(lines) + '\n')
     shutil.rmtree(tmp)
     print('\n'.join(lines))
@@ -2630,7 +2705,7 @@ def sha256_file(p):
 def rle_band(rec, off):
     """One RLE band of the bundled map at rec[off:]: (type plane, paint plane, next offset), both in
     the file's transposed CC(y,z,x) order. {int8 type, uint8 color, uint8 count} runs after a
-    big-endian u16 length that counts itself (FileManagerHelper.cpp fmh_decodeColumnBands)."""
+    big-endian u16 length that counts itself."""
     n = (rec[off] << 8 | rec[off + 1]) - 2
     if n < 0 or off + 2 + n > len(rec):
         die('RLE band length %d runs past the record' % n)
@@ -3056,6 +3131,55 @@ def moddata_selftest(work):
     return ok
 
 
+def places_bad():
+    """Records that each break one rule, with what every reader says of them (EdenWorldStoreSelftest.cpp section_places)."""
+    nan, one = float('nan'), ('A', 1.0, 2.0, 3.0, 0.0, 0.0, 0)
+    good = places_payload([one])
+
+    def with_(**k):
+        f = dict(zip(('name', 'x', 'y', 'z', 'yaw', 'pitch', 'kind'), one), **k)
+        return places_payload([tuple(f.values())])
+    outside, view = 'PLACES entry 0: the position is outside any world', 'PLACES entry 0: the view is not two angles'
+    name = 'PLACES entry 0: the name is empty, too long or not plain UTF-8'
+    return [
+        (good[:7], 'PLACES is 7 B, shorter than its 8-byte head'),
+        (struct.pack('<II', 2, 0), 'PLACES version 2 (this reader knows 1)'),
+        (good[:4] + b'\x41' + good[5:], 'PLACES count 65 > 64'),   # 65 whole ones are over the decode ceiling
+        (good + b'\0', 'PLACES is 81 B; count 1 needs 80'),
+        (with_(x=nan), outside), (with_(z=524288.0), outside), (with_(x=-1.0), outside), (with_(y=float('inf')), outside),
+        (with_(yaw=nan), view), (with_(pitch=91.0), view),
+        (good[:29] + b'\1' + good[30:], 'PLACES entry 0: reserved bytes are not 0'),
+        (good[:79] + b'x', 'PLACES entry 0: name not NUL-padded'),
+        (with_(name=''), name), (with_(name='x' * 48), name), (with_(name=b'\xff'), name), (with_(name='a\nb'), name),
+    ]
+
+
+def places_selftest(work):
+    """BLD.8: PLACES' rules; verify clean on a good record and naming the broken rule of a bad one; compaction keeps either."""
+    import shutil
+    os.makedirs(work, exist_ok=True)
+    src = make_fixtures(os.path.join(work, 'fx'))[0][0]
+    p = os.path.join(work, 'p.emod')
+    good = places_payload(PLACES_FIXTURE)
+    ok = parse_places(good) == (PLACES_FIXTURE, None) and parse_places(places_payload([])) == ([], None)
+    for payload, want in [(good, None)] + places_bad():
+        convert(src, p, epoch=0, quiet=True)
+        append_batch(p, extra=[(T_PLACES, C_ZSTD, payload, 0, 0, 0)])
+        v = open_emod(p).verify()
+        said = v == ([want + ' (the game ignores this PLACES)'] if want else [])
+        compact(p, quiet=True)
+        st = open_emod(p)
+        r = st.live(T_PLACES)
+        kept = r is not None and r.codec == C_ZSTD and st.decode(r) == payload
+        st.close()
+        if not (said and kept):
+            print('  PLACES case %r: said %s, kept %s; verify said %s' % (want, said, kept, v))
+            ok = False
+    print('  PLACES: a good record verifies clean, each broken rule is named, compaction keeps it: %s' % ('ok' if ok else 'FAILED'))
+    shutil.rmtree(work)
+    return ok
+
+
 def lighting_selftest(work):
     """LM.2: record 14 LIGHTING: an 8-byte raw record verifies clean and dumps; a wrong length or a zstd codec is named;
     compaction keeps it verbatim (an unknown mode byte included)."""
@@ -3392,6 +3516,8 @@ def selftest(work):
     ok &= reserved_selftest(os.path.join(work, 'reserved'))
     print('== MOD_DATA framing (K.6-5)')
     ok &= moddata_selftest(os.path.join(work, 'moddata'))
+    print('== PLACES (BLD.8)')
+    ok &= places_selftest(os.path.join(work, 'places'))
     print('== LIGHTING (LM.2)')
     ok &= lighting_selftest(os.path.join(work, 'lighting'))
     print('== SMALL_BLOCKS + flags bit 1 (MB.1)')

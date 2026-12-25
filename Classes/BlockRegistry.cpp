@@ -153,6 +153,12 @@ const char* nameOf(int id) {
     return x.used ? x.name.c_str() : NULL;
 }
 bool assigned(int id) { return nameOf(id) != NULL; }
+bool fallbackOf(int id, uint8_t* type, uint8_t* paint) {
+    if (!assigned(id)) return false;
+    const Slot& x = st().slots[id - FIRST_LOCAL];
+    *type = x.fbType; *paint = x.fbPaint;
+    return true;
+}
 bool missing(int id) {
     if (id < FIRST_LOCAL || id >= FIRST_LOCAL + LOCAL_IDS) return false;
     const char* n = nameOf(id);

@@ -1196,7 +1196,7 @@ void pad_wheel_checks(SDL_Joystick* vj, Hud* hud) {
     const auto reach = [&] {
         std::string s;
         tap(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
-        for (int i = 0; i < ITEMS; ++i) { point(i); s += std::to_string(aimed()) + " "; }
+        for (int i = PAINT; i <= WHOLE; ++i) { point(i); s += std::to_string(aimed()) + " "; }
         stick(0, 0);
         tap(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
         return s;
@@ -1983,6 +1983,8 @@ int run_gamepad_selftest() {
     }
 
     pad_wheel_checks(vj, hud);
+    g_tools::pad_checks(vj);
+    g_map::pad_checks(vj);
     use_checks(vj, hud);
 
     // --- Start opens the in-game menu (the HUD-tap path, same rects the keyboard uses) ---

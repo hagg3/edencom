@@ -53,23 +53,18 @@ format itself is specified in [eden-file-format.md](eden-file-format.md).
   world, not the active one). **Since S.6 (2026-10-10) the bundled map is `Eden.emod`**
   (repo root; 11.8 MB, 32,400 columns, 4 bands, zstd-19, baked from `Eden.eden` by
   `port/tools/emod.py bake-default` and checked by `verify-default`). `fmh_init()` opens it with
-  `emod::EdenWorldStore` read-only, in place — on every target, iOS included — and falls back to the
-  RLE `Eden.eden` handle/directory gone (the RLE fallback was deleted: no bundle ships `Eden.eden`). The zstd decode runs in
-  `fmh_readColumnRawFromDefault` (main thread: the store is single-owner) and hands the worker's
-  `fmh_decodeColumnBands` ready-made planar bands, flagged `FMH_LEN_PLANAR` in `lens[]`, so the
-  decode step is a copy rather than an RLE expansion + `CC(y,z,x)` transpose. Stage 4.4's
+  `emod::EdenWorldStore` read-only, in place, on every target, iOS included. `fmh_readColumnFromDefault` reads a column
+  into one static buffer (main thread, or the load thread during a load) and lands its bands straight from it. Stage 4.4's
   `Eden.eden.gz` and the 52.5 MiB `<documents>/Eden.eden.cache` it inflated are gone; `fmh_init()`
   deletes a leftover cache once. Gate: `eden_native --bundled-map-selftest` reads all 32,400 columns
   back from `Eden.emod` (`fmh_selftestReadAll`); `emod.py verify-default` checks the bake against `Eden.eden`.
-- `Classes/hashmap.cpp` — int-keyed hashmap holding `ColumnIndex*` records.
-- File-scope statics in `FileManager.cpp`: `saveFile` (an `EdenFile*` since G.2b-4), `sfh` (in-memory
-  header), `indexes` (directory hashmap), `cur_dir_offset`, `file_version`,
-  `imgHash` (a `std::string`, `""` = none), and since Stage S/D `emodStore` (the open `EdenWorldStore`), `emodHeader`, `worldTrailer`.
-  **Header values are sanitised at read (QA.2):** `loadEmodWorld` runs `fm_sanitizeHeader` on the in-memory copy before anything reads `sfh`: `pos`/`home` must be finite and within ±10,000,000 (else the default map centre for `home`, `home` for `pos`), `yaw` finite (else 0); stderr says `[eden] header: …`. The 192 bytes on disk are not rewritten by the load (rule 5); a bad value is replaced by whatever normal commit comes next. Gate: `port/tools/hostile-world-gate.sh` (`emod.py hostile` writes the bad header/creature).
+- File-scope statics in `FileManager.cpp`: `file_version`,
+  `imgHash` (a `std::string`, `""` = none), and since Stage S/D `emodStore` (the open `EdenWorldStore`), `emodHeader` (its in-memory header), `worldTrailer`.
+  **Header values are sanitised at read (QA.2):** `loadEmodWorld` runs `fm_sanitizeHeader` on the in-memory copy before anything reads `emodHeader`: `pos`/`home` must be finite and within ±10,000,000 (else the default map centre for `home`, `home` for `pos`), `yaw` finite (else 0); stderr says `[eden] header: …`. The 192 bytes on disk are not rewritten by the load (rule 5); a bad value is replaced by whatever normal commit comes next. Gate: `port/tools/hostile-world-gate.sh` (`emod.py hostile` writes the bad header/creature).
   **The FileManager is effectively a singleton with global mutable state**
   — two worlds can never be open at once.
 
-## Load flow — `FileManager::loadWorld(name, fromArchive)` (stock `.eden` flow — historical)
+## Load flow — `FileManager::loadWorld(name)` (stock `.eden` flow — historical)
 
 > The live path: `loadWorld` sends an `.emod` to `loadEmodWorld` ("`.emod` worlds" below); a `.eden` is
 > converted first by `convertStep`. The chart is the stock 2.1.1 `.eden` flow, kept for reference.
@@ -103,9 +98,9 @@ Notes:
   "flat world" option sets `genflat` → seed 0.
 - A new world's first save is not in `loadWorld`'s body since QA.14: it sets `firstSaveOwed`, and
   `FileManager::finishLoadOnMain` saves on the main thread (at once on an inline load; in
-  `World::loadWorld`'s `doneLoading==2` branch on a threaded one, docs/execution-flow.md). The save's
+  `World::finishLoad` on a threaded one, docs/execution-flow.md). The save's
   `endDynamics` reaches audio, which the main thread ticks during the load.
-- The 10 default spawn points (`spx/spz/spy/spyaw` arrays in `FileManager::loadWorld`) are
+- The 10 default spawn points (`spx/spz/spy/spyaw` arrays in `fm_scenicSpawn`) are
   hand-picked scenic locations; consecutive new worlds avoid repeating the last one.
 - `player->pos`/`yaw`, `home`, seed, golden cubes, region sky colors all come from the
   header. `chunkOffsetX/Z` (the render-origin/streaming anchor owned by FileManager)
@@ -263,8 +258,9 @@ from the directory alone, with no extra I/O:
   (`saveWorldKeepDynamics`). Stock instead saved the whole window at every streaming boundary.
 - **Autosave** every `g_autosave_seconds` (default 60) while edits are pending — Settings › World › Saves ›
   Autosave (Off / 1 / 2 / 5 min; `Terrain::update`). Off still saves on exit and warp.
-- `warpToPoint`/`warpToHome` (portal travel, home warp) — save-with-warp then reload; also the bulk
-  reload.
+- `warpToPoint`/`warpToHome` (portal travel, home warp) — save-with-warp then reload from the store that save
+  went to (`FileManager::loadWorld` keeps an open store of the same path: no second open, no re-scan, no
+  compaction in play); also the bulk reload.
 - HUD save button, exit to menu, new-world creation.
 - App background / termination and closing the window (port addition, below). **Stock iOS did NOT
   save there**; the 2010 target could get away with that, but a modern iOS kills a backgrounded app
@@ -295,7 +291,11 @@ saves (`saveWorldKeepDynamics`: evict and autosave; the bulk reload's and a resp
 writing, so a stream against a full disk does not retry every frame. The player's own saves always
 try. Gate: `--save-fail-selftest` (RLIMIT_FSIZE at the file's size, SIGXFSZ ignored; stdout/stderr
 relayed through a `cat` forked first, or the limit would also stop the log); `--save-fail-mutate=exit`
-/ `=stream` must fail it (linux CI).
+/ `=stream` / `=reopen` must fail it (linux and macos).
+
+**A warp whose load fails** (the save committed, then the store's header did not read back) returns `false` too,
+but nothing is left to play: `warpToPoint` sets `exit_to_menu`, the frame's end leaves for the menu, and its status
+line gives the reason. Until then the live state is a reset one, so `saveEmodWorld` refuses while `eden_load_failed()`.
 
 #### Save-on-background — the ports' addition (Phase N Stage 4.2, 2026-09-06)
 `eden_app_will_background()` (`port/src/seam/AppLifecycle.cpp`, a portable seam file the native
@@ -312,7 +312,7 @@ owns the "is it safe?" policy, so no host re-implements it:
 
 Two things about this that are easy to get wrong:
 - **`World::target_game_mode` is never initialised by `World::World()`** — its only assignments are
-  in `World::update`'s `doneLoading==2` branch and `World::exitToMenu`.
+  in `World::finishLoad` and `World::exitToMenu`.
   It is indeterminate until the first world has been loaded or exited, so nothing may read it
   before `game_mode == GAME_MODE_PLAY` has already been established.
 - **A background save clears dynamics.** `saveWorld()` opens with `terrain->endDynamics(TRUE)`
@@ -338,11 +338,11 @@ The port's second world container: an append-only log of per-column zstd records
 - **Load** (`loadEmodWorld`): opens the store (scan + recovery; compaction at open only, refused
   while damaged), takes `WORLD_HEADER` as the header (version kept verbatim, plus the `.eden` path's
   v3 → v4 fixup), `CREATURES` as the creature block, `bands` as the height (`probeWorldHeight` asks
-  the store, no directory scan). The `.eden` directory maps are cleared. The store stays open, owned
+  the store, no directory scan). The store stays open, owned
   like every other FileManager static: by the load pthread during the load, the main thread after —
-  never both (World::loadWorld's `doneLoading>=1` branch touches only `fm->convertingWorld`).
-- **`readColumn`**: one store read into a static column buffer, then the same band loop; a band
-  whose `band_mask` bit is clear is `memset`, and `Terrain::addChunk` sets R.2's empty bit from those
+  never both.
+- **`readColumn`**: one store read into a static column buffer, then `fmh_publishColumn`, the landing it
+  shares with the bundled map's columns; a band whose `band_mask` bit is clear lands as air, and `Terrain::addChunk` sets R.2's empty bit from those
   zeros (it stays the bit's only writer). A column the store does not have falls through to the
   default map / generator exactly as for `.eden`. A live record that **fails to decode** loads its
   previous committed version, or air **without** `modified`, so the next save cannot bury it; both
@@ -365,7 +365,8 @@ The port's second world container: an append-only log of per-column zstd records
 - **Save** (`saveEmodWorld`, from `saveWorld` after `endDynamics`, or from `saveWorldKeepDynamics`
   without it — B.5b-1b's evict-save and autosave; a commit zeroes `g_seconds_since_save`): every resident column with a
   `modified` chunk, plus `CREATURES` and `WORLD_HEADER`, in **one** committed batch (the store adds
-  `SUMMARY` + `COMMIT`, one write, `fsync`). Flags are cleared, and the horizon's cells for those columns
+  `SUMMARY` + `COMMIT`, one write, `fsync`). The steps, in order: `fm_collectHeader`, `fm_stageColumns`,
+  `fm_stageCreaturesAndHeader`, `fm_collectRecords`, `fm_stageRecords`, commit, `fm_saveDurable`; a failed step aborts the batch. Flags are cleared, and the horizon's cells for those columns
   replaced ([world-and-terrain.md](world-and-terrain.md) "The horizon grid"), only after the commit is durable; a
   failed commit truncates back and keeps every flag (the `.eden` "save skipped, flags survive"
   contract). No scratch copy, no journal, no threshold, no backup slot. `PROVENANCE` is never
@@ -381,6 +382,8 @@ The port's second world container: an append-only log of per-column zstd records
   `load()` / `reset()`, with coarse steps (kind or flags, ≥ 30 s left, ≥ 0.1 intensity) so a running storm
   adds nothing between real saves; it never marks the world dirty, and a `--weather=KIND` run never stages it.
   **LM.2:** `LIGHTING` (record 14) is read by `finishLoadOnMain` (main thread, before the first light sweep) and applied with `light_setWorldProfile`; an unreadable record or an `.eden` loads Legacy, so a world never inherits the last world's profile. **LM.3:** with no record, `finishLoadOnMain` runs the detector (`light_detectMode`: toggle on, 16 bands, `PROVENANCE`, flag 256 clear = New Dawn) and `saveWorld` stages the result once (`fm_lightingOwed`, origin 0) while the file has none; a session (no store) follows the same rule from its height and stores nothing. World Properties writes origin 1 (`applyWorldProperties`). A harness `--lamp-light=` forces the profile over every world's record.
+  **BLD.8:** `PLACES` (record 17) follows `MOD_DATA`'s path through `Places::needsSave()` / `encode()` / `saved()` / `load()`, except that the autosave
+  also runs for a changed place without an edit.
   **K.6-5:** `MOD_DATA` (record 13, `eden.store`) rides in the batch when `ModScript::storeNeedsSave()` (a pack
   stored something since the load or the last commit); `ModScript::storeSaved()` after the commit, so a failed
   save keeps it dirty. Never staged in a session (a session never reaches `saveEmodWorld`, and the store is
@@ -579,14 +582,13 @@ staging dir left).
 (4 chunks × 4096 type bytes, no colors) is mapped through `convertType[31]` /
 `convertColor[31]` — old baked-color block types (colored crystals/leaves/"blank"
 blocks) become modern type+paint pairs — into a temp file which replaces the
-original. Shows "Converting World…" in the UI via `convertingWorld`. (Nothing sets `convertingWorld` any
-more; convert-on-play reports progress through `convertStep`'s percent. A 1.x file is not converted.)
+original. (Convert-on-play reports progress through `convertStep`'s percent. A 1.x file is not converted.)
 
 ## Renaming, hashes, deletion
 - **World Properties (H.15, 2026-10-15)** — `FileManager::readWorldProperties(file, WorldProps*)` and
   `applyWorldProperties(file, const WorldProps&)` (`Classes/WorldProps.h`), the world list's Properties
   screen (ui.md). Both work on a CLOSED world (the screen is list-only) but share the open store when the
-  path matches, as `emodSetHeaderName` does. *Read* opens the store read-only once, **header-only** (X.12,
+  path matches (`fm_storeForWrite`). *Read* opens the store read-only once, **header-only** (X.12,
   2026-10-16: `EdenWorldStore::open(path,false,true,true)` frames each record from its 32-byte header and
   never reads or CRCs payloads, so Quarry's 30k columns no longer cost a whole-file read; the Air 2 took
   ~755 ms before, still ~575 ms with the 32-byte-header scan alone because stdio refilled 4 KB after every seek; the header-only open now also sets the stream unbuffered (`setvbuf`), Air 2 re-measure owed; Mac 34k columns 7 ms; reads of the few records it wants still decode), (`WORLD_HEADER`,
@@ -609,7 +611,7 @@ more; convert-on-play reports progress through `convertStep`'s percent. A 1.x fi
   `--props-selftest` (`port/docs/harness-modes.md`).
 - (`setName(file,display)`, stock's header-name rewrite, never worked and is deleted.) **`renameWorld(file,display)` (N.4.5, 2026-10-04) is the
   one the port's menu rename uses**. On an `.emod` it appends a new `WORLD_HEADER` record
-  (`emodSetHeaderName`); on a leftover `.eden` it opens `"r+b"`, reads the header first and refuses a
+  (`emodSetHeaderName` → `fm_rewriteHeader`, which `setImageHash` shares); on a leftover `.eden` it opens `"r+b"`, reads the header first and refuses a
   short file, then writes ONLY the 50 bytes at `offsetof(WorldFileHeader,name)`
   (`--ui-selftest` diffs the file and asserts exactly that).
   A world that was created but never played has no file; it returns TRUE without writing and the
@@ -626,7 +628,7 @@ more; convert-on-play reports progress through `convertStep`'s percent. A 1.x fi
   `.creating` (its rename is still being retried) is skipped. `--folders-selftest` covers both.
 - World *files* in Documents are the identity; the display name lives only in the
   header. `Menu::loadWorlds` lists Documents and reads each header for the name.
-- **The header is zeroed before it is filled** (`memset` in `saveEmodWorld`
+- **The header is zeroed before it is filled** (`memset` in `fm_collectHeader`
   when there is no loaded header to start from). Before Phase N Stage 3 it was not, and the untouched bytes — the tails of
   `name[]`/`hash[]`, all of `reserved[]`, the struct padding — went to disk as uninitialised
   heap. Full reasoning and its consequences for `reserved[]` are in
@@ -696,7 +698,7 @@ point migrates those in once (`migrate_legacy_saves`, `port/src/harness/`).
   advance `doneLoading` 1→2 and flip `game_mode` to `GAME_MODE_PLAY` once the loader
   thread returns, whether or not it actually populated `Terrain`. The port's fix: `FileManager`
   reports a refused load through `eden_report_load_failure` (`port/src/seam/LoadFailure.cpp`),
-  and `World::update` checks `eden_load_failed()` at the `doneLoading==2` transition and stays on
+  and `World::finishLoad` checks `eden_load_failed()` and stays on
   the menu, or the engine would render a `Terrain` that was cleared-but-never-repopulated
   (reproducibly crashed within a frame or two). QA.6: the flag is cleared where the next load starts (it used to
   stay set, refusing every later world until restart), and the menu status bar shows the reason. The web build's
@@ -718,7 +720,7 @@ point migrates those in once (`migrate_legacy_saves`, `port/src/harness/`).
 ## Unbounded-world scan (X.6, 2026-10-11)
 A new world sets it FALSE (and its creature slots to 200, or 400 at 256z): nothing carries over from the world before.
 `loadWorld`/`loadEmodWorld` set `FileManager::worldUnbounded` (derived, never persisted): TRUE if the header
-`pos`/`home` or any saved column (`.eden` directory hashmap / `.emod` `columnKeys()`) lies outside the bundled
+`pos`/`home` or any saved column (`.eden` directory / `.emod` `columnKeys()`) lies outside the bundled
 2880 square. Post-2.1 clients have no edge wall, so `Player::update` skips its clamp for such worlds.
 
 ### Q.1a notes (2026-10-21)

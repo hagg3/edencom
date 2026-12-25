@@ -116,6 +116,9 @@ void eden_native_gl_get_letterbox(int* x, int* y, int* w, int* h);
 #include "GLDialog.h"
 #include "eden_prefs.h"
 #include "Hud.h"
+#include "BuildTools.h"
+#include "MapScreen.h"
+#include "ModMenuScreen.h"
 #include "ToolWheel.h"
 #include "UseAction.h"
 #include "DisplayProfile.h"
@@ -193,6 +196,8 @@ int  g_contAction[kMaxModelActions];   // model row -> Action, or -1
 int  g_miHotbar[9];
 int  g_miConsole = -1, g_miChat = -1, g_miChatCmd = -1;   // MP.7
 int  g_miMenu = -1, g_miBlockPicker = -1, g_miColorPicker = -1, g_miFireTool = -1;
+int  g_miMap = -1, g_miTools = -1, g_miToolsUndo = -1, g_miToolsRedo = -1, g_miToolsMove = -1, g_miToolsOut = -1, g_miToolsIn = -1,
+     g_miToolsTurn = -1, g_miToolsFlip = -1, g_miToolsPlace = -1;
 int  g_miUse = -1, g_miFlyToggle = -1, g_miBlockPreview = -1, g_miHideHud = -1, g_miScreenshot = -1, g_miCameraView = -1, g_miFullscreen = -1, g_miBuildSize = -1;
 bool g_modelResolved = false;
 
@@ -221,6 +226,16 @@ void resolve_model(void) {
     g_miColorPicker  = eden_keybind_index("colorPicker");
     g_miFireTool     = eden_keybind_index("fireTool");
     g_miUse          = eden_keybind_index("use");
+    g_miMap          = eden_keybind_index("map");
+    g_miTools        = eden_keybind_index("buildTools");
+    g_miToolsUndo    = eden_keybind_index("toolsUndo");
+    g_miToolsRedo    = eden_keybind_index("toolsRedo");
+    g_miToolsMove    = eden_keybind_index("toolsMove");
+    g_miToolsOut     = eden_keybind_index("toolsOut");
+    g_miToolsIn      = eden_keybind_index("toolsIn");
+    g_miToolsTurn    = eden_keybind_index("toolsTurn");
+    g_miToolsFlip    = eden_keybind_index("toolsFlip");
+    g_miToolsPlace   = eden_keybind_index("toolsPlace");
     g_miFlyToggle    = eden_keybind_index("flyToggle");
     g_miBlockPreview = eden_keybind_index("blockPreview");
     g_miHideHud      = eden_keybind_index("hideHud");
@@ -312,6 +327,7 @@ void release_held_input() {
         g_hold = HoldAction{};
     }
     for (int a = 0; a < A_COUNT; ++a) g_down[a] = g_padHolds[a] = false;
+    BuildTools::letGo(BuildTools::BY_KEY);
     if (g_jumpFrames <= 0) eden_set_jump(0);   // else the tick's deferred end does it
 }
 
@@ -617,6 +633,7 @@ void gamepad_drop_holds() {
     g_padAiming = false;
     for (int a = 0; a < A_COUNT; ++a) pad_hold(a, false);
     pad_end_tool();
+    BuildTools::letGo(BuildTools::BY_PAD);
     g_padForward = g_padStrafe = 0.0f;
     g_padSpeedMul = 1.0f;
     g_padSprint = false;
@@ -709,7 +726,19 @@ const struct { const char* action; void (*run)(); } kPadOneShots[] = {
     { "hideHud",      [] { eden_toggle_hide_hud(); } },
     { "screenshot",   [] { eden_take_screenshot(); } },
     { "blockPreview", [] { eden_set_block_preview(eden_get_block_preview() ? 0 : 1); } },
+    { "buildTools",   [] { BuildTools::toggle(); } },
+    { "map",          [] { MapScreen::toggle(); } },
 };
+// In Select mode these mean something else; Out and In are held (gamepad_tick).
+const struct { const char* action; void (*run)(); } kPadTools[] = {
+    { "use",          [] { BuildTools::press(BuildTools::HERE); } },
+    { "pickBlock",    [] { BuildTools::press(BuildTools::UNDO); } },
+    { "cameraView",   [] { BuildTools::press(BuildTools::pasting() ? BuildTools::TURN : BuildTools::MOVE); } },
+    { "hotbarPrev",   [] { BuildTools::moveFocus(-1); } },
+    { "hotbarNext",   [] { BuildTools::moveFocus(1); } },
+    { "toolMenu",     [] { BuildTools::pressFocus(); } },
+};
+const struct { const char* action; int held; } kPadNudges[] = { { "chat", BuildTools::OUT }, { "fireTool", BuildTools::IN } };
 
 // B, Start and Back over a menu or a picker: what Escape does there, then close the pause menu or
 // the picker. No pad button taps the HUD in one: that would press a button hidden under the screen.
@@ -746,6 +775,19 @@ int pad_navigate(const bool* down, bool menu, double now) {
 // and X (into the slot), and LB / RB switch between the two; anywhere else X is the screen's second action (Focus::hint).
 void gamepad_menu_tick(const bool* down, const bool* was, double now, double dtMs) {
     const auto pressed = [&](int b) { return down[b] && !was[b]; };
+    if (MapScreen::isOpen() && !ModMenuScreen::isOpen() && !GLDialog::active()) {   // the stick and the D-pad move the map; A goes through Focus as elsewhere
+        pad_navigate(down, false, now);
+        float x = 0.0f, y = 0.0f, mag = 0.0f;
+        apply_deadzone(axis01(SDL_GAMEPAD_AXIS_LEFTX), axis01(SDL_GAMEPAD_AXIS_LEFTY), eden_gamepad_deadzone, &x, &y, &mag);
+        x += (float)(down[SDL_GAMEPAD_BUTTON_DPAD_RIGHT] - down[SDL_GAMEPAD_BUTTON_DPAD_LEFT]);
+        y += (float)(down[SDL_GAMEPAD_BUTTON_DPAD_DOWN] - down[SDL_GAMEPAD_BUTTON_DPAD_UP]);
+        if (eden_pad_in_use()) MapScreen::steer(x, -y, (float)(down[EDEN_PAD_RT] - down[EDEN_PAD_LT]), (float)(dtMs / 1000.0));
+        if (pressed(SDL_GAMEPAD_BUTTON_EAST) || pressed(SDL_GAMEPAD_BUTTON_START) || pressed(SDL_GAMEPAD_BUTTON_BACK)) gamepad_menu_back();
+        else if (pressed(SDL_GAMEPAD_BUTTON_SOUTH)) eden_ui_focus_key(kFocusSpace);
+        else if (pressed(SDL_GAMEPAD_BUTTON_WEST)) { if (MapScreen::spot(NULL, NULL)) eden_ui_focus_key(kFocusSecond); else MapScreen::toPlayer(); }
+        else if (pressed(SDL_GAMEPAD_BUTTON_NORTH)) MapScreen::places();
+        return;
+    }
     const int step = pad_navigate(down, eden_pad_in_use() != 0, now);
     if (step) eden_ui_focus_key(step);
     if (pressed(SDL_GAMEPAD_BUTTON_EAST) || pressed(SDL_GAMEPAD_BUTTON_START) || pressed(SDL_GAMEPAD_BUTTON_BACK))
@@ -772,6 +814,7 @@ bool pad_wheel_tick(bool press, bool held, bool take, bool cancel, float x, floa
         if (!press || !eden_pad_in_use() || !ToolWheel::canOpen()) return false;
         ToolWheel::open();
         pad_end_tool();
+        BuildTools::letGo(BuildTools::BY_PAD);
         g_padWheelMs = now;
         g_padAimMs = 0.0;
         return true;
@@ -886,8 +929,23 @@ void gamepad_tick() {
     }
 
     // --- one-shots ---
+    const bool select = BuildTools::active();   // asked once: a press that leaves Select mode is not also its action in play
+    if (select && !wheel) {
+        for (const auto& n : kPadNudges) {
+            const int i = eden_padbind_index(n.action);
+            if (action_pressed(i)) BuildTools::hold(n.held, true, BuildTools::BY_PAD);
+            else if (!action_down(i)) BuildTools::hold(n.held, false, BuildTools::BY_PAD);
+        }
+        for (const auto& t : kPadTools) if (action_pressed(eden_padbind_index(t.action))) t.run();
+    }
+    const auto selects = [](const char* action) {
+        for (const auto& n : kPadNudges) if (!std::strcmp(n.action, action)) return true;
+        for (const auto& t : kPadTools) if (!std::strcmp(t.action, action)) return true;
+        return false;
+    };
     for (const auto& o : kPadOneShots) {
         const int i = eden_padbind_index(o.action);
+        if (select && selects(o.action)) continue;
         if (action_pressed(i) && (!wheel || !std::strcmp(o.action, "menu"))) o.run();
     }
     if (wheel) return;                       // the hand is being chosen: nothing else changes or uses it
@@ -1295,7 +1353,7 @@ void eden_native_input_handle_event(const SDL_Event& e) {
             const bool consoleKeys = eden_ui_captures_keys() != 0;
             for (int mi = eden_keybind_action_after(-1, code); mi >= 0;
                  mi = eden_keybind_action_after(mi, code)) {
-                if (consoleKeys && mi != g_miMenu && mi != g_miConsole) continue;
+                if (consoleKeys && mi != g_miMenu && mi != g_miConsole && !(mi == g_miMap && MapScreen::isOpen())) continue;
                 const int action = continuous_action(mi);
                 if (action >= 0) {
                     g_down[action] = true;
@@ -1316,7 +1374,17 @@ void eden_native_input_handle_event(const SDL_Event& e) {
                 else if (mi == g_miBlockPicker)  hud_tap(1);
                 else if (mi == g_miColorPicker)  hud_tap(2);
                 else if (mi == g_miFireTool)     hud_tap(7);
-                else if (mi == g_miUse)          UseAction::press();
+                else if (mi == g_miUse)          { if (BuildTools::active()) BuildTools::press(BuildTools::HERE); else UseAction::press(); }
+                else if (mi == g_miMap)          MapScreen::toggle();
+                else if (mi == g_miTools)        BuildTools::toggle();
+                else if (mi == g_miToolsUndo)    BuildTools::press(BuildTools::UNDO);
+                else if (mi == g_miToolsRedo)    BuildTools::press(BuildTools::REDO);
+                else if (mi == g_miToolsMove)    BuildTools::press(BuildTools::MOVE);
+                else if (mi == g_miToolsTurn)    BuildTools::press(BuildTools::TURN);
+                else if (mi == g_miToolsFlip)    BuildTools::press(BuildTools::FLIP);
+                else if (mi == g_miToolsPlace)   BuildTools::press(BuildTools::PLACE);
+                else if (mi == g_miToolsOut)     BuildTools::hold(BuildTools::OUT, true, BuildTools::BY_KEY);
+                else if (mi == g_miToolsIn)      BuildTools::hold(BuildTools::IN, true, BuildTools::BY_KEY);
                 else if (mi == g_miFlyToggle)    eden_cycle_fly_mode();
                 else if (mi == g_miBlockPreview) eden_set_block_preview(eden_get_block_preview() ? 0 : 1);
                 else if (mi == g_miHideHud)      eden_toggle_hide_hud();
@@ -1339,8 +1407,10 @@ void eden_native_input_handle_event(const SDL_Event& e) {
             const int code = (int)e.key.scancode;
             for (int mi = eden_keybind_action_after(-1, code); mi >= 0;
                  mi = eden_keybind_action_after(mi, code)) {
+                if (mi == g_miToolsOut) BuildTools::hold(BuildTools::OUT, false, BuildTools::BY_KEY);
+                if (mi == g_miToolsIn)  BuildTools::hold(BuildTools::IN, false, BuildTools::BY_KEY);
                 const int action = continuous_action(mi);
-                if (action < 0) continue;      // one-shot actions have no release edge
+                if (action < 0) continue;      // the other one-shot actions have no release edge
                 g_down[action] = false;
                 if (action == A_JUMP && g_jumpFrames <= 0 && !held(A_JUMP)) eden_set_jump(0);
             }
@@ -1529,7 +1599,7 @@ void eden_native_input_tick() {
             g_hold.pendingEnd = false;
             const bool wasFirst = !g_hold.firstFireDone;
             g_hold.firstFireDone = true;
-            g_hold.nextFireAtMs = eden_get_hold_to_act()
+            g_hold.nextFireAtMs = eden_get_hold_to_act() && !BuildTools::active()   // a held click is one corner
                 ? now + (wasFirst ? kHoldInitialDelayMs : kHoldRepeatPeriodMs)
                 : 1e300;   // hold-to-act off: one shot per press, exactly like a plain click
         } else if (!g_hold.firstFireDone || now >= g_hold.nextFireAtMs) {

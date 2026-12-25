@@ -9,7 +9,6 @@ not something to do now**.
 ### Already-generic (engine-grade as-is)
 | Component | Files | Notes |
 |---|---|---|
-| Hashmap | `hashmap.cpp/.h` | int→ptr map, no deps |
 | Frustum culling | `Frustum.cpp/.h` | plane extraction + AABB test, pure C |
 | GLU port | `glu.h`, `project.c`, `glue.c`, … | unproject/perspective |
 | Math & SAT collision | `Util.cpp` (vector ops, `collidePolyhedra`, `makeBox/Ramp/Side`), `VectorUtil.cpp`, `Vector.h` | needs extraction from the grab-bag `Util.cpp`, which also holds game code |

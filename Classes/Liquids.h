@@ -10,8 +10,8 @@
 
 
 
-#include "hashmap.h"
 #include "Globals.h"
+#include <functional>
 
 
 typedef struct _pnode{
@@ -41,6 +41,7 @@ public:
     // is overwritten by a column 288 blocks away). Returns how many. countOutsideWindow() is the
     // probe: nodes whose column is not resident, which must stay 0.
     int dropColumn(int cx,int cz);
+    int dropAt(const std::function<bool(int x,int z,int y)>& at);   // every node `at` accepts; how many
     int countOutsideWindow();
     
 };

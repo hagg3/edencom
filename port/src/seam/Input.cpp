@@ -47,6 +47,8 @@
 #include "../../../Classes/World.h"
 #include "../../../Classes/Constants.h"
 #include "../../../Classes/Hotbar.h"   // UX.8-3
+#include "../../../Classes/BuildTools.h"
+#include "../../../Classes/MapScreen.h"
 #include "../../../Classes/SmallPick.h"   // MB.4
 #include "../../../Classes/Util.h"
 #include "../../../Classes/GLDialog.h"
@@ -494,10 +496,10 @@ void eden_click_begin(int isBuild) {
     if (!World::getWorld || !World::getWorld->hud) return;
     Hud* hud = World::getWorld->hud;
     if (hud->mode == MODE_NONE) return;
-    // Photo mode: the click IS the shutter (Player::processInput takes the photo on the release while
-    // mode == MODE_CAMERA). Do not resolve a tool mode: that left camera mode before the release, so a
-    // mouse click never took a photo (F2 did).
-    if (hud->mode == MODE_CAMERA) {
+    // Select mode: a corner, from either button. Photo mode: the click IS the shutter (Player::processInput takes the
+    // photo on the release while mode == MODE_CAMERA). Do not resolve a tool mode: that left camera mode before the
+    // release, so a mouse click never took a photo (F2 did).
+    if (hud->mode == MODE_CAMERA || hud->mode == MODE_SELECT) {
         eden_input_pointer_event(0, kClickIdentity, SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f);
         return;
     }
@@ -555,6 +557,7 @@ static Button hudTapButtonRect(Hud* hud, int which) {
 void eden_tap_hud_button_begin(int which) {
     if (!World::getWorld || !World::getWorld->hud) return;
     if (which < 0 || which > 21) return;
+    if (BuildTools::active() && (which == 1 || which == 2 || which == 7)) return;   // no tool buttons in Select mode
     Button b = hudTapButtonRect(World::getWorld->hud, which);
     float cx = b.origin.x + b.size.width / 2.0f;
     float cy = b.origin.y + b.size.height / 2.0f;
@@ -590,7 +593,7 @@ int eden_picker_switch(void) {
     return World::getWorld->hud->switchPicker() ? 1 : 0;
 }
 // A pad's Y in play: what the tool in hand uses, colours or blocks.
-void eden_open_tool_menu(void) { if (World::getWorld && World::getWorld->hud) World::getWorld->hud->openToolMenu(); }
+void eden_open_tool_menu(void) { if (World::getWorld && World::getWorld->hud && !BuildTools::active()) World::getWorld->hud->openToolMenu(); }
 
 // PAD.6: a pad's X over a picker.
 int eden_picker_assign(void) {
@@ -623,7 +626,7 @@ int eden_hud_in_menu(void) {
 // UX.8-3: the hotbar is the engine's (Classes/Hotbar: nine slots of block / painted block / colour, per
 // world). These are the thin wrappers the key, wheel and pad translators and the selftests call.
 
-void eden_hotbar_scroll(int dir) { Hotbar::get().scroll(dir); }
+void eden_hotbar_scroll(int dir) { if (!BuildTools::active()) Hotbar::get().scroll(dir); }
 
 // UX.8-5: a hotbar number key. With a picker open and the mouse over one of its cells, that cell is
 // assigned to slot n; otherwise Hud::hotbarActivate (select, re-select/empty opens the picker, retarget).
@@ -631,6 +634,7 @@ extern "C" int eden_ui_pointer(float* x, float* y);   // Input_native.cpp
 void eden_hotbar_key(int n) {
     if (!World::getWorld || !World::getWorld->hud) return;
     Hud* hud = World::getWorld->hud;
+    if (BuildTools::active()) { BuildTools::pressNumber(n); return; }   // the hotbar is not there; its toolbar is
     if (hud->mode == MODE_PICK_BLOCK || hud->mode == MODE_PICK_COLOR) {
         float x = 0, y = 0;
         if (eden_ui_pointer(&x, &y) && hud->hotbarAssignAt(n, (int)x, (int)y)) return;
@@ -668,7 +672,7 @@ int eden_get_hotbar_slot_type(int slot) {
 // from any point in the frame, including here (a JS-invoked seam function, not the update/render
 // pipeline itself).
 int eden_pick_block_at_crosshair(void) {
-    if (!World::getWorld || !World::getWorld->hud || !World::getWorld->terrain) return TYPE_NONE;
+    if (!World::getWorld || !World::getWorld->hud || !World::getWorld->terrain || BuildTools::active()) return TYPE_NONE;
     Point3D point = eden_crosshair_raycast();
     if (point.x == -1) return TYPE_NONE;
     int type = World::getWorld->terrain->getLand(point.x, point.z, point.y);
@@ -713,6 +717,7 @@ int eden_ui_wants_cursor(void) {
     if (GLDialog::active()) return 1;
     if (eden_console_menu_active()) return 1;   // C.3: the Console is pointed at and typed into
     if (ModMenuScreen::isOpen()) return 1;      // K.7-3a: a mod's menu is pointed at
+    if (MapScreen::isOpen()) return 1;
     if (!World::getWorld) return 1;
     if (World::getWorld->game_mode == 0) return 1;  // menu
     if (!World::getWorld->hud) return 1;

@@ -114,6 +114,24 @@ utf8_docs() {
   done
   ls "$d"/Worlds/*/world.emod > /dev/null 2>&1 || { ls -R "$PWD/gate-docs/utf8-docs"; echo "::error::no world.emod under the non-ASCII directory"; return 1; }
 }
+# --move-dump twice is byte-identical, and a changed ground friction changes it (a dump that cannot see that pins nothing).
+move_dump() {
+  local d="$PWD/gate-docs/move-dump" r pids="" rc=0
+  rm -rf "$d"; mkdir -p "$d/a" "$d/b" "$d/friction"
+  for r in a b friction; do
+    if [ "$r" = friction ]; then set -- --move-mutate=friction; else set --; fi
+    $B --move-dump="$d/$r.txt" "$@" --docs="$d/$r" > "$d/$r.log" 2>&1 &
+    pids="$pids $!"
+  done
+  for r in $pids; do wait "$r" || rc=1; done
+  grep -h '^\[eden-move\]' "$d"/*.log || true
+  [ "$rc" = 0 ] || { tail -n 20 "$d"/*.log; echo "::error::a --move-dump run failed"; return 1; }
+  cmp "$d/a.txt" "$d/b.txt" || { echo "::error::two --move-dump runs differ"; return 1; }
+  grep -q 'mutation: friction' "$d/friction.log" || { echo "::error::the friction run did not change the friction"; return 1; }
+  if cmp -s "$d/a.txt" "$d/friction.txt"; then echo "::error::--move-dump cannot see a changed friction"; return 1; fi
+  echo "$(wc -l < "$d/a.txt") lines, twice the same; the friction run differs"
+  rm -rf "$d"
+}
 # --save-fail-selftest must also print the player-invisible half.
 save_fail_line() {
   grep -q '^emod: save failed: ' gate-save-fail-selftest.log || { echo "::error::--save-fail-selftest printed no 'emod: save failed:' line"; return 1; }
@@ -250,12 +268,24 @@ pmutant "small-dropsmall" all 'save -> reload keeps every host.s cells' $B --sma
 pmutant "small-keep80"    all 'no type byte in any output column is 80' $B --smallblocks-selftest --export-mutate=keep80 --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
 # MB.3: the mesher's count pass missing a host face must drop the mesh (rule 7, FX-1 backstop).
 pmutant "small-hostcount" all 'count and fill agree on every host mesh' $B --smallblocks-selftest --mesh-mutate=hostcount --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@
+# The map (Classes/MapScreen, MapTiles): its pictures from each source, map.cache, teleport.
+pgate "map selftest"      every     $B --map-selftest --docs=@DOCS@
+# BLD.8: a saved place that is never owed to the file must FAIL.
+pmutant "map-forgetplaces" all "the places are in the world's file" $B --map-selftest --map-mutate=forgetplaces --docs=@DOCS@
 # RD.7b: the horizon grid (Classes/Horizon): its sources, the save hook, and the same `.emod` bytes with it on.
 pgate "horizon selftest"  every $B --horizon-selftest --docs=@DOCS@
 pgate "classic selftest"  all $B --classic-selftest --docs=@DOCS@
 pgate "look selftest"     every     $B --look-selftest --docs=@DOCS@
 # Doors (Classes/Terrain doorIsOpen/doorBlocks/toggleDoor): the state, both collisions, a session.
 pgate "door selftest"     every     $B --door-selftest --docs=@DOCS@
+# Boxes of blocks (Classes/Region): read, write, turn, flip, against the engine's own geometry, mesh and light.
+pgate "region selftest"   every     $B --region-selftest --docs=@DOCS@
+# A write that moves lamps and re-lights nothing must FAIL.
+pmutant "region-norelight" all "light and mesh are a fresh sweep's" $B --region-selftest --region-mutate=norelight --docs=@DOCS@
+# An undo that writes over what was changed since must FAIL.
+pmutant "region-clobber" all "an undo keeps the four cells changed by hand since" $B --region-selftest --region-mutate=clobber --docs=@DOCS@
+# Prefabs whose blocks run in another order than VuencEdit's must FAIL its fixtures (a round trip would not notice).
+pmutant "region-prefabaxes" all "every block, small block and column of a prefab is where VuencEdit puts it" $B --region-selftest --region-mutate=prefabaxes --docs=@DOCS@
 pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
 pgate "recolor selftest"  all     $B --recolor-selftest --docs=@DOCS@
 pgate "display selftest"  all     $B --display-selftest --docs=@DOCS@
@@ -264,6 +294,7 @@ pgate "convert64 selftest" all    $B --convert64-selftest --docs=@DOCS@
 pgate "props selftest"    all     $B --props-selftest --docs=@DOCS@
 pgate "camera selftest"   every     $B --camera-selftest --docs=@DOCS@
 pgate "settings selftest" all     $B --settings-selftest --docs=@DOCS@
+pgate "settings selftest low" all env EDEN_DEVICE_CLASS=mobile_low $B --settings-selftest --docs=@DOCS@
 pgate "creature selftest" all     $B --creature-selftest --docs=@DOCS@   # hashes pinned for macOS arm64; structural elsewhere
 pgate "render selftest"   all,sanitize $B --render-selftest --docs=@DOCS@
 pgate "mp replay"         all     $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --docs=@DOCS@
@@ -347,6 +378,8 @@ gate "registry selftest 256" linux $B --registry-selftest --height=256 --docs=@D
 
 # ---- the serial gates: time, ports, SDL, or heavy ---------------------------------------------
 gate "input selftest"     all     $B --input-selftest
+# The movement oracle: the player and seven creatures, every tick (port/src/harness/mode_move.cpp). Three runs at once, so serial.
+gate "move dump"          all     move_dump
 gate "gamepad selftest"   all     $B --gamepad-selftest --docs=@DOCS@
 # PAD.1: the touch profile (iOS), where the on-screen stick runs after the pad's.
 gate "gamepad selftest touch" all $B --gamepad-selftest --touch-profile --docs=@DOCS@
@@ -361,6 +394,7 @@ gate "save-fail selftest" linux,macos $B --save-fail-selftest --docs=@DOCS@
 gate "save-fail line"     linux,macos save_fail_line
 mutant "save-fail-exit"   linux,macos 'Save & Quit on a failed save stays in the world' $B --save-fail-selftest --save-fail-mutate=exit --docs=@DOCS@
 mutant "save-fail-stream" linux,macos 'a walk does not stream over the unsaved column' $B --save-fail-selftest --save-fail-mutate=stream --docs=@DOCS@
+mutant "save-fail-reopen" linux,macos 'Warp Home with the file unreadable plays on' $B --save-fail-selftest --save-fail-mutate=reopen --docs=@DOCS@
 # ROADMAP 5.9: Get Worlds end to end over OFFLINE fixtures it writes itself.
 gate "browser selftest"   all     $B --browser-selftest --docs=@DOCS@
 gate "folders crash loop" all bash ../port/tools/folders-crash-gate.sh $B @DOCS@

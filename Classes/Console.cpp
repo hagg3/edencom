@@ -250,7 +250,7 @@ namespace {
 // ---- Settings bridge ---------------------------------------------------------------------------------
 float setGet(int tag) { return eden_settings_get(tag); }
 void setSet(int tag, float v) { eden_settings_set(tag, v); }
-void setReset(int tag) { eden_settings_set(tag, eden_settings_def(tag)); }
+void setReset(int tag) { eden_settings_reset_row(tag); }
 
 const char* keyText(int tag) {
     static std::string s;
@@ -321,7 +321,6 @@ void bridgeSettings() {
     }
     const int kn = eden_keybind_count();
     for (int i = 0; i < kn; ++i) {
-        if (eden_keybind_native_hidden(i)) continue;
         Cvar c = {};
         const std::string name = std::string("keys.") + eden_keybind_action(i);
         c.name = name.c_str();

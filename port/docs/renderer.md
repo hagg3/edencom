@@ -231,7 +231,7 @@ doors and golden cubes (`Terrain::render`'s object batches). What 2.1 actually d
   sits at that matrix's origin in eye space, tens of thousands of units away, i.e. nearly directional. Not
   at the eye, as plan §2.2 assumed.
 - **Firework cube:** LIGHT0 at the eye (identity modelview), .3 / .7, smooth.
-- **Doors:** LIGHT0 at the eye, .3 / .7 (night, unless `LOW_MEM_DEVICE`: .17 / .3), LIGHT1 off, material specular
+- **Doors:** LIGHT0 at the eye, .3 / .7 (night: .17 / .3), LIGHT1 off, material specular
   0, smooth, under the terrain modelview (×0.25: the shader normalises normals, as `GL_NORMALIZE` did).
 - **Golden cubes:** LIGHT1 alone at eye (1,1,0), .3 / .3 (night .15 / .15), light and material specular white,
   shininess 100, smooth; the sphere-map UVs from `CalcEnvMap` still go through the atlas `u_uvso`, as the

@@ -24,6 +24,8 @@
 #include "Renderer.h"      // G.5b-4: the effects pass bracket
 #include "CmdScript.h"
 #include "UseAction.h"
+#include "BuildTools.h"
+#include "MapScreen.h"
 #include "MpWorld.h"       // MP.3a: the session world
 #include <iostream>
 #include <pthread.h>
@@ -41,19 +43,11 @@
 #include "ModScript.h"     // K.4: mod scripts
 #include "ModMenuScreen.h" // K.7-3a: a script's eden.menu screen
 
-// Web port hook (port/src/seam/LoadFailure.cpp), same cross-TU-call convention FileManager.cpp
-// already uses for eden_report_load_failure -- see the doneLoading==2 check in World::loadWorld
-// below for why the engine's own state machine now consults it. Only linked when the web seam
-// sources are built; a from-scratch iOS build would need its own stub.
+// port/src/seam/LoadFailure.cpp: FileManager::loadWorld reports a save it could not read; loadWorld below asks.
 extern "C" int eden_load_failed(void);
 extern "C" void eden_load_failed_clear(void);
 extern "C" const char* eden_load_failed_reason(void);
-// Web port hook (port/src/seam/DisplayProfile.cpp) — ROADMAP Phase M / M5.3. Non-zero when the
-// page has flagged this device as too RAM-poor for the port's 256z ("New Dawn") worlds. loadWorld
-// below refuses such a world through the same eden_report_load_failure() channel a corrupt save
-// uses.
-extern "C" int eden_low_memory(void);
-extern "C" int eden_window_radius_for_world(int height);   // Settings.cpp (B.5b-2)
+extern "C" int eden_window_radius_for_world(void);   // Settings.cpp (B.5b-2)
 extern "C" void eden_report_load_failure(const char* world_file_name, const char* reason);
 // ROADMAP N.4.11: R::beginScene/endScene bracket the play-mode 3D pass so it renders at the
 // `render_scale` setting and is composited under a full-density HUD (FT.16: a textured quad; no-ops
@@ -73,7 +67,6 @@ World::World(){
     tc_initGeometry();
     game_mode=GAME_MODE_MENU;
     
-    bestGraphics=true;
     terrain=new Terrain();
     Graphics::initGraphics();
     
@@ -94,217 +87,163 @@ World::World(){
 int g_load_thread_delay_ms=0;   // QA.7 test hook (--mods-selftest leg 9): hold the load thread so a read on the load's first frame is caught
 void* loadWorldThread(void* ptr){
     if(g_load_thread_delay_ms>0) std::this_thread::sleep_for(std::chrono::milliseconds(g_load_thread_delay_ms));
-    World::getWorld->terrain->loadTerrain(*(const std::string*)ptr,true);   // G.2b-2: World::loadWorld's static copy
+    World::getWorld->terrain->loadTerrain(*(const std::string*)ptr);   // G.2b-2: World::loadWorld's static copy
     World::getWorld->doneLoading.store(2,std::memory_order_release);   // QA.7: publishes everything the load wrote
     
     return NULL;
 }
 
-
+// The Menu calls this every frame while loading==4: convert (a slice a call), start the load, show its progress, finish.
 void World::loadWorld(const std::string& nameIn){
-    std::string name=nameIn;   // G.2b-2: a copy, because a finished conversion swaps in the `.emod`'s name below
     if(doneLoading==0){
-        
-        // Stage S / S.5: a `.eden` is converted to an `.emod` first, a time slice per call (Menu
-        // keeps calling loadWorld every frame while loading==4), then the world loads from the
-        // `.emod` as if it had always been one. The `.eden` is only read; when it is done the
-        // player is asked below whether to delete it. If conversion cannot run (no space, an
-        // unsupported header) we stay at the menu with the converter's reason.
-        if(!fm->sessionWorld&&(fm->conversionActive()||fm->worldNeedsConversion(name))){
-            // S.5e: first, the height it converts to (the "Keep 64z?" prompt, when there is one).
-            int g=fm->convertHeightGate(name);
-            if(g==0){
-                menu->sbar->setStatus("Converting World...",20);
-                return;
-            }
-            if(g<0){
-                menu->sbar->setStatus("",1);
-                menu->loading=0;
-                return;
-            }
-            int pct=0;
-            std::string converted;
-            int r=fm->convertStep(name,&pct,&converted);
-            if(r==0){
-                menu->sbar->setStatus(strf("Converting World... %d%%",pct),20);
-                return;
-            }
-            if(r<0){
-                // Nothing to fall back to: a source is only played converted.
-                std::string why=fm->conversionError();
-                menu->sbar->setStatus(strf("Could not convert this world: %s",why.empty()?"unknown error":why.c_str()),6);
-                menu->loading=0;
-                return;
-            }
-            if(r==1&&!converted.empty()){
-                // G.2b-2: the load pthread below gets its own static copy of `name`, so nothing has
-                // to keep `converted` alive for it any more (it was an autoreleased NSString).
-                name=converted;
-                WorldNode* sel=menu->selected_world;
-                if(sel){
-                    sel->file_name=converted;
-                    sel->needs_convert=false;
-                }
-            }
-        }
-        doneLoading=1;
-        eden_load_failed_clear();   // QA.6: a failed load no longer blocks every later one (the flag was sticky)
-        // K.2-4 (data-driven-content plan D6): mod packs load at world entry, here on the main thread before
-        // the load pthread starts (FileManager::loadWorld resolves the palette against their definitions; the
-        // atlas re-upload is GL). Adding or removing a pack takes effect at the next world load. A
-        // multiplayer session gets stock only (K.1 D7).
-        ContentPack::loadMods(fm->documents,fm->sessionWorld);
-        modsNoticePending=!fm->sessionWorld;   // K.3-6: said once the world is in (below)
-        ModScript::worldEntered(fm->sessionWorld);   // K.4: the packs' scripts start on the first frame of play
-        Resources::getResources->stopMenuTune();
-        // The world's HEIGHT has to be known before allocateMemory() sizes blockarray/lightarray
-        // and the chunk table, and the only place it is written down is the save file's header.
-        // Probe it here (the header, plus the directory below version 5 -- S.3b; a file we are about to open anyway); a world that does
-        // not exist yet is 64z, which is what makes "new worlds stay 64z" true by construction.
-        // MP.3a: a session world is always 256z (the server's y is 0..255; engine plan §2).
-        int probed_height=fm->sessionWorld?T_HEIGHT_MAX:fm->probeWorldHeight(name,true);
-        // ROADMAP Phase M / M5.3: a 256z world costs ~+64 MB of window arrays plus 4x the chunk
-        // objects and GL buffers on top of the 64z budget. On a device the page has flagged as
-        // low-memory that is very likely never viable, and a clear "too large for this device"
-        // beats a tab kill with an unsaved world. Bail the same way the doneLoading==2 corrupt-load
-        // check below does (terrain untouched, parked in the menu).
-        if(probed_height>=T_HEIGHT_MAX && eden_low_memory()){
-            eden_report_load_failure(name.c_str(),"TALL_WORLD_LOW_MEM");
-            doneLoading=0;
-            menu->loading=0;
-            return;
-        }
-        eden_set_world_height(probed_height);
-        // B.5b-2: the window radius, under the height's rules (set before allocateMemory, fixed for
-        // the session; Constants.h). It depends on the height on web (256z is held to 12 there).
-        // MP.3a: a session caps it at 9, the most one 128-block REGION lattice point covers (engine plan §6.1).
-        int radius=eden_window_radius_for_world(probed_height);
-        if(fm->sessionWorld&&radius>T_RADIUS_DEFAULT)radius=T_RADIUS_DEFAULT;
-        eden_set_window_radius(radius);
-        if(LOW_MEM_DEVICE){
-            menu->deactivate();
-            
-            Resources::getResources->unloadMenuTextures();
-            terrain->allocateMemory();
-            terrain->loadTerrain(name,true);
-            doneLoading=2;
-            hud->fade_out=1;
-
-
-        }else{
-            terrain->allocateMemory();
-            pthread_t foo;
-            // G.2b-2: one load at a time, so one static copy outlives the thread (was the NSString*).
-            static std::string threadName;
-            threadName=name;
-            // QA.7 (A2-03): the handle is kept and joined in the doneLoading==2 branch below (and at
-            // quit: QA.14 kept the join rather than detach, a joined thread cannot outlive main()). If no thread
-            // can be made, load inline as LOW_MEM_DEVICE does, rather than wait for a 2 that never comes.
-            // QA.14: a threaded load leaves the main thread's part to fm->finishLoadOnMain() (below).
-            fm->loadOnThread=true;
-            int err=pthread_create(&foo,NULL,loadWorldThread, &threadName);
-            if(err==0){
-                loadThread=foo;
-                loadThreadLive=true;
-            }else{
-                fprintf(stderr,"emod: could not start the world-load thread (error %d), loading inline\n",err);
-                fm->loadOnThread=false;
-                loadWorldThread(&threadName);
-            }
-        }
-        
-        
+        std::string name=nameIn;   // a finished conversion swaps in the `.emod`'s name
+        if(!convertBeforeLoad(&name))return;
+        startLoad(name);
     }
-    if(doneLoading>=1){
-        int pct=100.0f*(float)(terrain->counter)/(float)(CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);   // B.5b-2: was 324
-        
-        if(pct>100)pct=100;
-        if(fm->convertingWorld){
-            menu->sbar->setStatus("Converting World...",100);
-        }else{
-                menu->sbar->setStatus(strf("Loading World... %d%%",pct),20);
-        }
-        
-        
-        
-        // OPT.F2: the game textures decode and upload a few ms a frame while the world loads (main thread: GL), so the
-        // join frame below does not pay the ~36 ms of the whole set. A load that finishes first waits here for the rest.
-        const bool texturesUp=LOW_MEM_DEVICE||Resources::getResources->stepGameTextures(GAME_TEX_FRAME_MS);
-
-        if(doneLoading==2&&texturesUp){
-            joinLoadThread();   // QA.7: it has stored 2 and is returning; reap it (was never joined: 16 KB a load)
-            bool threaded=fm->loadOnThread;
-            fm->loadOnThread=false;
-
-            // FileManager::loadWorld() (called on the loadWorldThread pthread this doneLoading==2
-            // is waiting on) bails out early -- terrain cleared, nothing read -- when the save's
-            // header/directory fail its sanity check, but it has no way to tell ITS caller that;
-            // it only reports failure sideways via eden_report_load_failure() (LoadFailure.h),
-            // polled by the web port's own JS recovery dialog (public/eden-loaderror.js). Without
-            // this check, this state machine didn't know or care and fell straight through to
-            // GAME_MODE_PLAY with a Terrain that was never populated -- reproducibly crashes
-            // (stack overflow / OOB) within a frame or two of rendering it. Stay parked in the
-            // menu instead and let the dialog own recovery; reset menu->loading (not just
-            // doneLoading) or Menu::update's loading==4 branch immediately calls loadWorld()
-            // again next frame and retries the same doomed load forever.
-            if(eden_load_failed()){
-                Resources::getResources->abandonGameTextures();
-                doneLoading=0;
-                modsNoticePending=false;
-                menu->loading=0;
-                // EFF.22: undo the load, as exitToMenu would: the window goes, the title music comes back.
-                terrain->unloadTerrain(true);
-                terrain->deallocateMemory();
-                fm->closeWorld();
-                res->playMenuTune();
-                menu->sbar->setStatus(strf("Could not load this world: %s",eden_load_failed_reason()),300);   // QA.6
-                return;
-            }
-            // QA.14 (A2-03): what the load thread no longer does: a new world's first save and the
-            // input/effects/HUD resets (the player's reset is below, where it always was).
-            if(threaded)fm->finishLoadOnMain();
-
-            if(!LOW_MEM_DEVICE){
-            menu->deactivate();
-        
-            Resources::getResources->unloadMenuTextures();
-            }
-            
-            Resources::getResources->loadGameAssets();
-            if(modsNoticePending){   // QA.7 (A2-04): the palette is this world's now (was read on the load's first frame)
-                modsNoticePending=false;
-                showModsNotice();
-            }
-            
-            // Stage S / S.5: this world was just converted from a `.eden` -- ask what to do with it.
-            // Skipped (original kept, hidden as paired) by EDEN_CONVERT_PROMPT=0, which headless
-            // harnesses set so a modal does not sit over the HUD they drive.
-            if(!fm->pendingOriginal().empty()){
-                const char* e=getenv("EDEN_CONVERT_PROMPT");
-                if(e&&e[0]=='0')fm->resolveOriginal(false);
-                else showAlertDeleteOriginal(fm->pendingOriginal().c_str());
-            }
-            
-            doneLoading=0;
-            cam->reset();
-        
-            player->reset();
-            game_mode=GAME_MODE_WAIT;
-            target_game_mode=GAME_MODE_PLAY;
-            menu->loading=0;
-            menu->sbar->clear();
-            
-            
-            
-             
-            if(CREATURES_ON||MpWorld::active()){   // MP.5: a session loads the models for its remote players
-               
-                LoadModels((std::string(eden_platform_bundle_root())+"/").c_str());
-            }
-            
+    int pct=100.0f*(float)(terrain->counter)/(float)(CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);   // B.5b-2: was 324
+    if(pct>100)pct=100;
+    menu->sbar->setStatus(strf("Loading World... %d%%",pct),20);
+    // OPT.F2: the game textures decode and upload a few ms a frame while the world loads (main thread: GL), so the
+    // join frame below does not pay the ~36 ms of the whole set. A load that finishes first waits here for the rest.
+    const bool texturesUp=Resources::getResources->stepGameTextures(GAME_TEX_FRAME_MS);
+    if(doneLoading==2&&texturesUp)finishLoad();
+}
+// True once `*name` can be loaded; false while it converts, or when it cannot and the menu stays up.
+bool World::convertBeforeLoad(std::string* name){
+    // Stage S / S.5: a `.eden` is converted to an `.emod` first, a time slice per call (Menu
+    // keeps calling loadWorld every frame while loading==4), then the world loads from the
+    // `.emod` as if it had always been one. The `.eden` is only read; when it is done the
+    // player is asked in finishLoad whether to delete it. If conversion cannot run (no space, an
+    // unsupported header) we stay at the menu with the converter's reason.
+    if(fm->sessionWorld||!(fm->conversionActive()||fm->worldNeedsConversion(*name)))return true;
+    // S.5e: first, the height it converts to (the "Keep 64z?" prompt, when there is one).
+    int g=fm->convertHeightGate(*name);
+    if(g==0){
+        menu->sbar->setStatus("Converting World...",20);
+        return false;
+    }
+    if(g<0){
+        menu->sbar->setStatus("",1);
+        menu->loading=0;
+        return false;
+    }
+    int pct=0;
+    std::string converted;
+    int r=fm->convertStep(*name,&pct,&converted);
+    if(r==0){
+        menu->sbar->setStatus(strf("Converting World... %d%%",pct),20);
+        return false;
+    }
+    if(r<0){
+        // Nothing to fall back to: a source is only played converted.
+        std::string why=fm->conversionError();
+        menu->sbar->setStatus(strf("Could not convert this world: %s",why.empty()?"unknown error":why.c_str()),6);
+        menu->loading=0;
+        return false;
+    }
+    if(r==1&&!converted.empty()){
+        *name=converted;
+        WorldNode* sel=menu->selected_world;
+        if(sel){
+            sel->file_name=converted;
+            sel->needs_convert=false;
         }
     }
-	
+    return true;
+}
+void World::startLoad(const std::string& name){
+    doneLoading=1;
+    eden_load_failed_clear();   // QA.6: a failed load no longer blocks every later one (the flag was sticky)
+    // K.2-4 (data-driven-content plan D6): mod packs load at world entry, here on the main thread before
+    // the load pthread starts (FileManager::loadWorld resolves the palette against their definitions; the
+    // atlas re-upload is GL). Adding or removing a pack takes effect at the next world load. A
+    // multiplayer session gets stock only (K.1 D7).
+    ContentPack::loadMods(fm->documents,fm->sessionWorld);
+    modsNoticePending=!fm->sessionWorld;   // K.3-6: said once the world is in (finishLoad)
+    ModScript::worldEntered(fm->sessionWorld);   // K.4: the packs' scripts start on the first frame of play
+    Resources::getResources->stopMenuTune();
+    // The world's HEIGHT has to be known before allocateMemory() sizes blockarray/lightarray
+    // and the chunk table, and the only place it is written down is the save file's header.
+    // Probe it here (the header, plus the directory below version 5 -- S.3b; a file we are about to open anyway); a world that does
+    // not exist yet is 64z, which is what makes "new worlds stay 64z" true by construction.
+    // MP.3a: a session world is always 256z (the server's y is 0..255; engine plan §2).
+    int probed_height=fm->sessionWorld?T_HEIGHT_MAX:fm->probeWorldHeight(name);
+    eden_set_world_height(probed_height);
+    // B.5b-2: the window radius, under the height's rules (set before allocateMemory, fixed for
+    // the session; Constants.h).
+    // MP.3a: a session caps it at 9, the most one 128-block REGION lattice point covers (engine plan §6.1).
+    int radius=eden_window_radius_for_world();
+    if(fm->sessionWorld&&radius>T_RADIUS_DEFAULT)radius=T_RADIUS_DEFAULT;
+    eden_set_window_radius(radius);
+    terrain->allocateMemory();
+    pthread_t foo;
+    // G.2b-2: one load at a time, so one static copy outlives the thread (was the NSString*).
+    static std::string threadName;
+    threadName=name;
+    // QA.7 (A2-03): the handle is kept and joined in finishLoad (and at
+    // quit: QA.14 kept the join rather than detach, a joined thread cannot outlive main()). If no thread
+    // can be made, load inline rather than wait for a 2 that never comes.
+    // QA.14: a threaded load leaves the main thread's part to fm->finishLoadOnMain() (finishLoad).
+    fm->loadOnThread=true;
+    int err=pthread_create(&foo,NULL,loadWorldThread, &threadName);
+    if(err==0){
+        loadThread=foo;
+        loadThreadLive=true;
+    }else{
+        fprintf(stderr,"emod: could not start the world-load thread (error %d), loading inline\n",err);
+        fm->loadOnThread=false;
+        loadWorldThread(&threadName);
+    }
+}
+// The load thread has stored 2 and the game textures are up.
+void World::finishLoad(){
+    joinLoadThread();   // QA.7: it has stored 2 and is returning; reap it (was never joined: 16 KB a load)
+    bool threaded=fm->loadOnThread;
+    fm->loadOnThread=false;
+    // A load that failed left the terrain unpopulated: playing it would crash. Back to the menu;
+    // menu->loading is reset too, or Menu::update calls loadWorld() again next frame.
+    if(eden_load_failed()){
+        Resources::getResources->abandonGameTextures();
+        doneLoading=0;
+        modsNoticePending=false;
+        menu->loading=0;
+        // EFF.22: undo the load, as exitToMenu would: the window goes, the title music comes back.
+        terrain->unloadTerrain(true);
+        terrain->deallocateMemory();
+        fm->closeWorld();
+        res->playMenuTune();
+        showLoadFailure();
+        return;
+    }
+    // QA.14 (A2-03): what the load thread no longer does: a new world's first save and the
+    // input/effects/HUD resets (the player's reset is below, where it always was).
+    if(threaded)fm->finishLoadOnMain();
+    menu->deactivate();
+    Resources::getResources->unloadMenuTextures();
+    Resources::getResources->loadGameAssets();
+    if(modsNoticePending){   // QA.7 (A2-04): the palette is this world's now (was read on the load's first frame)
+        modsNoticePending=false;
+        showModsNotice();
+    }
+    // Stage S / S.5: this world was just converted from a `.eden` -- ask what to do with it.
+    // Skipped (original kept, hidden as paired) by EDEN_CONVERT_PROMPT=0, which headless
+    // harnesses set so a modal does not sit over the HUD they drive.
+    if(!fm->pendingOriginal().empty()){
+        const char* e=getenv("EDEN_CONVERT_PROMPT");
+        if(e&&e[0]=='0')fm->resolveOriginal(false);
+        else showAlertDeleteOriginal(fm->pendingOriginal().c_str());
+    }
+    doneLoading=0;
+    cam->reset();
+    player->reset();
+    game_mode=GAME_MODE_WAIT;
+    target_game_mode=GAME_MODE_PLAY;
+    menu->loading=0;
+    menu->sbar->clear();
+
+    if(CREATURES_ON||MpWorld::active()){   // MP.5: a session loads the models for its remote players
+        LoadModels((std::string(eden_platform_bundle_root())+"/").c_str());
+    }
 }
 // QA.14: the load thread is joined, never detached: here at the end of a load, and from the port's
 // quit path (eden_world_load_join), where it waits out a load in flight so main() does not return
@@ -323,8 +262,14 @@ bool World::requestExit(){
     exitToMenu();
     return true;
 }
+void World::showLoadFailure(){
+    extern bool firstframe;
+    firstframe=false;   // the load set it, and the world's first frame never comes: the menu's sounds would stay off
+    menu->sbar->setStatus(strf("Could not load this world: %s",eden_load_failed_reason()),300);   // QA.6
+}
 void World::exitToMenu(){
     exit_to_menu=false;
+    MapScreen::close();
 	terrain->unloadTerrain(true);
     Hotbar::get().saveIfDirty();   // UX.8-3: a bar changed since the last save
     horizon::close();
@@ -335,22 +280,9 @@ void World::exitToMenu(){
     Resources::getResources->unloadGameAssets();
       terrain->deallocateMemory();
 	Resources::getResources->loadMenuTextures();
-    if(SUPPORTS_RETINA&&!IS_RETINA){
+    menu->activate();
 
-        IS_IPAD=true;
-        IS_RETINA=true;
-       
-        SCALE_WIDTH=2;
-        SCALE_HEIGHT=2;
-        menu->activate();
-        IS_IPAD=false;
-        IS_RETINA=false;
-        SCALE_WIDTH=1;
-        SCALE_HEIGHT=1;
-        
-    }else{
-        menu->activate();
-   	}
+    if(eden_load_failed())showLoadFailure();   // EFF.21: a warp's load failed (after activate, which clears the line)
 
 	Resources::getResources->playMenuTune();
 	target_game_mode=GAME_MODE_WAIT;
@@ -446,8 +378,8 @@ static void f3_drive(World* w){
 static inline void f3_drive(World*){}
 #endif
 
-// K.3-6: the world is in; its palette names the mods it uses. QA.7 (A2-04): called from loadWorld's
-// doneLoading==2 success branch, after the load thread has been joined (it ran on the load's first
+// K.3-6: the world is in; its palette names the mods it uses. QA.7 (A2-04): called from
+// finishLoad, after the load thread has been joined (it ran on the load's first
 // frame, racing the thread's BlockRegistry::resetWorld and reporting the previous world's mods).
 void World::showModsNotice(){
     std::string off;
@@ -465,10 +397,6 @@ bool World::update(float etime){
     f3_drive(this);
     PassScope _passUpdate(P_UPDATE);
     if(game_mode==GAME_MODE_WAIT){
-        if(SUPPORTS_RETINA&&!bestGraphics){
-            return true;
-        }
-       
         return false;
     }
     realtime=etime;
@@ -490,6 +418,11 @@ bool World::update(float etime){
 	if(game_mode==GAME_MODE_PLAY&&menu->showsettings){
 		menu->settings->update(etime);
 		MpWorld::update(etime);   // MP.3b: as under a GLDialog
+		return false;
+	}
+	if(game_mode==GAME_MODE_PLAY&&MapScreen::isOpen()){   // likewise; never in a session
+		if(ModMenuScreen::isOpen()) ModMenuScreen::update(etime);   // its list of places, over it
+		else MapScreen::update(etime);
 		return false;
 	}
 	// C.3: the Console is a play-only screen; leaving play closes it.
@@ -536,6 +469,7 @@ bool World::update(float etime){
          if(!player->dead)
 		effects->update(etime);
         UseAction::update();      // before the scripts it starts; after the player, so its button sits where this frame draws
+        BuildTools::update(etime);   // a tool's edit, before meshing
         CmdScript::update(etime); //D.4c: command-block scripts edit before this frame's meshing
         ModScript::update(etime); //K.4: mod scripts after the blocks, sharing their WORK_PER_FRAME, before meshing
         MpWorld::update(etime);   //MP.3b step 5c: remote edits after this frame's local ones, before meshing
@@ -616,6 +550,7 @@ void World::renderFrame(bool draw){
          R::mv().pop();
         if(!pexp(EDEN_PEXP_NOEFFECTS)) Precip::render();   // AT.2b: rain, one draw, render-local coordinates
         if(!pexp(EDEN_PEXP_NOEFFECTS)) { Ambient::render(); Ambient::renderHalos(); }   // AT.7: one point batch, render-local coordinates; AT.8: lamp halos
+        if(BuildTools::active()) BuildTools::renderBox();   // likewise render-local
         pass_end(P_R_EFFECTS);
         pass_begin(P_R_UPSCALE);
         if(far)R::depthRange(0,1);
@@ -624,6 +559,7 @@ void World::renderFrame(bool draw){
         pass_begin(P_R_HUD);
 		if(!pexp(EDEN_PEXP_NOHUD)) hud->render(); //render hud last
 		if(menu->showsettings) menu->settings->render();   // Stage 5.5, see update()
+		if(MapScreen::isOpen()&&!ModMenuScreen::isOpen()) MapScreen::render();   // its list of places takes its place
 		if(menu->showconsole) menu->console->render();      // C.3, over the HUD
 		if(ModMenuScreen::isOpen()) ModMenuScreen::render(); // K.7-3a, over the HUD (a dialog draws over it)
         pass_end(P_R_HUD);

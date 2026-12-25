@@ -39,7 +39,6 @@ void KeybindsMenu::build() {
     const char* curGroup = NULL;
     const int n = eden_keybind_count();
     for (int i = 0; i < n && (int)rows.size() < KB_MAX_ITEMS - 1; ++i) {
-        if (eden_keybind_native_hidden(i)) continue;
         const char* g = eden_keybind_group(i);
         if (!curGroup || std::strcmp(g, curGroup) != 0) {
             RowList::Row h;

@@ -22,7 +22,6 @@ bool IS_RETINA;
 bool SUPPORTS_RETINA=false;
 bool CREATURES_ON;
 int CAMERA_VIEW=0;   // H.12
-bool LOW_MEM_DEVICE;
 bool DEFER_GAME_TEXTURES=true;   // Q.3
 bool LOW_GRAPHICS;
 
@@ -82,13 +81,6 @@ void eden_set_creature_slots(int slots){
     if(slots<0)slots=0;
     if(slots>MAX_CREATURES_SAVED_MAX)slots=MAX_CREATURES_SAVED_MAX;
     g_max_creatures_saved=slots;
-}
-// B5: see Constants.h. 0 would mean "always save in place" and is legal (the tests use it);
-// there is deliberately no upper clamp, so "never save in place" stays expressible too.
-unsigned long long g_save_inplace_threshold=EDEN_SAVE_INPLACE_THRESHOLD_DEFAULT;
-void eden_set_save_inplace_threshold(unsigned long long bytes){
-    g_save_inplace_threshold=bytes;
-    printf("save: whole-file-copy threshold set to %llu B\n",g_save_inplace_threshold);
 }
 // C3: see Constants.h. TRUE is the atomic setting; FALSE reproduces B5's tear-one-column trade.
 int g_save_journal_columns=1;

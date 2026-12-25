@@ -697,12 +697,12 @@ void Resources::voSound(int action,int type,Vector location){
 }
 
 void Resources::loadGameAssets(){
-    if((LOW_MEM_DEVICE||DEFER_GAME_TEXTURES)&&!gameTexturesReady()){
+    if(DEFER_GAME_TEXTURES&&!gameTexturesReady()){
         loadGameTextures();   // World::loadWorld normally stepped most of it already, while the world loaded
     }
 }
 void Resources::unloadGameAssets(){
-    if(LOW_MEM_DEVICE||DEFER_GAME_TEXTURES){
+    if(DEFER_GAME_TEXTURES){
         unloadGameTextures();
     }
     for(int i=0;i<NUM_SOUNDS;i++)
@@ -929,7 +929,7 @@ Resources::Resources(){
     textures.clear();
     menutextures.clear();
 	
-	if(!SUPPORTS_OGL2||LOW_MEM_DEVICE){
+	if(!SUPPORTS_OGL2){
         for(int i=0;i<NUM_CREATURES;i++){
             for(int j=0;j<NUM_VO_ACTIONS;j++){
                 if(voNumVariations[i][j]>3) voNumVariations[i][j]=3;
@@ -950,7 +950,7 @@ Resources::Resources(){
     
     csbkg=new Texture2D("colorpick_background.png" ,false);
     
-    if(!LOW_MEM_DEVICE&&!DEFER_GAME_TEXTURES){
+    if(!DEFER_GAME_TEXTURES){
         loadGameTextures();
     }
    
@@ -1159,7 +1159,7 @@ void Resources::unloadMenuTextures(){
 }
 
 void Resources::unloadGameTextures(){
-    if(!LOW_MEM_DEVICE&&!DEFER_GAME_TEXTURES){
+    if(!DEFER_GAME_TEXTURES){
         return;
     }
     while(textures.size()>0){
@@ -1173,7 +1173,7 @@ void Resources::unloadGameTextures(){
 }
 
 // The game texture set, in ICO_* order. "" is the colour-picker background (csbkg, loaded at boot); "@flame" is
-// Flame_512.png (Flame_256.png on LOW_MEM_DEVICE). Moof_DefaultMASK.png and Stalker_Default.png appear twice on purpose:
+// Flame_512.png. Moof_DefaultMASK.png and Stalker_Default.png appear twice on purpose:
 // the indices are the ICO_* values.
 static const char* const kGameTexFiles[]={
     "moof_icon.png", "build.png", "destroy.png", "burn.png", "save.png", "cancel.png", "home.png", "jump.png",
@@ -1213,7 +1213,7 @@ bool Resources::stepGameTextures(float budgetMs){
     while(gameTexNext<kGameTexCount){
         const char* f=kGameTexFiles[gameTexNext++];
         if(!f[0])textures.push_back(csbkg);
-        else if(f[0]=='@')textures.push_back(new Texture2D(LOW_MEM_DEVICE?"Flame_256.png":"Flame_512.png",false));
+        else if(f[0]=='@')textures.push_back(new Texture2D("Flame_512.png",false));
         else textures.push_back(new Texture2D(f,false));
         if(budgetMs>0&&eden_platform_now_ms()-t0>=budgetMs)break;
     }

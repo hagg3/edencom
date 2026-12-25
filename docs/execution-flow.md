@@ -39,8 +39,7 @@ everything below it are shared.
   `eden_mp_idle_pump` (`MpWorld::tick` + `MpWorld::update`, the GLDialog modal's path: queues drain, POSVEL goes out,
   edits land and are meshed on the first frame back). Single-player stays frozen. ~10 passes/s (it spun a core at
   91–100 % before). PW.7 / FT.18 add callers to this branch.
-- `LOW_MEM_DEVICE` and `LOW_GRAPHICS` are never set on native (a decision, commented above
-  `App::boot()` in `main()`), and `eden_low_memory()` stays 0.
+- `LOW_GRAPHICS` is never set on native.
 
 ## Important files (stock iOS shell)
 - `main.m` — trivial `UIApplicationMain`.
@@ -63,8 +62,8 @@ everything below it are shared.
    plane is set by `Graphics::setZFAR` per the view-distance setting). **Pitfall:** on a Retina iPhone, `IS_IPAD` is set to `TRUE` —
    the flag really means "2× logical scale", not "is an iPad".
 3. `EdenViewController awakeFromNib`:
-   - creates the ES1 context, sets `LOW_GRAPHICS` / `LOW_MEM_DEVICE` from
-     `physicalMemory` thresholds (~480 MB / ~300 MB, in `awakeFromNib`).
+   - creates the ES1 context, sets the low-graphics and low-memory flags from
+     `physicalMemory` thresholds (~480 MB / ~300 MB, stock only).
    - `world = new World()`.
 4. `World::World()`:
    - `new Resources()` (loads menu textures, audio engine; since Q.3 not the game textures),
@@ -75,8 +74,7 @@ everything below it are shared.
    - `new Camera/Player/Hud/FileManager/SpecialEffects/Menu`,
    - starts the menu music. Game starts in `GAME_MODE_MENU`.
    - `FileManager::FileManager()` also calls `fmh_init()` which opens the **bundled**
-     default world — `Eden.emod` through `EdenWorldStore` since S.6 (stock: the RLE `Eden.eden`
-     and its directory hashmap).
+     default world — `Eden.emod` through `EdenWorldStore` since S.6 (stock: the RLE `Eden.eden`).
 5. `viewWillAppear` → `startAnimation` → CADisplayLink at 60 Hz calling `drawFrame`.
 
 (Stock had a compile-time `JUST_TERRAIN_GEN` mode that turned the app into the offline default-world
@@ -185,7 +183,8 @@ coordinates are huge (≈65,000) and must be rebased near the origin for float p
 loading; `doneLoading` acts as the state: 0 idle → 1 loading → 2 finished. Since QA.7 it is a
 `std::atomic<int>` (the thread's store of 2 is a release, so everything it wrote is visible to the main
 thread that reads 2; it was a plain `int`, measured racing by TSan), and `Terrain::counter` (the progress the
-menu and the MP join window read) is atomic too.
+menu and the MP join window read) is atomic too. `loadWorld` is three steps: `convertBeforeLoad` and `startLoad`
+while `doneLoading` is 0, `finishLoad` once it is 2 and the game textures are up.
 
 - **Convert first (S.5, port):** a `.eden` or archive is converted to an `.emod` before
   `doneLoading` leaves 0 — `FileManager::convertHeightGate` (the "Convert world" height prompt),
@@ -198,26 +197,21 @@ menu and the MP join window read) is atomic too.
   (`loadWorldThread`) runs `terrain->loadTerrain(name, TRUE)` while the main thread
   keeps rendering the menu + progress bar (progress = `terrain->counter /
   CHUNKS_PER_SIDE²`; stock hard-coded 324 = 18×18). QA.7: the handle is kept in
-  `World::loadThread` and **joined** first thing in the `doneLoading==2` branch (it was never joined or
+  `World::loadThread` and **joined** first thing in `World::finishLoad` (it was never joined or
   detached: one 16 KB stack leaked per load). QA.14 kept the join instead of detaching: the port's quit
   path also joins (`eden_world_load_join` → `World::joinLoadThread`), so quitting during "Loading World…"
   waits out the load and `main()` never returns under the thread. If `pthread_create` fails the load runs
   inline (it used to leave `doneLoading` at 1 forever).
-- **What the thread does not do (QA.14, A2-03).** `World::loadWorld` sets `fm->loadOnThread` before
+- **What the thread does not do (QA.14, A2-03).** `World::startLoad` sets `fm->loadOnThread` before
   `pthread_create`; with it set, `FileManager::loadWorld` skips its opening `Player::reset` and leaves its
-  tail to `FileManager::finishLoadOnMain()`, which the `doneLoading==2` branch calls after the join and the
+  tail to `FileManager::finishLoadOnMain()`, which `World::finishLoad` calls after the join and the
   `eden_load_failed()` check: a new world's first save (`firstSaveOwed`; `saveWorld` → `endDynamics` →
   `Resources::endBurn` reaches audio), `Input::clearAll`, `effects->clearAllEffects`, `hud->worldLoaded`,
   the generator toast. All four raced the main thread, which keeps ticking input, audio and the menu during
-  the load. An inline load (warp, reload, `LOW_MEM_DEVICE`, a failed `pthread_create`) has the flag false
+  the load. An inline load (warp, reload, a failed `pthread_create`) has the flag false
   and does all of it inside `loadWorld`, as before. So a new world's `.emod` does not exist until the
   frame the load finishes. The port's `eden_native_input_tick` also skips its per-frame player writes
   (`eden_set_move_input`, fly thrust, crouch) while `eden_world_loading()`.
-- `LOW_MEM_DEVICE`: fully synchronous on the main thread (stock only; never set on the port).
-- **Pre-flight 256z refusal (2026-08-31, ROADMAP Phase M / M5.3; dead on native):** before
-  `allocateMemory()`, if the world is 256z **and** `eden_low_memory()` is set, `loadWorld` reports
-  `eden_report_load_failure(name, "TALL_WORLD_LOW_MEM")` and resets `doneLoading`/`menu->loading`
-  without touching `Terrain`. Only the retired web page ever set that flag.
 - While it loads (`doneLoading` 1 and 2), `World::loadWorld` also decodes and uploads the game texture set (since Q.3
   deferred to world entry on every target, `DEFER_GAME_TEXTURES`) a slice per frame on the main thread
   (`Resources::stepGameTextures`, `GAME_TEX_FRAME_MS` = 5 ms, at least one texture a frame); a load that finishes first

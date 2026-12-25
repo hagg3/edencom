@@ -102,7 +102,7 @@ bool coord(const std::string& t, int* out, bool* isAbs, bool absOK) {
 // since K.1-3; CmdScript::blockByName reads them.
 
 // The built-in verbs (CmdScript::verbs). The wording of every "X needs ..." error comes from here; so do the
-// eden.* wrappers of the rows with luaArgs (ModScript.cpp builds a line from the Lua arguments by kinds[]).
+// eden.* wrappers of the rows with luaArgs (ModScriptApi.cpp builds a line from the Lua arguments by kinds[]).
 #define C_ CmdScript::ARG_COORD
 #define CS_ CmdScript
 const CmdScript::Verb kVerbs[] = {

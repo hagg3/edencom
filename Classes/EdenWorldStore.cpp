@@ -16,6 +16,7 @@
 #include <cstring>
 #include <set>
 
+#include "StrUtil.h"          // utf8_valid
 #include "eden_fs.h"          // CX-10: the one file-I/O layer (UTF-8 paths, fsync, atomic renames)
 #include "platform_shims.h"   // eden_fseek64 / eden_ftell64
 
@@ -374,7 +375,7 @@ int eden_detect_bands_raw(const uint8_t header[EDEN_HEADER], const uint8_t* dir,
 
 // =============================================================================================
 // MOD_DATA (K.6-5; emod.py parse_mod_data / mod_data_payload). The format checks the framing only:
-// each entry's bytes are the scripting runtime's (Classes/ModScript.cpp, eden.store).
+// each entry's bytes are the scripting runtime's (Classes/ModScriptStore.cpp, eden.store).
 // =============================================================================================
 bool mod_data_id_ok(const std::string& id) {
     if (id.empty() || id.size() > MOD_DATA_ID) return false;
@@ -427,6 +428,58 @@ void mod_data_build(std::vector<ModDataEntry> entries, std::vector<uint8_t>& out
         out.insert(out.end(), id, id + MOD_DATA_ID);
         put32(out, (uint32_t)e.data.size());
         out.insert(out.end(), e.data.begin(), e.data.end());
+    }
+}
+
+// =============================================================================================
+// PLACES (BLD.8; emod.py parse_places / places_payload, the same messages)
+// =============================================================================================
+static float rdf(const uint8_t* p) { const uint32_t u = rd32(p); float f; std::memcpy(&f, &u, 4); return f; }
+
+bool place_name_ok(const std::string& name) {
+    if (name.empty() || name.size() >= PLACES_NAME || !utf8_valid(name)) return false;
+    for (unsigned char c : name) if (c < 32 || c == 127) return false;
+    return true;
+}
+
+bool places_parse(const uint8_t* p, size_t n, std::vector<PlaceEntry>* out, std::string* why) {
+    if (out) out->clear();
+    auto bad = [&](const std::string& w) { if (why) *why = w; if (out) out->clear(); return false; };
+    if (n < PLACES_HEAD) return bad(fmt("PLACES is %zu B, shorter than its 8-byte head", n));
+    if (rd32(p) != PLACES_VERSION) return bad(fmt("PLACES version %u (this reader knows %u)", rd32(p), (unsigned)PLACES_VERSION));
+    const uint32_t count = rd32(p + 4);
+    if (count > PLACES_MAX) return bad(fmt("PLACES count %u > %u", count, (unsigned)PLACES_MAX));
+    if (n != PLACES_HEAD + count * PLACES_ENTRY) return bad(fmt("PLACES is %zu B; count %u needs %u", n, count, PLACES_HEAD + count * PLACES_ENTRY));
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t* e = p + PLACES_HEAD + i * PLACES_ENTRY;
+        PlaceEntry a;
+        a.x = rdf(e); a.y = rdf(e + 4); a.z = rdf(e + 8); a.yaw = rdf(e + 12); a.pitch = rdf(e + 16);
+        a.kind = e[20];
+        // 32,768 columns a side; written so that a NaN fails
+        if (!(a.x >= 0 && a.x < 524288 && a.z >= 0 && a.z < 524288 && a.y >= -1024 && a.y <= 1024))
+            return bad(fmt("PLACES entry %u: the position is outside any world", i));
+        if (!(a.yaw >= -360 && a.yaw <= 360 && a.pitch >= -90 && a.pitch <= 90)) return bad(fmt("PLACES entry %u: the view is not two angles", i));
+        if (!all_zero(e + 21, 3)) return bad(fmt("PLACES entry %u: reserved bytes are not 0", i));
+        const char* s = (const char*)e + 24;
+        size_t len = 0;
+        while (len < PLACES_NAME && s[len]) len++;
+        a.name.assign(s, len);
+        if (!all_zero(e + 24 + len, PLACES_NAME - len)) return bad(fmt("PLACES entry %u: name not NUL-padded", i));
+        if (!place_name_ok(a.name)) return bad(fmt("PLACES entry %u: the name is empty, too long or not plain UTF-8", i));
+        if (out) out->push_back(std::move(a));
+    }
+    return true;
+}
+
+void places_build(const std::vector<PlaceEntry>& entries, std::vector<uint8_t>& out) {
+    out.clear();
+    put32(out, PLACES_VERSION);
+    put32(out, (uint32_t)entries.size());
+    for (const PlaceEntry& a : entries) {
+        for (float f : {a.x, a.y, a.z, a.yaw, a.pitch}) { uint32_t u; std::memcpy(&u, &f, 4); put32(out, u); }
+        uint8_t rest[4 + PLACES_NAME] = {a.kind};
+        std::memcpy(rest + 4, a.name.data(), std::min<size_t>(a.name.size(), PLACES_NAME));
+        out.insert(out.end(), rest, rest + sizeof rest);
     }
 }
 
@@ -1083,6 +1136,12 @@ uint16_t EdenWorldStore::columnMask(int32_t x, int32_t z) const {
     return it == colIndex_.end() ? 0 : entries_[it->second].mask;
 }
 
+uint32_t EdenWorldStore::columnCrc(int32_t x, int32_t z) {
+    auto it = colIndex_.find(colKey(x, z));
+    uint8_t b[4];
+    return it != colIndex_.end() && readAt(entries_[it->second].off + 28, b, 4) ? rd32(b) : 0;
+}
+
 EdenWorldStore::ReadResult EdenWorldStore::readColumn(int32_t x, int32_t z, uint8_t* out, uint16_t* maskOut) {
     const size_t full = (size_t)bands_ * BAND;
     auto it = colIndex_.find(colKey(x, z));
@@ -1271,6 +1330,10 @@ bool EdenWorldStore::putRecord(int type, const void* data, size_t len) {
         if (type == T_MOD_DATA) {
             std::string why;
             if (!mod_data_parse((const uint8_t*)data, len, nullptr, &why)) return fail(why);
+        }
+        if (type == T_PLACES) {
+            std::string why;
+            if (!places_parse((const uint8_t*)data, len, nullptr, &why)) return fail(why);
         }
         if (type == T_BLOCK_PALETTE) {
             // D14: the flag compaction comes first, so no byte >= 128 ever means something in an unflagged file
@@ -1673,6 +1736,11 @@ std::vector<std::string> EdenWorldStore::verify() {
         std::string why;
         if (!mod_data_parse(d.data(), d.size(), nullptr, &why)) errs.push_back(why + " (the game ignores this MOD_DATA)");
     }
+    const int32_t pl = latestT_[T_PLACES];   // BLD.8: likewise
+    if (pl >= 0 && decodeEntry(entries_[pl], d)) {
+        std::string why;
+        if (!places_parse(d.data(), d.size(), nullptr, &why)) errs.push_back(why + " (the game ignores this PLACES)");
+    }
     // K.1-2: the flag <=> a live BLOCK_PALETTE; the record's rules; every version a superset of the last
     int32_t bp = latestT_[T_BLOCK_PALETTE];
     bool havePalette = false;
@@ -1700,7 +1768,7 @@ std::vector<std::string> EdenWorldStore::verify() {
         }
     }
     bool high[256] = {false};
-    static const int single[] = {T_CREATURES, T_SIGN_TRAILER, T_PROVENANCE, T_SUMMARY, T_GENERATOR, T_BLOCK_PALETTE, T_SKY_CLOCK, T_WEATHER, T_MOD_DATA, T_LIGHTING};
+    static const int single[] = {T_CREATURES, T_SIGN_TRAILER, T_PROVENANCE, T_SUMMARY, T_GENERATOR, T_BLOCK_PALETTE, T_SKY_CLOCK, T_WEATHER, T_MOD_DATA, T_LIGHTING, T_PLACES};
     for (int t : single) {
         int32_t i = latestT_[t];
         if (i < 0) continue;

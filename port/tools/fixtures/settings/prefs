@@ -9,6 +9,7 @@ atmosphere	n:3000
 auto_lamp_light	n:0
 autosave	n:0
 block_preview	n:0
+build_tools	n:0
 camera_view	n:2000
 clouds	n:1000
 creature_walk_voices	n:1000

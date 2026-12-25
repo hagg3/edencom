@@ -131,7 +131,8 @@ the version S.2 vendors. Offline artefacts (the bundled map) may use level 19.
 | 13 | `MOD_DATA` | singleton | ≤ 1 MiB (below) | any | K.6-5 (2026-11-15): what mod scripts saved with `eden.store`, per pack. Taken from the reserved range, so a reader that predates it ignores it. |
 | 14 | `LIGHTING` | singleton | 8 bytes (below) | **0** | LM.2 (2026-11-18): the world's lamp light mode, Legacy or New Dawn. Taken from the reserved range, so a reader that predates it ignores it. |
 | 16 | `SMALL_BLOCKS` | `(x, z)` | 4 + entries (below), ≤ 540,676 bytes | any | MB.1 (2026-11-29): the small-block hosts of the column with the same key. Only in a file with `flags` bit 1. 16, not 15, so the fixtures' example reserved type 15 keeps its meaning. |
-| 15, 17–255 | reserved | — | — | — | **96–175 are never allocated by Emod** (another implementation may use them; they are kept verbatim like any reserved type); new Emod types come from 17–95 or 176–255. A reader treats one as a member of its batch and otherwise ignores it; `verify` reports it. Compaction keeps the newest record of each reserved type verbatim (K.6-5a, below); **builds up to 0.5 drop them when they compact**, so a world a newer build saved loses that build's records if one of those builds compacts it. |
+| 17 | `PLACES` | singleton | 8 + count × 72 bytes (below), ≤ 4,616 | any | BLD.8 (2026-12-25): the player's saved places. Taken from the reserved range, so a reader that predates it ignores it and keeps it. |
+| 15, 18–255 | reserved | — | — | — | **96–175 are never allocated by Emod** (another implementation may use them; they are kept verbatim like any reserved type); new Emod types come from 18–95 or 176–255. A reader treats one as a member of its batch and otherwise ignores it; `verify` reports it. Compaction keeps the newest record of each reserved type verbatim (K.6-5a, below); **builds up to 0.5 drop them when they compact**, so a world a newer build saved loses that build's records if one of those builds compacts it. |
 
 ### BLOCK_PALETTE (K.1-2)
 
@@ -202,7 +203,7 @@ entries. **Export** (K.1-4): the own format carries the live record as a `BPL1` 
 - **ord** (`aux`): the column's slot in an exported `.eden`, i.e. its rank by file offset in the
   source. A conversion assigns 0, 1, 2, … in offset order. A rewritten column keeps its ord; a new
   column gets `SUMMARY.next_ord`. Live columns have **distinct** ords, which may be sparse.
-  - Ord is not the directory row order: the engine writes its directory in hashmap order. That
+  - Ord is not the directory row order: the stock engine wrote its directory in hashmap order. That
     order is kept in `PROVENANCE`.
 
 ### SUMMARY (16 bytes)
@@ -396,6 +397,35 @@ not. Not in the state digest. **Not exported to `.eden`** (lossy, like the palet
 keeps it live through its own saves but drops it if it compacts; a build with K.6-5a but not K.6-5 keeps it
 through compaction too.
 
+### PLACES (8 + count × 72 bytes, BLD.8)
+
+The spots a player named on the map (`docs/ui.md` "The map"). Written by the engine's save only when one was added, renamed or
+deleted, so a world that never had one has no record; deleting the last one writes count 0. Never written by conversion, and not
+exported to `.eden`. Stored with the store's codec, `band_mask`/`x`/`z` 0, `aux` the decoded length.
+
+| offset | type | field |
+|---|---|---|
+| 0 | u32 | version, 1 |
+| 4 | u32 | count, 0–64 |
+| 8 | count × 72 B | places, in the order they are listed |
+
+One place:
+
+| offset | type | field |
+|---|---|---|
+| 0 | f32 × 3 | x, y, z of the player's feet, y up: x and z in [0, 524288), y in [−1024, 1024] |
+| 12 | f32 | yaw in degrees, [−360, 360] |
+| 16 | f32 | pitch in degrees, [−90, 90], up is positive |
+| 20 | u8 | kind: 0 = a place. Any other value is for a later build: a reader shows it as a place and keeps the value |
+| 21 | `u8[3]` | 0 |
+| 24 | `char[48]` | name: UTF-8, 1–47 bytes, no byte below 32 and no 127, NUL padded. Names may repeat |
+
+The payload ends exactly after the last place. A record that breaks **any** rule is **ignored whole**: the world loads with no
+places, the record stays in the file, and the next change to the places supersedes it. A record with a **higher version** is
+ignored too, but the engine then changes no place in that world, so a newer build's are never overwritten. `putRecord` refuses a
+broken record and `verify` names the first broken rule (`… (the game ignores this PLACES)`); `dump` lists the places. Compaction
+copies it verbatim, in the reserved types' pass. Not in the state digest.
+
 ### SMALL_BLOCKS (keyed, MB.1)
 
 A column's **small-block hosts**: voxels holding ½ or ¼ blocks (2³ or 4³ cells, one size per voxel). A host is
@@ -475,7 +505,7 @@ they are, so they may be sparse.
   hosts) prove the engine and `emod.py` agree byte for byte. A compaction that kept only the newest type-16 record
   (the reserved-type rule) loses every other column's hosts: `--emod-mutate=smallnewest` puts that back and must fail.
 - **`MOD_DATA` and the reserved types are kept** (K.6-5a, K.6-5): right after `WEATHER` and before the
-  `COLUMN`s, the newest `MOD_DATA` (type 13), `LIGHTING` (14, LM.2) and then the newest record of each type 15 and 17–255, in ascending
+  `COLUMN`s, the newest `MOD_DATA` (type 13), `LIGHTING` (14, LM.2) and then the newest record of each type 15 and 17–255 (17 is `PLACES`), in ascending
   type order, **verbatim**: its codec, `band_mask`, `x`, `z`,
   `aux` and stored payload bytes are copied as they are (after the payload decodes; one that does not is
   damage, as for any live record), and only `seq` and the CRC are new. So a world a newer build saved
@@ -483,7 +513,7 @@ they are, so they may be sparse.
   this build's compaction. Older versions of such a record are dropped, as for every singleton. Builds up
   to 0.5 dropped all reserved types (and `emod.py` before K.6-5a did too); the fixture pack's `compact`
   line (`f64-reserved.emod`: type 200 superseded once with header fields set, 15 raw, 255 zlib, and a two-pack
-  zstd `MOD_DATA`) proves the
+  zstd `MOD_DATA`; and `f64-places.emod`, the same with a superseded `PLACES`) proves the
   engine and `emod.py compact` agree byte for byte. The palette comes after the columns so the flag compaction
   learns the latent bytes ≥ 128 in the same decode pass. The file header keeps `flags`, or sets bit 0
   for the flag compaction (above). `emod.py compact` is the byte-for-byte reference (K.1-2's
@@ -565,7 +595,7 @@ error inside the payload. It also fails, **before any buffer is sized**, when th
 record declares (a COLUMN's popcount(band_mask) × 8,192, else `aux`) is over its type's ceiling
 (QA.4, 2026-11-11): COLUMN 131,072; WORLD_HEADER 192; CREATURES 24,000 (400 × 60); SIGN_TRAILER 1 MiB;
 SUMMARY 16; COMMIT 24; GENERATOR 28; BLOCK_PALETTE 8,712 (8 + 128 × 68); SKY_CLOCK 16; WEATHER 32; LIGHTING 8;
-MOD_DATA 1 MiB; SMALL_BLOCKS 540,676 (4 + 4,096 × 132); PROVENANCE, INDEX and every reserved type 16 MiB. These are the writer's own limits, so no conforming
+MOD_DATA 1 MiB; SMALL_BLOCKS 540,676 (4 + 4,096 × 132); PLACES 4,616 (8 + 64 × 72); PROVENANCE, INDEX and every reserved type 16 MiB. These are the writer's own limits, so no conforming
 file is affected; without them a 36 KB file could make a reader allocate 1 GiB. (A new record type
 adds its row here, in `record_decoded_max()` (`Classes/EdenWorldStore.h`) and in `emod.py`'s `DECODED_MAX`.) When it does, the reader uses the newest **earlier applied** version of
 the same key, which is still in the file until compaction. For a column with no earlier version, it
@@ -716,7 +746,7 @@ creature block, the same trailer, and the same engine view of every column.
 
 An `.emod` is one file; the port keeps it in a folder with Emod-only sidecars: `Worlds/<id>/world.emod`,
 `photo.png` (the list thumbnail), `original.<ext>` (the `.eden` it was converted from, if kept), `signs/cmd.eden.dat`
-(2026-game command-block trailer, `.adopted` once absorbed) and a reserved `world.json`. The folder name is the id
+(2026-game command-block trailer, `.adopted` once absorbed) `map.cache` (the map's pictures, safe to delete) and a reserved `world.json`. The folder name is the id
 and nothing inside the `.emod` records it, so the format, header and records are unchanged and the file can be
 moved out and opened alone. Rules and crash safety: `save-load.md` "World folders".
 

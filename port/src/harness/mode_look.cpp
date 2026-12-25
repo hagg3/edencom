@@ -844,6 +844,12 @@ int run_touch_selftest() {
         check(ov == 0, "every hotbar hit box is disjoint from the other HUD rects", detail);
     }
 
+    g_tools::touch_checks([&](Uint32 type, float x, float yUp) {
+        float ax = 0, ay = 0;
+        to_norm(x, SCREEN_HEIGHT - yUp, &ax, &ay);
+        push_finger_id(31, type, ax, ay);
+    });
+
     // I.2: every edge-anchored HUD rect (and the rail-screen panel) inside the safe rect. Only a
     // real check where there are insets (`--device=iphone16`, `--safe-area=`, a notched device);
     // there it also proves it has teeth: with the insets ignored the same layout must FAIL.

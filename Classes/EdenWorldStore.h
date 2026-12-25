@@ -78,6 +78,13 @@ enum : uint32_t {
     SMALL_MAX_PER_CHUNK = 256,   // per 16^3 chunk (the mesher's vertex budget)
     SMALL_RAW_MAX = 64,          // a payload up to this many bytes is stored codec 0, a larger one compressed
     SMALL_DECODED_MAX = SMALL_HEAD + SMALL_MAX_HOSTS * (4 + 2 * 64),   // 540,676
+    // BLD.8: PLACES (docs/emod-file-format.md "PLACES"): u32 version, u32 count, then per place f32 x, y, z, yaw, pitch,
+    // u8 kind, u8[3] 0, char name[48].
+    PLACES_VERSION = 1,
+    PLACES_HEAD = 8,
+    PLACES_ENTRY = 72,
+    PLACES_NAME = 48,            // with at least one NUL
+    PLACES_MAX = 64,
 };
 enum RecordType : uint8_t {
     T_COLUMN = 1, T_WORLD_HEADER = 2, T_CREATURES = 3, T_SIGN_TRAILER = 4,
@@ -91,9 +98,10 @@ enum RecordType : uint8_t {
     // MB.1: a column's small-block hosts, keyed by (x, z) like COLUMN (needs flags bit 1). 16, not 15: 15 stays the
     // fixtures' and the self-tests' example of a reserved type a newer build might write.
     T_SMALL_BLOCKS = 16,
+    T_PLACES = 17,               // BLD.8: the player's saved places, any codec, <= 4,616 B decoded (Classes/Places.h)
 };
-// A type this build reads (15 and 17..255 are reserved: a member of its batch, otherwise ignored).
-inline bool known_record_type(int t) { return (t >= 1 && t <= T_LIGHTING) || t == T_SMALL_BLOCKS; }
+// A type this build reads (15 and 18..255 are reserved: a member of its batch, otherwise ignored).
+inline bool known_record_type(int t) { return (t >= 1 && t <= T_LIGHTING) || t == T_SMALL_BLOCKS || t == T_PLACES; }
 enum Codec : uint8_t { C_NONE = 0, C_ZSTD = 1, C_ZLIB = 2 };
 // QA.4 (A3-03): the most a record of `type` may declare it decodes to (RecordHeader `aux`; a COLUMN's
 // is popcount(mask) x BAND <= 128 KiB). A reader refuses a larger one as "does not decode" (damage)
@@ -114,6 +122,7 @@ inline uint32_t record_decoded_max(int type) {
     case T_MOD_DATA: return MOD_DATA_MAX;
     case T_LIGHTING: return LIGHTING_LEN;
     case T_SMALL_BLOCKS: return SMALL_DECODED_MAX;
+    case T_PLACES: return PLACES_HEAD + PLACES_MAX * PLACES_ENTRY;
     default: return MAX_PAYLOAD;   // PROVENANCE (its lists grow with the source's directory), INDEX, reserved
     }
 }
@@ -177,6 +186,20 @@ bool mod_data_id_ok(const std::string& id);
 bool mod_data_parse(const uint8_t* p, size_t n, std::vector<ModDataEntry>* out, std::string* why);
 // The record's bytes for `entries` (sorted by id here; not checked: mod_data_parse the result).
 void mod_data_build(std::vector<ModDataEntry> entries, std::vector<uint8_t>& out);
+
+// ---- PLACES (BLD.8; docs/emod-file-format.md "PLACES"; emod.py parse_places) ---------------------------------
+struct PlaceEntry {
+    float x = 0, y = 0, z = 0;   // the player's feet, y up
+    float yaw = 0, pitch = 0;    // degrees, as Player's
+    uint8_t kind = 0;            // 0 = a place; any other is a later build's and is kept
+    std::string name;            // UTF-8, 1 to 47 bytes, no control characters
+};
+bool place_name_ok(const std::string& name);
+// Checks every rule of one record. False: the first broken rule in `why` (may be null) and `out` cleared. A reader
+// ignores such a record, whole.
+bool places_parse(const uint8_t* p, size_t n, std::vector<PlaceEntry>* out, std::string* why);
+// The record's bytes for `entries`, in their order (not checked: places_parse the result).
+void places_build(const std::vector<PlaceEntry>& entries, std::vector<uint8_t>& out);
 
 // ---- SMALL_BLOCKS (MB.1; docs/emod-file-format.md "SMALL_BLOCKS"; emod.py parse_small_blocks) ------------------
 struct SmallBlockEntry {
@@ -344,6 +367,8 @@ public:
     bool hasColumn(int32_t x, int32_t z) const;
     // Mask of the newest committed version (what SUMMARY counts); 0 if absent.
     uint16_t columnMask(int32_t x, int32_t z) const;
+    // The CRC of the column's newest record, read from the file: another number means other bytes. 0 = no column.
+    uint32_t columnCrc(int32_t x, int32_t z);
     // `out` receives bands() * 8192 bytes (cleared bands zero). `maskOut` (may be null) gets the
     // mask of the version actually used.
     ReadResult readColumn(int32_t x, int32_t z, uint8_t* out, uint16_t* maskOut = nullptr);
@@ -374,7 +399,7 @@ public:
     // SUMMARY are stored raw, the rest compressed with the store's codec. Nothing reaches the file
     // until commitBatch(). A BLOCK_PALETTE is refused unless the file is flagged (compact(true)
     // first: D14), it obeys palette_parse, and it keeps every entry of the live one (D8). A MOD_DATA
-    // must obey mod_data_parse.
+    // must obey mod_data_parse, a PLACES places_parse.
     void beginBatch();
     bool putColumn(int32_t x, int32_t z, const uint8_t* column);
     bool putRecord(int type, const void* data, size_t len);

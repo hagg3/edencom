@@ -17,7 +17,6 @@
 #include "SignTool.h"
 #include "CmdScript.h"
 #include "ModScript.h"   // K.4: mod scripts stop with the world
-#include "FileManagerHelper.h"   // fmh_defaultBandCount (Stage R / R.2b)
 #include "Shadow.h"              // H.2 baked shadows
 #include "Precip.h"
 #include "Ambient.h"              // AT.7
@@ -329,7 +328,7 @@ static R::LightSet objectLights(){
         SkyCycle::blendLight(diffuse,ND,diffuse);
         SkyCycle::blendLight(ambient2,NA2,ambient2);
         SkyCycle::blendLight(diffuse2,ND2,diffuse2);
-    }else if(!LOW_MEM_DEVICE&&isNight){
+    }else if(isNight){
         for(int c=0;c<3;c++){
             ambient[c]=0.17f; diffuse[c]=0.3f;
             ambient2[c]=0.15f; diffuse2[c]=0.15f;
@@ -413,7 +412,10 @@ static void drawGoldenCubes(const ObjectsInView& in,R::LightSet lights){
     enum{TESS=2,CUBE_VERTS=6*TESS*TESS*6};
     const float tessf=1.0f/(float)TESS;
     // Q.1 F9: every cube turns together, so the turned corners and normals are built once a frame.
+    // Most of a face's vertices repeat a corner: twin[g] is the first with g's position and normal,
+    // whose sphere-map UV g shares.
     Vector corner[CUBE_VERTS],normal[CUBE_VERTS];
+    int twin[CUBE_VERTS];
     const Rotation turn(gcrot);
     int idx=0;
     for(int f=0;f<6;f++)
@@ -434,6 +436,9 @@ static void drawGoldenCubes(const ObjectsInView& in,R::LightSet lights){
                     }
                     corner[idx]=turn.apply(vc);
                     normal[idx]=turn.apply(MakeVector(cubeNormals[k*3],cubeNormals[k*3+1],cubeNormals[k*3+2]));
+                    int t=0;
+                    while(t<idx&&(memcmp(&corner[t],&corner[idx],sizeof(Vector))||memcmp(&normal[t],&normal[idx],sizeof(Vector))))t++;
+                    twin[idx]=t;
                     idx++;
                 }
             }
@@ -455,7 +460,13 @@ static void drawGoldenCubes(const ObjectsInView& in,R::LightSet lights){
             out[vert].position[0]=4*(cube->pos.x-World::getWorld->fm->chunkOffsetX*CHUNK_SIZE)+1+2.3*vc.x;
             out[vert].position[1]=4*cube->pos.y+1+2.3*vc.y;
             out[vert].position[2]=4*(cube->pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE)+1+2.3*vc.z;
-            CalcEnvMap(&out[vert]);
+            if(twin[g]==g){
+                CalcEnvMap(&out[vert]);
+            }else{
+                const vertexObject& first=out[vert-g+twin[g]];
+                out[vert].texs[0]=first.texs[0];
+                out[vert].texs[1]=first.texs[1];
+            }
             setColour(out[vert],tint);
             vert++;
         }
@@ -773,7 +784,7 @@ void Terrain::render2(){
             color.x=color.y=color.z=1;
             
             float skylight=.35f;
-            if(!isNight||LOW_MEM_DEVICE)skylight=1.0f;
+            if(!isNight)skylight=1.0f;
             float light[3];
             calcLight3(flowerList[i].pos.x,flowerList[i].pos.z,flowerList[i].pos.y,skylight,light);
             if(light[0]>1){
@@ -796,7 +807,7 @@ void Terrain::render2(){
     
     const R::Tex flowerTex=Resources::getResources->getTex(ICO_FLOWER)->name;
     // DN.5: the flowers are lit every frame with today's night bit, so they take that bit's world light.
-    if(dnLight){ const float* w=(isNight&&!LOW_MEM_DEVICE)?wlNight:wlDay; R::setWorldLight(w[0],w[1],w[2]); }
+    if(dnLight){ const float* w=isNight?wlNight:wlDay; R::setWorldLight(w[0],w[1],w[2]); }
     objBatchDraw(&g_flowerBatch,vert,flowerTex,false);
     if(dnLight)R::setWorldLight(1,1,1);
     pass_end(P_R_OBJECTS);

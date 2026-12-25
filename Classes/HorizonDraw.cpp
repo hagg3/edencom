@@ -20,7 +20,7 @@
 extern Vector colorTable[256];
 extern uint8_t cubeColors[3 * 6];
 extern Vector g_cullEye;                                   // TerrainRender.cpp: this frame's eye
-extern "C" int eden_window_radius_for_world(int height);   // Settings.cpp
+extern "C" int eden_window_radius_for_world(void);   // Settings.cpp
 
 namespace horizon {
 
@@ -319,7 +319,7 @@ size_t Land::bytes() const {
 VoxelWindow voxelWindow() {
     // The window less its data-only outer ring, and less what a lower Render distance setting leaves out.
     const FileManager* fm = World::getWorld->fm;
-    const int in = T_RADIUS - std::min(eden_window_radius_for_world(0), T_RADIUS) + 1;
+    const int in = T_RADIUS - std::min(eden_window_radius_for_world(), T_RADIUS) + 1;
     return VoxelWindow{fm->chunkOffsetX + in, fm->chunkOffsetZ + in, CHUNKS_PER_SIDE - 2 * in};
 }
 
@@ -381,7 +381,7 @@ void Land::render(const Grid& grid) {
     Graphics::applyWorldFog();
     float light[3];
     SkyCycle::worldLight(false, light);   // (1,1,1) with the cycle and the weather off
-    if (!SkyCycle::enabled() && !LOW_MEM_DEVICE && sky_isNight()) for (float& l : light) l *= SkyCycle::NIGHT_SKYLIGHT;
+    if (!SkyCycle::enabled() && sky_isNight()) for (float& l : light) l *= SkyCycle::NIGHT_SKYLIGHT;
     R::setWorldLight(light[0], light[1], light[2]);
     R::depthRange(kVoxelDepth, kHorizonDepth);
 

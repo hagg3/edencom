@@ -27,6 +27,7 @@
 #define MODE_BURN 4
 #define MODE_PAINT 5
 #define MODE_PICK_COLOR 6
+#define MODE_SELECT 7   // the building tools' (BuildTools.h)
 #define MODE_NONE -1
 
 
@@ -90,6 +91,7 @@ public:
     Button rcam,rexit,rsave,rhome,rmenu;
     Button rcons;   // singleplayer developer-console button (same spot as rchat)
     Button rchat;   // MP.7: the touch chat button, right of the pause gear (a session only)
+    Button rtools;  // the building tools: under the gear, while BuildTools::available()
     Button ruse;    // the round Use button on what a touch player could use; zero-size while there is nothing
     
 	int leftymode;
@@ -102,6 +104,7 @@ public:
     // pointer so this header stays includable without GLWidgets.h.
     Button rresume,rsettings;
     Button rmods;   // K.7-3b: the Mods page (only when a loaded pack has settings or a menu)
+    Button rmap;     // the map (MapScreen), while it is available()
     Button rdebug;   // the Debug menu (Classes/DebugMenu.h): only with Settings > Experiments > Debug menu on
     struct HudPauseKit* pauseKit;
     
@@ -182,6 +185,7 @@ public:
     void updateTimers(float& etime);
     void touchBuildButton(itouch* touches,int i,float etime);   // TOUCH_HUD_BUILD
     void touchUseButton(itouch* touches,int i);                 // TOUCH_HUD_USE
+    void touchTools(itouch* touches,int i);                     // TOUCH_HUD_TOOLS
     void touchHotbar(itouch* touches,int i,float etime);        // TOUCH_HOTBAR
     void touchMenuRelease(itouch* touches,int i);               // TOUCH_HUD2, on release
     int touchClaim(itouch* touches,int i,Input* input);         // a fresh touch: 0 carry on, 1 continue, 2 break
@@ -203,6 +207,7 @@ private:
     void renderMenuScreen();
     void layoutPauseMenu();       // Stage 5.5: the six action rects + the panel, from SCREEN_*
     void renderBlockScreen();
+    void renderToolsButton();
     void renderPadHints();                   // PAD.8
     bool useHintShown();                     // the hint under the crosshair
     void renderUse();                        // that hint, or the touch button

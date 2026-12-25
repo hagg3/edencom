@@ -1,4 +1,9 @@
 // G.4: split out of the old eden_main_native.cpp (see harness.h). Mode group "shots".
+#include "../../../Classes/BuildTools.h"
+#include "../../../Classes/PrefabMenu.h"
+#include "../../../Classes/MapScreen.h"
+#include "../../../Classes/Places.h"
+#include "../../../Classes/Prefab.h"
 #include "harness.h"
 #include "../../../Classes/FileManager.h"
 #include "../../../Classes/WorldTrailer.h"
@@ -719,6 +724,169 @@ int run_shot() {
         hud->mode = mode;
         tick(3);
     }
+    {   // the map: as it opens, a spot chosen, and far out
+        set_setting_by_key("build_tools", 1);
+        tick(2);
+        tap_hud(0);
+        tick(10);
+        capture("pausemenu-map");
+        tap_hud(0);
+        tick(5);
+        MapScreen::open();
+        const auto shot = [](const char* name) {
+            tick_until([] { return MapScreen::view().ready; }, 4000, "the map to be drawn");
+            tick(2);
+            capture(name);
+        };
+        shot("map");
+        const CGRect m = MapScreen::controlRect("map");
+        ui_tap(m.origin.x + m.size.width * 0.62f, m.origin.y + m.size.height * 0.4f);
+        shot("map-spot");
+        MapScreen::back();
+        MapScreen::lookAt(MapScreen::view().x, MapScreen::view().z, 0.2f);
+        shot("map-far");
+        MapScreen::lookAt(MapScreen::view().x, MapScreen::view().z, 1);
+        const Player* me = World::getWorld->player;   // saved places: their pins, one chosen, the list
+        Places::add(Places::here(), "Home");
+        Places::add(Places::onTop((int)me->pos.x + 60, (int)me->pos.z + 30, 40), "Harbour");
+        Places::add(Places::onTop((int)me->pos.x - 70, (int)me->pos.z - 20, 40), "The old lighthouse on the north cliff");
+        const CGPoint pin = MapScreen::pinOf(2);
+        ui_tap(pin.x, pin.y);
+        shot("map-place");
+        MapScreen::places();
+        shot("map-places");
+        ModMenuScreen::close();
+        while (!Places::list().empty()) Places::remove(0);
+        MapScreen::close();
+        set_setting_by_key("build_tools", 0);
+        tick(3);
+    }
+    {   // the building tools: the way in, Select mode without corners, a box in front of the player, and moving all of it
+        using namespace BuildTools;
+        Hud* hud = World::getWorld->hud;
+        Player* pl = World::getWorld->player;
+        const Vector home = pl->pos;
+        const float yaw = pl->yaw, pitch = pl->pitch;
+        const int flew = eden_get_fly_mode();
+        eden_set_fly_mode(1);
+        set_setting_by_key("build_tools", 1);
+        tick(3);
+        capture("tools-way-in");
+        if (g_opt.padInUse) {
+            set_setting_by_key("small_blocks", 1);
+            ToolWheel::open();
+            ToolWheel::aim(std::sin(ToolWheel::angleOf(ToolWheel::TOOLS)), -std::cos(ToolWheel::angleOf(ToolWheel::TOOLS)));
+            tick(3);
+            capture("tools-wheel");
+            ToolWheel::close();
+            set_setting_by_key("small_blocks", 0);
+        }
+        BuildTools::enter();
+        tick(3);
+        capture("select");
+        const auto cornerAt = [&](float x, float y, float z) {
+            pl->pos = MakeVector(home.x + x, home.y + y, home.z + z);
+            BuildTools::press(HERE);
+        };
+        cornerAt(-4, 6, -16);
+        cornerAt(3, 9, -9);
+        pl->vel = MakeVector(0, 0, 0);
+        face_from(home.x, home.y + 9, home.z - 10, 9);
+        tick(3);
+        capture("select-box");
+        BuildTools::press(MOVE);
+        tick(3);
+        capture("select-move");
+        BuildTools::press(MOVE);
+        if (BuildTools::numberOf(MORE) >= 0) {
+            BuildTools::press(MORE);
+            tick(3);
+            capture("select-more");
+        }
+        if (BuildTools::numberOf(REPLACE) >= 0) {
+            BuildTools::press(REPLACE);
+            tick(3);
+            capture("replace");
+            BuildTools::press(DONE);
+        }
+        if (BuildTools::numberOf(MORE) >= 0) BuildTools::press(MORE);
+        {   // a small house, copied: the preview following the view, then locked and turned
+            Terrain* ter = World::getWorld->terrain;
+            const int X = (int)(home.x - 4), Y = (int)floorf(home.y + 6 - pl->boxheight / 2 + 0.05f), Z = (int)(home.z - 16);
+            for (int x = 0; x < 7; ++x) for (int z = 0; z < 7; ++z) for (int y = 0; y < 4; ++y) {
+                const bool wall = x == 0 || z == 0 || x == 6 || z == 6, window = y == 2 && (x + z) % 3 == 1;
+                if (y == 3 || wall) ter->updateChunks(X + x, Z + z, Y + y, y == 3 ? TYPE_SHINGLE : window ? TYPE_GLASS : TYPE_BRICK);
+            }
+            BuildTools::press(COPY);
+            tick(3);
+            pl->pos = MakeVector(home.x + 2, home.y + 7, home.z - 2);
+            pl->vel = MakeVector(0, 0, 0);
+            pl->yaw = -20; pl->pitch = -25;
+            tick(3);
+            hud->sb->clear();
+            tick(2);
+            capture("paste");
+            BuildTools::press(PLACE);
+            BuildTools::press(TURN);
+            tick(3);
+            capture("paste-locked");
+            BuildTools::press(DONE);
+            pl->pos = MakeVector(X + 0.5f, Y + pl->boxheight / 2, Z + 0.5f);   // a box round the house, by two far corners
+            BuildTools::press(HERE);
+            pl->pos = MakeVector(X + 6.5f, Y + 3 + pl->boxheight / 2, Z + 6.5f);
+            BuildTools::press(HERE);
+            pl->vel = MakeVector(0, 0, 0);
+            face_from(X + 14.0f, Y + 2.0f, Z + 3.0f, 26);
+            pl->yaw -= 25;
+            tick(3);
+            BuildTools::press(STACK);
+            BuildTools::press(OUT);
+            BuildTools::press(GAP_MORE);
+            tick(3);
+            hud->sb->clear();
+            tick(2);
+            capture("stack");
+            BuildTools::press(DONE);
+            {   // the list of prefabs: the house, a tree and a broken one
+                Region::Clip k;
+                Prefab::Origin at;
+                eden_fs_remove_tree(Prefab::dir());
+                eden_fs_make_dirs(Prefab::dir());
+                Region::read(BuildTools::box(), &k, 0, NULL);
+                Prefab::save("Brick house", k, at, NULL);
+                k = Region::Clip();
+                k.size(7, 7, 9);
+                for (int x = 0; x < 7; ++x) for (int z = 0; z < 7; ++z) for (int y = 0; y < 9; ++y) {
+                    const int far = std::abs(x - 3) + std::abs(z - 3) + std::abs(y - 6);
+                    if (x == 3 && z == 3 && y < 6) k.types[k.at(x, z, y)] = TYPE_TREE;
+                    else if (far <= 4 && y > 3) k.types[k.at(x, z, y)] = TYPE_LEAVES;
+                }
+                Prefab::save("Oak tree", k, at, NULL);
+                eden_fs_write_atomic(Prefab::dir() + "/From somewhere.epfab", "EPFAB\1", 6);
+                if (BuildTools::numberOf(PREFABS) < 0) BuildTools::press(MORE);
+                BuildTools::press(PREFABS);
+                tick(8);
+                capture("prefabs");
+                CGRect r;
+                if (ModMenuScreen::rowControlRect(PrefabMenu::rowOf("Brick house"), &r)) ui_tap_rect(r);
+                tick(3);
+                capture("prefabs-one");
+                PrefabMenu::close();
+                GLDialog::dismiss();
+                eden_fs_remove_tree(Prefab::dir());
+                tick(3);
+            }
+            for (int x = 0; x < 7; ++x) for (int z = 0; z < 7; ++z) for (int y = 0; y < 4; ++y) ter->updateChunks(X + x, Z + z, Y + y, TYPE_NONE);
+        }
+        BuildTools::leave();
+        set_setting_by_key("build_tools", 0);
+        eden_set_fly_mode(flew);
+        pl->pos = home;
+        pl->yaw = yaw;
+        pl->pitch = pitch;
+        hud->sb->clear();
+        tick(5);
+    }
     {   // Use on a command block: the hint under the crosshair, or on touch the button on the block
         Player* pl = World::getWorld->player;
         Hud* hud = World::getWorld->hud;
@@ -1304,7 +1472,7 @@ void fit_check(const char* label) {
     bool overflow = false;
     if (World::getWorld && World::getWorld->hud && eden_hud_in_menu() == 1) {
         const Hud* h = World::getWorld->hud;
-        for (int j = 0; j < 8; ++j) {
+        for (int j = 0; j < 9; ++j) {
             CGRect art;
             if (!h->pauseArtRect(j, &art)) continue;
             pause.push_back(art);

@@ -113,13 +113,12 @@ bool runCommand(const std::string& name, const std::vector<std::string>& args, C
 // input slot); they only record what happened, and the menu's on_action / on_close run in step 2 of this frame's update().
 void menuInput(int serial, int tab, int row, const ModMenu::Row& now);   // a value changed, or a row / button was tapped
 void menuClosed(int serial);                                             // the player closed it (Back, Escape, the menu key)
-size_t menuRecords();                                                    // menus held by every pack (tests)
 
 // ---- K.7-3b (U2): the pause menu's Mods page. Offered only when a loaded pack declares settings or handles "menu".
 // The page is a ModMenuScreen (serial MODS_PAGE) with one tab per such pack (at most 8): its "Open menu" button
 // (when the pack has an eden.on("menu") handler) and its pack.json settings. A change is saved at once
 // (ContentPack::saveSetting) and queues the pack's `setting` event (id, value, old); eden.setting reads the new value.
-enum { MODS_PAGE = -1 };
+enum { MODS_PAGE = -1 };   // -2 is PrefabMenu's
 bool modsPageAvailable();                                                // the pause menu shows its Mods button
 bool openModsPage();                                                     // false: no world, a mod menu is open, or nothing to show
 void modsPageInput(int tab, int row, const ModMenu::Row& now);           // ModMenuScreen: a row of that page changed / was tapped

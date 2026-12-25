@@ -150,7 +150,7 @@ typedef struct {
 } ColumnIndex;                       // 16 bytes with padding
 ```
 
-In memory the directory is a hashmap keyed by `twoToOne(x,z) = (x<<15)|z` — hence the
+Stock kept the directory in a hashmap keyed by `twoToOne(x,z) = (x<<15)|z` — hence the
 hard limit of 15-bit chunk coordinates. Key 0 is treated as invalid/corrupt and
 skipped.
 
@@ -160,7 +160,7 @@ A 2026-08 update to the closed-source game writes in-game **signs** into the dir
 itself rather than into a new section: after the real `ColumnIndex` rows and before EOF it appends
 rows whose `x` field is `0xffffffff`, which fails `twoToOne`'s range check and so is skipped by the
 reader above. That "skip" is exactly why the game can get away with it — and why any *writer* that
-rebuilds the directory from its in-memory hashmap silently destroys every sign in the world.
+rebuilds the directory from the rows that reader kept silently destroys every sign in the world.
 
 Stripped of the `ff ff ff ff` tag that prefixes every 16-byte row, the payload stream is:
 
@@ -299,7 +299,7 @@ byte-identical.
 
 The shipped `Eden.eden` (repo root / app bundle) uses the same header/directory but
 **compressed column records**, written by `FileManager::saveGenColumn` and read only by
-`FileManagerHelper::fmh_readColumnFromDefault`:
+stock `FileManagerHelper`:
 
 ```
 per chunk (4 per column):
@@ -310,7 +310,7 @@ per chunk (4 per column):
 Additionally the voxel order inside RLE chunks is **transposed** to `CC(y,z,x)`
 (x fastest) "to maximize compression" (horizontal runs compress better), and the
 reader un-transposes: `pblocks[CC(x,z,y)] = tblocks[CC(y,z,x)]`
-(`fmh_decodeColumnBands`). User worlds are `.emod` (S.8); only the bundle source and the offline
+(`emod.py bake-default`). User worlds are `.emod` (S.8); only the bundle source and the offline
 generator's output use RLE.
 
 ## Version history (as handled by `FileManager::loadWorld`)

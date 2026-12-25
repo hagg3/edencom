@@ -10,6 +10,7 @@
 #include "WorldPropertiesMenu.h"   // H.15 (Menu.h only forward-declares it)
 #include "ConsoleMenu.h"           // C.3 (likewise)
 #include "ModMenuScreen.h"         // K.7-3a: Escape closes a mod's menu first
+#include "MapScreen.h"
 #include "ServerListMenu.h"        // MP.6 (likewise)
 #include "ModsMenu.h"              // K.3-5
 #include "MpWorld.h"
@@ -442,6 +443,7 @@ bool Menu::back(){
     // K.7-3a: a mod's menu screen is over play and over everything the table lists (it closes the Console when
     // it opens), so it takes Escape first; its Back is the script's on_close.
     if(ModMenuScreen::isOpen()&&w&&w->game_mode==GAME_MODE_PLAY){ ModMenuScreen::back(); return true; }
+    if(MapScreen::isOpen()){ MapScreen::back(); return true; }
     for(int i=0;i<kScreenCount;i++){
         if(i==testBackSkip) continue;
         const Screen& s=kScreens[i];
@@ -819,8 +821,6 @@ void Menu::update(float etime){
 	kit->toast.update(etime);   // before the loading return: "Loading" fades in too
 	WorldShare::update();   // S.5: a running export/upload advances a slice per menu frame
     if(loading){
-        if(loading>=4&&LOW_MEM_DEVICE)
-        fade_out+=etime/2;
         return;
     }
 	for(const Screen& sc:kScreens){
@@ -1043,7 +1043,7 @@ void Menu::render(){
 				loading=4;   // MP.3a: a session world has no file and no list entry
 			}else if(selected_world!=NULL){
 
-                if(World::getWorld->fm->worldExists(selected_world->file_name,true)){
+                if(World::getWorld->fm->worldExists(selected_world->file_name)){
                     loading=4;
                 }
                 else{
@@ -1055,19 +1055,8 @@ void Menu::render(){
 				
 			}
 		}else if(loading==4){
-            if(LOW_MEM_DEVICE){
-                if(fade_out>=1.0f){
-                    std::string wname=!session_world_name.empty()?session_world_name:selected_world->file_name;   // MP.3a
-           
-                    World::getWorld->loadWorld(wname);
-                }
-            }else{
-                std::string wname=!session_world_name.empty()?session_world_name:selected_world->file_name;   // MP.3a
-
-                World::getWorld->loadWorld(wname);
-            }
-
-            
+            std::string wname=!session_world_name.empty()?session_world_name:selected_world->file_name;   // MP.3a
+            World::getWorld->loadWorld(wname);
         }else if(loading<2){
             loading++;
         }

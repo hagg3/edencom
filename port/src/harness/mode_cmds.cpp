@@ -615,7 +615,6 @@ int         eden_keybind_count(void);
 int         eden_keybind_index(const char* action);
 int         eden_keybind_get(int i);
 int         eden_keybind_default(int i);
-int         eden_keybind_native_hidden(int i);
 const char* eden_keybind_action(int i);
 int         eden_keybind_action_after(int prev, int code);
 void        eden_keybind_set(int i, int code);
@@ -1684,7 +1683,6 @@ int run_save_bench() {
     if (!open_world(name, g_opt.height)) return 1;
     eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
     tick(g_opt.frames / 2);
-    if (const char* th = std::getenv("SAVEBENCH_THRESHOLD")) { eden_set_save_inplace_threshold(strtoull(th, 0, 10)); }
     const PlayerState ps = player_state();
     const int px = ((int)ps.x / 16) * 16 + 8, pz = ((int)ps.z / 16) * 16 + 8;
     std::printf("[eden-savebench] world=%s player=(%d,%d)\n", name, (int)ps.x, (int)ps.z);

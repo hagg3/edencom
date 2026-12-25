@@ -31,7 +31,7 @@ static bool isSurface(uint8_t type) {
     return type != TYPE_NONE && type != TYPE_CLOUD && type != TYPE_BTCLOUD && type != emod::SMALL_HOST_TYPE;
 }
 
-static Cell surfaceOf(const uint8_t* column, int bands, int lx, int lz) {
+Cell surfaceOf(const uint8_t* column, int bands, int lx, int lz) {
     const int base = CC(lx, lz, 0);
     for (int b = bands - 1; b >= 0; --b) {
         const uint8_t* types = column + (size_t)b * emod::BAND + base;
@@ -100,26 +100,43 @@ bool DefaultMap::load(const std::string& path, std::string* err) {
     return !cells_.empty();
 }
 
-ColumnCells Generator::column(int cx, int cz) const {
-    ColumnCells out{};
-    const int x0 = cx * kColumnCells, z0 = cz * kColumnCells;   // world cells
+Cell Generator::at(int x, int z) const {
     // The bundled map and a Classic "2880 square" world are void outside the same square.
-    const int mx = x0 - kMapOrigin, mz = z0 - kMapOrigin;
+    const int mx = x - kMapOrigin, mz = z - kMapOrigin;
     const bool inSquare = mx >= 0 && mx < kMapCells && mz >= 0 && mz < kMapCells;
     if (kind == EMPTY || (kind == MAP && !(inSquare && map->loaded())) || (kind == CLASSIC && classic.size == 1 && !inSquare))
-        return out;
+        return Cell{0, 0, 0};
+    if (kind == MAP) return map->at(mx, mz);
+    if (kind == FLAT) return Cell{T_HEIGHT_DEFAULT / 2 + 1, TYPE_GRASS, 0};
+    // The heightmap at the cell's middle; its skin is grass (trees and cave mouths are too small to show).
+    const int h = classic_height(classic, x * kCellBlocks + kCellBlocks / 2, z * kCellBlocks + kCellBlocks / 2, height);
+    return Cell{(uint8_t)std::min(h, 255), TYPE_GRASS, 0};
+}
+
+ColumnCells Generator::column(int cx, int cz) const {
+    ColumnCells out;
     for (int z = 0; z < kColumnCells; ++z)
-        for (int x = 0; x < kColumnCells; ++x) {
-            Cell& c = out.c[z * kColumnCells + x];
-            if (kind == MAP) c = map->at(mx + x, mz + z);
-            else if (kind == FLAT) c = Cell{T_HEIGHT_DEFAULT / 2 + 1, TYPE_GRASS, 0};
-            else {   // the heightmap at the cell's middle; its skin is grass (trees and cave mouths are too small to show)
-                const int h = classic_height(classic, (x0 + x) * kCellBlocks + kCellBlocks / 2,
-                                             (z0 + z) * kCellBlocks + kCellBlocks / 2, height);
-                c = Cell{(uint8_t)std::min(h, 255), TYPE_GRASS, 0};
-            }
-        }
+        for (int x = 0; x < kColumnCells; ++x) out.c[z * kColumnCells + x] = at(cx * kColumnCells + x, cz * kColumnCells + z);
     return out;
+}
+
+void Generator::open(DefaultMap* m) {
+    *this = Generator();
+    const TerrainGenerator* tg = World::getWorld->terrain->tgen;
+    if (tg->LEVEL_SEED == DEFAULT_LEVEL_SEED) {
+        kind = MAP;
+        map = m;
+        std::string err;
+        if (!m->load(eden_bundle_path("eden-4.png"), &err))
+            std::fprintf(stderr, "horizon: no default map, unsaved land stays empty: %s\n", err.c_str());
+    } else if (tg->LEVEL_SEED == 0) {
+        kind = FLAT;
+    } else if (tg->classicState != TerrainGenerator::CLASSIC_STATE_VOID) {
+        kind = CLASSIC;
+        height = T_HEIGHT;
+        if (tg->classicState == TerrainGenerator::CLASSIC_STATE_SET) classic = tg->classic;
+        else classic_legacy_params(&classic, tg->LEVEL_SEED);   // as generateColumn
+    }
 }
 
 // ---- the grid ---------------------------------------------------------------------------------
@@ -188,22 +205,7 @@ static void open(World* w) {
     live->registry = BlockRegistry::resolveCount();
     live->atlases = atlasUploads();
 
-    const TerrainGenerator* tg = w->terrain->tgen;
-    Generator& g = live->gen;
-    if (tg->LEVEL_SEED == DEFAULT_LEVEL_SEED) {
-        g.kind = Generator::MAP;
-        g.map = &live->map;
-        std::string err;
-        if (!live->map.load(eden_bundle_path("eden-4.png"), &err))
-            std::fprintf(stderr, "horizon: no default map, unsaved land stays empty: %s\n", err.c_str());
-    } else if (tg->LEVEL_SEED == 0) {
-        g.kind = Generator::FLAT;
-    } else if (tg->classicState != TerrainGenerator::CLASSIC_STATE_VOID) {
-        g.kind = Generator::CLASSIC;
-        g.height = T_HEIGHT;
-        if (tg->classicState == TerrainGenerator::CLASSIC_STATE_SET) g.classic = tg->classic;
-        else classic_legacy_params(&g.classic, tg->LEVEL_SEED);   // as generateColumn
-    }
+    live->gen.open(&live->map);
 
     const int side = live->grid.side(), half = side / 2;
     live->order.reserve((size_t)side * side);

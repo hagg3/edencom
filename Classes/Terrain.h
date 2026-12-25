@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <set>
 #include "Texture2D.h"
 #include "Graphics.h"
@@ -21,7 +22,6 @@
 #include "Player.h"
 #include "Util.h"
 #include "TerrainGenerator.h"
-#include "hashmap.h"
 #include "Globals.h"
 #include "Liquids.h"
 #include "Portal.h"
@@ -72,7 +72,7 @@ public:
     
     Terrain();
     ~Terrain();
-    void loadTerrain(const std::string& name,bool fromArchive);
+    void loadTerrain(const std::string& name);
     bool update(float etime);
     void setLand(int x,int z,int y,int type, bool chunkToo);
     bool setColor(int x,int z,int y, color8 color);
@@ -89,7 +89,7 @@ public:
     int getLand(int x,int z,int y);
     int getColor(int x,int z,int y);
     void refreshChunksInRadius(int x,int z,int y,int radius);
-    bool warpToPoint(float x,float z,float y);   // QA.5: false = the save failed, nothing moved
+    bool warpToPoint(float x,float z,float y);   // false = the save failed, nothing moved (QA.5), or the load did: to the menu (EFF.21)
     void blocktntexplode(int x,int z,int y,int type);
     void explode(int x,int z,int y);
     void addToUpdateList(int cx,int cy,int cz);
@@ -138,6 +138,9 @@ public:
     // keyed by its absolute coordinates outlives it to simulate against the column that lands in
     // its slot. Returns the number of nodes dropped. dynamicsOutsideWindow() is the probe (must be 0).
     int dropDynamicsInColumn(int cx,int cz);
+    // A bulk edit (Region.h) has just written every cell `at` accepts: fires there go out (the block stays), liquid
+    // nodes there are forgotten, and doors with either half there are shut.
+    void dropDynamicsAt(const std::function<bool(int x,int z,int y)>& at);
     // FX-8: the one way a column lands in its slot, for the ring and the bulk reload alike: drop the
     // occupant's dynamics, evict-save it if it holds edits, then readColumn. false = the occupant kept
     // its slot because the save failed (saveFailed latches it for the rest of this frame's landings).

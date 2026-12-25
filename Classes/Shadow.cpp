@@ -125,7 +125,7 @@ void shadow_gather(int x0,int z0,int y0,unsigned char* out){
 // the add, as in calcLight, so no target can fuse the multiply into it.
 void shadow_lightTops(int x,int z,int y,float skylight,const int* shades,int n,const float light[3],float (*out)[3]){
     const Vector8* lv=NULL;
-    if(!LOW_MEM_DEVICE&&y>=0&&y<T_HEIGHT)lv=light_get((x+g_offcx)%T_SIZE,(z+g_offcz)%T_SIZE,y);
+    if(y>=0&&y<T_HEIGHT)lv=light_get((x+g_offcx)%T_SIZE,(z+g_offcz)%T_SIZE,y);
     if(skylight==1.0f&&!g_shadow_lamp_tint)lv=NULL;   // day: lamp light would tint the shade (unshaded faces skip it too)
     float add[3]={0,0,0};
     if(lv){

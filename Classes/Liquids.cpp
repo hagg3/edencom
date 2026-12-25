@@ -7,7 +7,6 @@
 //
 
 #include "Liquids.h"
-#include "hashmap.h"
 #include "Terrain.h"
 #include "port/src/shim/foundation/platform_shims.h" // eden_platform_now_ms
 
@@ -104,13 +103,16 @@ void Liquids::clearLiquids(){
     }
    
 }
-// B.5b-1b. Both lists are doubly linked with plist/plist2 as the head; this drops one column's nodes.
 int Liquids::dropColumn(int cx,int cz){
+    return dropAt([cx,cz](int x,int z,int){return x/CHUNK_SIZE==cx&&z/CHUNK_SIZE==cz;});
+}
+// Both lists are doubly linked with plist/plist2 as the head.
+int Liquids::dropAt(const std::function<bool(int x,int z,int y)>& at){
     int n=0;
     PNode* node=plist;
     while(node){
         PNode* next=node->next;
-        if(node->x/CHUNK_SIZE==cx&&node->z/CHUNK_SIZE==cz){
+        if(at(node->x,node->z,node->y)){
             if(node==plist)plist=next; else if(node->prev)node->prev->next=next;
             if(next)next->prev=node->prev;
             free(node);
@@ -121,7 +123,7 @@ int Liquids::dropColumn(int cx,int cz){
     PNode2* node2=plist2;
     while(node2){
         PNode2* next=node2->next;
-        if(node2->x/CHUNK_SIZE==cx&&node2->z/CHUNK_SIZE==cz){
+        if(at(node2->x,node2->z,node2->y)){
             if(node2==plist2)plist2=next; else if(node2->prev)node2->prev->next=next;
             if(next)next->prev=node2->prev;
             free(node2);

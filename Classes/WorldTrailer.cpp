@@ -330,6 +330,30 @@ WorldTrailer::Result WorldTrailer::removeCmd(size_t i) {
     return TR_OK;
 }
 
+WorldTrailer::Result WorldTrailer::insertSign(size_t at, const TrailerSign& s) {
+    if (!parsed_) return TR_OPAQUE;
+    if (findSign(s.pos(), s.a) >= 0) return TR_EXISTS;
+    const std::vector<Section> before = sections_;
+    const bool wasDirty = dirty_;
+    const auto it = signs_.insert(signs_.begin() + (ptrdiff_t)std::min(at, signs_.size()), s);
+    touch(K_SIGN);
+    if (!fits()) { signs_.erase(it); sections_ = before; dirty_ = wasDirty; return TR_FULL; }
+    reindex();
+    return TR_OK;
+}
+
+WorldTrailer::Result WorldTrailer::insertCmd(size_t at, const TrailerCmd& c) {
+    if (!parsed_) return TR_OPAQUE;
+    if (findCmd(c.pos()) >= 0) return TR_EXISTS;
+    const std::vector<Section> before = sections_;
+    const bool wasDirty = dirty_;
+    const auto it = cmds_.insert(cmds_.begin() + (ptrdiff_t)std::min(at, cmds_.size()), c);
+    touch(K_CMD);
+    if (!fits()) { cmds_.erase(it); sections_ = before; dirty_ = wasDirty; return TR_FULL; }
+    reindex();
+    return TR_OK;
+}
+
 int WorldTrailer::removeAnchored(const TrailerPos& block) {
     if (!parsed_ || !hasAnchored(block)) return 0;
     const size_t ns = signs_.size(), nc = cmds_.size();

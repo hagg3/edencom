@@ -107,7 +107,8 @@ void arrowTile(CGRect r, bool pressed, bool muted = false, const void* focus = 0
 // tinted `c`. The art is white on transparent, so the tint IS the icon's colour: dark on a raised
 // tile, kTextPressed on a pressed one — the inversion `currentColor` gave the web's SVG icons. The
 // atlas is loaded on first use; an out-of-range id draws UIICON_FALLBACK.
-void icon(int id, CGRect r, Color c);
+void icon(int id, CGRect r, Color c, bool mirrored = false);   // mirrored: left to right
+void picture(unsigned tex, CGRect r);   // a whole texture (0 = nothing), its first row at the top
 // K.7-3c: pack icons. Ids UIICON_PACK_BASE.. are cells of a per-world atlas (8 x 4 cells of 64 px, RGBA, white on
 // transparent, tinted like the built-ins) that ContentPack::loadMods fills at world entry. setPackIcons replaces the
 // list (empty = none), copies the pixels (64x64x4 each) and frees the old atlas; the texture is made on first draw.
@@ -204,6 +205,15 @@ private:
     float m_lead;                             // line pitch, in m_pt
     int   m_style;                            // the Txt it was set by; -1 = a stated size (the HUD)
 };
+
+// A hint over play: a word (TXT_BTN, kept by its text), and what to press by its code: a controller button's picture, or its
+// name when it has none; a key's name in a cap. `x` is the left edge.
+const Label& hintLabel(const char* text);   // kept for good, a texture each: for a fixed set of words
+int hintLabelsHeld();
+extern const Color kHintShade;           // the word's shadow
+float hintButtonWidth(int code, bool pad);
+void  drawHintButton(int code, bool pad, float x, float yMid, Color c, bool framed = false);   // c: the name's; a cap is always white
+void  addHintFrame(FillBatch& to, int code, bool pad, float x, float yMid);   // a key's frame, for a batch of them: then `framed`
 
 // --- Toast (N.5.11) ------------------------------------------------------------------------
 // `.eden-toast`, the in-game one-line message: a dark 85% pill with the 2u grey keyline and white
@@ -856,6 +866,8 @@ public:
         std::string value_text;                 // VALUE
         std::string placeholder;                // FIELD
         int icon;                               // ITEM: a UIIcons.h id, -1 = none
+        float pictureH = 0;                     // ITEM: room for a square picture this big in its place, OS points
+        unsigned picture = 0;                   // ITEM: the owner's texture (setPicture)
         int glyph;                              // TEXT: a padGlyph() cell drawn instead of `text`, -1 = none
         bool arrow;                             // ITEM
         bool danger;                            // BUTTON
@@ -889,6 +901,7 @@ public:
     void setRow(int i, const Row& r);
     // Cheap per-frame syncs from the owner's model (each does nothing when the value is the same, and a slider
     // being dragged keeps its thumb).
+    void setPicture(int i, unsigned tex) { if (i >= 0 && i < count()) picture(i) = tex; }
     void setOn(int i, bool on);
     void setValue(int i, float v);
     void setChoice(int i, int c);
@@ -934,6 +947,7 @@ private:
     RowList(const RowList&);
     RowList& operator=(const RowList&);
     struct Item;
+    unsigned& picture(int i);
     bool shown(int i) const;                              // some of item i shows this frame
     int  ord(int i) const { return i >= 0 && i < (int)m_ord.size() ? m_ord[(size_t)i] : -1; }
     void cancelPress();

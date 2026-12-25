@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -429,7 +430,18 @@ static Texture2D* packAtlas() {
     return s_packAtlas;
 }
 
-void icon(int id, CGRect r, Color c) {
+void picture(unsigned tex, CGRect r) {
+    if (!tex) return;
+    const float k = uiScale();
+    const float x0 = r.origin.x * k, y0 = r.origin.y * k, x1 = (r.origin.x + r.size.width) * k, y1 = (r.origin.y + r.size.height) * k;
+    const float v[] = { x0, y0, 0,  x1, y0, 0,  x0, y1, 0,  x1, y1, 0 };
+    const float uv[] = { 0, 1,  1, 1,  0, 0,  1, 0 };
+    Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
+    Pen::texture(tex);
+    Pen::strip(v, uv, 0, 4);
+}
+
+void icon(int id, CGRect r, Color c, bool mirrored) {
     if (r.size.width <= 0.0f || r.size.height <= 0.0f) return;
     int cols = UIICON_GRID, rows = UIICON_GRID, col, row;
     Texture2D* t;
@@ -445,7 +457,8 @@ void icon(int id, CGRect r, Color c) {
     if (!t || !t->name) return;
     // t = 0 is the PNG's TOP row (Texture2D::drawInRect's convention), and y is up here, so the
     // quad's top edge takes the cell's t0.
-    const float s0 = col / (float)cols, s1 = (col + 1) / (float)cols;
+    float s0 = col / (float)cols, s1 = (col + 1) / (float)cols;
+    if (mirrored) std::swap(s0, s1);
     const float t0 = row / (float)rows, t1 = (row + 1) / (float)rows;
     const float k = uiScale();
     const float x0 = r.origin.x * k, y0 = r.origin.y * k;
@@ -711,6 +724,41 @@ static const float kToastFade  = 0.2f;
 static const float kToastNever = 1000.0f;   // statusbar.cpp's `thresh`: never expires
 
 static float toastMaxTextWidth() { return safeRect().size.width - du(160); }
+
+// --- hints over play -------------------------------------------------------------------------
+const Color kHintShade = rgb(0x000000, 0.8f);
+static std::map<std::string, Label>& hintLabels() { static std::map<std::string, Label> labels; return labels; }
+int hintLabelsHeld() { return (int)hintLabels().size(); }
+const Label& hintLabel(const char* text) {
+    Label& l = hintLabels()[text];
+    if (l.empty()) l.set(text, TXT_BTN, UITextAlignmentLeft);
+    return l;
+}
+float hintButtonWidth(int code, bool pad) {
+    if (!pad) return std::max(padGlyphSize(), hintLabel(eden_keybind_code_label(code)).width() + du(8));
+    return padGlyphOf(code) >= 0 ? padGlyphSize() : hintLabel(eden_padbind_code_label(code)).width();
+}
+void addHintFrame(FillBatch& to, int code, bool pad, float x, float yMid) {
+    const float size = padGlyphSize();
+    if (!pad) to.border(CGRectMake(x, yMid - size * 0.5f, hintButtonWidth(code, false), size), u(), rgb(0xffffff, 0.9f));
+}
+void drawHintButton(int code, bool pad, float x, float yMid, Color c, bool framed) {
+    if (!pad) {
+        const Label& key = hintLabel(eden_keybind_code_label(code));
+        const float w = hintButtonWidth(code, false);
+        if (!framed) {
+            FillBatch frame;
+            addHintFrame(frame, code, pad, x, yMid);
+            frame.flush();
+        }
+        key.draw(x + (w - key.width()) * 0.5f, yMid + key.height() * 0.5f, kWhite);
+        return;
+    }
+    const int g = padGlyphOf(code);
+    if (g >= 0) { Pen::textured(true); drawPadGlyph(g, x, yMid); return; }
+    const Label& l = hintLabel(eden_padbind_code_label(code));
+    l.drawShadowed(x, yMid + l.height() * 0.5f, c, kHintShade);
+}
 
 static float g_toastLift = 0.0f;
 void Toast::setLift(float pts) { g_toastLift = pts; }

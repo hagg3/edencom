@@ -26,6 +26,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <tuple>
 
 namespace ContentPack {
 
@@ -80,6 +81,7 @@ const char* const kTileKeys[] = {"atlas", "index", "unpainted", "particle_art"};
 const char* const kSetKeys[] = {"build", "break", "land", "step", "tnt"};
 const char* const kBlockKeys[] = {"id", "stock_id", "kind", "traits", "flags", "faces", "color", "sounds",
                                   "paint_art_sites", "bt", "tnt_map"};
+const char* const kReservedIds[] = {"eden", "emod"};   // no mod may take these
 const char* const kFaceKeys[] = {"front", "back", "left", "right", "bottom", "top"};   // blockTypeFaces 0..5
 const int kPageCells[2] = {NUM_DISPLAY_BLOCKS, NUM_PICKER_PAGE2_CELLS};
 
@@ -132,7 +134,7 @@ int64_t intIn(const Json::Value* v, int64_t lo, int64_t hi, bool* ok) {
 
 struct Tile { int atlas, index; const Json::Value* v; };
 
-// ---- The block fields both packs share (compileStock and compileMod; the stock-only and mod-only
+// ---- What both packs share: the header, named entries and block fields with one rule (stock-only and mod-only
 // fields stay with their compiler).
 
 // "traits": kTraits names into info (which starts IS_NOTSOLID; "solid" clears it) and art ("paint_art"
@@ -182,62 +184,141 @@ bool parseColor(const Json::Value& b, const char* ctx, Errors& err, uint8_t rgb[
     return good;
 }
 
-}  // namespace
+// "faces": each slot's tile through find(name, &face, &tileAtlas), which is false for an unknown tile. The
+// tile must be in the atlas the block draws from. A face with an error keeps its value.
+template <class Face, class Find>
+void parseFaces(const Json::Value& fv, const char* ctx, int atlas, Errors& err, Face (&faces)[6], Find find) {
+    for (const FaceSlot& w : faceSlots(fv, ctx, err)) {
+        const Json::Value* v = fv.get(w.key);
+        Face face;
+        int tileAtlas = atlas;
+        if (!v->isString() || !find(v->str, &face, &tileAtlas)) { err(v->offset, "%sunknown tile \"%s\"", ctx, textOr(*v)); continue; }
+        if (tileAtlas != atlas) {
+            err(v->offset, "%stile \"%s\" is in atlas %d but the block draws from atlas %d", ctx, v->str.c_str(), tileAtlas, atlas);
+            continue;
+        }
+        for (int i = w.first; i < w.first + w.count; ++i) faces[i] = face;
+    }
+}
 
-Stock* compileStock(const char* data, size_t len, const char* label, std::vector<std::string>* errors) {
-    std::vector<std::string> local;
-    std::vector<std::string>* out = errors ? errors : &local;
+// The file's bytes, read until they are over `cap` (the caller refuses that by the size). False: missing or unreadable.
+bool readCapped(const std::string& path, size_t cap, std::string* out) {
     out->clear();
-    Errors err{label, out};
-    Json::Value root;
-    Json::Error je;
-    if (!Json::parse(data, len, &root, &je)) {
-        err(je.offset, "JSON: %s", je.message.c_str());
-        return NULL;
-    }
-    if (!root.isObject()) {
-        err(root.offset, "pack.json must be an object");
-        return NULL;
-    }
-    for (const auto& m : root.obj)
-        if (indexOf(kTopKeys, m.first) < 0) err(m.second.offset, "unknown key \"%s\"", m.first.c_str());
-    Stock* st = new Stock();
-    bool ok;
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char buf[65536];
+    size_t n;
+    while (out->size() <= cap && (n = fread(buf, 1, sizeof buf, f)) > 0) out->append(buf, n);
+    const bool ok = !ferror(f);
+    fclose(f);
+    return ok;
+}
 
+// Where an error about `owner`'s field points: the field, or the owner when it is missing.
+size_t offsetOf(const Json::Value* field, const Json::Value& owner) { return field ? field->offset : owner.offset; }
+
+bool parseRoot(const char* data, size_t len, Errors& err, Json::Value* root) {
+    Json::Error je;
+    if (!Json::parse(data, len, root, &je)) { err(je.offset, "JSON: %s", je.message.c_str()); return false; }
+    if (!root->isObject()) { err(root->offset, "pack.json must be an object"); return false; }
+    return true;
+}
+
+// True and a line when the member's key is not in `keys`: an error in the stock pack, a warning in a mod.
+template <size_t N>
+bool unknownKey(const Json::Member& m, const char* const (&keys)[N], const char* ctx, bool stock, Errors& err) {
+    if (indexOf(keys, m.first) >= 0) return false;
+    if (stock) err(m.second.offset, "%sunknown key \"%s\"", ctx, m.first.c_str());
+    else err(m.second.offset, "warning: %sunknown key \"%s\" (ignored)", ctx, m.first.c_str());
+    return true;
+}
+
+// "format", "id", "name", "version". `pk` takes a mod's; NULL checks the stock pack's rules.
+void parseHeader(const Json::Value& root, Errors& err, ModPack* pk) {
+    bool ok;
     const Json::Value* fmt = root.get("format");
     if (!fmt) err(root.offset, "missing \"format\"");
     else { intIn(fmt, 1, 1, &ok); if (!ok) err(fmt->offset, "\"format\" must be 1 (this build reads format 1)"); }
     const Json::Value* pid = root.get("id");
     if (!pid) err(root.offset, "missing \"id\"");
     else if (!pid->isString() || !localOk(pid->str)) err(pid->offset, "\"id\" must match [a-z0-9_]{1,24}");
-    else if (pid->str != "eden") err(pid->offset, "the stock pack's \"id\" must be \"eden\"");
+    else if (!pk && pid->str != "eden") err(pid->offset, "the stock pack's \"id\" must be \"eden\"");
+    else if (pk && indexOf(kReservedIds, pid->str) >= 0) err(pid->offset, "the id \"%s\" is reserved", pid->str.c_str());
+    else if (pk) pk->id = pid->str;
     for (const char* k : {"name", "version"}) {
         const Json::Value* v = root.get(k);
         if (v && !v->isString()) err(v->offset, "\"%s\" must be a string", k);
+        else if (v && pk) (k[0] == 'n' ? pk->name : pk->version) = v->str;
     }
+}
 
-    // ---- tiles
+// The key of a named entry (`what`: a tile, sound set, icon or alias).
+bool entryNameOk(const char* what, const Json::Member& m, Errors& err) {
+    if (localOk(m.first)) return true;
+    err(m.second.offset, "%s \"%s\": the name must match [a-z0-9_]{1,24}", what, m.first.c_str());
+    return false;
+}
+bool namedObjectOk(const char* what, const Json::Member& m, Errors& err) {
+    if (!entryNameOk(what, m, err)) return false;
+    if (m.second.isObject()) return true;
+    err(m.second.offset, "%s \"%s\": must be an object", what, m.first.c_str());
+    return false;
+}
+
+bool blockListOk(const Json::Value& bv, Errors& err) {
+    if (!bv.isArray()) err(bv.offset, "\"blocks\" must be an array");
+    else if (bv.arr.size() > BLOCKS_MAX) err(bv.offset, "\"blocks\" has %zu blocks (at most %d)", bv.arr.size(), (int)BLOCKS_MAX);
+    else return true;
+    return false;
+}
+
+// Entry n of "blocks": its valid "id", or NULL and a line.
+const Json::Value* blockId(const Json::Value& b, size_t n, Errors& err) {
+    if (!b.isObject()) { err(b.offset, "block #%zu: must be an object", n); return NULL; }
+    const Json::Value* idv = b.get("id");
+    if (idv && idv->isString() && blockIdOk(idv->str)) return idv;
+    err(offsetOf(idv, b), "block #%zu: \"id\" must match [a-z0-9_/]{1,48}", n);
+    return NULL;
+}
+
+// "kind" when it is there and known, else NULL (and a line for an unknown one).
+const Json::Value* knownKind(const Json::Value& b, const char* ctx, Errors& err) {
+    const Json::Value* kind = b.get("kind");
+    if (!kind || (kind->isString() && indexOf(kKinds, kind->str) >= 0)) return kind;
+    err(kind->offset, "%sunknown kind \"%s\"", ctx, textOr(*kind));
+    return NULL;
+}
+
+// ---- The stock pack: one function per section, run in compileStock's order. Every error is reported.
+struct StockCompiler {
+    const Json::Value& root;
+    Errors& err;
+    Stock* st;
     std::map<std::string, Tile> tiles;
-    const Json::Value* tv = root.get("tiles");
-    if (!tv) err(root.offset, "missing \"tiles\"");
-    else if (!tv->isObject()) err(tv->offset, "\"tiles\" must be an object");
-    else {
+    std::map<std::string, int> sets;     // sound set -> st->sets index
+    std::map<std::string, int> byName;   // "eden:<id>" -> stock id
+    struct Link { int sid; std::string ctx; const char* key; const Json::Value* v; };
+    std::vector<Link> links;             // "bt" and "tnt_map" name blocks that may come later in the file
+
+    void readTiles() {
+        const Json::Value* tv = root.get("tiles");
+        if (!tv) { err(root.offset, "missing \"tiles\""); return; }
+        if (!tv->isObject()) { err(tv->offset, "\"tiles\" must be an object"); return; }
         std::map<std::pair<int, int>, std::string> slots;
-        for (const auto& m : tv->obj) {
+        for (const Json::Member& m : tv->obj) {
+            if (!namedObjectOk("tile", m, err)) continue;
             const std::string& name = m.first;
             const Json::Value& t = m.second;
             const char* nm = name.c_str();
-            if (!localOk(name)) { err(t.offset, "tile \"%s\": the name must match [a-z0-9_]{1,24}", nm); continue; }
-            if (!t.isObject()) { err(t.offset, "tile \"%s\": must be an object", nm); continue; }
-            bool bad = false;
-            for (const auto& k : t.obj)
-                if (indexOf(kTileKeys, k.first) < 0) { err(k.second.offset, "tile \"%s\": unknown key \"%s\"", nm, k.first.c_str()); bad = true; }
+            const std::string ctx = "tile \"" + name + "\": ";
+            bool bad = false, ok;
+            for (const Json::Member& k : t.obj) bad |= unknownKey(k, kTileKeys, ctx.c_str(), true, err);
             const Json::Value* a = t.get("atlas");
             const Json::Value* ix = t.get("index");
             const int atlas = (int)intIn(a, 1, 2, &ok);
-            if (!ok) { err(a ? a->offset : t.offset, "tile \"%s\": \"atlas\" must be 1 or 2", nm); continue; }
+            if (!ok) { err(offsetOf(a, t), "tile \"%s\": \"atlas\" must be 1 or 2", nm); continue; }
             const int index = (int)intIn(ix, 0, ATLAS_TILES - 1, &ok);
-            if (!ok) { err(ix ? ix->offset : t.offset, "tile \"%s\": \"index\" must be 0..127", nm); continue; }
+            if (!ok) { err(offsetOf(ix, t), "tile \"%s\": \"index\" must be 0..127", nm); continue; }
             const std::pair<int, int> key(atlas, index);
             auto had = slots.find(key);
             if (had != slots.end()) {
@@ -247,223 +328,214 @@ Stock* compileStock(const char* data, size_t len, const char* label, std::vector
             slots[key] = name;
             if (!bad) { tiles[name] = Tile{atlas, index, &t}; st->tileNames[name] = key; }
         }
-        for (const auto& m : tv->obj) {
+        for (const Json::Member& m : tv->obj) {
             auto it = tiles.find(m.first);
-            if (it == tiles.end()) continue;
-            const Tile& tile = it->second;
-            const char* nm = m.first.c_str();
-            const Json::Value* u = tile.v->get("unpainted");
-            const Json::Value* pa = tile.v->get("particle_art");
-            if (pa && !pa->isBool()) err(pa->offset, "tile \"%s\": \"particle_art\" must be true or false", nm);
-            else if (pa && pa->b) {
-                if (tile.atlas != 1) err(pa->offset, "tile \"%s\": particle_art is for atlas 1 tiles only", nm);
-                else st->particleArt[tile.index] = 1;
-            }
-            if (u) {
-                if (!u->isString()) err(u->offset, "tile \"%s\": \"unpainted\" must be a tile name", nm);
-                else {
-                    auto tw = tiles.find(u->str);
-                    if (tw == tiles.end()) err(u->offset, "tile \"%s\": unknown unpainted tile \"%s\"", nm, u->str.c_str());
-                    else if (tile.atlas != 1 || tw->second.atlas != 1 || tw->second.index == 0)
-                        err(u->offset, "tile \"%s\": an unpainted twin pairs two atlas 1 tiles, and index 0 cannot be one", nm);
-                    else st->twin[tile.index] = (uint8_t)tw->second.index;
-                }
-            }
+            if (it != tiles.end()) tileArt(m.first.c_str(), it->second);
         }
     }
 
-    // ---- sound sets
-    std::map<std::string, int> sets;
-    const Json::Value* sv = root.get("sound_sets");
-    if (!sv) err(root.offset, "missing \"sound_sets\"");
-    else if (!sv->isObject()) err(sv->offset, "\"sound_sets\" must be an object");
-    else if (sv->obj.empty()) err(sv->offset, "\"sound_sets\" is empty (the first set is every block's default)");
-    else if (sv->obj.size() > SOUND_SETS_MAX)
-        err(sv->offset, "\"sound_sets\" has %zu sets (at most %d)", sv->obj.size(), (int)SOUND_SETS_MAX);
-    else {
-        for (const auto& m : sv->obj) {
-            const char* nm = m.first.c_str();
-            const Json::Value& s = m.second;
-            if (!localOk(m.first)) { err(s.offset, "sound set \"%s\": the name must match [a-z0-9_]{1,24}", nm); continue; }
-            if (!s.isObject()) { err(s.offset, "sound set \"%s\": must be an object", nm); continue; }
-            bool good = true;
-            for (const auto& k : s.obj)
-                if (indexOf(kSetKeys, k.first) < 0) { err(k.second.offset, "sound set \"%s\": unknown key \"%s\"", nm, k.first.c_str()); good = false; }
-            int row[4] = {-1, -1, -1, -1};
-            const char* const ev[4] = {"build", "break", "land", "step"};
-            for (int e = 0; e < 4; ++e) {
-                const bool required = e < 2;
-                const Json::Value* v = s.get(ev[e]);
-                if (!v && required) { err(s.offset, "sound set \"%s\": missing \"%s\"", nm, ev[e]); good = false; }
-                else if (!v || v->isNull()) {
-                    if (required) { err(v->offset, "sound set \"%s\": \"%s\" must name a sound", nm, ev[e]); good = false; }
-                } else {
-                    const NameBits* snd = v->isString() ? findBits(kSounds, v->str) : NULL;
-                    if (!snd) { err(v->offset, "sound set \"%s\": unknown sound \"%s\"", nm, textOr(*v)); good = false; }
-                    else row[e] = snd->bits;
-                }
-            }
-            const Json::Value* g = s.get("tnt");
-            int group = -1;
-            if (!g) { err(s.offset, "sound set \"%s\": missing \"tnt\"", nm); good = false; }
-            else if (!g->isString() || (group = indexOf(kTntGroups, g->str)) < 0) {
-                err(g->offset, "sound set \"%s\": \"tnt\" must be one of other, dirt, stone, glass", nm);
-                good = false;
-            }
-            if (good) {
-                BlockSoundSet bs;
-                memset(&bs, 0, sizeof bs);
-                snprintf(bs.name, sizeof bs.name, "eden:%s", nm);
-                bs.build = (int16_t)row[0]; bs.brk = (int16_t)row[1]; bs.land = (int16_t)row[2]; bs.step = (int16_t)row[3];
-                bs.tnt = (uint8_t)group;
-                sets[m.first] = (int)st->sets.size();
-                st->sets.push_back(bs);
-            }
+    // "particle_art" and "unpainted" (another tile, so after every tile is known).
+    void tileArt(const char* nm, const Tile& tile) {
+        const Json::Value* pa = tile.v->get("particle_art");
+        if (pa && !pa->isBool()) err(pa->offset, "tile \"%s\": \"particle_art\" must be true or false", nm);
+        else if (pa && pa->b) {
+            if (tile.atlas != 1) err(pa->offset, "tile \"%s\": particle_art is for atlas 1 tiles only", nm);
+            else st->particleArt[tile.index] = 1;
         }
+        const Json::Value* u = tile.v->get("unpainted");
+        if (!u) return;
+        if (!u->isString()) { err(u->offset, "tile \"%s\": \"unpainted\" must be a tile name", nm); return; }
+        auto tw = tiles.find(u->str);
+        if (tw == tiles.end()) err(u->offset, "tile \"%s\": unknown unpainted tile \"%s\"", nm, u->str.c_str());
+        else if (tile.atlas != 1 || tw->second.atlas != 1 || tw->second.index == 0)
+            err(u->offset, "tile \"%s\": an unpainted twin pairs two atlas 1 tiles, and index 0 cannot be one", nm);
+        else st->twin[tile.index] = (uint8_t)tw->second.index;
     }
 
-    // ---- blocks
-    auto tileRef = [&](const std::string& s) -> const Tile* {
-        const std::string k = s.compare(0, 5, "eden:") == 0 ? s.substr(5) : s;
-        auto it = tiles.find(k);
-        return it == tiles.end() ? NULL : &it->second;
-    };
-    std::map<std::string, int> byName;   // "eden:<id>" -> stock id
-    struct Deferred { int sid; std::string ctx; const char* key; const Json::Value* v; };
-    std::vector<Deferred> deferred;
-    bool named[STOCK_IDS] = {};
-    const Json::Value* bv = root.get("blocks");
-    if (!bv) err(root.offset, "missing \"blocks\"");
-    else if (!bv->isArray()) err(bv->offset, "\"blocks\" must be an array");
-    else if (bv->arr.size() > BLOCKS_MAX) err(bv->offset, "\"blocks\" has %zu blocks (at most %d)", bv->arr.size(), (int)BLOCKS_MAX);
-    else {
+    void readSoundSets() {
+        const Json::Value* sv = root.get("sound_sets");
+        if (!sv) err(root.offset, "missing \"sound_sets\"");
+        else if (!sv->isObject()) err(sv->offset, "\"sound_sets\" must be an object");
+        else if (sv->obj.empty()) err(sv->offset, "\"sound_sets\" is empty (the first set is every block's default)");
+        else if (sv->obj.size() > SOUND_SETS_MAX)
+            err(sv->offset, "\"sound_sets\" has %zu sets (at most %d)", sv->obj.size(), (int)SOUND_SETS_MAX);
+        else for (const Json::Member& m : sv->obj)
+            if (namedObjectOk("sound set", m, err)) readSoundSet(m.first, m.second);
+    }
+
+    void readSoundSet(const std::string& name, const Json::Value& s) {
+        const char* nm = name.c_str();
+        const std::string ctx = "sound set \"" + name + "\": ";
+        const size_t before = err.count();
+        for (const Json::Member& k : s.obj) unknownKey(k, kSetKeys, ctx.c_str(), true, err);
+        int row[4] = {-1, -1, -1, -1};
+        const char* const ev[4] = {"build", "break", "land", "step"};
+        for (int e = 0; e < 4; ++e) {
+            const bool required = e < 2;
+            const Json::Value* v = s.get(ev[e]);
+            if (!v) { if (required) err(s.offset, "sound set \"%s\": missing \"%s\"", nm, ev[e]); }
+            else if (v->isNull()) { if (required) err(v->offset, "sound set \"%s\": \"%s\" must name a sound", nm, ev[e]); }
+            else {
+                const NameBits* snd = v->isString() ? findBits(kSounds, v->str) : NULL;
+                if (!snd) err(v->offset, "sound set \"%s\": unknown sound \"%s\"", nm, textOr(*v));
+                else row[e] = snd->bits;
+            }
+        }
+        const Json::Value* g = s.get("tnt");
+        int group = -1;
+        if (!g) err(s.offset, "sound set \"%s\": missing \"tnt\"", nm);
+        else if (!g->isString() || (group = indexOf(kTntGroups, g->str)) < 0)
+            err(g->offset, "sound set \"%s\": \"tnt\" must be one of other, dirt, stone, glass", nm);
+        if (err.count() != before) return;
+        BlockSoundSet bs;
+        memset(&bs, 0, sizeof bs);
+        snprintf(bs.name, sizeof bs.name, "eden:%s", nm);
+        bs.build = (int16_t)row[0]; bs.brk = (int16_t)row[1]; bs.land = (int16_t)row[2]; bs.step = (int16_t)row[3];
+        bs.tnt = (uint8_t)group;
+        sets[name] = (int)st->sets.size();
+        st->sets.push_back(bs);
+    }
+
+    void readBlocks() {
+        const Json::Value* bv = root.get("blocks");
+        if (!bv) { err(root.offset, "missing \"blocks\""); return; }
+        if (!blockListOk(*bv, err)) return;
         std::set<std::string> ids;
-        for (size_t n = 0; n < bv->arr.size(); ++n) {
-            const Json::Value& b = bv->arr[n];
-            if (!b.isObject()) { err(b.offset, "block #%zu: must be an object", n); continue; }
-            const Json::Value* idv = b.get("id");
-            if (!(idv && idv->isString() && blockIdOk(idv->str))) {
-                err(idv ? idv->offset : b.offset, "block #%zu: \"id\" must match [a-z0-9_/]{1,48}", n);
-                continue;
-            }
-            const std::string ctxs = "block \"" + idv->str + "\": ";
-            const char* ctx = ctxs.c_str();
-            for (const auto& k : b.obj)
-                if (indexOf(kBlockKeys, k.first) < 0) err(k.second.offset, "%sunknown key \"%s\"", ctx, k.first.c_str());
-            if (!ids.insert(idv->str).second) { err(idv->offset, "%sduplicate block id", ctx); continue; }
-            const Json::Value* sidv = b.get("stock_id");
-            const int sid = (int)intIn(sidv, 0, STOCK_IDS - 1, &ok);
-            if (!ok) { err(sidv ? sidv->offset : b.offset, "%s\"stock_id\" must be 0..127", ctx); continue; }
-            if (named[sid]) { err(sidv->offset, "%sstock_id %d is already \"%s\"", ctx, sid, st->names[sid].c_str()); continue; }
-            const Json::Value* kind = b.get("kind");
-            if (kind && (!kind->isString() || indexOf(kKinds, kind->str) < 0)) err(kind->offset, "%sunknown kind \"%s\"", ctx, textOr(*kind));
-            int info = IS_NOTSOLID, art = 0;
-            std::set<std::string> seen;
-            parseTraits(b.get("traits"), ctx, err, true, &info, &art, &seen);
-            const Json::Value* fl = b.get("flags");
-            if (fl) {
-                if (!fl->isArray()) err(fl->offset, "%s\"flags\" must be an array of names", ctx);
-                else for (const Json::Value& f : fl->arr) {
-                    const NameBits* nb = f.isString() ? findBits(kFlags, f.str) : NULL;
-                    if (!nb) err(f.offset, "%sunknown flag \"%s\"", ctx, textOr(f));
-                    else if (info & nb->bits) err(f.offset, "%sflag \"%s\" listed twice", ctx, f.str.c_str());
-                    else info |= nb->bits;
-                }
-            }
-            const Json::Value* sites = b.get("paint_art_sites");
-            if (sites) {
-                if (seen.count("paint_art")) err(sites->offset, "%s\"paint_art_sites\" and the \"paint_art\" trait together", ctx);
-                else if (!sites->isArray()) err(sites->offset, "%s\"paint_art_sites\" must be an array of site names", ctx);
-                else for (const Json::Value& s : sites->arr) {
-                    const int bit = s.isString() ? indexOf(kSites, s.str) : -1;
-                    if (bit < 0) err(s.offset, "%sunknown paint art site \"%s\"", ctx, textOr(s));
-                    else if (art & (1 << bit)) err(s.offset, "%spaint art site \"%s\" listed twice", ctx, s.str.c_str());
-                    else art |= 1 << bit;
-                }
-            }
-            const int atlas = (info & IS_ATLAS2) ? 2 : 1;
-            int faces[6] = {0, 0, 0, 0, 0, 0};
-            const Json::Value* fv = b.get("faces");
-            if (fv) {
-                for (const FaceSlot& w : faceSlots(*fv, ctx, err)) {
-                    const Json::Value* v = fv->get(w.key);
-                    const Tile* t = v->isString() ? tileRef(v->str) : NULL;
-                    if (!t) { err(v->offset, "%sunknown tile \"%s\"", ctx, textOr(*v)); continue; }
-                    if (t->atlas != atlas) {
-                        err(v->offset, "%stile \"%s\" is in atlas %d but the block draws from atlas %d", ctx, v->str.c_str(), t->atlas, atlas);
-                        continue;
-                    }
-                    for (int i = w.first; i < w.first + w.count; ++i) faces[i] = t->index;
-                }
-            }
-            uint8_t rgb[3] = {0, 0, 0};
-            parseColor(b, ctx, err, rgb);
-            int ss = 0;
-            const Json::Value* sn = b.get("sounds");
-            if (sn) {
-                auto it = (sn->isString() && sn->str.compare(0, 5, "eden:") == 0) ? sets.find(sn->str.substr(5)) : sets.end();
-                if (it == sets.end()) err(sn->offset, "%sunknown sound set \"%s\"", ctx, textOr(*sn));
-                else ss = it->second;
-            }
-            named[sid] = true;
-            st->names[sid] = "eden:" + idv->str;
-            byName[st->names[sid]] = sid;
-            BlockRow& row = st->rows[sid];
-            row.info = info;
-            memcpy(row.faces, faces, sizeof faces);
-            memcpy(row.color, rgb, 3);
-            row.soundSet = (uint8_t)ss;
-            row.paintArt = (uint8_t)art;
-            for (const char* key : {"bt", "tnt_map"}) {
-                const Json::Value* v = b.get(key);
-                if (v) deferred.push_back(Deferred{sid, ctxs, key, v});
-            }
-        }
-        for (const Deferred& d : deferred) {
-            const bool bt = !strcmp(d.key, "bt");
-            auto it = d.v->isString() ? byName.find(d.v->str) : byName.end();
-            if (bt && d.v->isNull()) st->rows[d.sid].hudMap = -1;
-            else if (it == byName.end()) err(d.v->offset, "%s\"%s\": unknown block \"%s\"", d.ctx.c_str(), d.key, textOr(*d.v));
-            else if (bt) st->rows[d.sid].hudMap = it->second;
-            else st->rows[d.sid].tntMap = it->second;
-        }
+        for (size_t n = 0; n < bv->arr.size(); ++n)
+            if (const Json::Value* idv = blockId(bv->arr[n], n, err)) readBlock(bv->arr[n], *idv, ids);
+        resolveLinks();
         std::string missing;
         for (int i = 0; i < STOCK_IDS; ++i)
-            if (!named[i]) missing += (missing.empty() ? "" : ", ") + std::to_string(i);
+            if (st->names[i].empty()) missing += (missing.empty() ? "" : ", ") + std::to_string(i);
         if (!missing.empty()) err(bv->offset, "stock ids without a block: %s", missing.c_str());
     }
 
-    // ---- aliases
-    const Json::Value* av = root.get("aliases");
-    if (av) {
-        if (!av->isObject()) err(av->offset, "\"aliases\" must be an object");
-        else for (const auto& m : av->obj) {
+    void readBlock(const Json::Value& b, const Json::Value& idv, std::set<std::string>& ids) {
+        const std::string ctxs = "block \"" + idv.str + "\": ";
+        const char* ctx = ctxs.c_str();
+        for (const Json::Member& k : b.obj) unknownKey(k, kBlockKeys, ctx, true, err);
+        if (!ids.insert(idv.str).second) { err(idv.offset, "%sduplicate block id", ctx); return; }
+        const Json::Value* sidv = b.get("stock_id");
+        bool ok;
+        const int sid = (int)intIn(sidv, 0, STOCK_IDS - 1, &ok);
+        if (!ok) { err(offsetOf(sidv, b), "%s\"stock_id\" must be 0..127", ctx); return; }
+        if (!st->names[sid].empty()) { err(sidv->offset, "%sstock_id %d is already \"%s\"", ctx, sid, st->names[sid].c_str()); return; }
+        knownKind(b, ctx, err);
+        int info = IS_NOTSOLID, art = 0;
+        std::set<std::string> traits;
+        parseTraits(b.get("traits"), ctx, err, true, &info, &art, &traits);
+        parseFlags(b.get("flags"), ctx, &info);
+        parseArtSites(b.get("paint_art_sites"), ctx, traits.count("paint_art") != 0, &art);
+        int faces[6] = {0, 0, 0, 0, 0, 0};
+        if (const Json::Value* fv = b.get("faces"))
+            parseFaces(*fv, ctx, (info & IS_ATLAS2) ? 2 : 1, err, faces, [&](const std::string& s, int* face, int* atlas) {
+                auto it = tiles.find(s.compare(0, 5, "eden:") == 0 ? s.substr(5) : s);
+                if (it == tiles.end()) return false;
+                *face = it->second.index;
+                *atlas = it->second.atlas;
+                return true;
+            });
+        BlockRow& row = st->rows[sid];
+        parseColor(b, ctx, err, row.color);
+        if (const Json::Value* sn = b.get("sounds")) {
+            auto it = (sn->isString() && sn->str.compare(0, 5, "eden:") == 0) ? sets.find(sn->str.substr(5)) : sets.end();
+            if (it == sets.end()) err(sn->offset, "%sunknown sound set \"%s\"", ctx, textOr(*sn));
+            else row.soundSet = (uint8_t)it->second;
+        }
+        row.info = info;
+        memcpy(row.faces, faces, sizeof faces);
+        row.paintArt = (uint8_t)art;
+        st->names[sid] = "eden:" + idv.str;
+        byName[st->names[sid]] = sid;
+        for (const char* key : {"bt", "tnt_map"})
+            if (const Json::Value* v = b.get(key)) links.push_back(Link{sid, ctxs, key, v});
+    }
+
+    void parseFlags(const Json::Value* fl, const char* ctx, int* info) {
+        if (!fl) return;
+        if (!fl->isArray()) { err(fl->offset, "%s\"flags\" must be an array of names", ctx); return; }
+        for (const Json::Value& f : fl->arr) {
+            const NameBits* nb = f.isString() ? findBits(kFlags, f.str) : NULL;
+            if (!nb) err(f.offset, "%sunknown flag \"%s\"", ctx, textOr(f));
+            else if (*info & nb->bits) err(f.offset, "%sflag \"%s\" listed twice", ctx, f.str.c_str());
+            else *info |= nb->bits;
+        }
+    }
+
+    void parseArtSites(const Json::Value* sites, const char* ctx, bool hasTrait, int* art) {
+        if (!sites) return;
+        if (hasTrait) { err(sites->offset, "%s\"paint_art_sites\" and the \"paint_art\" trait together", ctx); return; }
+        if (!sites->isArray()) { err(sites->offset, "%s\"paint_art_sites\" must be an array of site names", ctx); return; }
+        for (const Json::Value& s : sites->arr) {
+            const int bit = s.isString() ? indexOf(kSites, s.str) : -1;
+            if (bit < 0) err(s.offset, "%sunknown paint art site \"%s\"", ctx, textOr(s));
+            else if (*art & (1 << bit)) err(s.offset, "%spaint art site \"%s\" listed twice", ctx, s.str.c_str());
+            else *art |= 1 << bit;
+        }
+    }
+
+    void resolveLinks() {
+        for (const Link& d : links) {
+            const bool bt = !strcmp(d.key, "bt");
+            int* to = bt ? &st->rows[d.sid].hudMap : &st->rows[d.sid].tntMap;
+            auto it = d.v->isString() ? byName.find(d.v->str) : byName.end();
+            if (bt && d.v->isNull()) *to = -1;
+            else if (it == byName.end()) err(d.v->offset, "%s\"%s\": unknown block \"%s\"", d.ctx.c_str(), d.key, textOr(*d.v));
+            else *to = it->second;
+        }
+    }
+
+    void readAliases() {
+        const Json::Value* av = root.get("aliases");
+        if (!av) return;
+        if (!av->isObject()) { err(av->offset, "\"aliases\" must be an object"); return; }
+        for (const Json::Member& m : av->obj) {
+            if (!entryNameOk("alias", m, err)) continue;
             auto it = m.second.isString() ? byName.find(m.second.str) : byName.end();
-            if (!localOk(m.first)) err(m.second.offset, "alias \"%s\": the name must match [a-z0-9_]{1,24}", m.first.c_str());
-            else if (it == byName.end()) err(m.second.offset, "alias \"%s\": unknown block \"%s\"", m.first.c_str(), textOr(m.second));
+            if (it == byName.end()) err(m.second.offset, "alias \"%s\": unknown block \"%s\"", m.first.c_str(), textOr(m.second));
             else st->aliases.push_back(std::make_pair(m.first, it->second));
         }
     }
 
-    // ---- picker pages
-    const Json::Value* pv = root.get("picker_pages");
-    if (!pv) err(root.offset, "missing \"picker_pages\"");
-    else if (!pv->isArray() || pv->arr.size() != 2) err(pv->offset, "\"picker_pages\" must be an array of the 2 stock pages");
-    else for (int page = 0; page < 2; ++page) {
-        const Json::Value& cells = pv->arr[page];
-        if (!cells.isArray() || (int)cells.arr.size() != kPageCells[page]) {
-            err(cells.offset, "picker page %d must have %d cells (the stock grid)", page, kPageCells[page]);
-            continue;
-        }
-        for (const Json::Value& c : cells.arr) {
-            auto it = c.isString() ? byName.find(c.str) : byName.end();
-            if (c.isString() && c.str == "tool:sign") st->pages[page].push_back(HUD_TOOL_SIGN);
-            else if (c.isString() && c.str == "tool:cmd") st->pages[page].push_back(HUD_TOOL_CMD);
-            else if (it != byName.end()) st->pages[page].push_back(it->second);
-            else err(c.offset, "picker page %d: unknown block \"%s\"", page, textOr(c));
+    void readPickerPages() {
+        const Json::Value* pv = root.get("picker_pages");
+        if (!pv) { err(root.offset, "missing \"picker_pages\""); return; }
+        if (!pv->isArray() || pv->arr.size() != 2) { err(pv->offset, "\"picker_pages\" must be an array of the 2 stock pages"); return; }
+        for (int page = 0; page < 2; ++page) {
+            const Json::Value& cells = pv->arr[page];
+            if (!cells.isArray() || (int)cells.arr.size() != kPageCells[page]) {
+                err(cells.offset, "picker page %d must have %d cells (the stock grid)", page, kPageCells[page]);
+                continue;
+            }
+            for (const Json::Value& c : cells.arr) {
+                auto it = c.isString() ? byName.find(c.str) : byName.end();
+                if (c.isString() && c.str == "tool:sign") st->pages[page].push_back(HUD_TOOL_SIGN);
+                else if (c.isString() && c.str == "tool:cmd") st->pages[page].push_back(HUD_TOOL_CMD);
+                else if (it != byName.end()) st->pages[page].push_back(it->second);
+                else err(c.offset, "picker page %d: unknown block \"%s\"", page, textOr(c));
+            }
         }
     }
+};
 
+}  // namespace
+
+Stock* compileStock(const char* data, size_t len, const char* label, std::vector<std::string>* errors) {
+    std::vector<std::string> local;
+    std::vector<std::string>* out = errors ? errors : &local;
+    out->clear();
+    Errors err{label, out};
+    Json::Value root;
+    if (!parseRoot(data, len, err, &root)) return NULL;
+    for (const Json::Member& m : root.obj) unknownKey(m, kTopKeys, "", true, err);
+    parseHeader(root, err, NULL);
+    Stock* st = new Stock();
+    StockCompiler c{root, err, st, {}, {}, {}, {}};
+    c.readTiles();
+    c.readSoundSets();
+    c.readBlocks();
+    c.readAliases();
+    c.readPickerPages();
     if (err.count()) { delete st; return NULL; }
     return st;
 }
@@ -526,21 +598,7 @@ std::string g_stockPath;
 
 const std::string& stockPath() { return g_stockPath; }
 
-bool readPackFile(const std::string& path, std::string* out) {
-    out->clear();
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    char buf[65536];
-    size_t n;
-    // One byte past the cap is enough for Json::parse to refuse it with its own message.
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
-        out->append(buf, n);
-        if (out->size() > Json::kMaxBytes) { out->resize(Json::kMaxBytes + 1); break; }
-    }
-    const bool ok = !ferror(f);
-    fclose(f);
-    return ok;
-}
+bool readPackFile(const std::string& path, std::string* out) { return readCapped(path, Json::kMaxBytes, out); }
 
 bool loadStock(const std::string& bundleRoot, std::vector<std::string>* errors) {
     std::vector<std::string> local;
@@ -573,20 +631,7 @@ namespace {
 // One script file, read whole under the loader's caps. False + `why` (the text after `script "x": `) for what
 // compileMod refuses a pack for. Shared by compileMod and rereadScripts (K.8-7).
 bool readScriptFile(const std::string& dir, const std::string& p, std::string* bytes, std::string* why) {
-    bytes->clear();
-    FILE* f = fopen((dir + "/" + p).c_str(), "rb");
-    bool readOk = f != NULL;
-    if (f) {
-        char buf[65536];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
-            bytes->append(buf, n);
-            if (bytes->size() > SCRIPT_MAX_BYTES) break;
-        }
-        readOk = !ferror(f);
-        fclose(f);
-    }
-    if (!readOk) { *why = "cannot read it"; return false; }
+    if (!readCapped(dir + "/" + p, SCRIPT_MAX_BYTES, bytes)) { *why = "cannot read it"; return false; }
     if (bytes->size() > SCRIPT_MAX_BYTES) { *why = "larger than 256 KiB"; return false; }
     if (!bytes->empty() && (*bytes)[0] == 0x1b) { *why = "precompiled Lua (only source scripts load)"; return false; }
     return true;
@@ -597,7 +642,6 @@ const char* const kModTileKeys[] = {"png", "unpainted"};
 const char* const kModBlockKeys[] = {"id", "kind", "traits", "faces", "color", "sounds", "fallback", "fallback_paint", "picker"};
 const char* const kStockOnlyBlockKeys[] = {"stock_id", "flags", "paint_art_sites", "bt", "tnt_map"};
 const char* const kSettingTypes[] = {"heading", "toggle", "slider", "choice", "text"};
-const char* const kReservedIds[] = {"eden", "emod"};
 enum { PNG_MAX_BYTES = 1 << 20, DEPS_MAX = 32 };
 
 // K.3 (mod-manager plan M3): a "requires" entry `<id>` or `<id>>=<version>` (version: digits and dots).
@@ -651,39 +695,331 @@ bool pngSize(const std::string& b, int* w, int* h) {
 }
 
 // A tile's or icon's PNG (`rel` is the pack-relative path value): read under PNG_MAX_BYTES, hashed
-// (the path and its NUL, then the bytes) whatever it holds, then checked to be px x px and decoded.
-// NULL and a "<what> "<nm>": ..." line on any failure.
-EdenImage* loadPackPng(const std::string& dir, const Json::Value& rel, const char* what, const char* nm, int px,
-                       const char* sizeRule, emod::Sha256& sha, Errors& err) {
+// (the path and its NUL, then the bytes) whatever it holds, then checked to be px x px and decoded into
+// `rgba`. False and a "<what> "<nm>": ..." line on any failure.
+bool loadPackPng(const std::string& dir, const Json::Value& rel, const char* what, const char* nm, int px,
+                 const char* sizeRule, emod::Sha256& sha, Errors& err, std::vector<uint8_t>* rgba) {
     const char* pp = rel.str.c_str();
     std::string bytes;
-    FILE* f = fopen((dir + "/" + rel.str).c_str(), "rb");
-    bool readOk = f != NULL;
-    if (f) {
-        char buf[65536];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
-            bytes.append(buf, n);
-            if (bytes.size() > PNG_MAX_BYTES) break;
-        }
-        readOk = !ferror(f);
-        fclose(f);
-    }
-    if (!readOk) { err(rel.offset, "%s \"%s\": cannot read \"%s\"", what, nm, pp); return NULL; }
+    if (!readCapped(dir + "/" + rel.str, PNG_MAX_BYTES, &bytes)) { err(rel.offset, "%s \"%s\": cannot read \"%s\"", what, nm, pp); return false; }
     sha.update(rel.str.data(), rel.str.size() + 1);
     sha.update(bytes.data(), bytes.size());
-    if (bytes.size() > PNG_MAX_BYTES) { err(rel.offset, "%s \"%s\": \"%s\" is larger than 1 MiB", what, nm, pp); return NULL; }
+    if (bytes.size() > PNG_MAX_BYTES) { err(rel.offset, "%s \"%s\": \"%s\" is larger than 1 MiB", what, nm, pp); return false; }
     int w = 0, h = 0;
-    if (!pngSize(bytes, &w, &h)) { err(rel.offset, "%s \"%s\": \"%s\" is not a PNG", what, nm, pp); return NULL; }
-    if (w != px || h != px) { err(rel.offset, "%s \"%s\": \"%s\" is %dx%d (%s)", what, nm, pp, w, h, sizeRule); return NULL; }
+    if (!pngSize(bytes, &w, &h)) { err(rel.offset, "%s \"%s\": \"%s\" is not a PNG", what, nm, pp); return false; }
+    if (w != px || h != px) { err(rel.offset, "%s \"%s\": \"%s\" is %dx%d (%s)", what, nm, pp, w, h, sizeRule); return false; }
     EdenImage* img = eden_image_decode(bytes.data(), bytes.size());
-    if (!img || img->width != px || img->height != px) {
-        eden_image_free(img);
-        err(rel.offset, "%s \"%s\": \"%s\" does not decode", what, nm, pp);
-        return NULL;
-    }
-    return img;
+    const bool good = img && img->width == px && img->height == px;
+    if (good) rgba->assign(img->rgba, img->rgba + px * px * 4);
+    else err(rel.offset, "%s \"%s\": \"%s\" does not decode", what, nm, pp);
+    eden_image_free(img);
+    return good;
 }
+
+// ---- A mod pack: the top-level rules (an error refuses the pack), then one function per section, run in
+// compileMod's order (an error skips the entry).
+struct ModCompiler {
+    const Json::Value& root;
+    const std::string& dir;
+    Errors& err;
+    emod::Sha256& sha;
+    ModPack* pk;
+    std::map<std::string, int> tiles;   // name -> pk->tiles index
+
+    // "requires" and "conflicts". A bad list refuses the pack: loading it without its dependency would be the
+    // failure the list exists to prevent.
+    void readDeps(const char* k, bool req, std::vector<ModRequire>* out) {
+        const Json::Value* v = root.get(k);
+        if (!v) return;
+        if (!v->isArray()) { err(v->offset, "\"%s\" must be an array of pack ids", k); return; }
+        if (v->arr.size() > DEPS_MAX) { err(v->offset, "\"%s\" has %zu entries (at most %d)", k, v->arr.size(), (int)DEPS_MAX); return; }
+        for (const Json::Value& e : v->arr) {
+            ModRequire r;
+            if (!e.isString() || !(req ? parseRequire(e.str, &r) : localOk(e.str))) {
+                err(e.offset, req ? "\"requires\" entry \"%s\": must be <id> or <id>>=<version> (digits and dots)"
+                                  : "\"conflicts\" entry \"%s\": must be a pack id", textOr(e));
+                continue;
+            }
+            if (!req) r.id = e.str;
+            if (!pk->id.empty() && r.id == pk->id) { err(e.offset, "\"%s\" names the pack itself", k); continue; }
+            out->push_back(r);
+        }
+    }
+
+    // Lua sources, read whole now. A bad entry refuses the pack (its other scripts would run without it).
+    void readScripts() {
+        const Json::Value* sv = root.get("scripts");
+        if (!sv) return;
+        if (!sv->isArray()) { err(sv->offset, "\"scripts\" must be an array of paths"); return; }
+        if (sv->arr.size() > SCRIPTS_MAX) { err(sv->offset, "\"scripts\" has %zu entries (at most %d)", sv->arr.size(), (int)SCRIPTS_MAX); return; }
+        size_t total = 0;
+        for (const Json::Value& e : sv->arr) {
+            const std::string& p = e.str;
+            if (!e.isString() || !relPathOk(p) || p.size() < 5 || p.compare(p.size() - 4, 4, ".lua") != 0) {
+                err(e.offset, "script \"%s\": must be a relative path inside the pack ending in .lua", textOr(e)); continue;
+            }
+            bool twice = false;
+            for (const ModScriptSrc& o : pk->scripts) twice |= o.path == p;
+            if (twice) { err(e.offset, "script \"%s\": listed twice", p.c_str()); continue; }
+            std::string bytes, why;
+            if (!readScriptFile(dir, p, &bytes, &why)) { err(e.offset, "script \"%s\": %s", p.c_str(), why.c_str()); continue; }
+            total += bytes.size();
+            pk->scripts.push_back(ModScriptSrc{p, bytes});
+        }
+        if (total > SCRIPTS_MAX_BYTES) err(sv->offset, "\"scripts\" add up to more than 1 MiB");
+    }
+
+    // The shapes of the sections read later. A pack with scripts may have no "blocks".
+    void checkTilesShape() {
+        const Json::Value* tv = root.get("tiles");
+        if (tv && !tv->isObject()) err(tv->offset, "\"tiles\" must be an object");
+    }
+    void checkSettingsShape() {
+        const Json::Value* stv = root.get("settings");
+        if (stv && !stv->isArray()) err(stv->offset, "\"settings\" must be an array of objects");
+        else if (stv && stv->arr.size() > SETTINGS_MAX) err(stv->offset, "\"settings\" has %zu entries (at most %d)", stv->arr.size(), (int)SETTINGS_MAX);
+    }
+    void checkBlocksShape() {
+        const Json::Value* bv = root.get("blocks");
+        if (bv) blockListOk(*bv, err);
+        else if (!root.get("scripts")) err(root.offset, "missing \"blocks\"");
+    }
+
+    // A 32x32 PNG each, and an optional unpainted twin (another tile of this pack).
+    void readTiles() {
+        const Json::Value* tv = root.get("tiles");
+        if (!tv) return;
+        for (const Json::Member& m : tv->obj) {
+            if (!namedObjectOk("tile", m, err)) continue;
+            const char* nm = m.first.c_str();
+            const std::string ctx = "tile \"" + m.first + "\": ";
+            for (const Json::Member& k : m.second.obj) unknownKey(k, kModTileKeys, ctx.c_str(), false, err);
+            const Json::Value* png = m.second.get("png");
+            if (!png) { err(m.second.offset, "tile \"%s\": missing \"png\"", nm); continue; }
+            if (!png->isString() || !relPathOk(png->str)) { err(png->offset, "tile \"%s\": \"png\" must be a relative path inside the pack", nm); continue; }
+            ModTileSrc src;
+            if (!loadPackPng(dir, *png, "tile", nm, TILE_PX, "a tile is 32x32", sha, err, &src.rgba)) continue;
+            src.name = m.first;
+            src.twin = -1;
+            tiles[m.first] = (int)pk->tiles.size();
+            pk->tiles.push_back(src);
+        }
+        std::set<std::string> badTwin;
+        for (const Json::Member& m : tv->obj) {
+            auto it = tiles.find(m.first);
+            const Json::Value* u = it == tiles.end() ? NULL : m.second.get("unpainted");
+            if (!u) continue;
+            auto tw = u->isString() ? tiles.find(u->str) : tiles.end();
+            if (tw == tiles.end()) { err(u->offset, "tile \"%s\": unknown unpainted tile \"%s\"", m.first.c_str(), textOr(*u)); badTwin.insert(m.first); }
+            else pk->tiles[it->second].twin = tw->second;
+        }
+        for (const std::string& b : badTwin) tiles.erase(b);   // the tile is unusable: its blocks say "unknown tile"
+    }
+
+    // The pack's own icons, 64x64. A bad one is skipped with a line.
+    void readIcons() {
+        const Json::Value* iv = root.get("icons");
+        if (!iv) return;
+        if (!iv->isObject()) { err(iv->offset, "\"icons\" must be an object of name -> png path"); return; }
+        for (const Json::Member& m : iv->obj) {
+            if (!entryNameOk("icon", m, err)) continue;
+            const Json::Value& e = m.second;
+            const char* nm = m.first.c_str();
+            if (!e.isString() || !relPathOk(e.str)) { err(e.offset, "icon \"%s\": must be a relative path inside the pack", nm); continue; }
+            if (pk->icons.size() >= (size_t)ICONS_PER_PACK) { err(e.offset, "icon \"%s\": a pack has at most %d icons (skipped)", nm, (int)ICONS_PER_PACK); continue; }
+            ModIconSrc src;
+            if (!loadPackPng(dir, e, "icon", nm, ICON_PX, "an icon is 64x64", sha, err, &src.rgba)) continue;
+            src.name = m.first;
+            pk->icons.push_back(src);
+        }
+    }
+
+    void readBlocks() {
+        const Json::Value* bv = root.get("blocks");
+        if (!bv) return;
+        pk->blocksInFile = bv->arr.size();
+        std::set<std::string> ids;
+        for (size_t n = 0; n < bv->arr.size(); ++n)
+            if (const Json::Value* idv = blockId(bv->arr[n], n, err)) readBlock(bv->arr[n], *idv, ids);
+    }
+
+    void readBlock(const Json::Value& b, const Json::Value& idv, std::set<std::string>& ids) {
+        const std::string ctxs = "block \"" + idv.str + "\": ";
+        const char* ctx = ctxs.c_str();
+        const size_t before = err.count();
+        size_t warnings = 0;
+        for (const Json::Member& k : b.obj) {
+            if (indexOf(kStockOnlyBlockKeys, k.first) >= 0) err(k.second.offset, "%s\"%s\" is for the stock pack only", ctx, k.first.c_str());
+            else warnings += unknownKey(k, kModBlockKeys, ctx, false, err);
+        }
+        if (!ids.insert(idv.str).second) { err(idv.offset, "%sduplicate block id", ctx); return; }
+        const Json::Value* kind = knownKind(b, ctx, err);
+        if (kind && kind->str != "cube") err(kind->offset, "%skind \"%s\" is for the stock pack only (a mod block is \"cube\")", ctx, kind->str.c_str());
+        ModBlockSrc mb;
+        mb.id = idv.str;
+        int art = 0;
+        mb.info = IS_NOTSOLID;
+        std::set<std::string> traits;
+        parseTraits(b.get("traits"), ctx, err, false, &mb.info, &art, &traits);
+        mb.paintArt = (uint8_t)art;
+        readFaces(b, ctx, &mb);
+        parseColor(b, ctx, err, mb.color);
+        readSounds(b, ctx, &mb);
+        readFallback(b, ctx, &mb);
+        mb.picker = true;
+        if (const Json::Value* pv = b.get("picker")) {
+            if (!pv->isBool()) err(pv->offset, "%s\"picker\" must be true or false", ctx);
+            else mb.picker = pv->b;
+        }
+        if (err.count() - before == warnings) pk->blocks.push_back(mb);   // else an error: the block is skipped
+    }
+
+    void readFaces(const Json::Value& b, const char* ctx, ModBlockSrc* mb) {
+        for (ModFace& f : mb->faces) f = ModFace{0, -1};
+        const Json::Value* fv = b.get("faces");
+        if (!fv) { err(b.offset, "%smissing \"faces\"", ctx); return; }
+        const std::string own = pk->id + ":";
+        parseFaces(*fv, ctx, (mb->info & IS_ATLAS2) ? 2 : 1, err, mb->faces, [&](const std::string& s, ModFace* face, int* atlas) {
+            *face = ModFace{0, -1};
+            if (s.compare(0, 5, "eden:") == 0) return edenTile(s.substr(5), atlas, &face->eden);
+            auto it = tiles.find(s.compare(0, own.size(), own) == 0 ? s.substr(own.size()) : s);
+            if (it == tiles.end()) return false;
+            face->local = it->second;   // a pack tile goes into whichever atlas its block draws from
+            return true;
+        });
+    }
+
+    void readSounds(const Json::Value& b, const char* ctx, ModBlockSrc* mb) {
+        mb->soundSet = 0;
+        const Json::Value* sn = b.get("sounds");
+        if (!sn) return;
+        for (int i = 0; sn->isString() && i < blockSoundSetCount; ++i)
+            if (sn->str == blockSoundSets[i].name) { mb->soundSet = (uint8_t)i; return; }
+        err(sn->offset, "%sunknown sound set \"%s\"", ctx, textOr(*sn));
+    }
+
+    void readFallback(const Json::Value& b, const char* ctx, ModBlockSrc* mb) {
+        mb->fallbackType = mb->fallbackPaint = 0;
+        const Json::Value* fb = b.get("fallback");
+        if (!fb) err(b.offset, "%smissing \"fallback\"", ctx);
+        else {
+            const int t = fb->isString() && fb->str.compare(0, 5, "eden:") == 0 ? BlockRegistry::stockByName(fb->str) : -1;
+            if (!(t >= 1 && t <= STOCK_BLOCK_MAX && !(t >= 66 && t <= 70) && !(t >= 75 && t <= 80)))
+                err(fb->offset, "%s\"fallback\" must name a placeable stock block (\"eden:...\"; not air, a door or portal half, or custom)", ctx);
+            else mb->fallbackType = (uint8_t)t;
+        }
+        if (const Json::Value* fp = b.get("fallback_paint")) {
+            bool ok;
+            mb->fallbackPaint = (uint8_t)intIn(fp, 0, 54, &ok);
+            if (!ok) err(fp->offset, "%s\"fallback_paint\" must be 0..54", ctx);
+        }
+    }
+
+    // An error skips that setting; an unknown type or key is a warning.
+    void readSettings() {
+        const Json::Value* stv = root.get("settings");
+        if (!stv) return;
+        std::set<std::string> ids;
+        for (size_t n = 0; n < stv->arr.size(); ++n) {
+            ModSetting s;
+            if (readSetting(stv->arr[n], n, ids, &s)) pk->settings.push_back(s);
+        }
+    }
+
+    bool readSetting(const Json::Value& e, size_t n, std::set<std::string>& ids, ModSetting* s) {
+        std::string ctxs = "setting #" + std::to_string(n);
+        const char* ctx = ctxs.c_str();
+        if (!e.isObject()) { err(e.offset, "%s: must be an object", ctx); return false; }
+        const Json::Value* tyv = e.get("type");
+        if (!(tyv && tyv->isString())) { err(offsetOf(tyv, e), "%s: \"type\" must be a string", ctx); return false; }
+        if (indexOf(kSettingTypes, tyv->str) < 0) { err(tyv->offset, "warning: %s: unknown type \"%s\" (ignored)", ctx, tyv->str.c_str()); return false; }
+        s->type = tyv->str;
+        const bool heading = s->type == "heading";
+        const Json::Value* idv = e.get("id");
+        if (!heading) {
+            if (!(idv && idv->isString() && localOk(idv->str))) { err(offsetOf(idv, e), "%s: \"id\" must match [a-z0-9_]{1,24}", ctx); return false; }
+            s->id = idv->str;
+            ctxs = "setting \"" + s->id + "\"";
+            ctx = ctxs.c_str();
+        }
+        for (const Json::Member& k : e.obj)
+            if (!settingTakes(s->type, k.first)) err(k.second.offset, "warning: %s: unknown key \"%s\" (ignored)", ctx, k.first.c_str());
+        if (!heading && !ids.insert(s->id).second) { err(idv->offset, "%s: duplicate id", ctx); return false; }
+        const Json::Value* lv = e.get("label");
+        if (!(lv && lv->isString() && lv->str.size() >= 1 && lv->str.size() <= 40)) { err(offsetOf(lv, e), "%s: \"label\" must be 1 to 40 bytes", ctx); return false; }
+        s->label = lv->str;
+        if (heading) return true;
+        if (const Json::Value* hv = e.get("hint")) {
+            if (!(hv->isString() && hv->str.size() <= 120)) { err(hv->offset, "%s: \"hint\" must be at most 120 bytes", ctx); return false; }
+            s->hint = hv->str;
+        }
+        if (s->type == "toggle") return readToggle(e, ctx, s);
+        if (s->type == "slider") return readSlider(e, ctx, s);
+        if (s->type == "choice") return readChoice(e, ctx, s);
+        return readText(e, ctx, s);
+    }
+
+    static bool settingTakes(const std::string& type, const std::string& key) {
+        if (key == "type" || key == "label") return true;
+        if (type == "heading") return false;
+        if (key == "id" || key == "hint" || key == "default") return true;
+        if (type == "slider") return key == "min" || key == "max" || key == "step";
+        return (type == "choice" && key == "options") || (type == "text" && key == "max");
+    }
+
+    bool readToggle(const Json::Value& e, const char* ctx, ModSetting* s) {
+        const Json::Value* dv = e.get("default");
+        if (!(dv && dv->isBool())) { err(offsetOf(dv, e), "%s: \"default\" must be true or false", ctx); return false; }
+        s->defBool = dv->b;
+        return true;
+    }
+
+    bool readSlider(const Json::Value& e, const char* ctx, ModSetting* s) {
+        const Json::Value* mn = e.get("min");
+        const Json::Value* mx = e.get("max");
+        const Json::Value* st = e.get("step");
+        const Json::Value* dv = e.get("default");
+        if (!(mn && mn->isNumber() && mx && mx->isNumber() && mn->num < mx->num)) { err(offsetOf(mn, e), "%s: \"min\" and \"max\" must be numbers with min below max", ctx); return false; }
+        if (!(st && st->isNumber() && st->num > 0)) { err(offsetOf(st, e), "%s: \"step\" must be a number above 0", ctx); return false; }
+        if ((mx->num - mn->num) / st->num > 1000) { err(st->offset, "%s: more than 1000 steps from min to max", ctx); return false; }
+        s->min = mn->num; s->max = mx->num; s->step = st->num;
+        const double q = dv && dv->isNumber() ? (dv->num - s->min) / s->step : -1;
+        if (!(dv && dv->isNumber() && dv->num >= s->min && dv->num <= s->max && (dv->num == s->max || fabs(q - floor(q + 0.5)) <= 1e-6))) {
+            err(offsetOf(dv, e), "%s: \"default\" must be a number from min to max on a step", ctx);
+            return false;
+        }
+        s->defNum = dv->num;
+        return true;
+    }
+
+    bool readChoice(const Json::Value& e, const char* ctx, ModSetting* s) {
+        const Json::Value* ov = e.get("options");
+        const Json::Value* dv = e.get("default");
+        bool ok = ov && ov->isArray() && ov->arr.size() >= 2 && ov->arr.size() <= 8;
+        std::set<std::string> seen;
+        if (ok) for (const Json::Value& o : ov->arr) {
+            ok = ok && o.isString() && o.str.size() >= 1 && o.str.size() <= 24 && seen.insert(o.str).second;
+            s->options.push_back(o.str);
+        }
+        if (!ok) { err(offsetOf(ov, e), "%s: \"options\" must be 2 to 8 different strings of 1 to 24 bytes", ctx); return false; }
+        if (!(dv && dv->isString() && seen.count(dv->str))) { err(offsetOf(dv, e), "%s: \"default\" must be one of the options", ctx); return false; }
+        s->defText = dv->str;
+        return true;
+    }
+
+    bool readText(const Json::Value& e, const char* ctx, ModSetting* s) {
+        const Json::Value* mv = e.get("max");
+        const Json::Value* dv = e.get("default");
+        bool ok;
+        s->maxLen = (int)intIn(mv, 1, 64, &ok);
+        if (!ok) { err(offsetOf(mv, e), "%s: \"max\" must be a whole number from 1 to 64", ctx); return false; }
+        bool printable = dv && dv->isString();
+        if (printable) for (unsigned char c : dv->str) if (c < 0x20 || c == 0x7f) printable = false;
+        if (!(printable && dv->str.size() <= (size_t)s->maxLen)) { err(offsetOf(dv, e), "%s: \"default\" must be printable text of at most max bytes", ctx); return false; }
+        s->defText = dv->str;
+        return true;
+    }
+};
 
 }  // namespace
 
@@ -698,7 +1034,8 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
     pk->icons.clear();
     pk->blocksInFile = 0;
     pk->refused = true;
-    // K.3 (plan M5): the content hash: pack.json's bytes, then each readable tile PNG's bytes in file order.
+    // The content hash: pack.json's bytes, then in file order each readable tile PNG, each script, each readable
+    // icon PNG (path + NUL + bytes). A refused pack's covers what was read.
     emod::Sha256 sha;
     sha.update(data, len);
     struct HashOut {
@@ -707,320 +1044,28 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
     } hashOut{sha, pk->hash};
     Errors err{label.c_str(), &pk->lines};
     Json::Value root;
-    Json::Error je;
-    if (!Json::parse(data, len, &root, &je)) { err(je.offset, "JSON: %s", je.message.c_str()); return false; }
-    if (!root.isObject()) { err(root.offset, "pack.json must be an object"); return false; }
-    bool top = true;   // no top-level error so far
-    for (const auto& m : root.obj)
-        if (indexOf(kModTopKeys, m.first) < 0) err(m.second.offset, "warning: unknown key \"%s\" (ignored)", m.first.c_str());
-    bool ok;
-    const Json::Value* fmt = root.get("format");
-    if (!fmt) { err(root.offset, "missing \"format\""); top = false; }
-    else { intIn(fmt, 1, 1, &ok); if (!ok) { err(fmt->offset, "\"format\" must be 1 (this build reads format 1)"); top = false; } }
-    const Json::Value* pid = root.get("id");
-    if (!pid) { err(root.offset, "missing \"id\""); top = false; }
-    else if (!pid->isString() || !localOk(pid->str)) { err(pid->offset, "\"id\" must match [a-z0-9_]{1,24}"); top = false; }
-    else if (indexOf(kReservedIds, pid->str) >= 0) { err(pid->offset, "the id \"%s\" is reserved", pid->str.c_str()); top = false; }
-    else pk->id = pid->str;
-    for (const char* k : {"name", "version"}) {
-        const Json::Value* v = root.get(k);
-        if (v && !v->isString()) { err(v->offset, "\"%s\" must be a string", k); top = false; }
-        else if (v) (k[0] == 'n' ? pk->name : pk->version) = v->str;
-    }
-    // K.3: dependencies. A bad list refuses the pack (a top-level error): loading it without its
-    // dependency would be the failure the list exists to prevent.
-    for (const char* k : {"requires", "conflicts"}) {
-        const Json::Value* v = root.get(k);
-        if (!v) continue;
-        if (!v->isArray()) { err(v->offset, "\"%s\" must be an array of pack ids", k); top = false; continue; }
-        if (v->arr.size() > DEPS_MAX) { err(v->offset, "\"%s\" has %zu entries (at most %d)", k, v->arr.size(), (int)DEPS_MAX); top = false; continue; }
-        for (const Json::Value& e : v->arr) {
-            ModRequire r;
-            const bool req = k[0] == 'r';
-            if (!e.isString() || !(req ? parseRequire(e.str, &r) : localOk(e.str))) {
-                err(e.offset, req ? "\"requires\" entry \"%s\": must be <id> or <id>>=<version> (digits and dots)"
-                                  : "\"conflicts\" entry \"%s\": must be a pack id", textOr(e));
-                top = false;
-                continue;
-            }
-            if (!req) r.id = e.str;
-            if (!pk->id.empty() && r.id == pk->id) { err(e.offset, "\"%s\" names the pack itself", k); top = false; continue; }
-            (req ? pk->needs : pk->conflicts).push_back(r);
-        }
-    }
-    const Json::Value* tv = root.get("tiles");
-    if (tv && !tv->isObject()) { err(tv->offset, "\"tiles\" must be an object"); top = false; }
-    // K.4 (mod-scripting plan S2): Lua sources, read whole now. A bad entry refuses the pack (its other
-    // scripts would run without it). A pack with scripts may have no "blocks".
-    const Json::Value* sv = root.get("scripts");
-    if (sv) {
-        size_t total = 0;
-        if (!sv->isArray()) { err(sv->offset, "\"scripts\" must be an array of paths"); top = false; }
-        else if (sv->arr.size() > SCRIPTS_MAX) { err(sv->offset, "\"scripts\" has %zu entries (at most %d)", sv->arr.size(), (int)SCRIPTS_MAX); top = false; }
-        else for (const Json::Value& e : sv->arr) {
-            const std::string& p = e.str;
-            if (!e.isString() || !relPathOk(p) || p.size() < 5 || p.compare(p.size() - 4, 4, ".lua") != 0) {
-                err(e.offset, "script \"%s\": must be a relative path inside the pack ending in .lua", textOr(e)); top = false; continue;
-            }
-            bool twice = false;
-            for (const ModScriptSrc& o : pk->scripts) twice |= o.path == p;
-            if (twice) { err(e.offset, "script \"%s\": listed twice", p.c_str()); top = false; continue; }
-            std::string bytes, why;
-            if (!readScriptFile(dir, p, &bytes, &why)) { err(e.offset, "script \"%s\": %s", p.c_str(), why.c_str()); top = false; continue; }
-            total += bytes.size();
-            pk->scripts.push_back(ModScriptSrc{p, bytes});
-        }
-        if (total > SCRIPTS_MAX_BYTES) { err(sv->offset, "\"scripts\" add up to more than 1 MiB"); top = false; }
-    }
-    // K.7-2a (V14): the settings page's rows. The array is a top-level rule; each entry is checked below.
-    const Json::Value* stv = root.get("settings");
-    if (stv && !stv->isArray()) { err(stv->offset, "\"settings\" must be an array of objects"); top = false; }
-    else if (stv && stv->arr.size() > SETTINGS_MAX) { err(stv->offset, "\"settings\" has %zu entries (at most %d)", stv->arr.size(), (int)SETTINGS_MAX); top = false; }
-    const Json::Value* bv = root.get("blocks");
-    if (!bv) { if (!sv) { err(root.offset, "missing \"blocks\""); top = false; } }
-    else if (!bv->isArray()) { err(bv->offset, "\"blocks\" must be an array"); top = false; }
-    else if (bv->arr.size() > BLOCKS_MAX) { err(bv->offset, "\"blocks\" has %zu blocks (at most %d)", bv->arr.size(), (int)BLOCKS_MAX); top = false; }
-    if (!top) return false;
+    if (!parseRoot(data, len, err, &root)) return false;
+    for (const Json::Member& m : root.obj) unknownKey(m, kModTopKeys, "", false, err);
 
-    // ---- tiles: a 32x32 PNG each, and an optional unpainted twin (another tile of this pack)
-    std::map<std::string, int> tiles;   // name -> pack->tiles index
-    if (tv) {
-        for (const auto& m : tv->obj) {
-            const std::string& name = m.first;
-            const Json::Value& t = m.second;
-            const char* nm = name.c_str();
-            if (!localOk(name)) { err(t.offset, "tile \"%s\": the name must match [a-z0-9_]{1,24}", nm); continue; }
-            if (!t.isObject()) { err(t.offset, "tile \"%s\": must be an object", nm); continue; }
-            for (const auto& k : t.obj)
-                if (indexOf(kModTileKeys, k.first) < 0) err(k.second.offset, "warning: tile \"%s\": unknown key \"%s\" (ignored)", nm, k.first.c_str());
-            const Json::Value* png = t.get("png");
-            if (!png) { err(t.offset, "tile \"%s\": missing \"png\"", nm); continue; }
-            if (!png->isString() || !relPathOk(png->str)) { err(png->offset, "tile \"%s\": \"png\" must be a relative path inside the pack", nm); continue; }
-            EdenImage* img = loadPackPng(dir, *png, "tile", nm, TILE_PX, "a tile is 32x32", sha, err);
-            if (!img) continue;
-            ModTileSrc src;
-            src.name = name;
-            src.rgba.assign(img->rgba, img->rgba + TILE_PX * TILE_PX * 4);
-            src.twin = -1;
-            eden_image_free(img);
-            tiles[name] = (int)pk->tiles.size();
-            pk->tiles.push_back(src);
-        }
-        std::set<std::string> badTwin;
-        for (const auto& m : tv->obj) {
-            auto it = tiles.find(m.first);
-            if (it == tiles.end()) continue;
-            const Json::Value* u = m.second.get("unpainted");
-            if (!u) continue;
-            auto tw = u->isString() ? tiles.find(u->str) : tiles.end();
-            if (tw == tiles.end()) { err(u->offset, "tile \"%s\": unknown unpainted tile \"%s\"", m.first.c_str(), textOr(*u)); badTwin.insert(m.first); }
-            else pk->tiles[it->second].twin = tw->second;
-        }
-        for (const std::string& b : badTwin) tiles.erase(b);   // the tile is unusable: its blocks say "unknown tile"
-    }
+    ModCompiler c{root, dir, err, sha, pk, {}};
+    const size_t warnings = err.count();
+    parseHeader(root, err, pk);
+    c.readDeps("requires", true, &pk->needs);
+    c.readDeps("conflicts", false, &pk->conflicts);
+    c.checkTilesShape();
+    c.readScripts();
+    c.checkSettingsShape();
+    c.checkBlocksShape();
+    if (err.count() != warnings) return false;   // a top-level error
 
-    // ---- blocks
-    const std::string own = pk->id + ":";
-    std::set<std::string> ids;
-    // K.4: the scripts join the hash after the tiles (path + NUL + bytes, list order).
+    c.readTiles();
     for (const ModScriptSrc& sc : pk->scripts) {
         sha.update(sc.path.data(), sc.path.size() + 1);
         sha.update(sc.source.data(), sc.source.size());
     }
-    // K.7-3c (V13 step 2): the pack's own icons, 64x64, after the scripts in the hash. A bad one is skipped with a line.
-    if (const Json::Value* iv = root.get("icons")) {
-        if (!iv->isObject()) err(iv->offset, "\"icons\" must be an object of name -> png path");
-        else for (const auto& m : iv->obj) {
-            const std::string& name = m.first;
-            const Json::Value& e = m.second;
-            const char* nm = name.c_str();
-            if (!localOk(name)) { err(e.offset, "icon \"%s\": the name must match [a-z0-9_]{1,24}", nm); continue; }
-            if (!e.isString() || !relPathOk(e.str)) { err(e.offset, "icon \"%s\": must be a relative path inside the pack", nm); continue; }
-            if (pk->icons.size() >= (size_t)ICONS_PER_PACK) { err(e.offset, "icon \"%s\": a pack has at most %d icons (skipped)", nm, (int)ICONS_PER_PACK); continue; }
-            EdenImage* img = loadPackPng(dir, e, "icon", nm, ICON_PX, "an icon is 64x64", sha, err);
-            if (!img) continue;
-            ModIconSrc src;
-            src.name = name;
-            src.rgba.assign(img->rgba, img->rgba + ICON_PX * ICON_PX * 4);
-            eden_image_free(img);
-            pk->icons.push_back(src);
-        }
-    }
-    pk->blocksInFile = bv ? bv->arr.size() : 0;
-    for (size_t n = 0; n < pk->blocksInFile; ++n) {
-        const Json::Value& b = bv->arr[n];
-        if (!b.isObject()) { err(b.offset, "block #%zu: must be an object", n); continue; }
-        const Json::Value* idv = b.get("id");
-        if (!(idv && idv->isString() && blockIdOk(idv->str))) {
-            err(idv ? idv->offset : b.offset, "block #%zu: \"id\" must match [a-z0-9_/]{1,48}", n);
-            continue;
-        }
-        const std::string ctxs = "block \"" + idv->str + "\": ";
-        const char* ctx = ctxs.c_str();
-        const size_t before = err.count();
-        size_t warnings = 0;
-        for (const auto& k : b.obj) {
-            if (indexOf(kStockOnlyBlockKeys, k.first) >= 0) err(k.second.offset, "%s\"%s\" is for the stock pack only", ctx, k.first.c_str());
-            else if (indexOf(kModBlockKeys, k.first) < 0) { err(k.second.offset, "warning: %sunknown key \"%s\" (ignored)", ctx, k.first.c_str()); ++warnings; }
-        }
-        if (!ids.insert(idv->str).second) { err(idv->offset, "%sduplicate block id", ctx); continue; }
-        const Json::Value* kind = b.get("kind");
-        if (kind && (!kind->isString() || indexOf(kKinds, kind->str) < 0)) err(kind->offset, "%sunknown kind \"%s\"", ctx, textOr(*kind));
-        else if (kind && kind->str != "cube") err(kind->offset, "%skind \"%s\" is for the stock pack only (a mod block is \"cube\")", ctx, kind->str.c_str());
-        ModBlockSrc mb;
-        mb.id = idv->str;
-        int info = IS_NOTSOLID, art = 0;
-        std::set<std::string> seen;
-        parseTraits(b.get("traits"), ctx, err, false, &info, &art, &seen);
-        const int atlas = (info & IS_ATLAS2) ? 2 : 1;
-        for (ModFace& f : mb.faces) { f.eden = 0; f.local = -1; }
-        const Json::Value* fv = b.get("faces");
-        if (!fv) err(b.offset, "%smissing \"faces\"", ctx);
-        else {
-            for (const FaceSlot& w : faceSlots(*fv, ctx, err)) {
-                const Json::Value* v = fv->get(w.key);
-                ModFace face = {0, -1};
-                bool found = false;
-                if (v->isString() && v->str.compare(0, 5, "eden:") == 0) {
-                    int ta = 0, ti = 0;
-                    if ((found = edenTile(v->str.substr(5), &ta, &ti))) {
-                        if (ta != atlas) {
-                            err(v->offset, "%stile \"%s\" is in atlas %d but the block draws from atlas %d", ctx, v->str.c_str(), ta, atlas);
-                            continue;
-                        }
-                        face.eden = ti;
-                    }
-                } else if (v->isString()) {
-                    const std::string local = v->str.compare(0, own.size(), own) == 0 ? v->str.substr(own.size()) : v->str;
-                    auto it = tiles.find(local);
-                    if ((found = it != tiles.end())) face.local = it->second;
-                }
-                if (!found) { err(v->offset, "%sunknown tile \"%s\"", ctx, textOr(*v)); continue; }
-                for (int i = w.first; i < w.first + w.count; ++i) mb.faces[i] = face;
-            }
-        }
-        parseColor(b, ctx, err, mb.color);
-        mb.soundSet = 0;
-        const Json::Value* sn = b.get("sounds");
-        if (sn) {
-            int found = -1;
-            if (sn->isString())
-                for (int i = 0; i < blockSoundSetCount; ++i) if (sn->str == blockSoundSets[i].name) { found = i; break; }
-            if (found < 0) err(sn->offset, "%sunknown sound set \"%s\"", ctx, textOr(*sn));
-            else mb.soundSet = (uint8_t)found;
-        }
-        const Json::Value* fb = b.get("fallback");
-        if (!fb) err(b.offset, "%smissing \"fallback\"", ctx);
-        else {
-            const int t = fb->isString() && fb->str.compare(0, 5, "eden:") == 0 ? BlockRegistry::stockByName(fb->str) : -1;
-            if (!(t >= 1 && t <= STOCK_BLOCK_MAX && !(t >= 66 && t <= 70) && !(t >= 75 && t <= 80)))
-                err(fb->offset, "%s\"fallback\" must name a placeable stock block (\"eden:...\"; not air, a door or portal half, or custom)", ctx);
-            else mb.fallbackType = (uint8_t)t;
-        }
-        mb.fallbackPaint = 0;
-        const Json::Value* fp = b.get("fallback_paint");
-        if (fp) {
-            const int64_t p = intIn(fp, 0, 54, &ok);
-            if (!ok) err(fp->offset, "%s\"fallback_paint\" must be 0..54", ctx);
-            else mb.fallbackPaint = (uint8_t)p;
-        }
-        mb.picker = true;
-        const Json::Value* pv = b.get("picker");
-        if (pv) {
-            if (!pv->isBool()) err(pv->offset, "%s\"picker\" must be true or false", ctx);
-            else mb.picker = pv->b;
-        }
-        if (err.count() - before != warnings) continue;   // an error: the block is skipped
-        mb.info = info;
-        mb.paintArt = (uint8_t)art;
-        pk->blocks.push_back(mb);
-    }
-    // ---- settings (V14): an error skips that setting; an unknown type or key is a warning
-    if (stv) {
-        std::set<std::string> sids;
-        for (size_t n = 0; n < stv->arr.size(); ++n) {
-            const Json::Value& e = stv->arr[n];
-            char nb[32];
-            snprintf(nb, sizeof nb, "setting #%zu", n);
-            std::string ctxs = nb;
-            if (!e.isObject()) { err(e.offset, "%s: must be an object", nb); continue; }
-            const Json::Value* tyv = e.get("type");
-            if (!(tyv && tyv->isString())) { err(tyv ? tyv->offset : e.offset, "%s: \"type\" must be a string", nb); continue; }
-            if (indexOf(kSettingTypes, tyv->str) < 0) { err(tyv->offset, "warning: %s: unknown type \"%s\" (ignored)", nb, tyv->str.c_str()); continue; }
-            ModSetting s;
-            s.type = tyv->str;
-            const bool heading = s.type == "heading";
-            const Json::Value* idv = e.get("id");
-            if (!heading) {
-                if (!(idv && idv->isString() && localOk(idv->str))) { err(idv ? idv->offset : e.offset, "%s: \"id\" must match [a-z0-9_]{1,24}", nb); continue; }
-                s.id = idv->str;
-                ctxs = "setting \"" + s.id + "\"";
-            }
-            const char* ctx = ctxs.c_str();
-            const bool isSlider = s.type == "slider", isChoice = s.type == "choice", isText = s.type == "text";
-            for (const auto& k : e.obj) {
-                const std::string& key = k.first;
-                const bool fits = key == "type" || key == "label" || (!heading && (key == "id" || key == "hint" || key == "default")) ||
-                                  (isSlider && (key == "min" || key == "max" || key == "step")) || (isChoice && key == "options") ||
-                                  (isText && key == "max");
-                if (!fits) err(k.second.offset, "warning: %s: unknown key \"%s\" (ignored)", ctx, key.c_str());
-            }
-            if (!heading && !sids.insert(s.id).second) { err(idv->offset, "%s: duplicate id", ctx); continue; }
-            const Json::Value* lv = e.get("label");
-            if (!(lv && lv->isString() && lv->str.size() >= 1 && lv->str.size() <= 40)) { err(lv ? lv->offset : e.offset, "%s: \"label\" must be 1 to 40 bytes", ctx); continue; }
-            s.label = lv->str;
-            const Json::Value* hv = e.get("hint");
-            if (hv && !heading) {
-                if (!(hv->isString() && hv->str.size() <= 120)) { err(hv->offset, "%s: \"hint\" must be at most 120 bytes", ctx); continue; }
-                s.hint = hv->str;
-            }
-            const Json::Value* dv = e.get("default");
-            bool good = true;
-            if (heading) {}
-            else if (s.type == "toggle") {
-                if (dv && dv->isBool()) s.defBool = dv->b;
-                else { err(dv ? dv->offset : e.offset, "%s: \"default\" must be true or false", ctx); good = false; }
-            } else if (isSlider) {
-                const Json::Value* mn = e.get("min");
-                const Json::Value* mx = e.get("max");
-                const Json::Value* st = e.get("step");
-                if (!(mn && mn->isNumber() && mx && mx->isNumber() && mn->num < mx->num)) { err(mn ? mn->offset : e.offset, "%s: \"min\" and \"max\" must be numbers with min below max", ctx); good = false; }
-                else if (!(st && st->isNumber() && st->num > 0)) { err(st ? st->offset : e.offset, "%s: \"step\" must be a number above 0", ctx); good = false; }
-                else if ((mx->num - mn->num) / st->num > 1000) { err(st->offset, "%s: more than 1000 steps from min to max", ctx); good = false; }
-                else {
-                    s.min = mn->num; s.max = mx->num; s.step = st->num;
-                    const double q = dv && dv->isNumber() ? (dv->num - s.min) / s.step : -1;
-                    if (!(dv && dv->isNumber() && dv->num >= s.min && dv->num <= s.max && (dv->num == s.max || fabs(q - floor(q + 0.5)) <= 1e-6))) {
-                        err(dv ? dv->offset : e.offset, "%s: \"default\" must be a number from min to max on a step", ctx); good = false;
-                    } else s.defNum = dv->num;
-                }
-            } else if (isChoice) {
-                const Json::Value* ov = e.get("options");
-                bool okOpts = ov && ov->isArray() && ov->arr.size() >= 2 && ov->arr.size() <= 8;
-                std::set<std::string> seen;
-                if (okOpts) for (const Json::Value& o : ov->arr) {
-                    if (!(o.isString() && o.str.size() >= 1 && o.str.size() <= 24 && seen.insert(o.str).second)) okOpts = false;
-                    else s.options.push_back(o.str);
-                }
-                if (!okOpts) { err(ov ? ov->offset : e.offset, "%s: \"options\" must be 2 to 8 different strings of 1 to 24 bytes", ctx); good = false; }
-                else if (!(dv && dv->isString() && seen.count(dv->str))) { err(dv ? dv->offset : e.offset, "%s: \"default\" must be one of the options", ctx); good = false; }
-                else s.defText = dv->str;
-            } else {
-                const Json::Value* mv = e.get("max");
-                bool okMax;
-                s.maxLen = (int)intIn(mv, 1, 64, &okMax);
-                if (!okMax) { err(mv ? mv->offset : e.offset, "%s: \"max\" must be a whole number from 1 to 64", ctx); good = false; }
-                else {
-                    bool printable = dv && dv->isString();
-                    if (printable) for (unsigned char c : dv->str) if (c < 0x20 || c == 0x7f) printable = false;
-                    if (!(printable && dv->str.size() <= (size_t)s.maxLen)) { err(dv ? dv->offset : e.offset, "%s: \"default\" must be printable text of at most max bytes", ctx); good = false; }
-                    else s.defText = dv->str;
-                }
-            }
-            if (!good) continue;
-            pk->settings.push_back(s);
-        }
-    }
+    c.readIcons();
+    c.readBlocks();
+    c.readSettings();
     pk->refused = false;
     return true;
 }
@@ -1439,110 +1484,137 @@ std::vector<WorldMod> worldMods(const std::string& documents) {
     return out;
 }
 
-void loadMods(const std::string& documents, bool session) {
+namespace {
+
+// Atlas slots for pack tiles, first use first, block by block.
+struct TilePlacer {
+    struct Placed { int atlas, index, pack, tile; };
+    std::vector<Placed> placed;
+    std::map<std::tuple<int, int, int>, int> slot;   // (pack, local tile, atlas) -> index
+    int next[3] = {0, ATLAS1_FREE_FIRST, ATLAS2_FREE_FIRST};
+
+    static int width(int atlas) { return atlas == 2 ? (int)ATLAS2_FRAMES : 1; }   // an atlas2 tile is an 8-frame strip
+    int at(int pack, int local, int atlas) const { return slot.at(std::make_tuple(pack, local, atlas)); }
+
+    // Places the block's pack tiles, and in atlas 1 their twins, that have no slot yet. False, and nothing
+    // placed, when they do not all fit.
+    bool place(int pi, const ModPack& pk, const ModBlockSrc& mb, int atlas) {
+        std::vector<int> need;
+        auto want = [&](int local) {
+            if (!slot.count(std::make_tuple(pi, local, atlas)) && std::find(need.begin(), need.end(), local) == need.end())
+                need.push_back(local);
+        };
+        for (const ModFace& f : mb.faces) {
+            if (f.local < 0) continue;
+            want(f.local);
+            if (atlas == 1 && pk.tiles[f.local].twin >= 0) want(pk.tiles[f.local].twin);
+        }
+        if (next[atlas] + (int)need.size() * width(atlas) > ATLAS_TILES) return false;
+        for (int local : need) {
+            const int index = next[atlas];
+            next[atlas] += width(atlas);
+            slot[std::make_tuple(pi, local, atlas)] = index;
+            placed.push_back(Placed{atlas, index, pi, local});
+            g_report.tiles.push_back(LoadedTile{atlas, index, pk.id + ":" + pk.tiles[local].name});
+        }
+        return true;
+    }
+};
+
+// Undoes the previous load: its definitions, its report and the twins of the mod tiles.
+void clearMods(bool session) {
     for (const std::string& n : g_registered) BlockRegistry::unregisterDef(n);
     g_registered.clear();
     g_report = ModReport();
     g_report.ran = true;
     g_report.session = session;
     for (int i = ATLAS1_FREE_FIRST; i < ATLAS_TILES; ++i) { tileTwin[i] = 0; tileParticleArt[i] = 0; }
-    struct Placed { int atlas, index, pack, tile; };
-    std::vector<Placed> placed;   // resolved to pixels once g_report.packs stops moving
-    std::vector<const uint8_t*> iconPx;   // K.7-3c: the world's pack icons, cell i
-    if (!session) {
-        g_report.packs = scanPacks(documents, &g_report.lines);
-        for (int pi = 0; pi < (int)g_report.packs.size(); ++pi) {   // K.7-3c: loaded packs' icons, 32 a world
-            const ModPack& pk = g_report.packs[pi];
-            if (pk.state != PACK_LOADED) continue;
-            for (const ModIconSrc& ic : pk.icons) {
-                if (g_report.icons.size() >= (size_t)ICONS_PER_WORLD) {
-                    loaderLine("%s: icon \"%s\": a world has at most %d pack icons (skipped)", pk.folder.c_str(), ic.name.c_str(), (int)ICONS_PER_WORLD);
-                    continue;
-                }
-                g_report.icons.push_back(LoadedIcon{pk.id + ":" + ic.name, pi});
-                iconPx.push_back(ic.rgba.data());
+}
+
+// The loaded packs' icons, ICONS_PER_WORLD at most: the report's list and, cell by cell, their pixels.
+std::vector<const uint8_t*> collectIcons() {
+    std::vector<const uint8_t*> px;
+    for (int pi = 0; pi < (int)g_report.packs.size(); ++pi) {
+        const ModPack& pk = g_report.packs[pi];
+        if (pk.state != PACK_LOADED) continue;
+        for (const ModIconSrc& ic : pk.icons) {
+            if (g_report.icons.size() >= (size_t)ICONS_PER_WORLD) {
+                loaderLine("%s: icon \"%s\": a world has at most %d pack icons (skipped)", pk.folder.c_str(), ic.name.c_str(), (int)ICONS_PER_WORLD);
+                continue;
             }
-        }
-        // Tile slots: (pack, local tile, atlas) -> index. Allocation is first use, block by block (D15).
-        std::map<std::pair<std::pair<int, int>, int>, int> slot;
-        int next[3] = {0, ATLAS1_FREE_FIRST, ATLAS2_FREE_FIRST};
-        for (int pi = 0; pi < (int)g_report.packs.size(); ++pi) {
-            const ModPack& pk = g_report.packs[pi];
-            if (pk.state == PACK_LOADED) {
-                for (const ModBlockSrc& mb : pk.blocks) {
-                    const int atlas = (mb.info & IS_ATLAS2) ? 2 : 1;
-                    // The new slots this block needs (its local tiles, and in atlas 1 their twins).
-                    std::vector<std::pair<int, int>> need;   // (local tile, atlas)
-                    auto want = [&](int local, int a) {
-                        const std::pair<int, int> k(local, a);
-                        if (!slot.count(std::make_pair(std::make_pair(pi, local), a)) && std::find(need.begin(), need.end(), k) == need.end())
-                            need.push_back(k);
-                    };
-                    for (const ModFace& f : mb.faces) {
-                        if (f.local < 0) continue;
-                        want(f.local, atlas);
-                        if (atlas == 1 && pk.tiles[f.local].twin >= 0) want(pk.tiles[f.local].twin, 1);
-                    }
-                    int count[3] = {0, 0, 0};   // slots: an atlas2 tile is an 8-frame strip
-                    for (const auto& k : need) count[k.second] += k.second == 2 ? ATLAS2_FRAMES : 1;
-                    BlockRegistry::BlockDef def;
-                    static_cast<BlockRow&>(def) = block_row_missing();   // no picker BT or TNT mapping; the rest below
-                    def.name = pk.id + ":" + mb.id;
-                    def.fallbackType = mb.fallbackType;
-                    def.fallbackPaint = mb.fallbackPaint;
-                    def.info = mb.info;
-                    memcpy(def.color, mb.color, 3);
-                    def.soundSet = mb.soundSet;
-                    def.paintArt = mb.paintArt;
-                    bool missingTex = false;
-                    if (next[1] + count[1] > ATLAS_TILES || next[2] + count[2] > ATLAS_TILES) {
-                        missingTex = true;   // D10: over budget -> the missing texture, drawn from atlas 1
-                        def.info &= ~IS_ATLAS2;
-                        for (int i = 0; i < 6; ++i) def.faces[i] = TEX_MISSING;
-                        loaderLine("%s: block \"%s\": no free atlas tile (%d opaque and %d transparent are taken): "
-                                   "drawn as the missing texture", pk.folder.c_str(), mb.id.c_str(),
-                                   ATLAS_TILES - ATLAS1_FREE_FIRST, (ATLAS_TILES - ATLAS2_FREE_FIRST) / ATLAS2_FRAMES);
-                    } else {
-                        for (const auto& k : need) {
-                            const int at = next[k.second];
-                            next[k.second] += k.second == 2 ? ATLAS2_FRAMES : 1;
-                            slot[std::make_pair(std::make_pair(pi, k.first), k.second)] = at;
-                            placed.push_back(Placed{k.second, at, pi, k.first});
-                            g_report.tiles.push_back(LoadedTile{k.second, at, pk.id + ":" + pk.tiles[k.first].name});
-                        }
-                        for (int i = 0; i < 6; ++i) {
-                            const ModFace& f = mb.faces[i];
-                            def.faces[i] = f.local < 0 ? f.eden : slot[std::make_pair(std::make_pair(pi, f.local), atlas)];
-                        }
-                        if (atlas == 1)
-                            for (const ModFace& f : mb.faces)
-                                if (f.local >= 0 && pk.tiles[f.local].twin >= 0)
-                                    tileTwin[slot[std::make_pair(std::make_pair(pi, f.local), 1)]] =
-                                        (uint8_t)slot[std::make_pair(std::make_pair(pi, pk.tiles[f.local].twin), 1)];
-                    }
-                    if (BlockRegistry::registerDef(def)) {
-                        g_registered.push_back(def.name);
-                        g_report.blocks.push_back(LoadedBlock{def.name, pi, mb.picker, missingTex});
-                    }
-                }
-            }
+            g_report.icons.push_back(LoadedIcon{pk.id + ":" + ic.name, pi});
+            px.push_back(ic.rgba.data());
         }
     }
+    return px;
+}
+
+void registerBlock(int pi, const ModBlockSrc& mb, TilePlacer& placer) {
+    const ModPack& pk = g_report.packs[pi];
+    const int atlas = (mb.info & IS_ATLAS2) ? 2 : 1;
+    BlockRegistry::BlockDef def;
+    static_cast<BlockRow&>(def) = block_row_missing();   // no picker BT or TNT mapping; the rest below
+    def.name = pk.id + ":" + mb.id;
+    def.fallbackType = mb.fallbackType;
+    def.fallbackPaint = mb.fallbackPaint;
+    def.info = mb.info;
+    memcpy(def.color, mb.color, 3);
+    def.soundSet = mb.soundSet;
+    def.paintArt = mb.paintArt;
+    const bool fits = placer.place(pi, pk, mb, atlas);
+    if (!fits) {   // over budget: the missing texture, drawn from atlas 1
+        def.info &= ~IS_ATLAS2;
+        for (int i = 0; i < 6; ++i) def.faces[i] = TEX_MISSING;
+        loaderLine("%s: block \"%s\": no free atlas tile (%d opaque and %d transparent are taken): "
+                   "drawn as the missing texture", pk.folder.c_str(), mb.id.c_str(),
+                   ATLAS_TILES - ATLAS1_FREE_FIRST, (ATLAS_TILES - ATLAS2_FREE_FIRST) / ATLAS2_FRAMES);
+    } else for (int i = 0; i < 6; ++i) {
+        const ModFace& f = mb.faces[i];
+        def.faces[i] = f.local < 0 ? f.eden : placer.at(pi, f.local, atlas);
+        if (atlas == 1 && f.local >= 0 && pk.tiles[f.local].twin >= 0)
+            tileTwin[def.faces[i]] = (uint8_t)placer.at(pi, pk.tiles[f.local].twin, 1);
+    }
+    if (BlockRegistry::registerDef(def)) {
+        g_registered.push_back(def.name);
+        g_report.blocks.push_back(LoadedBlock{def.name, pi, mb.picker, !fits});
+    }
+}
+
+// Hands the tiles' and icons' pixels over (Resources and GLW copy them), then frees the report's.
+void uploadArt(const std::vector<TilePlacer::Placed>& placed, const std::vector<const uint8_t*>& iconPx) {
     std::vector<Resources::AtlasTile> upload;
-    for (const Placed& p : placed)
-        for (int f = 0; f < (p.atlas == 2 ? (int)ATLAS2_FRAMES : 1); ++f)   // the 8 frames of an atlas2 strip
+    for (const TilePlacer::Placed& p : placed)
+        for (int f = 0; f < TilePlacer::width(p.atlas); ++f)
             upload.push_back(Resources::AtlasTile{p.atlas, p.index + f, g_report.packs[p.pack].tiles[p.tile].rgba.data()});
-    // Resources copies the pixels; the report keeps only the tile names.
     if (Resources::getResources) Resources::getResources->setModTiles(upload);
-    for (ModPack& pk : g_report.packs) for (ModTileSrc& t : pk.tiles) std::vector<uint8_t>().swap(t.rgba);
-    GLW::setPackIcons(iconPx);   // K.7-3c: replaces (and frees) the last world's atlas; copies the pixels
-    for (ModPack& pk : g_report.packs) for (ModIconSrc& ic : pk.icons) std::vector<uint8_t>().swap(ic.rgba);
+    GLW::setPackIcons(iconPx);   // replaces (and frees) the last world's atlas
+    for (ModPack& pk : g_report.packs) {
+        for (ModTileSrc& t : pk.tiles) std::vector<uint8_t>().swap(t.rgba);
+        for (ModIconSrc& ic : pk.icons) std::vector<uint8_t>().swap(ic.rgba);
+    }
+}
+
+void printReport() {
     for (const ModPack& pk : g_report.packs)
         for (const std::string& l : pk.lines) fprintf(stderr, "[pack] %s\n", l.c_str());
     for (const std::string& l : g_report.lines) fprintf(stderr, "[pack] %s\n", l.c_str());
     if (!g_report.packs.empty())
         fprintf(stderr, "[pack] mod packs: %zu folder(s), %zu block(s), %zu tile(s)\n", g_report.packs.size(),
                 g_report.blocks.size(), g_report.tiles.size());
+}
+
+}  // namespace
+
+void loadMods(const std::string& documents, bool session) {
+    clearMods(session);
+    if (!session) g_report.packs = scanPacks(documents, &g_report.lines);
+    const std::vector<const uint8_t*> iconPx = collectIcons();
+    TilePlacer placer;
+    for (int pi = 0; pi < (int)g_report.packs.size(); ++pi)
+        if (g_report.packs[pi].state == PACK_LOADED)
+            for (const ModBlockSrc& mb : g_report.packs[pi].blocks) registerBlock(pi, mb, placer);
+    uploadArt(placer.placed, iconPx);
+    printReport();
 }
 
 }  // namespace ContentPack

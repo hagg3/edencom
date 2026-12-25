@@ -8,7 +8,6 @@
 
 #include "FileManager.h"
 #include "F3Timing.h"
-#include "hashmap.h"
 #include "Util.h"
 #include "Terrain.h"
 #include "Model.h"
@@ -34,11 +33,9 @@
 #include "Lighting.h"                                  // LM.2: the LIGHTING record, the lamp light profile
 #include "Hotbar.h"                                   // UX.8-3: the hotbar.json sidecar
 #include "BlockRegistry.h"                            // K.1-3: the BLOCK_PALETTE record
+#include "Places.h"                                   // BLD.8: the PLACES record
 #include "ModScript.h"                                // K.6-5: the MOD_DATA record (eden.store)
 #include "Horizon.h"                                  // RD.7b: a committed column's cells
-
-// See FileManager.h. Both NULL on web — its Foundation shim already answers both questions the
-// way this port wants — and both installed by the native entry point.
 
 #include <vector>
 #include <algorithm>
@@ -62,18 +59,11 @@ static std::string fm_ns(const std::string& s){
 // (reads nothing, writes nothing, offsets 0). These keep that for the static handle and the locals.
 static unsigned long long fh_seekEnd(EdenFile* f){long long e=f?f->seekEnd():0;return e<0?0:(unsigned long long)e;}
 
-// Web port hook (port/src/seam/LoadFailure.cpp): reports a corrupt/truncated save to the
-// browser so it can offer a recovery dialog instead of silently reading garbage (perf-audit C4's
-// still-open "load-failure recovery UI" item). Plain cross-TU C function call, NOT a --wrap --
-// there is no existing call site to intercept, this is a new one loadWorld() makes directly. Only
-// linked when the web seam sources are built; a from-scratch iOS build would need its own stub.
+// port/src/seam/LoadFailure.cpp: tells World::loadWorld that a save could not be read, and why.
 extern "C" void eden_report_load_failure(const char* world_file_name, const char* reason);
+extern "C" int eden_load_failed(void);
 
-// Web port hook (port/src/seam/Menu.cpp): the DOM New World screen's height picker parks its
-// choice here the same way it already does for flat/normal (eden_menu_take_pending_world_type),
-// so probeWorldHeight() below can answer something other than the 64z default for a world that
-// doesn't exist yet. "Take" semantics: one-shot, -1 means nothing pending. Only linked when the
-// web seam sources are built; a from-scratch iOS build would need its own stub.
+// port/src/seam/Menu.cpp: the New World screen parks its height choice here; one-shot, -1 means nothing pending.
 extern "C" int eden_menu_take_pending_world_height(void);
 // H.4: the New World screen's Classic tab parks the GENERATOR record here (same one-shot seam).
 extern "C" int eden_menu_take_pending_generator(unsigned char* out28);
@@ -92,13 +82,8 @@ static void fm_damageNotice();
 
 
 
-static map_t indexes;
-static unsigned long long cur_dir_offset;
-static map_t indexes_hmm;
 static FileManager* single;
 static std::string docs;
-static WorldFileHeader* sfh;
-static bool writeDirectory;
 static std::string imgHash;   // G.2b-4: "" is the old NULL (a retained NSString*)
 static int file_version;
 
@@ -113,7 +98,7 @@ static emod::EdenWorldStore* emodStore=NULL;
 static WorldFileHeader* emodHeader=NULL;
 // One column's decoded bytes (bands * 8192). Static on purpose: readColumn runs on the world-load
 // pthread during a load and on the main thread after it, never both at once (plan §1, checked in
-// S.4: World::loadWorld's doneLoading>=1 branch touches only fm->convertingWorld), so one buffer
+// S.4), so one buffer
 // replaces a 128 KB allocate-and-zero per column read.
 static uint8_t emodColBuf[CHUNKS_PER_COLUMN_MAX*emod::BAND];
 // MB.2: the column's SMALL_BLOCKS entries, the same way (one reader at a time).
@@ -131,23 +116,43 @@ static bool peekArchiveHeader(const std::string& path,WorldFileHeader* out){
     if(src.read(out,sizeof(*out))!=sizeof(*out)||src.failed())return false;
     return out->directory_offset>=sizeof(WorldFileHeader)&&out->version>=1&&out->version<=FILE_VERSION_256Z_MAX;
 }
-// Stage S / S.4: rename an `.emod` world on disk -- its display name lives in the WORLD_HEADER
-// record, which is never rewritten in place, so a new one is appended in its own committed batch.
-// Used by renameWorld (the world list). If that world is the one
-// open, its store is used, so the two handles never disagree about the file's end.
-static bool emodSetHeaderName(const std::string& path,const std::string& displayName){
-    emod::EdenWorldStore own;
-    emod::EdenWorldStore* st=(emodStore&&emodStore->path()==path)?emodStore:&own;
-    if(st==&own&&!own.open(path.c_str(),true))return false;
+// A record a world may not have: true and its bytes when a committed version decodes; false and `out` empty when the
+// file has none, or none that does.
+static bool fm_readOptional(emod::EdenWorldStore* st,int type,std::vector<uint8_t>& out){
+    return st->readRecord(type,out)<=emod::EdenWorldStore::READ_FALLBACK;
+}
+static const uint8_t* fm_bytes(const std::vector<uint8_t>& v){return v.empty()?NULL:&v[0];}
+static bool fm_readHeader(emod::EdenWorldStore* st,WorldFileHeader* h){
     std::vector<uint8_t> raw;
-    if(st->readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(WorldFileHeader))return false;
-    WorldFileHeader h; memcpy(&h,&raw[0],sizeof(h));
-    memset(h.name,0,sizeof(h.name));
-    strncpy(h.name,displayName.c_str(),sizeof(h.name)-1);
-    if(st==emodStore&&emodHeader)memcpy(emodHeader->name,h.name,sizeof(h.name));
+    if(!fm_readOptional(st,emod::T_WORLD_HEADER,raw)||raw.size()!=sizeof(*h))return false;
+    memcpy(h,&raw[0],sizeof(*h));
+    return true;
+}
+// The store to append to `path` with: the open world's when it is that file, so two handles never disagree about the
+// file's end, else `own`, opened here. NULL when it cannot be opened.
+static emod::EdenWorldStore* fm_storeForWrite(const std::string& path,emod::EdenWorldStore& own){
+    if(emodStore&&emodStore->path()==path)return emodStore;
+    return own.open(path.c_str(),true)?&own:NULL;
+}
+// Changes header fields of an `.emod` on disk. WORLD_HEADER is never rewritten in place: a new one is appended in its
+// own committed batch. `edit(WorldFileHeader*)` also runs on the open world's loaded header.
+template<class Edit> static bool fm_rewriteHeader(const std::string& path,Edit edit){
+    emod::EdenWorldStore own;
+    emod::EdenWorldStore* st=fm_storeForWrite(path,own);
+    WorldFileHeader h;
+    if(!st||!fm_readHeader(st,&h))return false;
+    edit(&h);
+    if(st==emodStore&&emodHeader)edit(emodHeader);
     st->beginBatch();
     st->putRecord(emod::T_WORLD_HEADER,&h,sizeof(h));
     return st->commitBatch()?true:false;
+}
+// The world list's rename (renameWorld).
+static bool emodSetHeaderName(const std::string& path,const std::string& displayName){
+    return fm_rewriteHeader(path,[&](WorldFileHeader* h){
+        memset(h->name,0,sizeof(h->name));
+        strncpy(h->name,displayName.c_str(),sizeof(h->name)-1);
+    });
 }
 // Stage D / D.3a: the open world's trailer as a model (signs, command blocks). See WorldTrailer.h and
 // FileManager::trailer(). Loaded by loadWorld()/loadEmodWorld(), written by saveWorld() when dirty.
@@ -173,6 +178,12 @@ int regionSkyColors[4][4]={
     {COLOR_ORANGE2,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE},
     {COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_ORANGE1},
     {COLOR_PURPLE1,COLOR_NORMAL_BLUE,COLOR_NORMAL_BLUE,COLOR_RED5}};
+static void fm_defaultSky(){memcpy(regionSkyColors,defaultRegionSkyColors,sizeof(regionSkyColors));}
+static void fm_plainBlueSky(){
+    for(int i=0;i<4;i++)
+        for(int j=0;j<4;j++)
+            regionSkyColors[i][j]=COLOR_NORMAL_BLUE;
+}
 
 // Sized for the maximum (400 slots, the measured New Dawn creature block); the live count is
 // the runtime MAX_CREATURES_SAVED, derived per file. Model.cpp externs this array.
@@ -183,19 +194,15 @@ FileManager::FileManager(){
     worldUnbounded=false;
     sessionWorld=false;
     imgHash.clear();
-    convertingWorld=false;
 	// The save directory is the platform seam's (~/Library/Application Support/Emod, or --docs=); see docs/save-load.md.
 	documents = eden_platform_documents_root();
     docs=documents;
 	chunkOffsetX=chunkOffsetZ=-1;
-	indexes=hashmap_new();
-    indexes_hmm=indexes;
-
     fmh_init(this);
 	
 	
 }
-bool FileManager::worldExists(std::string na,bool appendArchive){
+bool FileManager::worldExists(std::string na){
     
    
     
@@ -255,7 +262,6 @@ bool FileManager::saveWorld(){
 bool FileManager::saveWorld(Vector warp){
     F3Scope _f3save(&g_f3.save_ms); g_f3.save_calls++;
 	World::getWorld->terrain->endDynamics(true);
-	writeDirectory=false;
 	Terrain* ter=World::getWorld->terrain;
 	const std::string& name=ter->world_name;
 	// MP.3a: a session commits to RAM (engine plan §3.2); nothing reaches disk.
@@ -319,7 +325,6 @@ bool FileManager::saveHeld() const{
 // column instead (Terrain::dropDynamicsInColumn, before the column is overwritten).
 bool FileManager::saveWorldKeepDynamics(){
     F3Scope _f3save(&g_f3.save_ms); g_f3.save_calls++;
-	writeDirectory=false;
 	const std::string& name=World::getWorld->terrain->world_name;
 	if(sessionWorld){   // MP.3a: the evict-save and the autosave, to RAM
 		if(!MpWorld::testNoEvictCommit)this->commitSession(World::getWorld->player->pos);
@@ -373,22 +378,6 @@ static int fm_defaultCreatureSlots(){
     return g_world_height>=T_HEIGHT_MAX?MAX_CREATURES_SAVED_MAX:200;
 }
 
-void FileManager::clearDirectory(){
-	hashmap_remove_all(indexes,true);
-}	
-	/*
- – offsetInFile
- – seekToEndOfFile
- – seekToFileOffset:
- – availableData
- – readDataToEndOfFile
- – readDataOfLength:
- – writeData:
- */
-
-extern block8* blockarray;
-extern int g_offcx;
-extern int g_offcz;
 // H.4: what Terrain's bulk reload charges by time (generator-plan.md §2.1): a column this world has
 // not saved, on a Classic seed (not the flat world, not the bundled map).
 bool FileManager::columnWillGenerate(int cx,int cz){
@@ -396,23 +385,16 @@ bool FileManager::columnWillGenerate(int cx,int cz){
     if(ter->tgen->LEVEL_SEED==DEFAULT_LEVEL_SEED||ter->tgen->LEVEL_SEED==0)return false;
     int n=twoToOne(cx,cz);
     if(n==0)return false;
-    if(emodStore)return !emodStore->hasColumn(cx,cz);
-    ColumnIndex* colIndex=NULL;
-    hashmap_get(indexes,n,(any_t*)&colIndex);
-    return colIndex==NULL;
+    return !emodStore||!emodStore->hasColumn(cx,cz);
 }
 
 void FileManager::readColumn(int cx,int cz){
 	Terrain* ter=World::getWorld->terrain;
-	ColumnIndex* colIndex=NULL;
 	int n= twoToOne(cx,cz);
 	if(n==0){
 		return;	
 	}
-    if(indexes_hmm!=indexes)printg("FATAL ERROR: indexes pointer corrupted!!!!\n");
-	hashmap_get(indexes,n, (any_t*)&colIndex);
-   
-	if(emodStore?!emodStore->hasColumn(cx,cz):(colIndex==NULL)){
+	if(!emodStore||!emodStore->hasColumn(cx,cz)){
         if(ter->tgen->LEVEL_SEED==DEFAULT_LEVEL_SEED){
             fmh_readColumnFromDefault(cx,cz);
             return;
@@ -421,151 +403,61 @@ void FileManager::readColumn(int cx,int cz){
         ter->tgen->generateColumn(cx,cz,false); }
         return;
 	}
-	double _f3rc0=f3_now(); double _f3rd=0; g_f3.cols_dir++;
+	double _f3rc0=f3_now(); g_f3.cols_dir++;
     // Stage S / S.4: an `.emod` column arrives as ONE decoded buffer in the `.eden` intra-column
-    // layout (per band: 4096 type bytes, then 4096 paint bytes), so the band loop below copies
-    // from it instead of reading the file. A band the record does not store is zeros -- the
-    // same air a short `.eden` span gets.
-    // R.2 (plan §8): a band whose mask bit is clear is all zero, types AND paint, so it is
-    // memset rather than copied; Terrain::addChunk then sets its empty bit from those zeros.
-    // addChunk stays the bit's one writer on purpose (TerrainChunk.h's rule) -- seeding it here
-    // too would save one ~0.1 us word scan per band and add a second writer to keep honest.
+    // layout (per band: 4096 type bytes, then 4096 paint bytes), and fmh_publishColumn lands it.
+    // A band the record does not store is zeros (air), its mask bit clear.
     // MB.2 (plan §3.4): the column's small-block hosts come from the same store, in the same call, so a host is
     // never resident without its cells; addChunk's resolveHosts turns any 80 left without an entry into air.
     uint16_t emodMask=0;
     emodSmallBuf.clear();
-    if(emodStore){
-        emod::EdenWorldStore::ReadResult rr=emodStore->readColumn(cx,cz,emodColBuf,&emodMask);
-        if(rr==emod::EdenWorldStore::READ_FALLBACK){
-            fprintf(stderr,"emod: column (%d,%d) damaged -- loaded its previous committed version\n",cx,cz);   // stderr: rare, and printg/NSLog compile out of Release
-        }else if(rr!=emod::EdenWorldStore::READ_OK){
-            // READ_AIR_DAMAGED (or a key that vanished): air, and NOT marked modified, so the
-            // next save cannot overwrite the damaged record's earlier versions with it (plan §6).
-            fprintf(stderr,"emod: column (%d,%d) damaged and has no earlier version -- loaded as air (not marked modified)\n",cx,cz);
-            emodMask=0;
-        }
-        emod::EdenWorldStore::ReadResult rs=emodStore->readSmallBlocks(cx,cz,emodSmallBuf);
-        if(rs==emod::EdenWorldStore::READ_FALLBACK)
-            fprintf(stderr,"emod: small blocks of column (%d,%d) damaged -- loaded their previous committed version\n",cx,cz);
-        else if(rs==emod::EdenWorldStore::READ_AIR_DAMAGED)
-            fprintf(stderr,"emod: small blocks of column (%d,%d) damaged and have no earlier version -- their hosts load as air\n",cx,cz);
-        // QA.17: in play this is the main thread; during a load it may be the load thread, and
-        // finishLoadOnMain shows the notice instead.
-        const bool damaged=rr!=emod::EdenWorldStore::READ_OK||
-                           rs==emod::EdenWorldStore::READ_FALLBACK||rs==emod::EdenWorldStore::READ_AIR_DAMAGED;
-        if(damaged&&World::getWorld&&World::getWorld->doneLoading==0)fm_damageNotice();
+    emod::EdenWorldStore::ReadResult rr=emodStore->readColumn(cx,cz,emodColBuf,&emodMask);
+    if(rr==emod::EdenWorldStore::READ_FALLBACK){
+        fprintf(stderr,"emod: column (%d,%d) damaged -- loaded its previous committed version\n",cx,cz);   // stderr: rare, and printg/NSLog compile out of Release
+    }else if(rr!=emod::EdenWorldStore::READ_OK){
+        // READ_AIR_DAMAGED (or a key that vanished): air, and NOT marked modified, so the
+        // next save cannot overwrite the damaged record's earlier versions with it (plan §6).
+        fprintf(stderr,"emod: column (%d,%d) damaged and has no earlier version -- loaded as air (not marked modified)\n",cx,cz);
+        emodMask=0;
     }
-    for(int cy=0;cy<CHUNKS_PER_COLUMN ;cy++){
-        int bounds[6];
-        bounds[0]=cx*CHUNK_SIZE;
-        bounds[1]=cy*CHUNK_SIZE;
-        bounds[2]=cz*CHUNK_SIZE;
-        bounds[3]=(cx+1)*CHUNK_SIZE;
-        bounds[4]=(cy+1)*CHUNK_SIZE;
-        bounds[5]=(cz+1)*CHUNK_SIZE;
-        TerrainChunk* chunk=ter->chunkTable[threeToOne(cx,cy,cz)];
-        if(chunk)chunk->setBounds(bounds);   // also empties the slot's hosts
-        else printf("crittcler error re-allocating terrain chunk\n");
-        if(emodStore){
-            if(emodMask&(1u<<cy))
-                chunk->landPlanes(&emodColBuf[(size_t)cy*emod::BAND],&emodColBuf[(size_t)cy*emod::BAND+CHUNK_SIZE3*sizeof(block8)]);
-            else
-                chunk->landPlanes(NULL,NULL);
-            // this band's entries (pos order within one band is CC order, so the vector stays sorted)
-            for(size_t i=0;i<emodSmallBuf.size();i++){
-                const emod::SmallBlockEntry& e=emodSmallBuf[i];
-                if(e.y()/CHUNK_SIZE!=cy)continue;
-                SmallHost h;
-                memset(&h,0,sizeof(h));
-                h.idx=(uint16_t)CC(e.lx(),e.lz(),e.y()%CHUNK_SIZE);
-                h.n=e.n;
-                memcpy(h.cells,e.cells.data(),std::min(e.cells.size(),sizeof(h.cells)));
-                chunk->hosts.push_back(h);
-            }
-        }
-        for(int x=0;x<CHUNK_SIZE;x++){
-            for(int z=0;z<CHUNK_SIZE;z++){
-                if((x+bounds[0]+g_offcx)<0||(z+bounds[0]+g_offcz)<0){
-                    printg("over/underflowing...\n");
-                }
-                memcpy(blockarray+
-                       ((x+bounds[0]+g_offcx)%T_SIZE)*T_SIZE*T_HEIGHT+
-                       ((z+bounds[2]+g_offcz)%T_SIZE)*T_HEIGHT+bounds[1],
-                       chunk->pblocks+(x*CHUNK_SIZE*CHUNK_SIZE+z*CHUNK_SIZE),
-                       CHUNK_SIZE);
-            }
-        }
-        ter->addChunk(chunk,cx,cy,cz,true);
-    }
-    g_f3.rd_ms+=_f3rd; g_f3.pub_ms+=(f3_now()-_f3rc0)-_f3rd;
-}
-std::string fullPathForFilename(const char* fn){
-    return eden_bundle_path(fn);   // G.2b-4: "" on a miss (Apple's nil; cpstring(nil) read garbage)
+    emod::EdenWorldStore::ReadResult rs=emodStore->readSmallBlocks(cx,cz,emodSmallBuf);
+    if(rs==emod::EdenWorldStore::READ_FALLBACK)
+        fprintf(stderr,"emod: small blocks of column (%d,%d) damaged -- loaded their previous committed version\n",cx,cz);
+    else if(rs==emod::EdenWorldStore::READ_AIR_DAMAGED)
+        fprintf(stderr,"emod: small blocks of column (%d,%d) damaged and have no earlier version -- their hosts load as air\n",cx,cz);
+    // QA.17: in play this is the main thread; during a load it may be the load thread, and
+    // finishLoadOnMain shows the notice instead.
+    const bool damaged=rr!=emod::EdenWorldStore::READ_OK||
+                       rs==emod::EdenWorldStore::READ_FALLBACK||rs==emod::EdenWorldStore::READ_AIR_DAMAGED;
+    if(damaged&&World::getWorld&&World::getWorld->doneLoading==0)fm_damageNotice();
+    fmh_publishColumn(cx,cz,emodColBuf,emodMask,&emodSmallBuf);
+    g_f3.pub_ms+=f3_now()-_f3rc0;
 }
 void FileManager::setImageHash(const std::string& hashIn){
     const std::string& name=World::getWorld->terrain->world_name;
 	std::string file_name=documents+"/"+name;
     imgHash=fm_ns(hashIn);   // G.2b-4: was a retained NSString (nil, so "", for bytes with no UTF-8 form)
-   
-    if(isEmodName(name)){
-        // The hash lives in the WORLD_HEADER record: append a new one in its own committed batch.
-        emod::EdenWorldStore own;
-        emod::EdenWorldStore* st=emodStore;
-        if(!st){
-            if(!own.open(file_name.c_str(),true))return;
-            st=&own;
-        }
-        std::vector<uint8_t> raw;
-        if(st->readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(WorldFileHeader))return;
-        WorldFileHeader h; memcpy(&h,&raw[0],sizeof(h));
-        memset(h.hash,0,sizeof(h.hash));
-        eden_cstr_copy(h.hash,33,imgHash);   // getCString:maxLength:33 (D4)
-        if(emodHeader&&st==emodStore)memcpy(emodHeader->hash,h.hash,sizeof(h.hash));
-        st->beginBatch();
-        st->putRecord(emod::T_WORLD_HEADER,&h,sizeof(h));
-        if(!st->commitBatch())printg("emod: could not record the image hash\n");
-        return;
-    }
-    // G.2b-4: a local handle (this assigned the static saveFile and left it closed). A short header
-    // is refused instead of copied past its end.
-    EdenFile* hf=EdenFile::openUpdate(file_name);
-    if(!hf){
-        printg("err gettin save file: %s\n",file_name.c_str());
-        return;
-    }
-	WorldFileHeader* fh2=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
-    if(hf->read(fh2,sizeof(WorldFileHeader))!=sizeof(WorldFileHeader)){
-        printg("err reading has from file\n");
-        free(fh2);
-        delete hf;
-        return;
-    }
-	eden_cstr_copy(fh2->hash,33,imgHash);   // getCString:maxLength:33 (D4): on overflow [0]=0, the rest untouched
-    printg("MD5 hash of file  \"%s\": %s\n", 
-          imgHash.c_str(), fh2->hash);
-	hf->seek(0);
-	hf->write(fh2,sizeof(WorldFileHeader));
-	free(fh2);
-	
-	delete hf;	
-   
+    if(!isEmodName(name))return;   // a session has no file
+    const bool ok=fm_rewriteHeader(file_name,[](WorldFileHeader* h){
+        memset(h->hash,0,sizeof(h->hash));
+        eden_cstr_copy(h->hash,33,imgHash);   // getCString:maxLength:33 (D4)
+    });
+    if(!ok)printg("emod: could not record the image hash\n");
 }
 
 // N.4.5. The name is 50 bytes inside the 192-byte header that every save rewrites anyway (see
-// saveWorld's sfh->name), so this is the smallest write that can rename a world: no scratch copy
+// fm_collectHeader), so this is the smallest write that can rename a world: no scratch copy
 // and no journal, because no other byte moves. The header is read first and the write refused if
 // it is short, so a truncated or foreign file is left alone rather than padded out to a header.
 // "r+b" for the reason getName's comment gives (the Windows CRT's text mode).
 bool FileManager::renameWorld(const std::string& file_name, const std::string& display_name){
     std::string n=file_name;
-    if(!worldExists(n,false)) return true;
+    if(!worldExists(n)) return true;
     // H.15 (plan §3.5): a dropped-in `.eden.gz` / `.zip` holds its header COMPRESSED; the in-place
     // write below would land 50 raw bytes in the deflate stream and ruin it. Its name is read-only.
     if(isArchiveName(file_name)) return false;
     std::string fn=docs+"/"+n;
     if(isEmodName(file_name)){
-        // The name is inside the WORLD_HEADER record, which is never rewritten in place: append a
-        // new one. (Called from the world list, where no world -- so no open store -- exists.)
         return emodSetHeaderName(fn,display_name);
     }
     FILE* f=eden_fs_fopen(fn,"r+b");
@@ -587,7 +479,7 @@ std::string FileManager::getName(const std::string& nameIn,int* badges){
     // G.2b-2: a name with no UTF-8 form is "" (it was nil: Menu::loadWorlds lists it as "Unknown World");
     // G.2b-4: fm_ns, which is what fm_s(nsstring(..)) did.
     std::string n=nameIn;
-	if(!worldExists(n,false)) return "error~";
+	if(!worldExists(n)) return "error~";
     std::string fn=docs+"/"+n;
     if(emod::WorldSource::isArchiveName(n)){
         // A dropped-in `.eden.gz` / `.zip`: its name is in the first 192 inflated bytes.
@@ -600,9 +492,8 @@ std::string FileManager::getName(const std::string& nameIn,int* badges){
     if(isEmodName(nameIn)){
         emod::EdenWorldStore st;
         if(!st.open(fn.c_str(),false,true,true))return "error~";   // Q.1 F12: header-only (only T_WORLD_HEADER is read)
-        std::vector<uint8_t> raw;
-        if(st.readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(WorldFileHeader))return "error~";
-        WorldFileHeader h; memcpy(&h,&raw[0],sizeof(h));
+        WorldFileHeader h;
+        if(!fm_readHeader(&st,&h))return "error~";
         if(badges)*badges=(st.smallFlag()?WB_EXP:0)|(st.paletteFlag()?WB_MOD:0);
         h.name[49]=0;
         if(!h.name[0])return "error";
@@ -623,7 +514,7 @@ std::string FileManager::getName(const std::string& nameIn,int* badges){
          free(fh);
         return "error~";
     }
-    fh->name[49]=NULL;
+    fh->name[49]=0;
     std::string res_name(fh->name);
     
     if(res_name.length()==0){
@@ -638,14 +529,11 @@ std::string FileManager::getName(const std::string& nameIn,int* badges){
     return fm_ns(res_name);
     
 }
-extern bool SUPPORTS_OGL2;
-extern float P_ZFAR;
-  static int last_spawn_location=-1;
 
-int FileManager::probeWorldHeight(const std::string& nameIn,bool fromArchive){
+int FileManager::probeWorldHeight(const std::string& nameIn){
     const std::string& name=nameIn;
     if(emod::WorldSource::isArchiveName(name))return T_HEIGHT_DEFAULT;   // never opened as a world
-    if(!worldExists(name,fromArchive)){
+    if(!worldExists(name)){
         // A world that doesn't exist yet is 64z by default -- unless the New World screen parked
         // an explicit 256z choice for it (see eden_menu_take_pending_world_height's header). This
         // is what makes "new worlds stay 64z unless the player explicitly picks 256z" true by
@@ -733,16 +621,83 @@ void FileManager::readWindowAroundPlayer(){
     }
 }
 
-void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
+// Where a new Normal world starts: one of ten scenic places on the bundled map, never the last one again.
+static Vector fm_scenicSpawn(int* yaw){
+    static int last_spawn_location=-1;
+    static const int spx[10]={64736,64629,66370,66286,64919,65415,64763,64949,64233,65555};
+    static const int spz[10]={65731,66306,65496,66286,64866,66296,66224,64254,64234,65537};
+    static const int spy[10]={22,24,14,22,30,21,23,22,34,25};
+    static const int spyaw[10]={-176,-85,1,22,88,176,-138,91,271,91};
+    int n=arc4random()%10;
+    while(n==last_spawn_location)n=arc4random()%10;
+    last_spawn_location=n;
+    Vector v;
+    v.x=spx[n]; v.y=spy[n]; v.z=spz[n];
+    *yaw=spyaw[n];
+    return v;
+}
+
+// A world with no file yet: its seed and generator from the New World screen, its spawn, the land round it. The file is
+// made by its first save, which this leaves owed (firstSaveOwed).
+void FileManager::loadNewWorld(){
+    Terrain* ter=World::getWorld->terrain;
+    Player* player=World::getWorld->player;
+    // H.4: a Classic world from the New World screen: its record's seed is the world's seed,
+    // and the record goes into the first save.
+    fm_resetGenerator();
+    ClassicGen newClassic;
+    unsigned char rec[CLASSIC_RECORD_BYTES];
+    const bool newIsClassic=eden_menu_take_pending_generator(rec)&&!genflat&&classic_decode_record(rec,sizeof(rec),&newClassic);
+    if(genflat)ter->tgen->LEVEL_SEED=0;
+    else if(newIsClassic){
+        ter->tgen->LEVEL_SEED=newClassic.seed;
+        fm_setNewWorldGenerator(newClassic);
+    }else ter->tgen->LEVEL_SEED=DEFAULT_LEVEL_SEED;   // the bundled map: terrain streams from Eden.emod
+    ter->level_seed=ter->tgen->LEVEL_SEED;
+
+    int yaw=90;
+    if(newIsClassic)ter->home=fm_classicSpawn(newClassic);
+    else if(!genflat)ter->home=fm_scenicSpawn(&yaw);
+    else{
+        ter->home.x=4096*CHUNK_SIZE+CHUNK_SIZE/2;
+        ter->home.z=4096*CHUNK_SIZE+CHUNK_SIZE/2;
+        ter->home.y=T_HEIGHT-10;
+    }
+    player->pos.x=BLOCK_SIZE*(ter->home.x+.5f);
+    player->pos.y=BLOCK_SIZE*(ter->home.y+1);
+    player->pos.z=BLOCK_SIZE*(ter->home.z+.5f);
+    this->readWindowAroundPlayer();
+
+    if(ter->tgen->LEVEL_SEED==0)player->pos.y=34;
+    // H.4: 1.x had no regional skies, so a Classic world gets the flat world's plain blue grid (generator-plan.md §5.2).
+    if(ter->tgen->LEVEL_SEED==0||newIsClassic)fm_plainBlueSky();
+    else fm_defaultSky();
+    player->yaw=yaw;
+    // g_world_height is already whatever World::startLoad's probeWorldHeight() call decided
+    // (64 by default, 256 only if the New World screen parked that choice -- see
+    // eden_menu_take_pending_world_height above). A 256z new world is stamped straight to
+    // FILE_VERSION_256Z so the first save preserves it instead of normalising to 4, and
+    // gets the wider creature block. EFF.20: slots and the edge wall are set here, not left over from
+    // the world before.
+    file_version=g_world_height>=T_HEIGHT_MAX?FILE_VERSION_256Z:2;
+    eden_set_creature_slots(fm_defaultCreatureSlots());
+    worldUnbounded=false;
+    for(int i=0;i<MAX_CREATURES_SAVED;i++)creatureData[i].type=-1;
+    LoadModels2();
+    // QA.14: the first save is finishLoadOnMain's (saveWorld -> Terrain::endDynamics ->
+    // Resources::endBurn reaches the audio the main thread is ticking).
+    firstSaveOwed=true;
+}
+
+void FileManager::loadWorld(const std::string& nameIn){
     const std::string& name=nameIn;
-   
-    
-    
-    
-	Terrain* ter=World::getWorld->terrain;
-		ter->clearBlocks();
-	Player* player=World::getWorld->player;
-    this->closeWorld();   // a previous session's `.emod` store (warp, re-load); no-op for `.eden`
+    Terrain* ter=World::getWorld->terrain;
+    ter->clearBlocks();
+    // EFF.21: a warp reads back from the store it has just saved to: no second open that could fail, no re-scan.
+    // Any other load starts with none open.
+    const bool keepStore=!loadOnThread&&!sessionWorld&&emodStore&&emodStore->path()==docs+"/"+name&&
+        !(g_save_test_ignore&SAVE_TEST_REOPEN);
+    if(!keepStore)this->closeWorld();
     // K.1-3: no palette survives into the next world or a session (a new world and a session have none;
     // loadEmodWorld reads the world's own). Rows 128..255 go back to the missing block.
     BlockRegistry::resetWorld();
@@ -761,106 +716,12 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
     imgHash.clear();
     firstSaveOwed=false;
     // QA.14: not from the load pthread (it raced the input tick's Player::setSpeed/fly thrust);
-    // World::loadWorld's doneLoading==2 branch resets the player on the main thread once the load is in.
+    // World::finishLoad resets the player on the main thread once the load is in.
     if(!loadOnThread)World::getWorld->player->reset();
 	if(sessionWorld){
         this->loadSessionWorld();   // MP.3a: no file, no convert gate, no directory
-    }else if(!worldExists(name,fromArchive)){
-        this->clearDirectory();
-        // H.4: a Classic world from the New World screen: its record's seed is the world's seed,
-        // and the record goes into the first save below.
-        fm_resetGenerator();
-        ClassicGen newClassic;
-        bool newIsClassic=false;
-        {
-            unsigned char rec[CLASSIC_RECORD_BYTES];
-            if(eden_menu_take_pending_generator(rec)&&!genflat&&classic_decode_record(rec,sizeof(rec),&newClassic))
-                newIsClassic=true;
-        }
-        if(genflat)ter->tgen->LEVEL_SEED=0;
-        else if(newIsClassic){
-            ter->tgen->LEVEL_SEED=newClassic.seed;
-            fm_setNewWorldGenerator(newClassic);
-        }else ter->tgen->LEVEL_SEED=DEFAULT_LEVEL_SEED;   // the bundled map: terrain streams from Eden.emod
-        ter->level_seed=ter->tgen->LEVEL_SEED;
-
-        Vector temp;
-        int tempyaw=90;
-        if(newIsClassic){
-            temp=fm_classicSpawn(newClassic);
-        }else if(!genflat){
-            int spawn_location=arc4random()%10;
-            while(spawn_location==last_spawn_location){
-                spawn_location=arc4random()%10;
-            }
-            last_spawn_location=spawn_location;
-            int spx[10]={/*64036+(700),*/64736,64629,66370, 66286,64919,65415,64763,64949,64233, 65555};
-            int spz[10]={/*64036+(1700),*/65731,66306,65496,66286,64866,66296,66224,64254,64234, 65537};
-            int spy[10]={/*25,     */ 22,24,14,22,30, 21,23,22,34,25};
-            int spyaw[10]={/*0,    */ -176,-85,1,22,88, 176,-138,91,271,91};
-            temp.x=spx[spawn_location];
-            temp.z=spz[spawn_location];
-            temp.y=spy[spawn_location];
-            tempyaw=spyaw[spawn_location];
-        }else{
-            const int centerChunk=4096;
-            temp.x=centerChunk*CHUNK_SIZE+CHUNK_SIZE/2;
-            temp.z=centerChunk*CHUNK_SIZE+CHUNK_SIZE/2;
-            temp.y=T_HEIGHT-10;
-        }
-
-        ter->home=temp;
-        Vector temp2;
-        temp2.x=BLOCK_SIZE*(ter->home.x+.5f);
-        temp2.y=BLOCK_SIZE*(ter->home.y+1);
-        temp2.z=BLOCK_SIZE*(ter->home.z+.5f);
-        player->pos=temp2;
-        this->readWindowAroundPlayer();
-
-        if(ter->tgen->LEVEL_SEED==0){
-            temp2.x=BLOCK_SIZE*(ter->home.x+.5f);
-            temp2.y=34;
-            temp2.z=BLOCK_SIZE*(ter->home.z+.5f);
-            player->pos=temp2;
-            for(int i=0;i<4;i++){
-                for(int j=0;j<4;j++){
-                    regionSkyColors[i][j]=COLOR_NORMAL_BLUE;
-                }
-            }
-        }else if(newIsClassic){
-            // H.4: 1.x had no regional skies -- the flat world's plain blue grid (generator-plan.md §5.2).
-            for(int i=0;i<4;i++){
-                for(int j=0;j<4;j++){
-                    regionSkyColors[i][j]=COLOR_NORMAL_BLUE;
-                }
-            }
-        }else{
-            for(int i=0;i<4;i++){
-                for(int j=0;j<4;j++){
-                    regionSkyColors[i][j]=defaultRegionSkyColors[i][j];
-                }
-            }
-        }
-        
-        player->yaw=tempyaw;
-        // g_world_height is already whatever World::loadWorld's probeWorldHeight() call decided
-        // (64 by default, 256 only if the New World screen parked that choice -- see
-        // eden_menu_take_pending_world_height above). A 256z new world is stamped straight to
-        // FILE_VERSION_256Z so saveWorld() below preserves it instead of normalising to 4, and
-        // gets the wider creature block. EFF.20: slots and the edge wall are set here, not left over from
-        // the world before.
-        file_version=g_world_height>=T_HEIGHT_MAX?FILE_VERSION_256Z:2;
-        eden_set_creature_slots(fm_defaultCreatureSlots());
-        worldUnbounded=false;
-
-        for(int i=0;i<MAX_CREATURES_SAVED;i++){
-            creatureData[i].type=-1;
-        }
-        
-        LoadModels2();
-        // QA.14: the first save is finishLoadOnMain's (saveWorld -> Terrain::endDynamics ->
-        // Resources::endBurn reaches the audio the main thread is ticking).
-        firstSaveOwed=true;
+    }else if(!keepStore&&!worldExists(name)){
+        this->loadNewWorld();
 	}else if(isEmodName(nameIn)){
         if(!this->loadEmodWorld(nameIn))return;
     }else{
@@ -869,35 +730,27 @@ void FileManager::loadWorld(const std::string& nameIn,bool fromArchive){
         eden_report_load_failure(name.c_str(),"this world is not an .emod -- it has to be converted first");
         return;
     }
-    if(!SUPPORTS_OGL2){
-        if(ter->tgen->LEVEL_SEED== 0)
-            Graphics::setZFAR(55);
-       
-        else 
-         Graphics::setZFAR(40);
-    }else{
-        if(ter->tgen->LEVEL_SEED== 0)
-         Graphics::setZFAR(120);
-        else 
-        Graphics::setZFAR(120);
-    }
+    Graphics::setZFAR(ter->tgen->LEVEL_SEED==0?55:40);
 
     if(!loadOnThread)this->finishLoadOnMain();
-	updateSkyColor1(World::getWorld->player,true);
+    updateSkyColor1(World::getWorld->player,true);
     extern bool loaded_new_terrain;
     loaded_new_terrain=true;
-
 }
 // QA.14 (A2-03): the tail of a load that touches state the main thread uses while the menu is still up
 // (touches, effects, HUD, audio), so it always runs there: straight from loadWorld on an inline load,
-// from World::loadWorld's doneLoading==2 branch (thread joined, load not failed) on a threaded one.
+// from World::finishLoad (thread joined, load not failed) on a threaded one.
 void FileManager::finishLoadOnMain(){
     {   // K.6-5: the world's mod data (record 13) for eden.store. Here, on the main thread, after the load thread's join;
         // ModScript::worldEntered (before the load) dropped the last world's. A session world has none.
         std::vector<uint8_t> mraw;
-        const bool have=!sessionWorld&&emodStore&&emodStore->hasRecord(emod::T_MOD_DATA)&&
-            emodStore->readRecord(emod::T_MOD_DATA,mraw)<=emod::EdenWorldStore::READ_FALLBACK;
-        ModScript::storeLoad(have&&!mraw.empty()?&mraw[0]:NULL,have?mraw.size():0);
+        if(!sessionWorld&&emodStore)fm_readOptional(emodStore,emod::T_MOD_DATA,mraw);
+        ModScript::storeLoad(fm_bytes(mraw),mraw.size());
+    }
+    {   // BLD.8: the saved places (record 17), likewise.
+        std::vector<uint8_t> praw;
+        if(!sessionWorld&&emodStore)fm_readOptional(emodStore,emod::T_PLACES,praw);
+        Places::load(fm_bytes(praw),praw.size());
     }
     {   // LM.2/LM.3: the lamp light profile (record 14), before the first light sweep (Terrain::update). A usable record
         // wins (the player's pick, or an earlier detection). An unreadable or unknown-version one is Legacy and left alone.
@@ -909,12 +762,11 @@ void FileManager::finishLoadOnMain(){
         fm_lightingOwed=-1;
         if(sessionWorld)mode=eden_get_server_lamp_light()?LIGHT_MODE_NEWDAWN:LIGHT_MODE_LEGACY;
         else if(emodStore&&emodStore->hasRecord(emod::T_LIGHTING)){
-            if(emodStore->readRecord(emod::T_LIGHTING,lraw)<=emod::EdenWorldStore::READ_FALLBACK&&!lraw.empty()&&
+            if(fm_readOptional(emodStore,emod::T_LIGHTING,lraw)&&!lraw.empty()&&
                light_recordDecode(&lraw[0],lraw.size(),&lr))mode=light_recordProfile(lr.mode);
         }else if(emodStore&&eden_get_auto_lamp_light()){
             std::vector<uint8_t> pr;
-            const bool prov=emodStore->hasRecord(emod::T_PROVENANCE)&&
-                emodStore->readRecord(emod::T_PROVENANCE,pr)<=emod::EdenWorldStore::READ_FALLBACK&&pr.size()>=80;
+            const bool prov=fm_readOptional(emodStore,emod::T_PROVENANCE,pr)&&pr.size()>=80;
             const unsigned pf=prov?(unsigned)(pr[4]|(pr[5]<<8)|(pr[6]<<16)|((unsigned)pr[7]<<24)):0;
             mode=light_detectMode(true,emodStore->bands(),prov,pf);
             fm_lightingOwed=mode;
@@ -947,7 +799,7 @@ void FileManager::finishLoadOnMain(){
 // =============================================================================================
 // A world is an `.emod` iff its file name ends in ".emod". Everything above routes on that one
 // test (isEmodName), so an `.eden` world takes exactly the code it always did, and a name that
-// ends in ".emod" never reaches the `.eden` file handle or the directory hashmap. The container is
+// ends in ".emod" never reaches the `.eden` paths. The container is
 // append-only: a save appends the dirty columns + header + creatures + a COMMIT in one write and
 // fsyncs; nothing a previous commit wrote is ever overwritten (so no scratch copy, no journal, no
 // threshold -- docs/save-load.md).
@@ -1175,6 +1027,7 @@ void FileManager::closeWorld(){
 
 bool FileManager::emodOpen(){return emodStore!=NULL;}
 bool FileManager::hasSavedColumn(int cx,int cz){return emodStore&&emodStore->hasColumn(cx,cz);}
+uint32_t FileManager::savedColumnCrc(int cx,int cz){return emodStore?emodStore->columnCrc(cx,cz):0;}
 const uint8_t* FileManager::readSavedColumn(int cx,int cz){
     if(emodStore)emodStore->readColumn(cx,cz,emodColBuf);
     else memset(emodColBuf,0,sizeof(emodColBuf));
@@ -1208,8 +1061,8 @@ static int fm_detectLegacyCaves(emod::EdenWorldStore* st,int seed){
 static int fm_resolveGenerator(emod::EdenWorldStore* st,const WorldFileHeader* h,int seed,ClassicGen* g){
     std::vector<uint8_t> rec;
     if(st&&st->hasRecord(emod::T_GENERATOR)){
-        if(st->readRecord(emod::T_GENERATOR,rec)<=emod::EdenWorldStore::READ_FALLBACK&&
-           classic_decode_record(rec.empty()?NULL:&rec[0],rec.size(),g)&&g->seed==seed)return WP_GEN_RECORD;
+        if(fm_readOptional(st,emod::T_GENERATOR,rec)&&
+           classic_decode_record(fm_bytes(rec),rec.size(),g)&&g->seed==seed)return WP_GEN_RECORD;
         return WP_GEN_VOID;
     }
     if(classic_decode_mirror((const unsigned char*)h->reserved,g)&&g->seed==seed)return WP_GEN_MIRROR;
@@ -1297,53 +1150,47 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
     Terrain* ter=World::getWorld->terrain;
     Player* player=World::getWorld->player;
     std::string path=docs+"/"+nameIn;
-    emod::EdenWorldStore* st=new emod::EdenWorldStore();
-    fm_damageNoticeShown=false;   // QA.17: once per load
-    if(!st->open(path.c_str(),true)){
-        std::string why="unreadable .emod world: "+st->error();
-        delete st;
+    const bool kept=emodStore!=NULL;   // EFF.21: a warp's (loadWorld closed any other)
+    emod::EdenWorldStore* st=kept?emodStore:new emod::EdenWorldStore();
+    auto refuse=[&](const std::string& why){
+        if(kept)closeWorld(); else delete st;
         eden_report_load_failure(nameIn.c_str(),why.c_str());
         return false;
-    }
+    };
+    fm_damageNoticeShown=false;   // QA.17: once per load
+    if(!kept&&!st->open(path.c_str(),true))return refuse("unreadable .emod world: "+st->error());
     // Housekeeping lives at open, never mid-play (plan §6): a log that is mostly dead bytes is
     // rewritten once, here. Refused by the store while damaged, and a failure just leaves the log.
     // stderr, not printg/NSLog: both compile out of Release, and damage is the one thing worth a line.
-    if(st->damaged())fprintf(stderr,"emod: %s is damaged (%d issue(s), first: %s) -- playing what survives; compaction is off\n",
+    if(!kept&&st->damaged())fprintf(stderr,"emod: %s is damaged (%d issue(s), first: %s) -- playing what survives; compaction is off\n",
                            path.c_str(),(int)st->damage().size(),st->damage()[0].c_str());
-    if(st->shouldCompact()&&!st->damaged()){
+    if(!kept&&st->shouldCompact()&&!st->damaged()){
         if(!st->compact())fprintf(stderr,"emod: compaction skipped: %s\n",st->error().c_str());
     }
-    std::vector<uint8_t> raw;
-    if(st->readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(WorldFileHeader)){
-        delete st;
-        eden_report_load_failure(nameIn.c_str(),"no readable world header in this .emod (corrupt save)");
-        return false;
-    }
+    WorldFileHeader loaded;
+    if(!fm_readHeader(st,&loaded))
+        return refuse("no readable world header in this .emod (corrupt save)");
     if(st->bands()!=CHUNKS_PER_COLUMN){
         // World::loadWorld probed the height from this same file; a mismatch is a caller bug, and
         // reading 4-band records into a 16-band window (or the reverse) would corrupt the world.
-        delete st;
-        eden_report_load_failure(nameIn.c_str(),"world height does not match the .emod's band count");
-        return false;
+        return refuse("world height does not match the .emod's band count");
     }
     std::vector<uint8_t> craw;
-    if(st->hasRecord(emod::T_CREATURES))st->readRecord(emod::T_CREATURES,craw);
+    fm_readOptional(st,emod::T_CREATURES,craw);
     // D.3a: an unreadable SIGN_TRAILER (READ_AIR_DAMAGED) loads as none -- and stays clean, so no save
     // writes an empty one over whatever an earlier version still holds.
     std::vector<uint8_t> traw;
-    if(st->hasRecord(emod::T_SIGN_TRAILER)&&st->readRecord(emod::T_SIGN_TRAILER,traw)>emod::EdenWorldStore::READ_FALLBACK)traw.clear();
+    fm_readOptional(st,emod::T_SIGN_TRAILER,traw);
     // DN.2: the day/night clock. An unreadable or malformed record loads as none (t 0.30, unlocked).
     {
         std::vector<uint8_t> kraw;
-        if(st->hasRecord(emod::T_SKY_CLOCK)&&st->readRecord(emod::T_SKY_CLOCK,kraw)<=emod::EdenWorldStore::READ_FALLBACK)
-            SkyCycle::load(kraw.empty()?NULL:&kraw[0],kraw.size());
+        if(fm_readOptional(st,emod::T_SKY_CLOCK,kraw))SkyCycle::load(fm_bytes(kraw),kraw.size());
         else SkyCycle::reset();
     }
     // AT.1b: the weather (record 12). Unreadable, malformed or absent = none: clear, seeded from LEVEL_SEED.
     {
         std::vector<uint8_t> wraw;
-        if(st->hasRecord(emod::T_WEATHER)&&st->readRecord(emod::T_WEATHER,wraw)<=emod::EdenWorldStore::READ_FALLBACK)
-            Weather::load(wraw.empty()?NULL:&wraw[0],wraw.size());
+        if(fm_readOptional(st,emod::T_WEATHER,wraw))Weather::load(fm_bytes(wraw),wraw.size());
         else Weather::reset();
     }
     // K.1-3: the palette (rows 128..255) resolves before the first column is read, so nothing ever
@@ -1352,37 +1199,28 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
         std::vector<uint8_t> praw;
         const bool flagged=st->paletteFlag();
         emod::EdenWorldStore::ReadResult pr=emod::EdenWorldStore::READ_ABSENT;
-        if(flagged&&st->hasRecord(emod::T_BLOCK_PALETTE))pr=st->readRecord(emod::T_BLOCK_PALETTE,praw);
-        if(pr>emod::EdenWorldStore::READ_FALLBACK)praw.clear();
+        if(flagged)pr=st->readRecord(emod::T_BLOCK_PALETTE,praw);   // absent or unreadable: praw is empty
         // An unflagged file's palette is never read (the flag announces it; compaction drops a stray one).
-        BlockRegistry::loadPalette(praw.empty()?NULL:&praw[0],praw.size(),flagged);
+        BlockRegistry::loadPalette(fm_bytes(praw),praw.size(),flagged);
         // An older version decoded but the newest did not: the newest may have given out more ids.
         if(pr==emod::EdenWorldStore::READ_FALLBACK)BlockRegistry::lock();
         if(flagged)printg("registry: %d palette entr%s%s\n",BlockRegistry::count(),BlockRegistry::count()==1?"y":"ies",
                           BlockRegistry::locked()?" (LOCKED: unreadable)":"");
     }
-    closeWorld();
-    // The `.eden` directory maps belong to whatever world was open before: nothing below reads
-    // them for an `.emod`, and leaving a previous world's rows in them is how one would one day.
-    this->clearDirectory();
     emodStore=st;
-    emodHeader=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
-    memcpy(emodHeader,&raw[0],sizeof(WorldFileHeader));
-    sfh=emodHeader;
-    fm_sanitizeHeader(sfh);   // QA.2
+    if(!emodHeader)emodHeader=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
+    memcpy(emodHeader,&loaded,sizeof(WorldFileHeader));
+    WorldFileHeader* const h=emodHeader;
+    fm_sanitizeHeader(h);   // QA.2
     // The header version is kept verbatim (never normalised): it is not a height marker.
-    file_version=sfh->version;
+    file_version=h->version;
     // The `.eden` loader's one-time v3 -> v4 upgrade, the same three fields (a converted v3 world
     // arrives here with its v3 header verbatim).
     if(file_version==3){
         file_version=4;
-        sfh->version=4;
-        sfh->goldencubes=10;
-        for(int i=0;i<4;i++){
-            for(int j=0;j<4;j++){
-                sfh->skycolors[i*4+j]=COLOR_NORMAL_BLUE;
-            }
-        }
+        h->version=4;
+        h->goldencubes=10;
+        memset(h->skycolors,COLOR_NORMAL_BLUE,sizeof(h->skycolors));
     }
     printg("FILE VERSION: %d (.emod, %d bands, %u columns)\n",file_version,st->bands(),(unsigned)st->columnCount());
     {
@@ -1393,23 +1231,22 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
     }
     // G.2b-4: initWithCString:encoding: read to the NUL (nil, so "", for bytes with no UTF-8 form). Bounded
     // at the field: an unterminated 36 bytes overflows the 33-byte copy on save either way (empty hash).
-    imgHash=fm_ns(std::string(sfh->hash,strnlen(sfh->hash,sizeof(sfh->hash))));
-    ter->level_seed=sfh->level_seed;
+    imgHash=fm_ns(std::string(h->hash,strnlen(h->hash,sizeof(h->hash))));
+    ter->level_seed=h->level_seed;
     ter->tgen->LEVEL_SEED=ter->level_seed;
-    fm_setupGenerator(ter->tgen,st,sfh);   // H.4
-    cur_dir_offset=sfh->directory_offset;
-    World::getWorld->hud->goldencubes=sfh->goldencubes;
-    ter->home=sfh->home;
-    player->pos=sfh->pos;
-    worldUnbounded=fm_headerOutside(sfh);
+    fm_setupGenerator(ter->tgen,st,h);   // H.4
+    World::getWorld->hud->goldencubes=h->goldencubes;
+    ter->home=h->home;
+    player->pos=h->pos;
+    worldUnbounded=fm_headerOutside(h);
     if(!worldUnbounded){
         std::vector<std::pair<int32_t,int32_t> > keys=st->columnKeys();
         for(size_t i=0;i<keys.size();i++)if(fm_columnOutsideSquare(keys[i].first,keys[i].second)){worldUnbounded=true;break;}
     }
-    player->yaw=sfh->yaw;
+    player->yaw=h->yaw;
     for(int i=0;i<4;i++){
         for(int j=0;j<4;j++){
-            regionSkyColors[i][j]=(int)(sfh->skycolors[i*4+j]);
+            regionSkyColors[i][j]=(int)(h->skycolors[i*4+j]);
         }
     }
     this->readWindowAroundPlayer();
@@ -1422,7 +1259,7 @@ bool FileManager::loadEmodWorld(const std::string& nameIn){
         if(n)memcpy(creatureData,&craw[0],n);
     }
     LoadModels2();
-    this->loadTrailer(nameIn,traw.empty()?NULL:&traw[0],traw.size());
+    this->loadTrailer(nameIn,fm_bytes(traw),traw.size());
     return true;
 }
 
@@ -1434,7 +1271,6 @@ void FileManager::loadSessionWorld(){
     Terrain* ter=World::getWorld->terrain;
     Player* player=World::getWorld->player;
     const WorldFileHeader* h=(const WorldFileHeader*)MpWorld::header();
-    this->clearDirectory();
     fm_resetGenerator();
     file_version=FILE_VERSION_256Z;
     eden_set_creature_slots(MAX_CREATURES_SAVED_MAX);
@@ -1446,9 +1282,7 @@ void FileManager::loadSessionWorld(){
     player->pos=h->pos;
     player->yaw=h->yaw;
     worldUnbounded=true;
-    for(int i=0;i<4;i++)
-        for(int j=0;j<4;j++)
-            regionSkyColors[i][j]=defaultRegionSkyColors[i][j];
+    fm_defaultSky();
     this->readWindowAroundPlayer();   // seed 0, no directory: generateColumn's flat branch + the overlay hook
     for(int i=0;i<MAX_CREATURES_SAVED_MAX;i++)creatureData[i].type=-1;
     LoadModels2();
@@ -1532,7 +1366,7 @@ bool FileManager::preparePaletteAllocation(std::string* why){
         if(why)*why="This world's block palette is unreadable: mod blocks are off";
         return false;
     }
-    BlockRegistry::loadPalette(praw.empty()?NULL:&praw[0],praw.size(),true);
+    BlockRegistry::loadPalette(fm_bytes(praw),praw.size(),true);
     printg("registry: flag compaction done (%d latent id(s) reserved)\n",(int)emodStore->latentIds().size());
     return !BlockRegistry::locked();
 }
@@ -1570,61 +1404,71 @@ static void fm_columnHosts(Terrain* ter,int cx,int cz,std::vector<emod::SmallBlo
     }
 }
 
-bool FileManager::saveEmodWorld(Vector warp){
-    Terrain* ter=World::getWorld->terrain;
-    const std::string& name=ter->world_name;
-    std::string path=docs+"/"+name;
-
-    if(!emodStore){
-        // A brand-new world (loadWorld's generator branch saves it once, straight away): create the
-        // file. It only becomes visible at the first commit, which carries header + creatures.
-        emod::EdenWorldStore* st=new emod::EdenWorldStore();
-        if(isFolderWorld(name))eden_fs_make_dirs(docs+"/"+worldDirOf(name));   // K.0w: the first save makes the folder
-        bool ok=worldExists(name,false)
-            ?st->open(path.c_str(),true)
-            :st->create(path.c_str(),g_world_height>=T_HEIGHT_MAX?16:4,(uint64_t)time(NULL));
-        if(!ok){
-            std::string why="could not open "+path+": "+st->error();
-            delete st;
-            return saveFailed(why);
-        }
-        emodStore=st;
+// ---- the save, in the order saveEmodWorld runs it. A step that fails puts the reason in `why`; the caller aborts.
+// A record staged only when it changed. Its owner hears of the save (`saved`) only once the commit is durable; a failed
+// save leaves every one owed. `what` is the error text's noun.
+namespace {
+struct OptionalRecord{ int type; const char* what; std::vector<uint8_t> bytes; void (*saved)(); };
+struct EmodSave{
+    WorldFileHeader header;
+    std::vector<std::pair<int,int> > columns;   // staged; their `modified` flags clear once the commit is durable
+    std::vector<horizon::ColumnCells> far;      // RD.7b: one per `columns` while the horizon is on
+    std::vector<OptionalRecord> records;        // in batch order
+};
+}
+// A brand-new world's first save: create the file. It only becomes visible at the first commit, which carries header +
+// creatures.
+static bool fm_openForSave(const std::string& name,std::string* why){
+    const std::string path=docs+"/"+name;
+    emod::EdenWorldStore* st=new emod::EdenWorldStore();
+    if(FileManager::isFolderWorld(name))eden_fs_make_dirs(docs+"/"+FileManager::worldDirOf(name));   // K.0w: the first save makes the folder
+    bool ok=eden_fs_exists(path)
+        ?st->open(path.c_str(),true)
+        :st->create(path.c_str(),g_world_height>=T_HEIGHT_MAX?16:4,(uint64_t)time(NULL));
+    if(!ok){
+        *why="could not open "+path+": "+st->error();
+        delete st;
+        return false;
     }
-
-    WorldFileHeader h;
-    if(emodHeader)memcpy(&h,emodHeader,sizeof(h)); else memset(&h,0,sizeof(h));
-    h.level_seed=ter->level_seed;
-    h.goldencubes=World::getWorld->hud->goldencubes;
-    h.home=ter->home;
-    h.pos=warp;
-    h.yaw=World::getWorld->player->yaw;
+    emodStore=st;
+    return true;
+}
+// The live world's header over the loaded one, whose reserved bytes it keeps. Filled in place: all 192 bytes reach the
+// file, padding too.
+static void fm_collectHeader(Vector warp,WorldFileHeader* h){
+    const Terrain* ter=World::getWorld->terrain;
+    if(emodHeader)memcpy(h,emodHeader,sizeof(*h)); else memset(h,0,sizeof(*h));
+    h->level_seed=ter->level_seed;
+    h->goldencubes=World::getWorld->hud->goldencubes;
+    h->home=ter->home;
+    h->pos=warp;
+    h->yaw=World::getWorld->player->yaw;
     for(int i=0;i<4;i++){
         for(int j=0;j<4;j++){
-            h.skycolors[i*4+j]=regionSkyColors[i][j];
+            h->skycolors[i*4+j]=regionSkyColors[i][j];
         }
     }
     WorldNode* sel=World::getWorld->menu->selected_world;
     // EFF.19: a name that is empty, too long for the field or not UTF-8 leaves the header's name as it
     // was (eden_cstr_copy writes "" on overflow).
     const std::string selName=sel?sel->display_name:std::string();
-    if(!selName.empty()&&selName.size()<sizeof(h.name)&&utf8_valid(selName)){
-        memset(h.name,0,sizeof(h.name));
-        eden_cstr_copy(h.name,sizeof(h.name),selName);
+    if(!selName.empty()&&selName.size()<sizeof(h->name)&&utf8_valid(selName)){
+        memset(h->name,0,sizeof(h->name));
+        eden_cstr_copy(h->name,sizeof(h->name),selName);
     }
-    memset(h.hash,0,sizeof(h.hash));
-    eden_cstr_copy(h.hash,33,imgHash);
+    memset(h->hash,0,sizeof(h->hash));
+    eden_cstr_copy(h->hash,33,imgHash);
     // Same version rule as the .eden writer: a 64z world is stamped 4, anything else (a >=5 file, or
     // a 256z world under a smaller version -- S.3b) keeps its own, verbatim.
     if(file_version<FILE_VERSION_256Z&&g_world_height<T_HEIGHT_MAX){
         file_version=FILE_VERSION;
     }
-    h.version=file_version;
-
-    emodStore->beginBatch();
-    // Every resident column with a modified chunk. The flags are cleared only after the commit is
-    // durable, so a failed save keeps them and the next trigger retries ("flags survive").
-    std::vector<std::pair<int,int> > saved;
-    std::vector<horizon::ColumnCells> far;   // RD.7b: one per `saved` while the horizon is on
+    h->version=file_version;
+}
+// Every resident column with a modified chunk. The flags are cleared only after the commit is
+// durable, so a failed save keeps them and the next trigger retries ("flags survive").
+static bool fm_stageColumns(EmodSave& s,std::string* why){
+    Terrain* ter=World::getWorld->terrain;
     std::vector<uint8_t> col((size_t)CHUNKS_PER_COLUMN*emod::BAND);
     std::vector<emod::SmallBlockEntry> hosts;
     for(int x=0;x<CHUNKS_PER_SIDE;x++){
@@ -1646,41 +1490,38 @@ bool FileManager::saveEmodWorld(Vector warp){
                 memcpy(&col[(size_t)cy*emod::BAND+CHUNK_SIZE3*sizeof(block8)],c->pcolors,CHUNK_SIZE3*sizeof(color8));
             }
             if(!emodStore->putColumn(cx,cz,&col[0])){
-                std::string why=strf("could not stage column (%d,%d): %s",cx,cz,emodStore->error().c_str());
-                emodStore->abortBatch();
-                return saveFailed(why);
+                *why=strf("could not stage column (%d,%d): %s",cx,cz,emodStore->error().c_str());
+                return false;
             }
             // MB.2 (§3.3): the column's SMALL_BLOCKS in the same batch, whenever it has hosts or its live record
             // does (count 0 records a removed last host), so the 80s and their cells commit together.
             fm_columnHosts(ter,cx,cz,hosts);
-            if((!hosts.empty()||emodStore->hasSmallHosts(cx,cz))&&!testDropSmall&&!emodStore->putSmallBlocks(cx,cz,hosts)){
-                std::string why=strf("could not stage the small blocks of column (%d,%d): %s",cx,cz,emodStore->error().c_str());
-                emodStore->abortBatch();
-                return saveFailed(why);
+            if((!hosts.empty()||emodStore->hasSmallHosts(cx,cz))&&!FileManager::testDropSmall&&!emodStore->putSmallBlocks(cx,cz,hosts)){
+                *why=strf("could not stage the small blocks of column (%d,%d): %s",cx,cz,emodStore->error().c_str());
+                return false;
             }
-            saved.push_back(std::make_pair(cx,cz));
-            if(horizon::active())far.push_back(horizon::summarise(&col[0],CHUNKS_PER_COLUMN));
+            s.columns.push_back(std::make_pair(cx,cz));
+            if(horizon::active())s.far.push_back(horizon::summarise(&col[0],CHUNKS_PER_COLUMN));
         }
     }
+    return true;
+}
+static bool fm_stageCreaturesAndHeader(const EmodSave& s,std::string* why){
     SaveModels();
     // QA.5: these two were unchecked; a commit without them would be a silent half-save.
-    if(!emodStore->putRecord(emod::T_CREATURES,creatureData,sizeof(EntityData)*(size_t)MAX_CREATURES_SAVED)||
-       !emodStore->putRecord(emod::T_WORLD_HEADER,&h,sizeof(h))){
-        std::string why="could not stage the header or creatures: "+emodStore->error();
-        emodStore->abortBatch();
-        return saveFailed(why);
-    }
-    // The optional records, in batch order. Each is staged only when it changed, and its owner hears of
-    // the save (`saved`) only once the commit is durable; a failed save leaves every one owed. `what`
-    // is the error text's noun.
-    struct OptionalRecord{ int type; const char* what; std::vector<uint8_t> bytes; void (*saved)(); };
-    std::vector<OptionalRecord> records;
+    if(emodStore->putRecord(emod::T_CREATURES,creatureData,sizeof(EntityData)*(size_t)MAX_CREATURES_SAVED)&&
+       emodStore->putRecord(emod::T_WORLD_HEADER,&s.header,sizeof(s.header)))return true;
+    *why="could not stage the header or creatures: "+emodStore->error();
+    return false;
+}
+static bool fm_collectRecords(EmodSave& s,std::string* why){
+    const Terrain* ter=World::getWorld->terrain;
     // H.4: the GENERATOR record, once: a new Classic world's first save, a legacy world's next.
     if(fm_generatorPending&&ter->tgen->classicState==TerrainGenerator::CLASSIC_STATE_SET&&
        !emodStore->hasRecord(emod::T_GENERATOR)){
         std::vector<uint8_t> rec(CLASSIC_RECORD_BYTES);
         classic_encode_record(ter->tgen->classic,&rec[0]);
-        records.push_back({emod::T_GENERATOR,"the generator record",rec,[](){fm_generatorPending=false;}});
+        s.records.push_back({emod::T_GENERATOR,"the generator record",rec,[](){fm_generatorPending=false;}});
     }
     // LM.3: the detected lamp light mode, once, while the file has no LIGHTING record (a World Properties
     // pick wrote one). Nothing to acknowledge: the record's presence is the flag.
@@ -1688,7 +1529,7 @@ bool FileManager::saveEmodWorld(Vector warp){
         const LightingRecord lr={(unsigned char)fm_lightingOwed,0,LIGHTING_DETECTOR_REV};
         std::vector<uint8_t> rec(LIGHTING_RECORD_BYTES);
         light_recordEncode(lr,&rec[0]);
-        records.push_back({emod::T_LIGHTING,"the lamp light record",rec,nullptr});
+        s.records.push_back({emod::T_LIGHTING,"the lamp light record",rec,nullptr});
     }
     // DN.2: the day/night clock, when it or its lock moved since the load or the last commit. Exit and
     // warp always commit a batch (header + creatures), so the time sticks with no edits; a world
@@ -1696,7 +1537,7 @@ bool FileManager::saveEmodWorld(Vector warp){
     if(SkyCycle::needsSave()){
         std::vector<uint8_t> rec(SkyCycle::RECORD_BYTES);
         SkyCycle::encode(&rec[0]);
-        records.push_back({emod::T_SKY_CLOCK,"the sky clock",rec,SkyCycle::saved});
+        s.records.push_back({emod::T_SKY_CLOCK,"the sky clock",rec,SkyCycle::saved});
     }
     // AT.1b (plan P7): the weather, the same way: only into a batch that commits anyway, only once it
     // moved past needsSave()'s coarse steps. Weather never marks the world dirty or wakes autosave, and a
@@ -1704,52 +1545,73 @@ bool FileManager::saveEmodWorld(Vector warp){
     if(Weather::needsSave()){
         std::vector<uint8_t> rec(Weather::RECORD_BYTES);
         Weather::encode(&rec[0]);
-        records.push_back({emod::T_WEATHER,"the weather",rec,Weather::saved});
+        s.records.push_back({emod::T_WEATHER,"the weather",rec,Weather::saved});
     }
     // K.1-3: a palette that gained ids since the load or the last commit. The file is flagged already
     // (preparePaletteAllocation ran before the first id): a dirty palette in an unflagged file is a bug,
     // and the save is refused rather than put a byte >= 128 into a file that does not announce it (D14).
     if(BlockRegistry::dirty()){
         if(!emodStore->paletteFlag()){
-            emodStore->abortBatch();
-            return saveFailed("could not stage the block palette: file not flagged");
+            *why="could not stage the block palette: file not flagged";
+            return false;
         }
-        records.push_back({emod::T_BLOCK_PALETTE,"the block palette",BlockRegistry::encode(),BlockRegistry::markSaved});
+        s.records.push_back({emod::T_BLOCK_PALETTE,"the block palette",BlockRegistry::encode(),BlockRegistry::markSaved});
     }
     // K.6-5: eden.store's record, when a pack stored something since the load or the last commit. Like the
     // weather it rides a batch that commits anyway (exit, warp, autosave, background save); never in a session
-    // (a session never reaches this function). Entries of packs that are not loaded go out verbatim.
-    if(ModScript::storeNeedsSave()&&!sessionWorld){
+    // (which commits to RAM instead). Entries of packs that are not loaded go out verbatim.
+    if(ModScript::storeNeedsSave()){
         std::vector<uint8_t> md;
         ModScript::storeEncode(md);
-        records.push_back({emod::T_MOD_DATA,"the mod data",md,ModScript::storeSaved});
+        s.records.push_back({emod::T_MOD_DATA,"the mod data",md,ModScript::storeSaved});
     }
+    if(Places::needsSave())s.records.push_back({emod::T_PLACES,"the saved places",Places::encode(),Places::saved});   // BLD.8
     // Stage D / D.3a: an edited trailer is a new SIGN_TRAILER record in this batch (an empty one
     // removes it). Untouched, nothing is written: the last committed record stays live.
     if(worldTrailer.dirty())
-        records.push_back({emod::T_SIGN_TRAILER,"the sign trailer",worldTrailer.encode(),trailerSaved});
-    for(const OptionalRecord& r:records){
-        if(!emodStore->putRecord(r.type,r.bytes.empty()?NULL:&r.bytes[0],r.bytes.size())){
-            std::string why=std::string("could not stage ")+r.what+": "+emodStore->error();
-            emodStore->abortBatch();
-            return saveFailed(why);
+        s.records.push_back({emod::T_SIGN_TRAILER,"the sign trailer",worldTrailer.encode(),trailerSaved});
+    return true;
+}
+static bool fm_stageRecords(const EmodSave& s,std::string* why){
+    for(const OptionalRecord& r:s.records){
+        if(!emodStore->putRecord(r.type,fm_bytes(r.bytes),r.bytes.size())){
+            *why=std::string("could not stage ")+r.what+": "+emodStore->error();
+            return false;
         }
     }
-    if(!emodStore->commitBatch()){
-        // The store rolled back to the last commit; the `modified` flags below stay set ("flags survive").
-        return saveFailed(emodStore->error());
-    }
-    saveCommitted();
-    for(const OptionalRecord& r:records)if(r.saved)r.saved();
+    return true;
+}
+// The commit is durable: everything it carried stops being owed.
+static void fm_saveDurable(const EmodSave& s){
+    Terrain* ter=World::getWorld->terrain;
+    for(const OptionalRecord& r:s.records)if(r.saved)r.saved();
     g_seconds_since_save=0;
-    for(size_t i=0;i<saved.size();i++){
+    for(size_t i=0;i<s.columns.size();i++){
         for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++)
-            ter->chunkTable[threeToOne(saved[i].first,cy,saved[i].second)]->modified=false;
+            ter->chunkTable[threeToOne(s.columns[i].first,cy,s.columns[i].second)]->modified=false;
     }
-    for(size_t i=0;i<far.size();i++)horizon::columnSaved(saved[i].first,saved[i].second,far[i]);
+    for(size_t i=0;i<s.far.size();i++)horizon::columnSaved(s.columns[i].first,s.columns[i].second,s.far[i]);
     if(!emodHeader)emodHeader=(WorldFileHeader*)malloc(sizeof(WorldFileHeader));
-    memcpy(emodHeader,&h,sizeof(h));
-    sfh=emodHeader;
+    memcpy(emodHeader,&s.header,sizeof(s.header));
+}
+
+bool FileManager::saveEmodWorld(Vector warp){
+    // EFF.21: the world on screen never loaded (a warp's load failed; the frame's end leaves for the menu):
+    // the live state is a reset one and must not reach the file.
+    if(eden_load_failed())return false;
+    std::string why;
+    if(!emodStore&&!fm_openForSave(World::getWorld->terrain->world_name,&why))return saveFailed(why);
+    EmodSave s;
+    fm_collectHeader(warp,&s.header);
+    emodStore->beginBatch();
+    if(!fm_stageColumns(s,&why)||!fm_stageCreaturesAndHeader(s,&why)||!fm_collectRecords(s,&why)||!fm_stageRecords(s,&why)){
+        emodStore->abortBatch();
+        return saveFailed(why);
+    }
+    // On a failure the store rolls back to the last commit; the `modified` flags stay set ("flags survive").
+    if(!emodStore->commitBatch())return saveFailed(emodStore->error());
+    saveCommitted();
+    fm_saveDurable(s);
     return true;
 }
 
@@ -1779,7 +1641,7 @@ static ConvertTo64Report convertEmodTo64(const std::string& name){
     ConvertTo64Report report; memset(&report,0,sizeof(report));
     auto fail=[&](const char* m){snprintf(report.error,sizeof(report.error),"%s",m);return report;};
     FileManager* fm=World::getWorld?World::getWorld->fm:NULL;
-    if(!fm||!fm->worldExists(name,false))return fail("world does not exist");
+    if(!fm||!fm->worldExists(name))return fail("world does not exist");
     if(World::getWorld->doneLoading!=0&&World::getWorld->terrain&&!World::getWorld->terrain->world_name.empty()
        &&World::getWorld->terrain->world_name==name)
         return fail("cannot convert the world that is currently open -- return to the main menu first");
@@ -1846,7 +1708,7 @@ static bool emodPairsWith(const std::string& emodPath,const std::string& srcName
     emod::EdenWorldStore st;
     if(!st.open(emodPath.c_str(),false,true,true))return false;   // Q.1 F12: header-only (T_PROVENANCE)
     std::vector<uint8_t> p;
-    if(st.readRecord(emod::T_PROVENANCE,p)>emod::EdenWorldStore::READ_FALLBACK||p.size()<80)return false;
+    if(!fm_readOptional(&st,emod::T_PROVENANCE,p)||p.size()<80)return false;
     if(!path_has_suffix(srcName,".eden")){
         uint32_t nl=p[76]|(p[77]<<8)|(p[78]<<16)|((uint32_t)p[79]<<24);
         if(p.size()<80+(size_t)nl)return false;
@@ -2477,7 +2339,7 @@ static int fm_classicStandY(const ClassicGen& g,int wx,int wz,int H){
     return y;
 }
 // `home` is the cell the feet stand in; the player's `pos` is one block higher (the new-world
-// branch of loadWorld: pos = home + (.5, 1, .5)). Saved land is left alone.
+// rule, loadNewWorld: pos = home + (.5, 1, .5)). Saved land is left alone.
 static bool fm_liftToSurface(const ClassicGen& g,emod::EdenWorldStore* st,Vector* v,int H,bool isPos){
     const int wx=(int)floorf(v->x/BLOCK_SIZE),wz=(int)floorf(v->z/BLOCK_SIZE);
     if(st->hasColumn(wx>>4,wz>>4))return false;
@@ -2508,34 +2370,32 @@ bool FileManager::readWorldProperties(const std::string& file_name,WorldProps* o
     if(isEmodName(file_name)){
         if(!st.open(path.c_str(),false,true,true))return false;   // X.12: header-only scan (Quarry on the Air 2: ~755 ms before)
         haveStore=true;
-        std::vector<uint8_t> raw;
-        if(st.readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(h))return false;
-        memcpy(&h,&raw[0],sizeof(h));
+        if(!fm_readHeader(&st,&h))return false;
         p.height=st.bands()*CHUNK_SIZE;
         p.columns=(int)st.columnCount();
         p.createdUnix=(long long)st.createdUnix();
         p.badges=(st.smallFlag()?WB_EXP:0)|(st.paletteFlag()?WB_MOD:0);
         std::vector<uint8_t> kraw;   // DN.6: the clock, for Lock time of day
-        if(st.hasRecord(emod::T_SKY_CLOCK)&&st.readRecord(emod::T_SKY_CLOCK,kraw)<=emod::EdenWorldStore::READ_FALLBACK&&!kraw.empty())
+        if(fm_readOptional(&st,emod::T_SKY_CLOCK,kraw)&&!kraw.empty())
             SkyCycle::decode(&kraw[0],kraw.size(),&p.skyT,&p.skyLocked);
         std::vector<uint8_t> wraw;   // AT.1c: the weather, for Lock weather
-        if(st.hasRecord(emod::T_WEATHER)&&st.readRecord(emod::T_WEATHER,wraw)<=emod::EdenWorldStore::READ_FALLBACK){
+        if(fm_readOptional(&st,emod::T_WEATHER,wraw)){
             Weather::State ws;
-            if(Weather::decode(wraw.empty()?NULL:&wraw[0],wraw.size(),&ws))p.weatherLocked=(ws.flags&Weather::FLAG_LOCKED)!=0;
+            if(Weather::decode(fm_bytes(wraw),wraw.size(),&ws))p.weatherLocked=(ws.flags&Weather::FLAG_LOCKED)!=0;
         }
         std::vector<uint8_t> lraw;   // LM.2: the lamp light mode (record 14); no usable record = Legacy
         LightingRecord lr;
-        if(st.hasRecord(emod::T_LIGHTING)&&st.readRecord(emod::T_LIGHTING,lraw)<=emod::EdenWorldStore::READ_FALLBACK&&
+        if(fm_readOptional(&st,emod::T_LIGHTING,lraw)&&
            !lraw.empty()&&light_recordDecode(&lraw[0],lraw.size(),&lr))p.lampMode=light_recordProfile(lr.mode);
         std::vector<uint8_t> traw;
         p.signs=0;
-        if(st.hasRecord(emod::T_SIGN_TRAILER)&&st.readRecord(emod::T_SIGN_TRAILER,traw)<=emod::EdenWorldStore::READ_FALLBACK&&!traw.empty()){
+        if(fm_readOptional(&st,emod::T_SIGN_TRAILER,traw)&&!traw.empty()){
             WorldTrailer t;
             if(t.load(&traw[0],traw.size()))p.signs=(int)t.signCount();
         }
         // PROVENANCE (docs/emod-file-format.md): source version @56, name_len @76, the name @80.
         std::vector<uint8_t> pr;
-        if(st.hasRecord(emod::T_PROVENANCE)&&st.readRecord(emod::T_PROVENANCE,pr)<=emod::EdenWorldStore::READ_FALLBACK&&pr.size()>=80){
+        if(fm_readOptional(&st,emod::T_PROVENANCE,pr)&&pr.size()>=80){
             const uint32_t nl=pr[76]|(pr[77]<<8)|(pr[78]<<16)|((uint32_t)pr[79]<<24);
             if(pr.size()>=80+(size_t)nl){
                 p.convertedFrom.assign((const char*)&pr[80],nl);
@@ -2555,7 +2415,7 @@ bool FileManager::readWorldProperties(const std::string& file_name,WorldProps* o
         const bool ok=fread(&h,sizeof(h),1,f)==1;
         fclose(f);
         if(!ok)return false;
-        p.height=probeWorldHeight(file_name,false);
+        p.height=probeWorldHeight(file_name);
     }
     h.name[49]=0;
     p.name=h.name;
@@ -2606,12 +2466,9 @@ int FileManager::applyWorldProperties(const std::string& file_name,const WorldPr
     if(!nameChanged&&!writeGen&&!lockChanged&&!wLockChanged&&!lampChanged)return 0;
     const std::string path=docs+"/"+file_name;
     emod::EdenWorldStore own;
-    emod::EdenWorldStore* st=(emodStore&&emodStore->path()==path)?emodStore:&own;
-    if(st==&own&&!own.open(path.c_str(),true))return -1;
-    std::vector<uint8_t> raw;
-    if(st->readRecord(emod::T_WORLD_HEADER,raw)>emod::EdenWorldStore::READ_FALLBACK||raw.size()!=sizeof(WorldFileHeader))return -1;
+    emod::EdenWorldStore* st=fm_storeForWrite(path,own);
     WorldFileHeader h;
-    memcpy(&h,&raw[0],sizeof(h));
+    if(!st||!fm_readHeader(st,&h))return -1;
     int res=0;
     if(nameChanged){
         memset(h.name,0,sizeof(h.name));
@@ -2649,24 +2506,19 @@ int FileManager::applyWorldProperties(const std::string& file_name,const WorldPr
     if(ok&&wLockChanged){
         // Same shape as the sky lock: an open world's state is the live one; else the stored record with the bit moved.
         uint8_t wrec[Weather::RECORD_BYTES];
-        bool have=false;
-        if(st==emodStore){ Weather::setLocked(e.weatherLocked); Weather::encode(wrec); have=true; }
+        if(st==emodStore){ Weather::setLocked(e.weatherLocked); Weather::encode(wrec); }
         else{
             std::vector<uint8_t> wr;
-            if(st->hasRecord(emod::T_WEATHER)&&st->readRecord(emod::T_WEATHER,wr)<=emod::EdenWorldStore::READ_FALLBACK&&
-               wr.size()==sizeof(wrec)){ memcpy(wrec,&wr[0],sizeof(wrec)); have=true; }
+            if(fm_readOptional(st,emod::T_WEATHER,wr)&&wr.size()==sizeof(wrec)){ memcpy(wrec,&wr[0],sizeof(wrec)); }
             else{   // no record yet: a clear spell, no time to speak of, locked -- decode() accepts it
                 memset(wrec,0,sizeof(wrec));
                 const float one=1.0f;
                 memcpy(wrec+8,&one,4);
-                have=true;
             }
             if(e.weatherLocked)wrec[1]|=Weather::FLAG_LOCKED; else wrec[1]&=~Weather::FLAG_LOCKED;
         }
-        if(have){
-            ok=st->putRecord(emod::T_WEATHER,wrec,sizeof(wrec));
-            if(ok)res|=WP_WROTE_WEATHER;
-        }
+        ok=st->putRecord(emod::T_WEATHER,wrec,sizeof(wrec));
+        if(ok)res|=WP_WROTE_WEATHER;
     }
     if(ok&&lampChanged){
         // The player's pick: origin 1, so no later auto-detection (LM.3) overrides it. Only a pick writes the

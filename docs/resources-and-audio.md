@@ -41,13 +41,12 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   world enter/exit (`loadGameAssets`/`unloadGameAssets`,
   `loadMenuTextures`/`unloadMenuTextures`) to fit early-device memory.
   Q.3: the game set (106 textures, 14.9 MiB) is also deferred to world entry on every platform via the
-  `DEFER_GAME_TEXTURES` global (default on; `LOW_MEM_DEVICE` does the same but turns lighting off);
+  `DEFER_GAME_TEXTURES` global (default on);
   `World::loadWorld` loads it a few ms a frame while the world loads (`stepGameTextures`, `GAME_TEX_FRAME_MS`; OPT.F2);
   `getTex` finishes an incomplete set on first use, and `--recolor-selftest` calls `loadGameAssets()` first.
   Each load re-stores the recolour sources (`storedSkins`/`storedMasks`/`storedDoor`…, kept as
   `EdenImage*` since G.2b-1, `UIImage`s before), so `Texture2D.cpp` frees a slot's previous image before overwriting it; without
-  that every world entry leaked ~5 MB (`--leak-probe`, 2026-10-22). Stock `Texture2D.mm` has the same
-  overwrite on `LOW_MEM_DEVICE`.
+  that every world entry leaked ~5 MB (`--leak-probe`, 2026-10-22).
 - `getDoorTex(color)`, `getPaintTex`, `getPaintedTex(type,color)`,
   `getSkin(model,color,state)` — lazily-built colored variants. `getPaintedTex` keeps 16 recoloured
   icons (`build_cache`, type + colour, least recently used out; UX.8-1: it was one entry rebuilt on every
@@ -192,6 +191,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
     full `--weather-selftest` failed this leg after the muted `precip` leg. Measured (ffmpeg `volumedetect`): the loop is
     27 s, mean −22.7 dB, seam level (first/last 0.3 s −22.8 / −23.3 dB); the stock `ambience_open.wav` is −55 dB, so
     the rain sits ~20 dB above the open-air bed even at ×0.3: an ear check for AT.12.
+  - `Player::updateAmbience` picks all four layers below once a frame, from where the player ended up.
   - **Bed layer** (`soundEventBed`, `Player.cpp`): exactly one of
     {underwater, sky-high, cave, open, the 11 biome ambiences} at a time, chosen by the
     same underwater>sky-high>cave>biome priority chain as before, crossfading between

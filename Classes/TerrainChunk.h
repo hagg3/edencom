@@ -108,7 +108,7 @@ public:
     // rebuild2()'s own empty early-out has always looked at types alone. It lets an all-air chunk
     // skip rebuild2()'s scan and stay off the bulk-reload mesh budget. Who keeps it true:
     //   Terrain::addChunk  -- recomputed from the voxels, the moment a column lands (readColumn,
-    //                         fmh_publishColumnFromDefault, every TerrainGenerator path);
+    //                         fmh_readColumnFromDefault, every TerrainGenerator path);
     //   Terrain::setLand / TerrainChunk::setLand -- a non-zero write clears it at once;
     //   rebuild2()         -- a main-thread scan that finds nothing sets it (that is how a chunk
     //                         dug back to air becomes empty again; a set-to-0 never sets it).

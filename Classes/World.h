@@ -54,13 +54,13 @@ public:
     std::atomic<int> doneLoading;
     enum { WARM_PER_FRAME = 4 };
     int warmStep=0;                // OPT.F9: next R::warmPipelines combination; -1 = all issued
-    pthread_t loadThread;          // QA.7: joined in World::loadWorld's doneLoading==2 branch
+    pthread_t loadThread;          // QA.7: joined in finishLoad
     bool loadThreadLive=false;
     void joinLoadThread();          // QA.14: also at quit, so no load thread outlives main()
     bool modsNoticePending=false;   // K.3-6: say which of the world's mods are off/missing, once, after entry
+    void showLoadFailure();         // the menu's status line: why the world could not be loaded
     void showModsNotice();          // QA.7 (A2-04): called once the load is done, not on its first frame
     float realtime;
-    bool bestGraphics;
     bool sanityCheck;
     
     World();
@@ -68,6 +68,9 @@ public:
     static World* getWorld;
     bool update(float etime);
     void loadWorld(const std::string& name);
+    bool convertBeforeLoad(std::string* name);   // loadWorld's three steps, in order
+    void startLoad(const std::string& name);
+    void finishLoad();
     void render();
     void renderFrame(bool draw);
     void exitToMenu();

@@ -46,6 +46,7 @@ float       eden_settings_toggle(int i);
 const char* eden_settings_text(int i);           // KIND_TEXT rows
 void        eden_settings_set_text(int i, const char* text);
 void        eden_settings_reset_all(void);       // every row, keybind and controller button
+void        eden_settings_reset_row(int i);      // to its default on this device
 void        eden_weather_tuning_reset(void);     // SX.6
 void        eden_controller_reset(void);         // the Controller page: its rows and every controller button
 void        eden_cycle_camera_view(void);        // H.12: F5
@@ -80,7 +81,6 @@ const char* eden_keybind_label(int i);
 const char* eden_keybind_group(int i);
 int         eden_keybind_default(int i);
 int         eden_keybind_secondary(int i);
-int         eden_keybind_native_hidden(int i);
 const char* eden_keybind_code_name(int code);
 const char* eden_keybind_code_label(int code);
 int         eden_keybind_get(int i);

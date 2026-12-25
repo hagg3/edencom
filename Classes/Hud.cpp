@@ -28,6 +28,8 @@ extern bool pendingRespawnSound;
 #include "BlockRegistry.h"
 #include "Hotbar.h"
 #include "ToolWheel.h"
+#include "BuildTools.h"
+#include "MapScreen.h"
 #include "UseAction.h"
 #include "ModScript.h"   // K.7-3b: the Mods page
 // UX.8-3: applyHand / noteHand
@@ -190,7 +192,7 @@ void Hud::genColorTable(){
 // ---------------------------------------------------------------------------------------------
 // Stage 5.5 — the in-game (pause) menu on the GL widget kit.
 // ---------------------------------------------------------------------------------------------
-// The buttons (rresume/rsave/rhome/rcam/rsettings/rmods/rdebug/rexit) are hit rects, hit-tested by handlePickMenu():
+// The buttons (rresume/rsave/rhome/rmap/rcam/rsettings/rmods/rdebug/rexit) are hit rects, hit-tested by handlePickMenu():
 // the claim on touch-down (inbox3, 4 pt of slop a side), the action on release (inbox2). layoutPauseMenu() places an
 // alert-width window, Resume over a two-column grid of large buttons; renderMenuScreen() draws the art.
 //
@@ -203,9 +205,9 @@ extern "C" void eden_console_menu_open(void);      // Menu.cpp (C.3): opens Cons
 extern "C" int  eden_profile_touch_chrome(void);   // DisplayProfile.cpp (UX.3): hide the jump button on keyboard + mouse
 extern "C" int  eden_chat_open(int slash);          // Menu.cpp (MP.7): the Console screen on its Chat tile
 
-enum { PM_RESUME, PM_SAVE, PM_HOME, PM_PHOTO, PM_SETTINGS, PM_MODS, PM_DEBUG, PM_QUIT, PM_COUNT };
+enum { PM_RESUME, PM_SAVE, PM_HOME, PM_MAP, PM_PHOTO, PM_SETTINGS, PM_MODS, PM_DEBUG, PM_QUIT, PM_COUNT };
 static const char* kPauseLabels[PM_COUNT] = {
-    "Resume", "Save game", "Warp home", "Take photo", "Settings", "Mods", "Debug", "Quit to menu"   // ui-label
+    "Resume", "Save game", "Warp home", "Map", "Take photo", "Settings", "Mods", "Debug", "Quit to menu"   // ui-label
 };
 
 struct HudPauseKit {
@@ -299,6 +301,8 @@ void Hud::layoutForScreen(){
     rchat.size.width=45;
     rchat.size.height=45;
     rcons=rchat;   // the singleplayer console button takes the chat button's place
+    rtools=rmenu;   // under the gear
+    rtools.origin.y-=50;
     // FM.3: the jump, crouch/down and fly-cycle buttons sit HUD_FLY_GAP points apart. inbox2/inbox3 add
     // 4pt of slop on every side, so a gap under 8 made neighbouring hit rects overlap (a thumb hit
     // both); 10 leaves 2pt of dead zone. Hit rects equal the render rects (jump's runs on to the
@@ -468,11 +472,11 @@ void Hud::layoutForScreen(){
 
 void Hud::layoutPauseMenu(){
     using namespace GLW;
-    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rdebug,&rexit};
+    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rmap,&rcam,&rsettings,&rmods,&rdebug,&rexit};
     // MP.3a: a multiplayer session has no world file, no home and no thumbnail (engine plan §11), so
     // Save Game (which also sets home), Warp Home and Take Photo go the way Settings does without a GL screen.
     const bool session=MpWorld::active();
-    auto hidden=[&](int k){ return (k==PM_DEBUG&&!DebugMenu::shown())||(k==PM_MODS&&!ModScript::modsPageAvailable())||(session&&(k==PM_SAVE||k==PM_HOME||k==PM_PHOTO)); };
+    auto hidden=[&](int k){ return (k==PM_DEBUG&&!DebugMenu::shown())||(k==PM_MODS&&!ModScript::modsPageAvailable())||(k==PM_MAP&&!MapScreen::available())||(session&&(k==PM_SAVE||k==PM_HOME||k==PM_PHOTO)); };
     int n=0;
     for(int k=0;k<PM_COUNT;k++) if(!hidden(k)) n++;
     const float pad=osPt(9), gap=osPt(6), titleH=osPt(36);
@@ -850,6 +854,21 @@ void Hud::touchUseButton(itouch* touches,int i){
     }
 }
 
+// A touch one of Select mode's buttons claimed. Out and In act while it is held, the others on release, if the finger is
+// still on them.
+static int btAction[MAX_TOUCHES];
+void Hud::touchTools(itouch* touches,int i){
+    const int a=btAction[i];
+    const bool rel=touches[i].down==M_RELEASE,on=BuildTools::hit((float)touches[i].mx,(float)touches[i].my)==a;
+    const bool held=a==BuildTools::OUT||a==BuildTools::IN;
+    BuildTools::setTouched(on&&!rel?a:-1);
+    if(held) BuildTools::hold(a,on&&!rel,BuildTools::BY_TOUCH);
+    if(!rel) return;
+    if(!held&&on) BuildTools::press(a);
+    touches[i].inuse=0;
+    touches[i].down=M_NONE;
+}
+
 // A touch the hotbar strip claimed (UX.8-5).
 void Hud::touchHotbar(itouch* touches,int i,float etime){
             hbHeld[i]+=etime;
@@ -910,11 +929,15 @@ void Hud::touchMenuRelease(itouch* touches,int i){
                 eden_console_menu_open();
                 Input::getInput()->clearAll();
             }
+            if(BuildTools::available()&&!inmenu&&inbox2(touches[i].mx,touches[i].my,&rtools)){
+                rtools.pressed=false;
+                BuildTools::toggle();
+            }
             if(inbox2(touches[i].mx,touches[i].my,&rmenu)){	
                 inmenu=!inmenu;
                 if(inmenu==true){
                     rcam.pressed=rhome.pressed=rsave.pressed=rexit.pressed=false;
-                    rresume.pressed=rsettings.pressed=rmods.pressed=rdebug.pressed=false;
+                    rresume.pressed=rsettings.pressed=rmods.pressed=rdebug.pressed=rmap.pressed=false;
                     if(mode==MODE_PICK_BLOCK){
                         mode=MODE_BUILD;
                         
@@ -955,13 +978,23 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                     return 1;
                 }
             }
+            {
+                const int a=BuildTools::hit((float)touches[i].mx,(float)touches[i].my);
+                if(a>=0){
+                    btAction[i]=a;
+                    touches[i].inuse=TOUCH_HUD_TOOLS;
+                    touches[i].down=M_NONE;
+                    touchTools(touches,i);
+                    return 1;
+                }
+            }
             if(ruse.size.width>0&&inbox3(touches[i].mx,touches[i].my,&ruse)){
                 UseAction::hold();
                 touches[i].inuse=TOUCH_HUD_USE;
                 touches[i].down=M_NONE;
                 return 1;
             }
-            if(!inmenu&&!MpWorld::active()&&inbox2(touches[i].mx,touches[i].my,&rbuild)){   // MB.4: claimed, acted on at release
+            if(!inmenu&&mode!=MODE_SELECT&&!MpWorld::active()&&inbox2(touches[i].mx,touches[i].my,&rbuild)){   // MB.4: claimed, acted on at release
                 touches[i].inuse=usage_bb;
                 touches[i].down=M_NONE;
                 bbHeld[i]=0;bbDone[i]=false;
@@ -972,6 +1005,7 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                    inbox3(touches[i].mx,touches[i].my,&rsettings)||
                    inbox3(touches[i].mx,touches[i].my,&rmods)||
                    inbox3(touches[i].mx,touches[i].my,&rdebug)||
+                   inbox3(touches[i].mx,touches[i].my,&rmap)||
                    inbox3(touches[i].mx,touches[i].my,&rcam)||
                    inbox3(touches[i].mx,touches[i].my,&rhome)||
                    inbox3(touches[i].mx,touches[i].my,&rsave)||
@@ -981,6 +1015,7 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                     inbox3(touches[i].mx,touches[i].my,&rsettings);
                     inbox3(touches[i].mx,touches[i].my,&rmods);
                     inbox3(touches[i].mx,touches[i].my,&rdebug);
+                    inbox3(touches[i].mx,touches[i].my,&rmap);
                     inbox3(touches[i].mx,touches[i].my,&rcam);
                     inbox3(touches[i].mx,touches[i].my,&rhome);
                     inbox3(touches[i].mx,touches[i].my,&rsave);
@@ -1010,6 +1045,11 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                 touches[i].down=M_NONE;
                 Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
             }
+            if(BuildTools::available()&&!inmenu&&inbox3(touches[i].mx,touches[i].my,&rtools)){   // claims the touch
+                touches[i].inuse=usage_id2;
+                touches[i].down=M_NONE;
+            }
+            if(mode==MODE_SELECT) return 0;   // the tool buttons are not there
 			bool handled=false;
             if(inbox2(touches[i].mx,touches[i].my,&rburn)){	
                 fireButtonTap();
@@ -1231,6 +1271,7 @@ bool Hud::update(float etime){
 	for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==usage_bb){touchBuildButton(touches,i,etime);continue;}
         if(touches[i].inuse==TOUCH_HUD_USE){touchUseButton(touches,i);continue;}
+        if(touches[i].inuse==TOUCH_HUD_TOOLS){touchTools(touches,i);continue;}
         if(touches[i].inuse==usage_hb){touchHotbar(touches,i,etime);continue;}
         if(touches[i].inuse==usage_id2&&touches[i].down==M_RELEASE)touchMenuRelease(touches,i);
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
@@ -1285,6 +1326,12 @@ bool Hud::handlePickMenu(int x,int y){
         rmods.pressed=false;
         Input::getInput()->clearAll();
         ModScript::openModsPage();
+        return true;
+    }
+    if(inbox2(x,y,&rmap)&&MapScreen::available()){   // likewise
+        inmenu=false;
+        rmap.pressed=false;
+        MapScreen::open();
         return true;
     }
     if(inbox2(x,y,&rdebug)&&DebugMenu::shown()){
@@ -1778,7 +1825,7 @@ void Hud::renderMenuScreen(){
         for(int j=0;j<PM_COUNT;j++) k->btn[j].setLabel(kPauseLabels[j], TXT_BTN_L);
         k->btn[PM_RESUME].setTone(GLW::Button::TONE_CANCEL);   // the default, and what Escape does
     }
-    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rcam,&rsettings,&rmods,&rdebug,&rexit};
+    ::Button* r[PM_COUNT]={&rresume,&rsave,&rhome,&rmap,&rcam,&rsettings,&rmods,&rdebug,&rexit};
 
     // Same GL set-up as GLDialog::render, minus the projection: the HUD's ortho (Graphics::
     // beginHud) is already SCREEN*2, the space GLW draws in.
@@ -1994,7 +2041,7 @@ static float padHintRow(){ return GLW::padGlyphSize()+GLW::du(4); }   // the row
 
 bool Hud::hotbarLayout(HbLayout* L){
     using namespace GLW;
-    if(!eden_get_hotbar_shown()||inmenu||at1>0||mode==MODE_NONE||hideui) return false;
+    if(!eden_get_hotbar_shown()||inmenu||at1>0||mode==MODE_NONE||mode==MODE_SELECT||hideui) return false;
     const bool touch=eden_profile_touch_chrome()!=0;
     const CGRect safe=GLW::safeRect();
     const float s0x=safe.origin.x,s0y=safe.origin.y;
@@ -2322,22 +2369,6 @@ void eden_pad_card_show(){
     });
 }
 
-// A hint's text, and a controller button in one: its picture, or its name when it has none.
-static const GLW::Color kHintShade=GLW::rgb(0x000000,0.8f);
-static GLW::Label& hintLabel(const char* s){
-    static std::map<std::string,GLW::Label> labels;
-    GLW::Label& l=labels[s];
-    if(l.empty()) l.set(s,GLW::TXT_BTN,UITextAlignmentLeft);
-    return l;
-}
-static float padButtonWidth(int c){ return GLW::padGlyphOf(c)>=0?GLW::padGlyphSize():hintLabel(eden_padbind_code_label(c)).width(); }
-static void drawPadButton(int c,float x,float yMid,GLW::Color name){
-    const int g=GLW::padGlyphOf(c);
-    if(g>=0){ Pen::textured(true); GLW::drawPadGlyph(g,x,yMid); return; }
-    const GLW::Label& l=hintLabel(eden_padbind_code_label(c));
-    l.drawShadowed(x,yMid+l.height()*0.5f,name,kHintShade);
-}
-
 // What Use would do (UseAction::target()): under the crosshair with a keyboard or a controller, by the live binding;
 // on touch a round button on the thing itself.
 extern float eden_key_hints;                 // Settings.cpp
@@ -2371,6 +2402,7 @@ void Hud::placeUseButton(){
     if(CROUCH_ENABLED||FLY_MODE) add(RectFromButton(rcrouchhit));
     if(FLY_ALLOWED) add(RectFromButton(rflyhit));
     if(consoleBtnShown()) add(RectFromButton(rcons));
+    if(BuildTools::available()) add(RectFromButton(rtools));
     if(use_joystick) add(padbounds);
     for(int i=0;i<=10;i++) add(RectFromButton(hotbarButton(i)));
     const CGRect area=playRect();
@@ -2426,16 +2458,11 @@ void Hud::renderUse(){
         const bool pad=eden_pad_in_use()!=0;
         const char* name=pad?eden_padbind_code_label(c):eden_keybind_code_label(c);
         const float size=padGlyphSize(),near=du(4);
-        const Label& key=hintLabel(name);
-        const float w=pad?padButtonWidth(c):fmaxf(size,key.width()+du(8));
+        const float w=hintButtonWidth(c,pad);
         const float all=w+near+text.width();
         const float x=floorf(SCREEN_WIDTH*0.5f-all*0.5f),yMid=floorf(SCREEN_HEIGHT*0.5f-du(32));
         fill(x-near,yMid-size*0.5f-du(3),all+2*near,size+du(6),rgb(0x000000,0.6f));
-        if(pad) drawPadButton(c,x,yMid,kWhite);
-        else{   // a key cap
-            border(CGRectMake(x,yMid-size*0.5f,w,size),u(),rgb(0xffffff,0.9f));
-            key.draw(x+(w-key.width())*0.5f,yMid+key.height()*0.5f,kWhite);
-        }
+        drawHintButton(c,pad,x,yMid,kWhite);
         Pen::textured(true);
         text.draw(x+w+near,yMid+text.height()*0.5f,kWhite);
         m_useHint=std::string(name)+" "+verb;
@@ -2446,7 +2473,7 @@ void Hud::renderUse(){
 
 void Hud::renderPadHints(){
     using namespace GLW;
-    if(!padHintsShown(this)) return;
+    if(!padHintsShown(this)||(mode==MODE_SELECT&&!ToolWheel::isOpen())) return;   // Select mode's buttons carry their own
     struct PadHint { int code; const char* text; };
     const auto code=[](const char* a){ return eden_padbind_get(eden_padbind_index(a)); };
     const int tool=eden_build_tool_mode();
@@ -2455,11 +2482,9 @@ void Hud::renderPadHints(){
         :std::vector<PadHint>{{code("mine"),"Mine"},
             {code("build"),tool==MODE_PAINT?"Paint":tool==MODE_BURN?"Burn":"Build"},
             {code("pickBlock"),"Pick"}};
-    const auto label=hintLabel;
-    const auto width=padButtonWidth;
-    const auto button=[](int c,float x,float yMid){ drawPadButton(c,x,yMid,kText); };
+    const auto width=[](int c){ return hintButtonWidth(c,true); };
+    const auto button=[](int c,float x,float yMid){ drawHintButton(c,true,x,yMid,kText); };
     const float sz=padGlyphSize(),near=du(3),apart=du(12),u1=GLW::u();
-    const Color shade=kHintShade;
     Pen::color(1,1,1,1);
     Pen::blend(true);
     Pen::blendFunc(R::B_ALPHA);
@@ -2479,17 +2504,38 @@ void Hud::renderPadHints(){
     }else GLW::Toast::setLift(padHintRow()+du(8));
 
     float w=-apart;
-    for(const PadHint& h:hints) if(h.code>=0) w+=apart+width(h.code)+near+label(h.text).width();
+    for(const PadHint& h:hints) if(h.code>=0) w+=apart+width(h.code)+near+hintLabel(h.text).width();
     float x=cx-w*0.5f;
     for(const PadHint& h:hints){
         const int c=h.code;
         if(c<0) continue;
         button(c,x,yMid);
         x+=width(c)+near;
-        Label& t=label(h.text);
-        t.drawShadowed(x,yMid+t.height()*0.5f,kText,shade);
+        const Label& t=hintLabel(h.text);
+        t.drawShadowed(x,yMid+t.height()*0.5f,kText,kHintShade);
         x+=t.width()+apart;
         m_padHints+=h.text; m_padHints+=' ';
+    }
+    Pen::textured(true);
+    Pen::color(1,1,1,1);
+}
+
+// The way into Select mode, and out: a cube on the dark plate, its key in the corner.
+void Hud::renderToolsButton(){
+    using namespace GLW;
+    const CGRect r=CGRectMake(rtools.origin.x+4,rtools.origin.y+4,rtools.size.width-8,rtools.size.height-8);
+    Pen::blend(true);
+    Pen::blendFunc(R::B_ALPHA);
+    fill(r,rgb(rtools.pressed?0x000000:0x2c2b2b,0.85f));
+    border(r,2*u(),rgb(mode==MODE_SELECT?0x89c31f:0x646464));   // lime: in use, as in the hotbar
+    const int key=eden_touch_controls_shown()||eden_pad_in_use()||eden_key_hints==0.0f?0:eden_keybind_get(eden_keybind_index("buildTools"));
+    const float side=key?20:24;
+    const float x=r.origin.x+(key?4:(r.size.width-side)*0.5f),y=r.origin.y+(key?r.size.height-side-4:(r.size.height-side)*0.5f);
+    Pen::textured(true);
+    icon(UIICON_BOX,CGRectMake(x,y,side,side),kWhite);
+    if(key){
+        const Label& t=hintLabel(eden_keybind_code_label(key));
+        t.draw(r.origin.x+r.size.width-t.width()-4,r.origin.y+t.height()+1,kWhite);
     }
     Pen::textured(true);
     Pen::color(1,1,1,1);
@@ -2571,15 +2617,9 @@ void Hud::render(){
         glowbox=rmine;
     }
     
-    if(mode!=MODE_NONE){
-    }
+    const bool tools=mode!=MODE_SELECT;   // the column of tools on the right; Select mode has its own there
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
-	if(mode==MODE_PICK_BLOCK){
-        renderBlockAndBorder(RectFromButton(rbuild));
-    }else {
-        renderBlockAndBorder(RectFromButton(rbuild));
-        
-    }
+    if(tools) renderBlockAndBorder(RectFromButton(rbuild));
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
     float offsetx;
     float offsety;
@@ -2601,7 +2641,7 @@ void Hud::render(){
         glowbox.origin.x-=offsetx;
         glowbox.origin.y-=offsety;
         res->getTex(ICO_MINE_ACTIVE)->drawButton(glowbox);
-    }else
+    }else if(tools)
 	tmine->drawButton( rmine);
 	
     
@@ -2610,7 +2650,7 @@ void Hud::render(){
         glowbox.origin.x-=offsetx;
         glowbox.origin.y-=offsety;
         res->getTex(ICO_BURN_ACTIVE)->drawButton(glowbox);
-    }else
+    }else if(tools)
 	tburn->drawButton(rburn);
     
     
@@ -2620,7 +2660,7 @@ void Hud::render(){
         glowbox.origin.y-=offsety;
         res->getTex(ICO_PAINT_ACTIVE)->drawButton(glowbox);
         tpaint->drawButton( rpaint);
-    }else
+    }else if(tools)
    	tpaint->drawButton( rpaint);
     
 	
@@ -2668,7 +2708,7 @@ void Hud::render(){
 
 
 
-    if(buildDiv!=1&&SMALL_BLOCKS_ENABLED&&!MpWorld::active()&&!inmenu){   // MB.4: the size badge on Build, and on Mine and Paint, which it also applies to
+    if(tools&&buildDiv!=1&&SMALL_BLOCKS_ENABLED&&!MpWorld::active()&&!inmenu){   // MB.4: the size badge on Build, and on Mine and Paint, which it also applies to
         static GLW::Label lbl[2];
         const int k=buildDiv==2?0:1;
         static float lblPt=0;
@@ -2711,12 +2751,14 @@ void Hud::render(){
         Resources::getResources->getArtTex(ART_CONSOLE)->drawInRect(CGRectMake(rcons.origin.x,rcons.origin.y,rcons.size.width,rcons.size.height));
         Pen::color(1.0f,1.0f,1.0f,1.0f);
     }
+    if(BuildTools::available()&&!inmenu) renderToolsButton();
     if(MpWorld::active()){   // MP.7: the chat feed (inert) and the touch button
         ChatFeed::renderHud(World::getWorld->menu&&World::getWorld->menu->showconsole);
         if(!inmenu) ChatFeed::renderButton(CGRectMake(rchat.origin.x,rchat.origin.y,rchat.size.width,rchat.size.height),rchat.pressed);
     }
     renderHotbar();   // UX.8-4 (sets the toast lift before the toast draws)
     renderPadHints();
+    BuildTools::render();   // likewise
     ToolWheel::render();
     renderUse();
 	sb->render();
@@ -2774,7 +2816,7 @@ void Hud::render(){
   
     Pen::textured(true);
     // UX.3 (B2): right of the corner buttons (menu gear, then chat/console), not over the gear.
-    GLW::drawVersionTag((consoleBtnShown()||MpWorld::active()?rchat.origin.x+rchat.size.width:rmenu.origin.x+rmenu.size.width)-rmenu.origin.x+6);
+    if(mode!=MODE_SELECT) GLW::drawVersionTag((consoleBtnShown()||MpWorld::active()?rchat.origin.x+rchat.size.width:rmenu.origin.x+rmenu.size.width)-rmenu.origin.x+6);
     
     Graphics::endHud();
     

@@ -8,14 +8,12 @@
 #include "Input.h"
 #include "MpWorld.h"
 #include "Player.h"
-#include "Renderer.h"
 #include "SmallPick.h"
 #include "Terrain.h"
 #include "ToolWheel.h"
 #include "Util.h"
 #include "World.h"
 #include "WorldTrailer.h"
-#include "glu.h"
 #include <cmath>
 
 extern float SCREEN_WIDTH;
@@ -41,7 +39,7 @@ static bool canUse() {
     const World* w = World::getWorld;
     if (!w || w->game_mode != GAME_MODE_PLAY || !w->terrain || !w->terrain->loaded || !w->hud || !w->player) return false;
     const Hud* h = w->hud;
-    return !MpWorld::active() && !w->player->dead && !h->inmenu && h->mode != MODE_CAMERA && !ToolWheel::isOpen() &&
+    return !MpWorld::active() && !w->player->dead && !h->inmenu && h->mode != MODE_CAMERA && h->mode != MODE_SELECT && !ToolWheel::isOpen() &&
            !eden_ui_wants_cursor();   // the pickers, dialogs, the Console and mod menus
 }
 
@@ -87,12 +85,7 @@ static Target nearestCentre(const Target& was, bool locked) {
     World* w = World::getWorld;
     const Camera* c = w->cam;
     const float eye[3] = {c->px, c->py, c->pz};
-    GLdouble mv[16], proj[16];
-    int vp[4];
-    R::mv().loadIdentity();   // the pick's own matrices (findWorldCoords)
-    w->cam->render2();
-    R::pickViewport(vp);
-    for (int i = 0; i < 16; i++) { mv[i] = R::mv().top().m[i]; proj[i] = R::proj().top().m[i]; }
+    const WorldToScreen screen;
 
     Target best, kept;
     float bestD = 0, keptD = 0;
@@ -106,9 +99,8 @@ static Target nearestCentre(const Target& was, bool locked) {
             d2 += out * out;
         }
         if (d2 > REACH * REACH) return;
-        GLdouble wx, wy, wz;
-        if (!gluProject(x + 0.5, y + size[1] * 0.5, z + 0.5, mv, proj, vp, &wx, &wy, &wz) || wz <= 0 || wz >= 1) return;
-        const float sx = (float)((wx - vp[0]) / vp[2]) * SCREEN_WIDTH, sy = (float)((wy - vp[1]) / vp[3]) * SCREEN_HEIGHT;
+        float sx, sy;
+        if (!screen.at(x + 0.5, y + size[1] * 0.5, z + 0.5, &sx, &sy)) return;
         if (sx < 0 || sy < 0 || sx >= SCREEN_WIDTH || sy >= SCREEN_HEIGHT) return;
         const Point3D hit = findWorldCoords((int)sy, (int)sx, FC_DESTROY, (int)REACH + 2);   // nothing in the way
         if (fwc_result != -1 || hit.x != x || hit.z != z || hit.y < y || hit.y >= y + size[1]) return;

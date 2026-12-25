@@ -227,19 +227,19 @@ float Graphics::mistCullDistance(){
 // The far plane follows Settings > Video > Render distance (SIM.T3 merged the old B.5a View distance
 // knob into it). At radius R the cap is the meshed edge, (R-1)*CHUNK_SIZE-CHUNK_SIZE/2 (120 at the
 // default 9); a window larger than 9 draws out to it, a smaller one clamps the per-tier value, which at
-// R9 equals the cap (145 = 120+25; LOW_MEM_DEVICE/LOW_GRAPHICS are never set by the port, so the tier is
+// R9 equals the cap (145 = 120+25; LOW_GRAPHICS is never set by the port, so the tier is
 // 145 on every device). The setting is read live: a lower radius picked inside a world culls now, the
 // window itself shrinks at the next world entry; a higher one waits for that entry.
-extern "C" int eden_window_radius_for_world(int height);   // Settings.cpp (B.5b-2)
+extern "C" int eden_window_radius_for_world(void);   // Settings.cpp (B.5b-2)
 float Graphics::viewDistanceZFAR(float tierZfar){
-    int r=eden_window_radius_for_world(0);
+    int r=eden_window_radius_for_world();
     if(r>T_RADIUS)r=T_RADIUS;
     const int cap=eden_meshed_radius_blocks()-(T_RADIUS-r)*CHUNK_SIZE;   // the meshed edge at radius r
     if(r>T_RADIUS_DEFAULT)return cap+25>tierZfar?cap+25:tierZfar;
     return cap+25<tierZfar?cap+25:tierZfar;
 }
 static float playZFAR(){
-    return Graphics::viewDistanceZFAR(LOW_MEM_DEVICE?90:LOW_GRAPHICS?115:145);
+    return Graphics::viewDistanceZFAR(LOW_GRAPHICS?115:145);
 }
 void Graphics::setZFAR(float){
     s_photo=false;

@@ -168,7 +168,7 @@ int eden_debug_safe_area_violations(float sx, float sy, float sw, float sh, char
     chkb("rmine", h->rmine); chkb("rburn", h->rburn); chkb("rbuild", h->rbuild); chkb("rpaint", h->rpaint);
     chkb("rjumphit", h->rjumphit); chkb("rjumprender", h->rjumprender);
     chkb("rcrouchhit", h->rcrouchhit); chkb("rcrouchrender", h->rcrouchrender);
-    chkb("rmenu", h->rmenu); chk("stick", padbounds); chk("status", h->sb->pos);
+    chkb("rmenu", h->rmenu); chkb("rtools", h->rtools); chk("stick", padbounds); chk("status", h->sb->pos);
     for (int i = 0; i < NUM_DISPLAY_BLOCKS; i++) chk("block", h->blockBounds[i]);
     for (int i = 0; i < NUM_COLORS; i++) chk("color", h->colorBounds[i]);
     for (int i = 0; i < 11; i++) { Button b = h->hotbarButton(i); if (b.size.width > 0) chkb("hotbar", b); }   // UX.8-5
@@ -207,6 +207,7 @@ int eden_debug_hotbar_overlaps(char* buf, int cap) {
     add("rmenu", h->rmenu); add("rbuild", h->rbuild); add("rpaint", h->rpaint); add("rmine", h->rmine);
     add("rburn", h->rburn); add("rjumphit", h->rjumphit); add("rcrouchhit", h->rcrouchhit);
     add("rflyhit", h->rflyhit); add("rcons", h->rcons); add("rchat", h->rchat);
+    add("rtools", h->rtools);
     auto hit = [](CGRect a, CGRect b) {
         const float e = 0.01f;   // abutting rects share an edge: float rounding is not an overlap
         return a.origin.x < b.origin.x + b.size.width - e && b.origin.x < a.origin.x + a.size.width - e &&
@@ -696,7 +697,7 @@ extern "C" const char *eden_debug_top_shade(int x, int z, int y) {
     for (int k = 0; k < 4; k++) corner[k] = shadow_corner(tops, lx, lz, ly, k >> 1, k & 1);
     extern Vector colorTable[256];
     float skylight = 1.0f, light[3] = {1.0f, 1.0f, 1.0f}, lt[3];
-    if (!LOW_MEM_DEVICE && sky_isNight()) skylight = .35f;
+    if (sky_isNight()) skylight = .35f;
     if (skylight != 1.0f)
         for (int c = 0; c < 3; c++) light[c] = calcLight(x, z, y, skylight, c);
     shadow_lightTop(x, z, y, skylight, classic, light, lt);

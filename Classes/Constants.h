@@ -108,20 +108,6 @@ extern int g_t_size;              // T_SIZE = g_chunks_per_side*CHUNK_SIZE (288 
 void eden_set_window_radius(int radius);
 int eden_meshed_radius_blocks(void);   // (T_RADIUS-1)*CHUNK_SIZE-CHUNK_SIZE/2: 120 at R9
 
-// ---- save strategy: the size at which the whole-file copy stops (256z Stage 3, B5) ----
-// Every save used to run on a scratch whole-file COPY of the world (copyItemAtPath: -> .savetmp),
-// committed with one rename. Measured against a real 279 MB 256z specimen with NOTHING edited
-// (web-port-final:web/tools/headless-save-io-probe.js): 558 MB read + 558 MB written per save -- 2x the file
-// each way -- against ~155 KB of actually-changed bytes, plus a transient allocation of the
-// ENTIRE file (the read buffer), which on a 32-bit wasm heap cannot succeed at all for the
-// multi-GB worlds the 256z format allows. A file at or above this many bytes is saved IN PLACE
-// with a small rollback journal instead (FileManager::saveWorld); below it, nothing changes.
-// A runtime global rather than a bare #define at the use site so a test can force either path
-// on a small world -- see web-port-final:web/tools/headless-save-inplace-test.js.
-#define EDEN_SAVE_INPLACE_THRESHOLD_DEFAULT (16ull*1024*1024)
-extern unsigned long long g_save_inplace_threshold;
-void eden_set_save_inplace_threshold(unsigned long long bytes);
-
 // ---- save strategy: does the rollback journal cover the dirty columns too? (C3) ----
 // B5 shipped with a known hole: above the threshold the journal covered only the region an
 // APPEND can destroy (the creature block, the directory, everything past them), so a crash

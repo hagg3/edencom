@@ -16,8 +16,10 @@
 #include "../Lighting.h"
 #include "SignTool.h"
 #include "CmdScript.h"
+#include "BuildTools.h"
+#include "RegionUndo.h"          // the building tools' history ends with the world
+#include "Places.h"
 #include "ModScript.h"   // K.4: mod scripts stop with the world
-#include "FileManagerHelper.h"   // fmh_defaultBandCount (Stage R / R.2b)
 #include "Shadow.h"              // H.2 baked shadows
 #include "Precip.h"
 #include "Ambient.h"              // AT.7
@@ -91,7 +93,6 @@ void Terrain::clearBlocks(){
 	memset(blockarray,0,sizeof(block8)*T_SIZE*T_SIZE*T_HEIGHT);
     Precip::reset();  // AT.2b
     Ambient::reset(); // AT.7
-    if(!LOW_MEM_DEVICE)
     light_storeClear();   // Stage R / R.3 (Lighting.h); was memset(lightarray,...)
 }
 
@@ -159,7 +160,6 @@ void Terrain::allocateMemory(){
     memset(columnsToUpdate,0,sizeof(bool)*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);
     blockarray=(block8*)malloc(sizeof(block8)*(T_SIZE+1)*(T_SIZE+1)*(T_HEIGHT+1));
     shadow_buildCasterTable();
-    if(!LOW_MEM_DEVICE)
     light_storeAllocate();   // Stage R / R.3: a brick table, not the dense lightarray (Lighting.h)
 }
 
@@ -184,8 +184,7 @@ void Terrain::deallocateMemory(){
     Precip::reset();  // AT.2b: the rain's texture and buffer
     Clouds::reset();  // AT.6: the cloud map and quad
     Ambient::reset(); // AT.7: the particle pool
-    if(!LOW_MEM_DEVICE)
-light_storeFree();   // R.3: the only place a light brick is freed (Lighting.h)
+    light_storeFree();   // R.3: the only place a light brick is freed (Lighting.h)
     
 }
 
@@ -195,6 +194,8 @@ void Terrain::unloadTerrain(bool exitToMenu){
 	if(exitToMenu){
         ModScript::reset(); //K.4: mod scripts outlive a warp, not the world
         openDoors.clear();
+        RegionUndo::reset();
+        BuildTools::reset();
 
         // Only wipe the portal/firework registries when actually leaving the world. Portal::addPortal only runs when a chunk's mesh is actually rebuilt
         // (TerrainChunk.cpp), which most portals never get again after their first meshing unless
@@ -278,14 +279,13 @@ bool Terrain::testNoDropDynamics=false;
 bool g_read_budget_bands=false;
 
 void updateLightingBegin(){
-    if(LOW_MEM_DEVICE)return;
     update_lighting=true;
     { F3Scope _f3(&g_f3.lit_begin_ms); g_f3.lit_begin_calls++;
     light_storeClear(); }
     calculateLightingSliceReset();   // restart the sliced sweep from column 0
 }
 
-void Terrain::loadTerrain(const std::string& name,bool fromArchive){
+void Terrain::loadTerrain(const std::string& name){
     
     double start_time=((eden_platform_now_ms()-start)/1000.0);
 	if(loaded)unloadTerrain(false);
@@ -306,7 +306,7 @@ void Terrain::loadTerrain(const std::string& name,bool fromArchive){
    
     
 	world_name=name;   // G.2b-2: a copy (safe when `name` is world_name itself: warp/reload pass it)
-	World::getWorld->fm->loadWorld(name,fromArchive);
+	World::getWorld->fm->loadWorld(name);
     
     firstframe=true;
    
@@ -329,6 +329,8 @@ void Terrain::loadTerrain(const std::string& name,bool fromArchive){
     ttime++;
 	
 }
+extern "C" int eden_load_failed(void);   // port/src/seam/LoadFailure.cpp
+extern bool exit_to_menu;   // World.cpp: renderFrame's end leaves the world
 // QA.5: a warp reloads the whole window from the file, so it goes ahead only on a committed save: on
 // a failed one the player stays put with every edit still resident (and the status line saying why).
 bool Terrain::warpToPoint(float x,float z,float y){
@@ -340,7 +342,11 @@ bool Terrain::warpToPoint(float x,float z,float y){
     if(!World::getWorld->fm->saveWorld(pp)&&!(g_save_test_ignore&SAVE_TEST_IGNORE_EXIT))return false;
 	unloadTerrain(false);
     
-	loadTerrain(world_name,false);
+	loadTerrain(world_name);
+    if(eden_load_failed()){   // EFF.21: nothing to play; the frame's end leaves for the menu, which says why
+        exit_to_menu=true;
+        return false;
+    }
     
     World::getWorld->player->groundPlayer();
     return true;
@@ -352,18 +358,7 @@ bool Terrain::anyChunkModified(){
     return false;
 }
 bool Terrain::warpToHome(){
-	Vector pp;
-	pp.x=(home.x+.5f);
-	pp.z=(home.z+.5f);
-	pp.y=(home.y+1);
-    f3_begin("E1");
-	if(!World::getWorld->fm->saveWorld(pp)&&!(g_save_test_ignore&SAVE_TEST_IGNORE_EXIT))return false;   // QA.5, as warpToPoint
-	unloadTerrain(false);
-    
-	loadTerrain(world_name,false);
-
-    World::getWorld->player->groundPlayer();
-    return true;
+    return warpToPoint(home.x,home.z,home.y);
 }
 Vector gcrot={0};
 Vector portal_rot={0};
@@ -450,7 +445,7 @@ bool Terrain::update(float etime){
     g_seconds_since_save+=etime;
     if(g_autosave_seconds>0&&g_seconds_since_save>=g_autosave_seconds&&loaded&&!bulk_reload_active){
         g_seconds_since_save=0;
-        if(anyChunkModified()){
+        if(anyChunkModified()||Places::needsSave()){   // a place is saved on purpose, unlike the clock
             World::getWorld->fm->saveWorldKeepDynamics();
             g_autosaves++;
         }
@@ -500,6 +495,25 @@ void Terrain::endDynamics(bool endLiquids){
     World::getWorld->effects->clearAllEffects();
 	Resources::getResources->endBurn();
 	
+}
+void Terrain::dropDynamicsAt(const std::function<bool(int x,int z,int y)>& at){
+    BurnNode* prev=NULL;
+    for(BurnNode* node=burnList;node!=NULL;){
+        BurnNode* next=node->next;
+        if(at(node->x,node->z,node->y)){
+            if(prev==NULL)burnList=next; else prev->next=next;
+            nburn--;
+            Resources::getResources->endBurnId(node->sid);
+            World::getWorld->effects->removeFire(node->pid);
+            free(node);
+        }else prev=node;
+        node=next;
+    }
+    liquids->dropAt(at);
+    for(auto it=openDoors.begin();it!=openDoors.end();){
+        const std::array<int,3>& d=*it;
+        if(at(d[0],d[1],d[2])||at(d[0],d[1],d[2]+1))it=openDoors.erase(it); else ++it;
+    }
 }
 int Terrain::dropDynamicsInColumn(int cx,int cz){
     int n=0;
@@ -799,7 +813,7 @@ static void bulkReloadSlice(ResidentWindow& win,double passStart){
         if(!mesh_backlog){
             bulk_reload_active=false;
             addMoreCreaturesIfNeeded();
-            if(!LOW_MEM_DEVICE)update_lighting=true;
+            update_lighting=true;
             loaded_new_terrain=true;
         }
         return;
@@ -1052,9 +1066,10 @@ void Terrain::prepareAndLoadGeometry(){
         // changed are dirtied, so this has to run before the meshing pass below. Not while a full sweep is
         // owed or running (a bulk reload, a load, a warp): that sweep lights the whole window, and
         // whatever lands during it is caught here the frame after it finishes (Lighting.cpp).
-        if(!LOW_MEM_DEVICE&&!update_lighting&&!bulk_reload_active){
+        if(!update_lighting&&!bulk_reload_active){
             PassScope _passLight(P_U_LIGHT);
             light_syncLandedColumns();
+            light_relightSlice();   // a bulk edit's lamps
         }
 
         dropOuterRingMeshes(win);

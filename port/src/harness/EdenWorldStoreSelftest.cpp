@@ -23,6 +23,7 @@
 //                  putSmallBlocks' refusals, a stray record without the flag (S1), the flag compaction, hosts over two
 //                  batches (supersede, count 0), compaction order and round trip, fallback (n 3, over the ceiling),
 //                  pairing (S4), and the refusal a build without acceptSmallFlag gives.
+//    places        BLD.8: PLACES' rules, the same records and words as emod.py's places_selftest; compaction, digest
 //    moddata       K.6-5: MOD_DATA's framing rules (65th entry, over-long entry, bad id, order, trailing bytes,
 //                  version) -> putRecord refuses, verify names it, compaction keeps it verbatim; a good one round trips.
 //    fallback      a committed record that frames but does not decode: the previous version, else
@@ -50,8 +51,10 @@
 #include <zlib.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -1258,8 +1261,8 @@ std::string sb_why(const std::vector<uint8_t>& p, int bands) {
 
 void section_small() {
     say("== small blocks: SMALL_BLOCKS (type 16) + FileHeader flag bit 1 (MB.1)");
-    check(record_decoded_max(T_SMALL_BLOCKS) == 540676u && known_record_type(T_SMALL_BLOCKS) && !known_record_type(15) && !known_record_type(17),
-          "type 16 is SMALL_BLOCKS with a 540,676-byte decode ceiling; 15 and 17 stay reserved");
+    check(record_decoded_max(T_SMALL_BLOCKS) == 540676u && known_record_type(T_SMALL_BLOCKS) && !known_record_type(15),
+          "type 16 is SMALL_BLOCKS with a 540,676-byte decode ceiling; 15 stays reserved");
     // S3: the structural rules, emod.py's messages
     std::vector<uint8_t> good, bad;
     small_blocks_build({sb_slab(0, 0, 0)}, good);
@@ -1647,6 +1650,80 @@ void section_moddata() {
         c.close(); o.close();
         check(!world_mod_data_packs(out, &ids) && ids.empty(), "a world with no record names no pack (no dialog)");
         std::remove(inc.c_str()); std::remove(out.c_str());
+    }
+    std::remove(p.c_str());
+}
+
+// BLD.8: PLACES (type 17): places_parse's rules with emod.py's places_bad() records and words, putRecord refusing them,
+// verify naming them, compaction copying the record. The pack's f64-places.emod holds its bytes to emod.py's.
+void section_places() {
+    say("== PLACES (BLD.8): rules, putRecord, verify, compaction");
+    std::string p = P("places.emod");
+    check(known_record_type(T_PLACES) && !known_record_type(18) && record_decoded_max(T_PLACES) == 4616,
+          "PLACES is a known type with a 4,616-byte decode ceiling; 18 is reserved");
+    PlaceEntry one;
+    one.name = "A"; one.x = 1; one.y = 2; one.z = 3;
+    const auto build = [](const std::vector<PlaceEntry>& v) { std::vector<uint8_t> r; places_build(v, r); return r; };
+    const auto with = [&](const std::function<void(PlaceEntry&)>& f) { PlaceEntry e = one; f(e); return build({e}); };
+    const auto poke = [&](size_t at, uint8_t v) { std::vector<uint8_t> r = build({one}); if (at < r.size()) r[at] = v; else r.push_back(v); return r; };
+    PlaceEntry far;
+    far.name = "Caf\xc3\xa9 roof"; far.x = 64000; far.y = 61.5f; far.z = 524287; far.yaw = -360; far.pitch = 90; far.kind = 9;
+    const std::vector<uint8_t> good = build({one, far});
+    std::vector<PlaceEntry> back;
+    std::string why;
+    check(places_parse(good.data(), good.size(), &back, &why) && back.size() == 2 && back[1].name == far.name && back[1].z == far.z &&
+          back[1].kind == 9 && back[1].pitch == 90 && back[0].y == 2, "places_parse reads back what places_build wrote, in its order", why);
+    const char* const outside = "PLACES entry 0: the position is outside any world";
+    const char* const view = "PLACES entry 0: the view is not two angles";
+    const char* const name = "PLACES entry 0: the name is empty, too long or not plain UTF-8";
+    std::vector<uint8_t> cut = build({one}), v2(8, 0);
+    cut.resize(7);
+    v2[0] = 2;
+    struct Case { std::vector<uint8_t> rec; const char* want; };
+    const std::vector<Case> cases = {
+        {good, nullptr}, {build({}), nullptr},
+        {cut, "PLACES is 7 B, shorter than its 8-byte head"},
+        {v2, "PLACES version 2 (this reader knows 1)"},
+        {poke(4, 65), "PLACES count 65 > 64"},   // 65 whole ones are over the decode ceiling
+        {poke(80, 0), "PLACES is 81 B; count 1 needs 80"},
+        {with([](PlaceEntry& e) { e.x = NAN; }), outside}, {with([](PlaceEntry& e) { e.z = 524288; }), outside},
+        {with([](PlaceEntry& e) { e.x = -1; }), outside}, {with([](PlaceEntry& e) { e.y = INFINITY; }), outside},
+        {with([](PlaceEntry& e) { e.yaw = NAN; }), view}, {with([](PlaceEntry& e) { e.pitch = 91; }), view},
+        {poke(29, 1), "PLACES entry 0: reserved bytes are not 0"},
+        {poke(79, 'x'), "PLACES entry 0: name not NUL-padded"},
+        {with([](PlaceEntry& e) { e.name = ""; }), name}, {with([](PlaceEntry& e) { e.name.assign(48, 'x'); }), name},
+        {with([](PlaceEntry& e) { e.name = "\xff"; }), name}, {with([](PlaceEntry& e) { e.name = "a\nb"; }), name},
+    };
+    Rng r(17);
+    std::vector<uint8_t> hdr = eden_header(4, "pl", 0), cr(200 * EDEN_ENT, 0), c0 = make_column(r, 4, 10, 10, 40), got;
+    for (const Case& c : cases) {
+        std::string said;
+        const bool parsed = places_parse(c.rec.data(), c.rec.size(), nullptr, &said);
+        std::remove(p.c_str());
+        EdenWorldStore s;
+        s.create(p.c_str(), 4, 1234567);
+        s.beginBatch();
+        s.putRecord(T_WORLD_HEADER, hdr.data(), hdr.size());
+        s.putRecord(T_CREATURES, cr.data(), cr.size());
+        s.putColumn(10, 10, c0.data());
+        s.commitBatch();
+        const std::string d0 = s.stateDigest();
+        s.beginBatch();
+        const bool took = s.putRecord(T_PLACES, c.rec.data(), c.rec.size());
+        const std::string refusal = took ? "" : s.error();
+        if (!took) { s.testUncheckedPut = true; s.putRecord(T_PLACES, c.rec.data(), c.rec.size()); s.testUncheckedPut = false; }
+        s.commitBatch();
+        s.close();
+        const bool opened = s.open(p.c_str(), true) && !s.damaged() && !has_warning(s, "reserved type") && s.stateDigest() == d0;
+        const std::vector<std::string> v = s.verify();
+        const bool named = c.want ? v.size() == 1 && v[0] == std::string(c.want) + " (the game ignores this PLACES)" : v.empty();
+        const bool kept = s.compact() && s.readRecord(T_PLACES, got) == EdenWorldStore::READ_OK && got == c.rec;
+        s.close();
+        check(parsed == !c.want && took == !c.want && (!c.want || (said == c.want && refusal == c.want)) && opened && named && kept,
+              c.want ? sfmt("a PLACES with \"%s\": refused, the world still opens, verify names it, compaction keeps it", c.want).c_str()
+                     : "a good PLACES: taken, not in the digest, verify clean, compaction keeps it",
+              sfmt("parse %d '%s'; took %d '%s'; opened %d; verify %zu '%s'; kept %d", parsed, said.c_str(), took, refusal.c_str(), opened, v.size(),
+                   v.empty() ? "" : v[0].c_str(), kept));
     }
     std::remove(p.c_str());
 }
@@ -2640,6 +2717,7 @@ extern "C" EMOD_EXPORT int eden_emod_selftest_run(const char* fixtureDir, const 
         section_weather();
         section_reserved();
         section_moddata();
+        section_places();
         section_small();
         section_fallback();
         section_ceiling();

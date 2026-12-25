@@ -9,6 +9,7 @@
 #include "Lighting.h"
 #include "F3Timing.h"
 #include "Terrain.h"
+#include "port/src/shim/foundation/platform_shims.h"   // eden_platform_now_ms
 #include <assert.h>
 #include <vector>
 // Stage R / R.3: no longer the light store (see Lighting.h). NULL unless g_light_selfcheck, when it
@@ -30,7 +31,9 @@ static Vector8** lightscratch_pool=NULL;
 static int lightscratch_npool=0;
 static int lightscratch_total=0;
 static int* lit_col=NULL;               // 2 ints per column slot: wcx, wcz
-static unsigned char* rebuild_mask=NULL;   // per column slot: inside the 3x3 being rebuilt
+static unsigned char* rebuild_mask=NULL;   // per column slot: inside the square being rebuilt
+static unsigned char* relight=NULL;        // per column slot: a bulk edit's columns still to re-light
+static int relight_n=0;
 #define LIT_NONE INT_MIN
 // P.10: per column slot, "this slot's occupant was scanned and holds no lightbox" -- for the world
 // chunk column in lbfree_col (2 ints per slot, as lit_col). sweepLightingColumn skips the slot's
@@ -155,6 +158,8 @@ void light_storeAllocate(){
     lit_col=(int*)malloc(sizeof(int)*2*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);
     for(int i=0;i<2*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE;i++)lit_col[i]=LIT_NONE;
     rebuild_mask=(unsigned char*)calloc(CHUNKS_PER_SIDE*CHUNKS_PER_SIDE,1);
+    relight=(unsigned char*)calloc(CHUNKS_PER_SIDE*CHUNKS_PER_SIDE,1);
+    relight_n=0;
     lbfree=(unsigned char*)calloc(CHUNKS_PER_SIDE*CHUNKS_PER_SIDE,1);
     lbfree_col=(int*)malloc(sizeof(int)*2*CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);
     lightarray=g_light_selfcheck?(Vector8*)calloc((size_t)T_SIZE*T_SIZE*T_HEIGHT,sizeof(Vector8)):NULL;
@@ -175,6 +180,9 @@ void light_storeFree(){
     lit_col=NULL;
     free(rebuild_mask);
     rebuild_mask=NULL;
+    free(relight);
+    relight=NULL;
+    relight_n=0;
     free(lbfree);
     lbfree=NULL;
     free(lbfree_col);
@@ -287,9 +295,9 @@ static void light_splat(int xx,int zz,int yy,float brightness,Vector color,bool 
     for(const LightOffsetCol& oc:light_ocols){
         const int x=oc.x,z=oc.z;
         {
-            if(!wrap&&!isColumnResident(xx+x,zz+z))continue;
             const int tx=(xx+x+offx)%tsize,tz=(zz+z+offz)%tsize;
             if(colMask&&!colMask[(tx/CHUNK_SIZE)*cps+tz/CHUNK_SIZE])continue;
+            if(!wrap&&!isColumnResident(xx+x,zz+z))continue;
             const int sbase=((tx/CHUNK_SIZE)*cps+(tz/CHUNK_SIZE))*cpc;
             const int ibase=(tx%CHUNK_SIZE)*CHUNK_SIZE2+(tz%CHUNK_SIZE)*CHUNK_SIZE;
             for(int k=oc.first;k<oc.first+oc.count;k++){
@@ -325,7 +333,6 @@ static void light_splat(int xx,int zz,int yy,float brightness,Vector color,bool 
     }
 }
 void addlight(int xx,int zz,int yy,float brightness,Vector color){
-    if(LOW_MEM_DEVICE)return;
     light_splat(xx,zz,yy,brightness,color,false,NULL);
 }
 extern Vector colorTable[256];
@@ -416,6 +423,9 @@ static int sweepLightingColumn(int cx,int cz,void (*hit)(int x,int z,int y)){
     return hits;
 }
 
+static void rebuildHit(int x,int z,int y){
+    light_splat(x,z,y,1.0f,colorTable[getColorc(x,z,y)],true,rebuild_mask);
+}
 // B.5b-1c: per-column light under ring streaming (plan §3.3 step 4).
 //
 // The invariant: every resident column's light is exactly what a full sweep of the current window
@@ -437,21 +447,20 @@ static int sweepLightingColumn(int cx,int cz,void (*hit)(int x,int z,int y)){
 // changed. A mesh worker can be reading the live table (calcLight, no lock), so the live bricks are
 // never cleared and refilled in place: a brick that did not change is never touched, and one that
 // did is marked for re-meshing, which redoes any mesh a worker baked from it mid-copy.
-static void rebuildHit(int x,int z,int y){
-    light_splat(x,z,y,1.0f,colorTable[getColorc(x,z,y)],true,rebuild_mask);
-}
-static void light_rebuildNeighbourhood(int scx,int scz){
+//
+// `reach` 1 is that 3x3; 0 rebuilds the slot (scx,scz) alone from the 3x3 around it (light_relightSlice).
+static void light_rebuildNeighbourhood(int scx,int scz,int reach){
     const double t0=f3_now();
-    const int n=CHUNKS_PER_SIDE;
+    const int n=CHUNKS_PER_SIDE,side=2*reach+1,ncols=side*side;
     int cols[9][2];
-    for(int i=0;i<3;i++)
-        for(int j=0;j<3;j++){
-            cols[i*3+j][0]=(scx+i-1+n)%n;
-            cols[i*3+j][1]=(scz+j-1+n)%n;
-            rebuild_mask[cols[i*3+j][0]*n+cols[i*3+j][1]]=1;
+    for(int i=0;i<side;i++)
+        for(int j=0;j<side;j++){
+            cols[i*side+j][0]=(scx+i-reach+n)%n;
+            cols[i*side+j][1]=(scz+j-reach+n)%n;
+            rebuild_mask[cols[i*side+j][0]*n+cols[i*side+j][1]]=1;
         }
-    if(lightarray){   // the R.3 self-check's dense mirror: clear the same 9 columns, re-lit below
-        for(int k=0;k<9;k++)
+    if(lightarray){   // the R.3 self-check's dense mirror: clear the same columns, re-lit below
+        for(int k=0;k<ncols;k++)
             for(int lx=0;lx<CHUNK_SIZE;lx++)
                 for(int lz=0;lz<CHUNK_SIZE;lz++){
                     const int tx=cols[k][0]*CHUNK_SIZE+lx,tz=cols[k][1]*CHUNK_SIZE+lz;
@@ -460,16 +469,16 @@ static void light_rebuildNeighbourhood(int scx,int scz){
     }
     for(int cx=0;cx<n;cx++){
         const int dx=((cx-scx)%n+n)%n;
-        if(dx>2&&dx<n-2)continue;
+        if(dx>reach+1&&dx<n-reach-1)continue;
         for(int cz=0;cz<n;cz++){
             const int dz=((cz-scz)%n+n)%n;
-            if(dz>2&&dz<n-2)continue;
+            if(dz>reach+1&&dz<n-reach-1)continue;
             sweepLightingColumn(cx,cz,rebuildHit);
         }
     }
     Terrain* ter=World::getWorld->terrain;
     const size_t brick=sizeof(Vector8)*CHUNK_SIZE3;
-    for(int k=0;k<9;k++){
+    for(int k=0;k<ncols;k++){
         const int cx=cols[k][0],cz=cols[k][1];
         rebuild_mask[cx*n+cz]=0;
         for(int cy=0;cy<CHUNKS_PER_COLUMN;cy++){
@@ -520,6 +529,8 @@ static void light_slotOccupant(int cx,int cz,int* wcx,int* wcz){
 // the sweep wrote for that slot's departed occupant.
 static void light_markWindowLit(){
     light_lbfreeClearAll();   // P.10: a full sweep trusts nothing remembered from before it
+    if(relight)memset(relight,0,CHUNKS_PER_SIDE*CHUNKS_PER_SIDE);   // and it lights every column
+    relight_n=0;
     if(!lit_col)return;
     for(int cx=0;cx<CHUNKS_PER_SIDE;cx++)
         for(int cz=0;cz<CHUNKS_PER_SIDE;cz++){
@@ -528,7 +539,7 @@ static void light_markWindowLit(){
         }
 }
 int light_syncLandedColumns(){
-    if(LOW_MEM_DEVICE||!lightbricks||g_light_test_mutation==1)return 0;
+    if(!lightbricks||g_light_test_mutation==1)return 0;
     int rebuilt=0;
     for(int cx=0;cx<CHUNKS_PER_SIDE;cx++)
         for(int cz=0;cz<CHUNKS_PER_SIDE;cz++){
@@ -538,14 +549,35 @@ int light_syncLandedColumns(){
             if(wcx==lit_col[k]&&wcz==lit_col[k+1])continue;
             lit_col[k]=wcx;
             lit_col[k+1]=wcz;
-            light_rebuildNeighbourhood(cx,cz);
+            light_rebuildNeighbourhood(cx,cz,1);
             rebuilt++;
         }
     return rebuilt;
 }
 
+void light_relightAround(int cx,int cz){
+    if(!relight||g_light_test_mutation==6)return;
+    for(int dx=-1;dx<=1;dx++)
+        for(int dz=-1;dz<=1;dz++){
+            unsigned char& r=relight[getColIndex(cx+dx,cz+dz)];
+            if(!r)relight_n++;
+            r=1;
+        }
+}
+void light_relightSlice(){
+    if(!relight_n)return;
+    const double end=eden_platform_now_ms()+LIGHT_RELIGHT_FRAME_MS;
+    for(int s=0;s<CHUNKS_PER_SIDE*CHUNKS_PER_SIDE&&relight_n;s++){
+        if(!relight[s])continue;
+        relight[s]=0;
+        relight_n--;
+        light_rebuildNeighbourhood(s/CHUNKS_PER_SIDE,s%CHUNKS_PER_SIDE,0);
+        if(eden_platform_now_ms()>=end)return;
+    }
+}
+int light_relightPending(){ return relight_n; }
+
 void calculateLighting(){
-    if(LOW_MEM_DEVICE)return;
     
     extern TerrainChunk** chunkTablec;
     
@@ -587,7 +619,6 @@ static int g_lighting_sweep_cursor=0;
 void calculateLightingSliceReset(){ g_lighting_sweep_cursor=0; }
 
 bool calculateLightingSlice(){
-    if(LOW_MEM_DEVICE)return true;
     int& cursor=g_lighting_sweep_cursor;
     const int ncols=CHUNKS_PER_SIDE*CHUNKS_PER_SIDE;
     int hits=0;

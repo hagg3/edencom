@@ -7,12 +7,16 @@
 #include "../../../Classes/Menu.h"
 #include "../../../Classes/FileManager.h"
 #include "../../../Classes/Model.h"
+#include "../../../Classes/Places.h"
 #include "../../../Classes/Terrain.h"
 #include "SimpleAudioEngine.h"
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #if !defined(_WIN32)
 #include <csignal>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -105,6 +109,8 @@ int run_input_selftest() {
         std::snprintf(detail, sizeof(detail), "blocktype %d -> %d", before.blocktype, after.blocktype);
         check(after.blocktype != before.blocktype, "digit key selects a hotbar slot", detail);
     }
+
+    g_tools::keys_checks();
 
     // --- the HUD tap path (Escape -> the in-game menu) ------------------------------------------
     // This is the one that proves the straddle-a-tick rule is honoured: a begin and end delivered
@@ -521,8 +527,9 @@ int run_save_fail_selftest() {
     return 0;
 #else
     const std::string& m = g_opt.saveFailMutate;
-    if (!mutation_known("eden-save-fail", "--save-fail-mutate", m, {"exit", "stream"})) return 2;
-    g_save_test_ignore = m == "exit" ? SAVE_TEST_IGNORE_EXIT : m == "stream" ? SAVE_TEST_IGNORE_STREAM : 0;
+    if (!mutation_known("eden-save-fail", "--save-fail-mutate", m, {"exit", "stream", "reopen"})) return 2;
+    g_save_test_ignore = m == "exit" ? SAVE_TEST_IGNORE_EXIT : m == "stream" ? SAVE_TEST_IGNORE_STREAM
+                       : m == "reopen" ? SAVE_TEST_REOPEN : 0;
     g_autosave_seconds = 0;   // only the saves this mode asks for
     const char* name = g_opt.world.empty() ? "save-fail" : g_opt.world.c_str();
     if (!open_world(name, g_opt.height)) return 1;
@@ -545,6 +552,7 @@ int run_save_fail_selftest() {
     eden_console_setblock(bx, bz, by, want);
     tick(30);
     check(w->terrain->anyChunkModified(), "the edit is pending", "");
+    Places::add(Places::here(), "Full disk");
 
     std::string path;
     for (int i = 0; i < eden_menu_world_count(); ++i)
@@ -575,7 +583,7 @@ int run_save_fail_selftest() {
                   w->fm->lastSaveError().c_str(), st ? st->c_str() : "(none)");
     check(g_save_failures > fail0 && w->fm->saveFailing(), "a limited save fails and says so", d);
     check(st && st->find("Could not save") != std::string::npos, "...on the status line", d);
-    check(w->terrain->anyChunkModified(), "...and the edit is still pending", "");
+    check(w->terrain->anyChunkModified() && Places::needsSave(), "...and the edit and the saved place are still pending", "");
 
     // 2. Save & Quit: stays in the world, behind the dialog; Stay closes it.
     ensure_hud_menu_open();
@@ -642,9 +650,58 @@ int run_save_fail_selftest() {
         tick(g_opt.frames);
         const int got = eden_console_getblock(bx, bz, by);
         std::snprintf(d, sizeof(d), "block %d (want %d, was %d)", got, want, before);
-        check(got == want, "the edit made under the full disk reloads", d);
-        quit_to_menu();
+        check(got == want && Places::list().size() == 1 && Places::list()[0].name == "Full disk", "the edit and the place made under the full disk reload", d);
     }
+
+    // 7. EFF.21: Warp Home while the file cannot be opened. The warp reads from the store it has open.
+    auto state = [&] {
+        const WorldTrailer* t = w->fm->trailer();
+        int ground = 0;
+        for (int y = 0; game_mode() != 0 && y < T_HEIGHT; ++y) ground += eden_console_getblock((int)w->terrain->home.x, (int)w->terrain->home.z, y) > 0;
+        std::snprintf(d, sizeof(d), "game_mode %d, signs %d, golden cubes %d, blocks in home's column %d", game_mode(),
+                      (int)t->signCount(), w->hud->goldencubes, ground);
+        return game_mode() != 0 && t->signCount() == 3 && w->hud->goldencubes == 3 && ground > 0;
+    };
+    if (game_mode() != 0) {
+        for (int i = 0; i < 3; ++i)
+            w->fm->trailer()->addSign(TrailerPos::fromTerrainArgs(bx, bz, by), i < 2 ? i : 3, 1, 0, "kept");
+        w->hud->goldencubes = 3;
+        chmod(path.c_str(), 0);
+        FILE* f = std::fopen(path.c_str(), "rb");
+        check(!f, "the world file cannot be opened", "");
+        if (f) std::fclose(f);
+        const bool warped = w->terrain->warpToHome();
+        chmod(path.c_str(), 0644);
+        tick(60);
+        check(state() && warped, "Warp Home with the file unreadable plays on in the same world", d);
+    }
+
+    // 8. ...and a warp whose load does fail (the store dropped on purpose) goes to the menu and saves nothing.
+    if (game_mode() != 0) {
+        auto bytes = [&] {
+            std::ifstream in(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        };
+        g_save_test_ignore |= SAVE_TEST_REOPEN;
+        chmod(path.c_str(), 0);
+        const bool warped = w->terrain->warpToHome();
+        chmod(path.c_str(), 0644);
+        g_save_test_ignore &= ~SAVE_TEST_REOPEN;
+        const std::string before8 = bytes();
+        const bool saved = w->fm->saveWorld();   // readable again: only the refusal keeps the reset state out
+        tick(60);
+        const std::string* s = w->menu->sbar->current();
+        std::snprintf(d, sizeof(d), "returned %d, game_mode %d, status \"%s\"", warped, game_mode(), s ? s->c_str() : "(none)");
+        check(!warped && game_mode() == 0 && s && s->find("Could not load this world: unreadable") != std::string::npos,
+              "a warp that cannot load goes to the menu and says why", d);
+        check(!saved && !before8.empty() && bytes() == before8, "...and saves nothing", "");
+        if (game_mode() == 0) {
+            if (!open_world(name, g_opt.height)) return 1;
+            tick(60);
+            check(state(), "...and the world reopens whole", d);
+        }
+    }
+    if (game_mode() != 0) quit_to_menu();
 
     std::printf("[eden-save-fail] %s (%d failure(s))\n",
                 g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);

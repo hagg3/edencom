@@ -1,5 +1,6 @@
 // ToolWheel.cpp - see ToolWheel.h.
 #include "ToolWheel.h"
+#include "BuildTools.h"
 #include "GLWidgets.h"
 #include "Graphics.h"
 #include "Hotbar.h"
@@ -29,26 +30,36 @@ void close()  { s_open = false; s_aimed = -1; }
 bool isOpen() { return s_open; }
 int  aimed()  { return s_aimed; }
 
-static float angleOf(int item) { return (float)M_PI / 3 * (item - BUILD); }   // clockwise from the top
+static bool  isSize(int item) { return item >= QUARTER && item <= WHOLE; }
+float angleOf(int item) {
+    const bool four = shown(QUARTER) && shown(TOOLS);
+    if (item == TOOLS && !four) return (float)M_PI;
+    if (four && item >= QUARTER) return (float)M_PI / 180 * (110 + 140.0f / 3 * (item - QUARTER));
+    return (float)M_PI / 3 * (item - BUILD);
+}
 static int   sizeOf(int item)  { return item == WHOLE ? 1 : item == HALF ? 2 : 4; }
 
 bool shown(int item) {
     if (item < 0 || item >= ITEMS) return false;
-    return item < QUARTER || (SMALL_BLOCKS_ENABLED && !MpWorld::active());
+    if (item == TOOLS) return BuildTools::available();
+    return !isSize(item) || (SMALL_BLOCKS_ENABLED && !MpWorld::active());
 }
 
 void aim(float x, float y) {
     s_aimed = -1;
     if (x == 0 && y == 0) return;
-    const float turn = atan2f(x, -y) / ((float)M_PI / 3);
-    const int item = ((int)floorf(turn + 0.5f) + BUILD + ITEMS) % ITEMS;
-    if (shown(item)) s_aimed = item;
+    float near = (float)M_PI / 6;   // no further off than a twelfth of a turn
+    for (int i = 0; i < ITEMS; i++) {
+        const float off = shown(i) ? fabsf(remainderf(atan2f(x, -y) - angleOf(i), 2 * (float)M_PI)) : near;
+        if (off < near) { near = off; s_aimed = i; }
+    }
 }
 
 bool current(int item) {
     const Hud* h = hud();
     if (!h || !shown(item)) return false;
-    if (item >= QUARTER) return h->buildDiv == sizeOf(item);
+    if (isSize(item)) return h->buildDiv == sizeOf(item);
+    if (item == TOOLS || BuildTools::active()) return item == TOOLS && BuildTools::active();
     if (h->mode == MODE_NONE) return item == NO_TOOL;
     const int tool = eden_build_tool_mode();   // not `mode`: mining keeps the tool in hand
     return (item == PAINT && tool == MODE_PAINT) || (item == BUILD && tool == MODE_BUILD);
@@ -57,7 +68,8 @@ bool current(int item) {
 std::string name(int item) {
     Hud* h = hud();
     if (!h || !shown(item)) return std::string();
-    if (item >= QUARTER) return Hud::buildDivName(sizeOf(item));
+    if (isSize(item)) return Hud::buildDivName(sizeOf(item));
+    if (item == TOOLS) return "Building tools";
     if (item == NO_TOOL) return "No tool";
     if (item == PAINT) return h->paintColor ? "Paint: colour " + std::to_string((int)h->paintColor) : "Paint";
     const std::string block = Hotbar::label(h->blockSlot());
@@ -80,8 +92,9 @@ void choose() {
     Hud* h = hud();
     if (!h || !shown(item)) return;
     if (item == PAINT) { arm(h, HotbarSlot::paint(h->paintColor), MODE_PAINT); return; }
-    if (item >= QUARTER) h->setBuildDiv(sizeOf(item));
-    if (item == BUILD || (item >= QUARTER && h->mode == MODE_NONE)) { arm(h, h->blockSlot(), MODE_BUILD); return; }
+    if (item == TOOLS) { BuildTools::enter(); return; }
+    if (isSize(item)) h->setBuildDiv(sizeOf(item));
+    if (item == BUILD || (isSize(item) && (h->mode == MODE_NONE || h->mode == MODE_SELECT))) { arm(h, h->blockSlot(), MODE_BUILD); return; }
     if (item == NO_TOOL) h->mode = MODE_NONE;
     Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
 }
@@ -113,9 +126,9 @@ void render() {
             Pen::textured(true);
             Pen::color(1, 1, 1, 1);
             Resources::getResources->getPaintTex(h->paintColor)->drawInRect(in);
-        } else if (i == NO_TOOL) {
+        } else if (i == NO_TOOL || i == TOOLS) {
             Pen::textured(true);
-            icon(UIICON_X, in, kWhite);
+            icon(i == TOOLS ? UIICON_BOX : UIICON_X, in, kWhite);
         } else {
             static Label lbl[3];
             static float pt = 0;

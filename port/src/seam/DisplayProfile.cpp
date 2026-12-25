@@ -54,12 +54,12 @@ extern float eden_display_layout;
 //                       The row exists precisely because that is a taste call.
 //   layout  Adaptive  — the whole point of D1 on a resizable window: no letterboxing, and a wider
 //                       window shows more world.
-//   fps/dpr/scale     — unchanged from the compiled defaults; desktop has no thermal budget to
+//   fps/scale         — unchanged from the compiled defaults; desktop has no thermal budget to
 //                       protect and "as sharp as the display allows" is the right default there.
 //
 // TOUCH defaults were deliberately EXACTLY what this port shipped before this row landed —
-// ui_scale 200% + Classic aspect reproduces 568x320 to the point, and fps_cap 60 / dpr_cap 1.5x are
-// the values the pre-existing eden_apply_profile_defaults() already wrote. That was the audit's own
+// ui_scale 200% + Classic aspect reproduces 568x320 to the point, and fps_cap 60 is
+// the value the pre-existing eden_apply_profile_defaults() already wrote. That was the audit's own
 // mitigation ("keep the pinned profile as the default until the new path is verified on a real
 // phone") expressed as data rather than as a flag: the unexercised path was opt-in on touch.
 //
@@ -73,24 +73,11 @@ extern float eden_display_layout;
 // the art was drawn for, on any aspect between kMinAspect and kMaxAspect. With that floor, a 4:3
 // screen gets a 568x426 point space — full-bleed, undistorted, and MORE vertical world rather than
 // two black bars. A player who wants the shipped framing still has the Classic row in Settings.
-//
-// LOW-MEM is not a third INPUT profile — it is the ROADMAP Phase M / M5.2 overlay. Only its
-// fps_cap / dpr_cap / render_scale columns are ever read (by Settings.cpp's seeder, when
-// eden_low_memory() is set); ui_scale / layout / touch_chrome still come from the desktop-or-touch
-// input profile underneath. The values: dpr_cap 1x (index 0) and render_scale 75% (index 1) drop
-// the drawing-buffer / compositor cost M0 measured at ~30-45 MB on a 2 GB device, and fps_cap 45
-// (index 2) trims the sustained GPU load that pairs with it. Adding this row is exactly the
-// extension shape this comment block describes.
-static const EdenProfile kProfiles[3] = {
-    // name       ui_scale  layout  fps_cap  dpr_cap  render_scale  touch_chrome
-    {  "desktop",        2,      2,       0,       2,            2,            0 },
-    {  "touch",          5,      2,       3,       1,            2,            1 },
-    {  "low-mem",        5,      1,       2,       0,            1,            1 },
+static const EdenProfile kProfiles[2] = {
+    // name       ui_scale  layout  fps_cap  render_scale  touch_chrome
+    {  "desktop",        2,      2,       0,            2,            0 },
+    {  "touch",          5,      2,       3,            2,            1 },
 };
-
-// ROADMAP Phase M / M5.2 — the low-memory overlay flag. Plain mutable global in the same style as
-// Settings.cpp's port-owned settings; read only through eden_low_memory().
-static bool g_low_memory = false;
 
 // Option-list indexes, spelled out so the arithmetic below never contains a bare literal that has
 // to be cross-referenced against Settings.cpp's schema strings.
@@ -163,11 +150,9 @@ extern "C" int eden_active_profile(void) {
 }
 
 extern "C" const EdenProfile* eden_profile_get(int id) {
-    if (id != EDEN_PROFILE_TOUCH && id != EDEN_PROFILE_LOWMEM) id = EDEN_PROFILE_DESKTOP;
+    if (id != EDEN_PROFILE_TOUCH) id = EDEN_PROFILE_DESKTOP;
     return &kProfiles[id];
 }
-
-extern "C" int eden_low_memory(void) { return g_low_memory ? 1 : 0; }
 
 // N.6-2b: the device class (DisplayProfile.h). Tests override it with EDEN_DEVICE_CLASS.
 #if defined(EDEN_PLATFORM_IOS)

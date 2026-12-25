@@ -57,7 +57,7 @@ toroidal offsets `g_offcx/z = T_SIZE*100`). `World::loadWorld` calls it right af
 `eden_set_world_height`, before `Terrain::allocateMemory`, with `eden_window_radius_for_world(height)`
 (`port/src/seam/Settings.cpp`): the **Render distance** setting (key `render_radius`: 4–10 / 12 / 16 chunks,
 default 9; iOS stops at 12, which carries a 2 GB warning. X.17 added 4–8 under a new key because the value is stored as an index;
-the old `render_distance` index migrates once), held to 9 when `eden_low_memory()` is set (no native host sets it today);
+the old `render_distance` index migrates once);
 `EDEN_WINDOW_RADIUS=N` overrides it (the native harness pins 9 for every scripted mode unless
 `--radius=N`). It applies at the next world entry, never to an open world; leaving Settings in a single-player world
 with a larger value than the live window shows a "Reopen this world" dialog (`eden_settings_menu_close`). The height's three rules
@@ -115,6 +115,7 @@ nothing. Default: Off on every device class; the Graphics preset does not touch 
   Patches out of reach are freed; new ones draw nothing until their columns land. A teleport is the same, with nothing
   kept. A new block definition (`BlockRegistry::resolveCount`) or new atlas tiles (`Resources::atlasUploads`) rebuilds
   every patch.
+- The map ([ui.md](ui.md) "The map") uses `surfaceOf`, `Generator` and `Palette` on its own, with the horizon on or off.
 - Gate: `--horizon-selftest`.
 
 ### Memory: what a tall world actually costs
@@ -224,10 +225,10 @@ is "no trait" and sound set 0.
 
 | Function | Reads | Sites (all callers) | Notes |
 |---|---|---|---|
-| `trait_buildSound` / `breakSound` / `landSound` / `stepSound` / `tntGroup` | `blockSoundSets[blockSoundSet[t]]` | `Player::processInput` ×2 build + mine, `Player::vertc` landing, `Player::move` footsteps, `Terrain::tntSoundForBlast` | 25 `eden:` sets (below); land/step −1 = silent; the landing site still skips ice |
-| `trait_climbable` | `IS_CLIMB` (bit 18) | `Player::vertc` ×2, Player autojump, `Player::boxBlocked`, creature autojump (`Model.cpp`) | ladder, vine. `horizc`'s copy is inside a comment |
-| `trait_bouncy` | `IS_BOUNCY` (19) | `Player::vertc`, `Model.cpp` | trampoline |
-| `trait_slippery` | `IS_SLIPPERY` (20) | `Player::vertc`, `Model.cpp` | ice + ice ramps/sides; `IS_ICE` still means "melts" |
+| `trait_buildSound` / `breakSound` / `landSound` / `stepSound` / `tntGroup` | `blockSoundSets[blockSoundSet[t]]` | `Player::placeJumpBuild` / `tapBuild` / `tap` (mine), `Player::pushOut` landing, `Player::move` footsteps, `Terrain::tntSoundForBlast` | 25 `eden:` sets (below); land/step −1 = silent; the landing site still skips ice |
+| `trait_climbable` | `IS_CLIMB` (bit 18) | `Player::vertc` (`ladderInReach`, `collideBlock`), Player autojump, `Player::boxBlocked`, creature autojump (`Model.cpp`) | ladder, vine. |
+| `trait_bouncy` | `IS_BOUNCY` (19) | `Player::pushOut`, `Model.cpp` | trampoline |
+| `trait_slippery` | `IS_SLIPPERY` (20) | `Player::pushOut`, `Model.cpp` | ice + ice ramps/sides; `IS_ICE` still means "melts" |
 | `trait_blastproof` | `IS_BLASTPROOF` (21) | `Terrain::explode` ×2 | bedrock, steel |
 | `trait_unbreakable` | `IS_UNBREAKABLE` (22) | mine path, `Terrain::destroyBlock`, `CmdScript` `explode` | bedrock, golden cube |
 | `trait_noShadow` | `IS_NOSHADOW` (23) | `shadow_buildCasterTable` | cloud, glass, weave |
@@ -258,7 +259,7 @@ trait, each tile's `"unpainted"`/`"particle_art"`.
 | `TerrainGenerator`, `MpWorld` (stock worldgen, the wire's default column) | 58 + 17 | stock ids by design: worldgen is K.2-W |
 | `Hud.cpp` | 172 | the stock picker pages + `hudBlocksMap` (pack data since K.2-3; `picker_page_of` reads the pages); the icon/picker tile picks (TNT side, firework, brick colour, ladder face 3, ramp shape) and the object icons (flower, golden cube, door, portal) are bespoke kinds; cloud + held creature is the creature tool |
 | `Terrain*.cpp` | 132 | kinds: TNT/firework/block TNT, doors, portals, golden cube, lightbox light, liquids, ramps (ice ramp melt), fire, `blockTntMap` (data) |
-| `Player.cpp` | 72 | kinds: liquids (water/lava physics), ramps/sides (`vertc`'s ramp + ice-ramp ranges), golden cube pickup, portals, firework/lightbox placement, cloud = creature preview. **Stock-only on purpose:** the climb sound (`collided==TYPE_VINE` → `S_VINE`, else `S_LADDER`: a mod climbable sounds like a ladder; a climb sound per set is K.2-A) |
+| `Player.cpp` | 72 | kinds: liquids (water/lava physics), ramps (`pushOut`'s ramp + ice-ramp ranges), golden cube pickup, portals, firework/lightbox placement, cloud = creature preview. **Stock-only on purpose:** the climb sound (`collided==TYPE_VINE` → `S_VINE`, else `S_LADDER`: a mod climbable sounds like a ladder; a climb sound per set is K.2-A) |
 | `TerrainChunk.cpp` | 53 | kinds: ramp/side meshes, custom, lightbox, objects, liquids; the paint-art branch's `type!=TYPE_VINE` (vine keeps white with no twin: a mod gets that by naming a tile as its own twin) and grass-top / dirt tints stay |
 | `Liquids`, root `Lighting.cpp`, `Firework`, `Resources`, `Util`, `Graphics` (ramp shapes, cloud alpha), `BlockBreak` (cloud = generic debris tile, firework, dirt tint) | 38 + 6 + 2 + 11 + 6 + 14 + 9 | kinds (liquid levels, light emitters = K.2-L, shapes = K.2-S) |
 | `Model.cpp` | 14 | ramps/ice-ramp ranges (kinds); creature spawn refuses leaves (stock-only: creatures, K.2-C); creature grass recolour |
@@ -326,8 +327,7 @@ Each `TerrainChunk` (`TerrainChunk.h`) owns:
 The colored point-light field (RGB byte per voxel, same toroidal indexing) was stock's dense
 `Vector8* lightarray`; since Stage R / R.3 (2026-10-03) it is `lightbricks`, one optional 12 KB
 brick per toroidal chunk slot, allocated only where a lightbox's light lands and never freed during
-play; see [lighting-liquids-effects.md](lighting-liquids-effects.md). Skipped entirely on
-`LOW_MEM_DEVICE` (set only by the stock iOS controller; no native target sets it).
+play; see [lighting-liquids-effects.md](lighting-liquids-effects.md).
 
 ### Memory budget
 Measured on the default world (`--perf-probe`, headless, malloc in-use from menu to the end of a walk): the resident
@@ -339,9 +339,8 @@ its `blockarray`. The fixed ~8 MB is decoded PNGs kept for the recolour pipeline
 `Terrain::render` and fonts. Totals: 64z 15/25/50 MB and 256z 18/41/103 MB at R = 4/9/16 (before lazy storage
 every chunk owned 8.5 KB: 256z was 77 MB at R9, 126 MB at R12). Chunk meshes live in GL buffers, not malloc, and
 are not counted. Stock also had
-lightarray ≈ 15.9 MB, which is why `LOW_MEM_DEVICE` (< ~300 MB RAM) drops the light field and loads
-synchronously; with R.3's brick store the light costs ~12 KB per lit chunk (none in the default world), so that carve-out now
-saves almost nothing (and it turns colored lighting off; do not wire it up on native "for memory").
+lightarray ≈ 15.9 MB and a low-memory mode that dropped it; with R.3's brick store the light costs ~12 KB per lit chunk
+(none in the default world), and that mode is gone.
 
 ## Reading and writing blocks (`TerrainOps.cpp`)
 
@@ -357,7 +356,7 @@ Write path — always go through these, never poke arrays directly:
   the owning chunk's `pblocks` + `modified` flag. Does **not** mark meshes dirty — except, since
   H.2 (*modified from stock*), `shadow_onSetLand` after the write, with shadows on, dirties the chunks a block turning into or out of a caster re-shades (3×3 columns ×
   `[y−23, y−1]`; docs/lighting-liquids-effects.md "Baked shadows"). Every runtime edit comes
-  through here; the landing paths (`readColumn`, `fmh_publishColumnFromDefault`, TerrainGenerator)
+  through here; the landing paths (`readColumn`, `fmh_readColumnFromDefault`, TerrainGenerator)
   do not, and need no shadow upkeep (the mesher reads `blockarray` directly). AT.2b: `Precip::onSetLand` / `Precip::onLanded` (from
   `addChunk`) keep the rain's column-top cache current the same way (no-ops while rain is off;
   docs/lighting-liquids-effects.md "Weather" › Rain).
@@ -380,6 +379,7 @@ Write path — always go through these, never poke arrays directly:
   `pbounds`), bedrock, a door/portal half, the player's cell or (with a solid block) another command
   block.
 - `Terrain::setColor` — writes chunk color, returns whether it changed.
+- `Region::write` — a whole box in one call, past all of the above ("Boxes of blocks" below).
 
 ### Small blocks (MB.2, 2026-11-29) — *modified from stock*
 A **host** is a voxel whose type byte is 80 (`TYPE_CUSTOM`, row 80 `custom` in the stock pack) and paint 0; its
@@ -413,6 +413,57 @@ had only commented-out scaffolding (a dense `SmallBlock*` array that never shipp
 - **Editing (MB.4):** `Terrain::smallCellFree`, `paintHost` (a size-1 paint: every cell takes the colour, the voxel's
   own paint byte stays 0) and `destroyBlock` on a host (clears it; the break or blast debris is the host's most common cell type). The pick, the Build size and the
   badge: player-input-camera.md "Block picking".
+
+### Boxes of blocks (`Classes/Region`)
+Reads a box of the world as data (a `Clip`), turns or flips it, writes it back anywhere in the loaded area. It is the only bulk
+writer of voxels, has no UI, and is single-player only. Main thread, before the frame's mesh pass.
+- **A clip** holds types and paints (`(x·nz + z)·ny + y`, y fastest), the cells of each small-block voxel, and the name and stand-in of
+  each mod block. Signs and command blocks are counted, not carried.
+- **Two kinds of read.** A copy (`flags` 0) is made fit to place elsewhere: half a door or portal at the edge becomes air, air is
+  unpainted, mod blocks get their names. `EXACT` keeps the bytes as they are, for undo in the same world; give `write` the same flag. It also lifts the size cap,
+  since such a box can be a row taller than the edit.
+- **`write` is whole or nothing.** It refuses, with a reason and nothing changed, a box that is empty, over `maxCells()` (64³ on Air 2-class
+  devices, 128³ elsewhere), outside the world or not wholly loaded, a session, a chunk that would hold more than 256 small-block voxels,
+  and a file that cannot take small blocks. Otherwise every cell is in when it returns (128³: about 4 ms on a Mac); only the meshes and
+  the lamps' light follow over the next frames (lighting-liquids-effects.md "Light after a bulk edit").
+- **`replace`, `repaint` and `repeat`** change or tile a clip and give the mask of cells to write; the first two work on an `EXACT` read.
+- **It does itself what `setLand` and `setCellState` do for one block:** both copies of the voxels, the empty bit, `modified`, the small-block
+  entries, the rain and lamp caches, and one mark per chunk that shows the change (a block to each side, and as far down as shadows
+  reach). A new side effect of `setLand` belongs here too.
+- **Not like block by block:** bedrock is neither written nor overwritten. The other half of a door or portal goes with the half that was
+  written over, so `Result::changed` can be one row taller than the box. Written liquids do not start to flow, liquid already running in the box
+  stops there, fires in the box go out and leave their block, and doors in it are shut.
+- **`SKIP_AIR` and `mask`** leave cells to the world. The rules above follow the cells written, not the box.
+- **Signs and command blocks** go with their block (a sign when it becomes air, a command block when it is no longer steel), and
+  `Result` returns them with their place in the trailer.
+- **Turning.** `turn` sends `(x, z)` to `(z, nx−1−x)`, the direction VuencEdit's rotate uses. A type that faces somewhere is one of four in a row,
+  and a turn subtracts 1 within its four:
+
+  | Types | Offset 0, 1, 2, 3 |
+  |---|---|
+  | Ramps 24–39 | high side +z, −x, −z, +x |
+  | Corner pieces 40–55 | solid sides +x+z, −x+z, −x−z, +x−z |
+  | Doors 66–69, portals 75–78 | faces −z, +x, +z, −x |
+
+- **Mod blocks** pasted into another world take that world's number for the name. Where the name has no definition they become the stand-in its
+  palette recorded; in a small block, stone if the stand-in cannot be a small cell.
+- **Gate:** `--region-selftest`; its mutant `--region-mutate=norelight`.
+
+### Undo for boxes (`Classes/RegionUndo`)
+A building tool writes through `RegionUndo::edit`, never `Region::write`. `step(redo)` undoes or redoes one edit; `press(redo)` is that for a button or
+key, with the result in the status line. The tools themselves are Select mode ([player-input-camera.md](player-input-camera.md) "Select mode").
+- **An entry** is the box that changed, before and after, packed with zstd, and the signs and command blocks the last write there took down. A 128³
+  edit of a building holds about 13 KB and takes about 20 ms on a Mac, its undo the same; 64³ about 2 ms. An edit that changes nothing makes no entry.
+- **The limit** is 2 MB on Air 2-class devices, 8 MB elsewhere. The oldest go first. An edit too large to hold alone is refused before anything is written.
+- **Only cells the edit changed are written back**, and of those only the ones still as the edit left them. Anything placed, painted, mined or burnt since
+  stays and is counted (`Outcome::kept`). A liquid that ran into the gap or out of it is no such change: it is less than a full block, or has its own kind above.
+- **Signs and command blocks** come back byte for byte to their old place in the trailer (`WorldTrailer::insertSign` / `insertCmd`), so an edit and its undo leave the
+  same trailer bytes. A sign hung on a pasted block since goes with the undo and returns with the redo.
+- **Not loaded:** `step` answers `AWAY` and changes nothing; `goThere` warps to the chunk corner in the middle of the box, whose window holds any box that
+  was ever loaded whole. `press` asks first.
+- **A player buried** by an edit or an undo is lifted to the first free space above (`Player::unstick`), except in noclip.
+- **It ends with the world** (`Terrain::unloadTerrain(true)`); a warp keeps it. Nothing is allocated before the first edit.
+- **Gate:** `--region-selftest`; its mutant `--region-mutate=clobber`.
 
 Dirty-list mechanics: `chunksToUpdate[]` (per chunk) + `columnsToUpdate[]` (per
 column, an iteration accelerator). Drained once per frame by
@@ -458,7 +509,7 @@ All in `TerrainOps.cpp`:
   blocks apart (288 at the default radius), so stock fire or water reaching past the edge wrote into the opposite edge.
 - **`warpToPoint` / `warpToHome`** — save the world with a warp position, then
   unload+reload terrain around the target. Warping is implemented as a save/load
-  cycle, not a teleport.
+  cycle, not a teleport; the `.emod` store stays open across it.
 
 Doors and portals are *stored* as voxels but *rendered and animated* as extracted
 `StaticObject`s (see [rendering.md](rendering.md)); portal linking/teleportation is in
@@ -469,7 +520,7 @@ A door is `TYPE_DOOR1`–`4` (the bottom half, which holds the facing) under `TY
 - **Open or shut** is a set of bottom-half positions on `Terrain`, outside the voxels: `doorIsOpen(x,z,y)` takes either
   half, and drawing, the remesh and both collisions read it. *Use* flips it (`toggleDoor`, which plays the sound), each door on its own; nothing
   else does. It is never saved: every door is shut when a world is entered. It outlives a remesh, streaming out and a
-  warp. `setLand` drops a door's entry when either half becomes another type, so a new door there starts shut.
+  warp. `setLand` drops a door's entry when either half becomes another type, and `Region::write` that of every door it writes, so a new door there starts shut.
 - **Shutting is refused** while the player's box is in the panel or a creature is anywhere in the doorway (`CreatureTouches`).
 - **Shut, it blocks:** the player by a thin panel (`doorBlocks`), a creature by its two whole blocks.
 
@@ -493,7 +544,7 @@ item 3, because the bulk path still runs it for teleports. Plan and gates:
 
 `Terrain::prepareAndLoadGeometry` (`TerrainStream.cpp`), every frame while `loaded`, one function per
 step and in this order (load-bearing): `scanWindow` → `followWindowShift` → `startBulkReload` /
-`bulkReloadSlice` (a jump) or `ringSlice` (a walk) → `light_syncLandedColumns` → `dropOuterRingMeshes` →
+`bulkReloadSlice` (a jump) or `ringSlice` (a walk) → `light_syncLandedColumns` → `light_relightSlice` → `dropOuterRingMeshes` →
 `pickDirtyChunks` → `meshPickedChunks` → `lightingSlice` (while a full light sweep is owed). Both landing
 paths take their columns from `staleNearestFirst`. In detail:
 
@@ -674,9 +725,8 @@ paths take their columns from `staleNearestFirst`. In detail:
    the conservative answer.) Writers of `pblocks` and how each keeps it
    true:
    - `Terrain::addChunk` recomputes it from the voxels (a word-at-a-time OR, ~0.1 µs). **Every
-     column landing ends there after `pblocks` is final**: `FileManager::readColumn` (all
-     band branches, including the RLE one that can leave a band short and the memset for bands the
-     file lacks), `fmh_publishColumnFromDefault` and every
+     column landing ends there after `pblocks` is final**: `fmh_publishColumn` (what
+     `FileManager::readColumn` and `fmh_readColumnFromDefault` land through) and every
      `TerrainGenerator` column (`setLandt` writes before its `addChunk`).
    - `Terrain::setLand(...,chunkToo)` and `TerrainChunk::setLand` clear it on a non-zero write,
      before the next mesh decision. A write of air leaves it alone; the `rebuild2()` scan that

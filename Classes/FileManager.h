@@ -79,7 +79,8 @@ extern float g_autosave_seconds;
 extern int g_save_failures;
 // QA.5 mutations (--save-fail-mutate=): SAVE_TEST_IGNORE_EXIT lets Save & Quit and warps, and
 // SAVE_TEST_IGNORE_STREAM the ring and bulk streaming, go ahead on a failed save, as before QA.5.
-enum { SAVE_TEST_IGNORE_EXIT=1, SAVE_TEST_IGNORE_STREAM=2 };
+// SAVE_TEST_REOPEN: a warp closes its store and opens the file again, as before EFF.21.
+enum { SAVE_TEST_IGNORE_EXIT=1, SAVE_TEST_IGNORE_STREAM=2, SAVE_TEST_REOPEN=4 };
 extern int g_save_test_ignore;
 
 class FileManager {
@@ -88,7 +89,6 @@ public:
     int chunkOffsetZ;
     
     std::string documents;   // G.2b-2: the saves directory (was a retained NSString*)
-    bool convertingWorld;
     bool genflat;
     bool worldUnbounded;   // X.6: world holds data outside the bundled 2880 square -> Player::update skips the edge clamp
     // MP.3a: the open world is a multiplayer session (Classes/MpWorld.h): no file; loadWorld synthesises it
@@ -97,19 +97,13 @@ public:
     // QA.14 (A2-03): this load runs on the world-load pthread (World::loadWorld sets it before
     // pthread_create and clears it after the join), so loadWorld leaves what the main thread owns while
     // the menu is up to finishLoadOnMain(): the input/effects/HUD resets and a new world's first save.
-    // An inline load (warp, reload, LOW_MEM_DEVICE) has it false and does both in loadWorld, as always.
+    // An inline load (warp, reload) has it false and does both in loadWorld, as always.
     bool loadOnThread=false;
     bool firstSaveOwed=false;
     void finishLoadOnMain();
     FileManager();
-    bool worldExists(std::string name,bool appendArchive);
+    bool worldExists(std::string name);
     void readColumn(int cx,int cz);
-    // B3 Stage 3. What Terrain's bulk reload calls instead of readColumn(). Identical, except that
-    // a column coming from the BUNDLED default map -- the only path with an RLE decode in it, and
-    // B1's ~75% of the burst's column-read cost -- may be handed to a worker instead. Returns TRUE
-    // if the column has landed synchronously (the caller marks it loaded), FALSE if a decode job
-    // was dispatched and the column will land in a later frame. readColumn() itself is unchanged
-    // and still synchronous for every other caller, world load included.
     bool columnWillGenerate(int cx,int cz);   // H.4: readColumn would run the Classic generator
     // QA.5: every save answers whether it committed. On a failure the store has rolled back to the
     // last commit and kept every `modified` flag (nothing is lost while the world stays open); the
@@ -131,7 +125,6 @@ public:
     // player's own saves (button, exit, warp) always try.
     bool saveHeld() const;
     static const int SAVE_RETRY_HOLD_MS=2000;
-    void clearDirectory();
     // G.2b-2: every name/path parameter is a std::string, and a std::string return of "" means what
     // nil meant (getName: unreadable as UTF-8 text; pairedEmodFor/originalOf/conversionError/
     // pendingOriginal: none). getName still answers "error~"/"error" for a missing/blank header.
@@ -152,13 +145,13 @@ public:
     bool readWorldProperties(const std::string& file_name, WorldProps* out);
     int  applyWorldProperties(const std::string& file_name, const WorldProps& edited);
     void setImageHash(const std::string& hash);
-    void loadWorld(const std::string& name,bool fromArchive);
+    void loadWorld(const std::string& name);
     bool deleteWorld(const std::string& name);
     // Reads ONLY the header of an existing save and answers 64 or 256, so World::loadWorld can call
     // eden_set_world_height() before Terrain::allocateMemory() sizes the per-world arrays. A world
     // that does not exist yet (or any file we can't read a header from) answers 64: new worlds are
     // 64z, which is the decision recorded in the 256z plan.
-    int probeWorldHeight(const std::string& name,bool fromArchive);
+    int probeWorldHeight(const std::string& name);
     // 256z Stage 3 item 5: convert an existing 256z ("New Dawn") save to 64z in place (space
     // reclaim). Destructive -- see the function body for exactly what it discards -- so it writes
     // to a scratch file and only replaces the original on full success, same temp+rename pattern
@@ -275,6 +268,7 @@ public:
     // decoded bands (zeros if none decodes), good until the next column read.
     bool hasSavedColumn(int cx,int cz);
     const uint8_t* readSavedColumn(int cx,int cz);
+    uint32_t savedColumnCrc(int cx,int cz);   // the map's cache: a number that changes when the column is saved anew
 
     // ---- Stage D / D.3a: the open world's signs and command blocks (Classes/WorldTrailer.h) ----
     // Loaded with the world on both containers (and from the 2026 game's `signs_`/`cmd_<world>.dat`
@@ -288,6 +282,7 @@ public:
 
 private:
     void loadTrailer(const std::string& name,const unsigned char* bytes,unsigned long long len);
+    void loadNewWorld();
     bool loadEmodWorld(const std::string& name);
     bool saveEmodWorld(Vector warp);
     bool saveFailed(const std::string& why);   // QA.5: stderr + status line; always returns false
@@ -304,5 +299,4 @@ private:
     // reading it at full stride would pull in 24,000 bytes of its neighbour. Keyed by twoToOne(x,z),
     // value is the byte span; a column absent from this map has a full-size record.
 };
-std::string fullPathForFilename(const char* fn);
 #endif

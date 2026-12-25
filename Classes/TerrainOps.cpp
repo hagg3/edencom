@@ -17,7 +17,6 @@
 #include "SignTool.h"
 #include "CmdScript.h"
 #include "ModScript.h"   // K.4: mod scripts stop with the world
-#include "FileManagerHelper.h"   // fmh_defaultBandCount (Stage R / R.2b)
 #include "Shadow.h"              // H.2 baked shadows
 #include "Precip.h"
 #include "Ambient.h"              // AT.7
@@ -48,9 +47,8 @@ void Terrain::addToUpdateList(int cx,int cy,int cz){
 
 void Terrain::addChunk(TerrainChunk* chunk, int cx,int cy,int cz,bool rebuild){
     // R.2: every path that lands a column's voxels ends here, after pblocks is final --
-    // FileManager::readColumn (all three band branches, and the RLE branch that can leave a band
-    // short), fmh_publishColumnFromDefault, and every
-    // TerrainGenerator column. So this is the one place the empty bit is computed from scratch.
+    // fmh_publishColumn (a saved column or a bundled one) and every TerrainGenerator column.
+    // So this is the one place the empty bit is computed from scratch.
     resolveHosts(chunk);   // MB.2: before the empty bit, which an orphan turned to air can change
     tc_refreshTypesEmpty(chunk);
     // OPT.F4: a column whose band landed all-air through a per-voxel path (a generator into a reused slot, an
@@ -429,7 +427,7 @@ bool Terrain::toggleDoor(int x,int z,int y){
     return true;
 }
 // The player's facing as a quadrant 0..3 (doors, portals and ramps turn with it).
-static int yawQuadrant(){
+int yawQuadrant(){
     int yaw=World::getWorld->player->yaw;
     yaw+=360;
     yaw%=360;
@@ -681,7 +679,6 @@ void Terrain::setCellState(int x,int z,int y,int type,int color){
 }
 
 float calcLight(int x,int z,int y,float shadow,int coord){
-    if(LOW_MEM_DEVICE)return shadow;
     // Stage R / R.3: the brick store (Lighting.h). No brick = no light, which adds exactly the 0.0f
     // the dense array's zero did, so the clamp below sees the same value. The y test is new: every
     // caller passes an in-window y, and the dense index read a NEIGHBOURING strip's light for one
@@ -702,9 +699,8 @@ float calcLight(int x,int z,int y,float shadow,int coord){
     if(shadow>1.5f)shadow=1.5f;
     return shadow;
 }
-// Q.1 F26: all three channels from one light_get (same LOW_MEM_DEVICE, y-range and [0,1.5] clamps as calcLight).
+// Q.1 F26: all three channels from one light_get (same y-range and [0,1.5] clamps as calcLight).
 void calcLight3(int x,int z,int y,float shadow,float out[3]){
-    if(LOW_MEM_DEVICE){out[0]=out[1]=out[2]=shadow;return;}
     const Vector8* lv=(y>=0&&y<T_HEIGHT)?light_get((x+g_offcx)%T_SIZE,(z+g_offcz)%T_SIZE,y):NULL;
     float a=shadow,b=shadow,c=shadow;
     if(lv){
@@ -720,13 +716,12 @@ void calcLight3(int x,int z,int y,float shadow,float out[3]){
 // (eden_debug_light_state). Answers what calcLight would add, whatever the store looks like.
 Vector8 lightAtToroidal(int tx,int tz,int y){
     Vector8 v; v.x=v.y=v.z=0;
-    if(LOW_MEM_DEVICE||y<0||y>=T_HEIGHT)return v;
+    if(y<0||y>=T_HEIGHT)return v;
     const Vector8* lv=light_get(tx,tz,y);
     return lv?*lv:v;
 }
 bool lightingSweepPending(){ return update_lighting; }
 unsigned long long lightStoreBytes(){
-    if(LOW_MEM_DEVICE)return 0;
     return light_storeBytes();
 }
 int getLandc2(int x,int z,int y){
@@ -827,7 +822,7 @@ void Terrain::blocktntexplode(int x,int z,int y,int btype){
     
     
     
-    MMM::ExplodeModels(v,color);
+    ExplodeModels(v,color);
   
     if(color==0){
          World::getWorld->effects->addCreatureVanish(x+.5f,z+.5f,y+.5f,-1,blockTntMap[btype]);
@@ -1014,7 +1009,7 @@ void Terrain::explode(int x,int z,int y){
     rumbleBlast(v);
     
     
-    MMM::ExplodeModels(v,color);
+    ExplodeModels(v,color);
     World::getWorld->effects->addCreatureVanish(x+.5f,z+.5f,y+.5f,color,TYPE_TNT);
     
     bool painting=false;

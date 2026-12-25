@@ -67,7 +67,7 @@ RowList::Row kitRow(const ModMenu::Row& m) {
     switch (m.type) {
     case ModMenu::R_HEADING: r.kind = m.hint.empty() ? RowList::SECTION : RowList::HEADING; break;
     case ModMenu::R_TEXT:    r.kind = RowList::PARAGRAPH; break;
-    case ModMenu::R_ROW:     r.kind = RowList::ITEM; r.detail = m.detail; r.icon = m.icon; break;
+    case ModMenu::R_ROW:     r.kind = RowList::ITEM; r.detail = m.detail; r.icon = m.icon; r.pictureH = m.pictureH; break;
     case ModMenu::R_BUTTON:  r.kind = RowList::BUTTON; r.text = m.action; r.danger = m.danger; break;
     case ModMenu::R_TOGGLE:  r.kind = RowList::TOGGLE; r.on = m.on; break;
     case ModMenu::R_SLIDER:  r.kind = RowList::SLIDER; r.min = (float)m.min; r.max = (float)m.max; r.step = (float)m.step; r.value = (float)m.value; break;
@@ -215,6 +215,7 @@ void drainChanges() {
         else if (m.type == ModMenu::R_SLIDER) { m.value = ContentPack::snapToStep(kr.value, m.min, m.max, m.step); s.rl.setSliderReadout(r, sliderText(m)); }
         else if (m.type == ModMenu::R_CHOICE) m.choice = kr.choice;
         else if (m.type != ModMenu::R_ROW && m.type != ModMenu::R_BUTTON) continue;
+        if (s.spec.pressed) { s.spec.pressed(r); return; }   // which may have replaced the spec
         if (s.serial == ModScript::MODS_PAGE) ModScript::modsPageInput(s.tab, r, m);   // K.7-3b
         else ModScript::menuInput(s.serial, s.tab, r, m);
         if (!s.open) return;
@@ -267,6 +268,8 @@ void setRow(int t, int row, const ModMenu::Row& r) {
     s.rl.setRow(row, kitRow(r));
     if (r.type == ModMenu::R_SLIDER) s.rl.setSliderReadout(row, sliderText(r));
 }
+
+void setPicture(int row, unsigned tex) { if (isOpen()) st().rl.setPicture(row, tex); }
 
 void showTab(int t) { if (isOpen()) selectTab(t); }
 

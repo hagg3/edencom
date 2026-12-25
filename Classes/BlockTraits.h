@@ -39,9 +39,9 @@ int trait_soundSetByName(const char* name);
 static inline const BlockSoundSet& trait_sounds(int t) {
     return blockSoundSets[(unsigned)t < BLOCK_IDS ? blockSoundSet[t] : 0];
 }
-static inline int trait_buildSound(int t) { return trait_sounds(t).build; }   // Player::processInput ×2 build paths
+static inline int trait_buildSound(int t) { return trait_sounds(t).build; }   // Player::tapBuild, placeJumpBuild
 static inline int trait_breakSound(int t) { return trait_sounds(t).brk; }     // the mine path
-static inline int trait_landSound(int t) { return trait_sounds(t).land; }     // Player::vertc (the site skips it on ice)
+static inline int trait_landSound(int t) { return trait_sounds(t).land; }     // Player::pushOut (the site skips it on ice)
 static inline int trait_stepSound(int t) { return trait_sounds(t).step; }     // Player::move footsteps
 static inline int trait_tntGroup(int t) { return trait_sounds(t).tnt; }       // Terrain::tntSoundForBlast
 

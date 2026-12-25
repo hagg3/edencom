@@ -1870,7 +1870,7 @@ return table.concat(r, ","))");
             const int s = liveSlot();
             if (s < 0) break;
             PickupModel(s);
-            PlaceModel(0, at);
+            PlaceModel(0);
             if (CountActiveCreatures() != 1) break;
         }
         std::snprintf(dd, sizeof dd, "%d rounds, %d live, spawn %d", rounds, CountActiveCreatures(), CreatureSlotFree());
@@ -1884,7 +1884,7 @@ return table.concat(r, ","))");
         for (int i = 0; i < CreatureSlots(); ++i) gens.push_back(CreatureGen(i));
         const int full = CountActiveCreatures();
         const int held = hud->holding_creature;
-        PlaceModel(0, at);
+        PlaceModel(0);
         int changed = 0;
         for (int i = 0; i < CreatureSlots(); ++i) changed += CreatureGen(i) != gens[i];
         std::snprintf(dd, sizeof dd, "%d live, held %d -> %d, %d slots changed", full, held, hud->holding_creature, changed);

@@ -2,7 +2,7 @@
 // translation unit. Not upstream's file (port/tools/vendor-lua.sh leaves it alone).
 //
 // C++, not C: ldo.c then raises Lua errors with `throw` (LUAI_THROW), so an error raised through a C
-// function written in C++ (Classes/ModScript.cpp) unwinds its destructors instead of longjmp-ing over
+// function written in C++ (Classes/ModScript*.cpp) unwinds its destructors instead of longjmp-ing over
 // them. Every Lua symbol therefore has C++ linkage: include "lua.h"/"lauxlib.h"/"lualib.h" directly, never
 // lua.hpp (its extern "C" would not link).
 //

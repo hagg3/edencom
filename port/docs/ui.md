@@ -41,11 +41,16 @@ engine/port target the rows write (`target …` lines); it must equal `port/tool
 loads `fixtures/settings/prefs`, a prefs file written by the build BEFORE QA.19, from defaults: same dump. Both
 fixtures were captured with `--settings-capture=<dir>` on the pre-change tree; re-capture only for a deliberate change
 to what a row writes, and say so in the commit.
+The last legs check a device's own defaults (first run, `reset all`, a console `reset`), with keyboard + mouse and with
+touch. On a mobile device class only those legs run, plus the old frame-cap shift: `gates.sh` runs the mode a second
+time with `EDEN_DEVICE_CLASS=mobile_low`.
 
 Keybinds live in a second C table, `kKeybinds[]`, parallel to `kSettings[]` in the same file (a binding is a USB HID usage ID — the number SDL3 scancodes use, which fits in a float; see the file's header for why a *parallel* table). Persistence, defaults and the code↔action map are all in C (`eden_keybind_*`, `eden_keybind_code_table()`); `Classes/KeybindsMenu` is the rebind UI. (Through Stage 5.1 a JS `localStorage` blob owned them — retired.)
 See [conventions-and-pitfalls.md](conventions-and-pitfalls.md) #6.
 
-`eden_settings_reset_all()` loops `kSettings[]` and also calls `eden_keybind_reset_all()` — one reset for both tables.
+`eden_settings_reset_all()` loops `kSettings[]` and also resets the keybinds and controller buttons. Every reset goes
+through `eden_settings_reset_row`, which writes the same per-device default as the first run (`eden_device_default`:
+the device class and input profile decide a few rows, `Setting::def` the rest).
 
 Since G.2b-1 every target keeps preferences in one flat file through `eden_prefs` (`port/src/shim/foundation/eden_prefs.h`, store `port/src/seam/Prefs_native.cpp`); before it, `NSUserDefaults` was Apple's on macOS/iOS and that file-backed store on Linux/Windows (the web version wrote `localStorage`). Mac/iPad settings reset once on the switch (accepted, de-ObjC plan D7).
 
@@ -86,13 +91,11 @@ UI layout here:
 > pass optionally at `render_scale`). Flipping those globals does not make pixels cheaper — it
 > halves the UI's own layout math underneath an unchanged surface.
 
-The port already exposes the *intent* ("cheaper pixels") as a real setting, `render_scale`
-(and, on the web, `dpr_cap`). The branch used to flip the globals without recreating
+The port already exposes the *intent* ("cheaper pixels") as a real setting, `render_scale`.
+The branch used to flip the globals without recreating
 anything, which was the worst of both worlds; it is now an explicit no-op that announces
 itself once under `EDEN_DIAGNOSTICS` if it ever becomes reachable. It is unreachable
-today — `World::update` only requests a swap when `!bestGraphics`, and nothing in this
-port ever sets `LOW_MEM_DEVICE`/`LOW_GRAPHICS`, while `IS_WIDESCREEN` (always true for any point
-space this port can derive) forces `bestGraphics` back on regardless.
+today — `World::update` never requests a swap.
 
 ## The point space: derived, not pinned (audit rows D1 + D4)
 Until 2026-07-31 that point space was pinned at 568×320 (the web shell's `establishScreenMetrics`), which is what made the HUD *enormous* on a desktop monitor: a 45-point
@@ -177,18 +180,8 @@ P_ASPECT_RATIO = SCREEN_WIDTH / SCREEN_HEIGHT        # ALWAYS derived — see be
 - **Two settings rows expose it**, both defaulting to `Auto`: `ui_scale`
   (`Auto,100%,125%,150%,200%`) and `display_layout` (`Auto,Classic 16:9,Adaptive`). `Auto` is not
   the same as picking the profile's value by hand — it re-resolves if the input mode changes.
-  Deliberately *not* seeded by the profile-defaults writer for that reason; `dpr_cap`/`fps_cap`/
+  Deliberately *not* seeded by the profile-defaults writer for that reason; `fps_cap`/
   `render_scale`, which have no `Auto` option, still are.
-- <a name="low-memory-overlay"></a>**A third row, `low-mem`, is an *overlay*, not an input profile
-  (ROADMAP Phase M / M5.2) — web-only: native never calls `eden_set_low_memory()` (decision in
-  `main()`, N.4.10).** `eden_active_profile()` never returns it — the web page called
-  `eden_set_low_memory(1)` (before `eden_settings_init`) when `navigator.deviceMemory ≤ 4`, when a
-  prior threaded-build load-failure downgrade is remembered, or on `?lowmem=1`. While set,
-  Settings.cpp's profile-default seeder takes `dpr_cap` / `render_scale` (and `fps_cap` if the
-  row sets it) from `kProfiles[EDEN_PROFILE_LOWMEM]` — 1× pixel ratio, 75% render scale, 45 fps (30 on iOS, which dropped the 45 entry in P.14: its `fps_cap` list is `Uncapped,30,60`, profile indices are remapped in the seeder and stored ones migrate once via the `fps_cap_v2` pref) —
-  instead of the desktop/touch row underneath; `ui_scale` / layout / control chrome are unaffected.
-  Still a *default*: a row the player has touched wins. It also makes `World::loadWorld` refuse a
-  256z world (docs/execution-flow.md "World loading flow").
 - **A stock bug not reproduced:** `EAGLView initWithCoder:` only recomputes `P_ASPECT_RATIO`
   inside `if(IS_WIDESCREEN)`, leaving the other branch on an iPad 4:3 default that matched no live
   layout. This always derives it. (iPad's own 4:3 branch is *not* resurrected — it is commented out
@@ -259,7 +252,7 @@ Moved from `port/CLAUDE.md` (2026-10-20). The Console (C.3) is a screen over a r
   has `eden_console_menu_{open,toggle,back,active}` and `eden_ui_captures_keys()`; `Input_native.cpp` lets
   only the `menu` and `console` keybinds through while the Console is open (typing can never walk) and
   drops the one backquote the opening key may deliver; `Input.cpp`'s `eden_ui_wants_cursor()` is 1
-  while it is open. `console` is a `KB_NATIVE` row in `Settings.cpp`. C.4: `Input_native.cpp` adds
+  while it is open. `console` is a row in `Settings.cpp`. C.4: `Input_native.cpp` adds
   `eden_text_input_keyboard_top()` (iOS reads `IOSKeyboard_native.mm`, its own real-UIKit ARC object
   library like `eden_apple_net`; -1 for up to 600 ms after text input starts until the first frame
   notification), `eden_text_input_start_code()` (`SDL_StartTextInputWithProperties`, autocorrect and

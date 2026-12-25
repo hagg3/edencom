@@ -23,7 +23,7 @@ void UpdateModels(float etime);
 int PointTestModels(float x,float y,float z);
 void PickupModel(int idx);
 
-void PlaceModel(int idx,Vector pos);
+void PlaceModel(int idx);
 void ColorModel(int idx,int color);
 void HitModel(int idx,Vector hitpoint);
 void BurnModel(int idx);
@@ -35,12 +35,20 @@ void addMoreCreaturesIfNeeded();
 // position. See Model.cpp's ResetModel/addMoreCreaturesIfNeeded for the fields this reuses.
 bool SpawnCreatureAt(int type,Vector pos);
 int CountActiveCreatures();
-// K.6-4a: mod-script creature handles (ModScript.cpp; docs/entities-and-creatures.md "Script handles"). A handle is
+// K.6-4a: mod-script creature handles (ModScriptApi.cpp; docs/entities-and-creatures.md "Script handles"). A handle is
 // (slot, CreatureGen(slot) when it was made); CreatureHandleLive is true while that slot still holds that live creature.
 int CreatureSlots();                               // the pool size (slots 0..n-1)
 uint32_t CreatureGen(int slot);
 bool CreatureHandleLive(int slot,uint32_t gen);
 bool CreatureRead(int slot,int* type,Vector* pos);  // false unless the slot holds a live creature
+// A slot's movement and AI state, live or dead (--move-dump). False only for a slot that does not exist or never held one.
+struct CreatureMotion{
+    Vector pos,vel;
+    float angle,targetangle,frame,timer,runaway,ragetimer,blinktimer,life,flash,knock;
+    int state,gotoDest;
+    bool alive,update,insideView,onground,onIce,inLiquid,onfire,justhit,greeted,walking,leaping;
+};
+bool CreatureMotionRead(int slot,CreatureMotion* m);
 bool CreatureTouches(float x0,float x1,float z0,float z1,float y0,float y1);   // is a live creature in this box?
 bool RemoveCreature(int slot);                      // silent (no sound, no puff); false unless live
 // K.6-4b: move a live creature (docs/entities-and-creatures.md "Script handles"). The caller refuses non-finite values.
@@ -65,12 +73,6 @@ void HideRemoteBody(int slot);
 int RemoteBodiesShown(void);
 void setViewNow();
 void killCreature(int idx);
-float wrapx(float x);
-float wrapz(float z);
 
 void CalcEnvMap(vertexObject* vert);
 
-class MMM{
-    public:
-   static void ExplodeModels(Vector pos,int color);
-};

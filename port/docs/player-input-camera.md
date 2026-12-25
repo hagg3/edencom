@@ -136,6 +136,7 @@ The web build's `eden-gamepad.js` translator (browser Gamepad API → the keybin
 - **Jump** pressed twice within 350 ms starts or stops flying, when *Allow fly* is on. It belongs to the action, not to A.
 - **Sprint** is latched by a press while the left stick is pushed, until the stick is let go.
 - **Tool wheel** opens on the press of its button; let go within 0.2 s it stays open, held longer the release takes the aim. While it is open it has the right stick, A, B and the hand ([docs/ui.md](../../docs/ui.md) "Button pictures and the hint bar").
+- **Select mode** has a table of its own (`kPadTools`, `kPadNudges`): X, Y, R3, LB / RB and the D-pad but for Down change jobs ([docs/player-input-camera.md](../../docs/player-input-camera.md) "Select mode").
 - **Vibration** is one call, `eden_pad_rumble(what, amount)` (`ActiveInput.h`): a block mined (`Player`), damage (`Player::takeDamage`) and a TNT blast, by distance squared out to where it is heard (`TerrainOps.cpp`). It decides everything: nothing without a pad in use, with *Vibration* Off, in a menu, picker or the Console, or while the app isn't running frames (`App::stopAnimation`). A weaker one never cuts a stronger one short. `gamepad_drop_holds()` stops it, so menus, a lost pad and *Use controller* off do.
 - **Aim slowdown** (`pad_aim_speed()`): when the crosshair reaches another block or creature within reach while the stick is turning, the turn drops to 60% and is back to full speed 150 ms later. It fades out from half tilt to full tilt, so turning around is not slowed, and it only scales the stick's own turn. A small-block cell doesn't count as a target of its own. The mouse and touch never reach it.
 - **Typing:** `eden_screen_keyboard()` says whether the system raises a keyboard for a text field: always on iOS; on Linux with Steam's (X11, when Steam sets `SDL_ENABLE_STEAM_SCREEN_KEYBOARD`) or on Wayland with no keyboard attached; never on a Mac or Windows. `SDL_HINT_ENABLE_SCREEN_KEYBOARD` is not set because it changes nothing there: SDL 3.4.12 has a Windows keyboard only in its Xbox (GDK) build, and iOS ignores it. Windows' own `IInputPane2::TryShow` returned false on Windows 11 22H2 with a keyboard attached (a VM without the touch keyboard's host running; not tried on a handheld).
@@ -182,7 +183,7 @@ keep their programmatic contract (on = Fly, ignores *Allow fly*).
 ## Camera view (H.12)
 Experiments › *Camera view* (`camera_view`, `KIND_ENUM` 0–2) applies through its `kBindings[]` entry →
 `eden_set_camera_view()` (`src/seam/Input.cpp`, beside `eden_set_fly_mode`), which writes the engine's
-`CAMERA_VIEW`. The **F5** `cameraView` keybind (`KB_NATIVE`, resolved as `g_miCameraView` in
+`CAMERA_VIEW`. The **F5** `cameraView` keybind (resolved as `g_miCameraView` in
 `port/src/seam/Input_native.cpp`'s one-shot chain) calls `eden_cycle_camera_view()` (`Settings.cpp`),
 which advances `(v+1)%3` **through `eden_settings_set`** — deliberately not fly mode's pattern, whose key
 writes the global and lets the Settings row drift. A new mode-style key should write through its setting

@@ -21,7 +21,7 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   `CHUNK_SIZE`³ triples laid out `CC(x,z,y)`. A brick is allocated the first time `addlight` writes a
   non-zero value into its slot; no brick means no light. Accessors in `Lighting.h`
   (`light_brickSlot`, `light_brickIndex`, `light_get`), store functions in `Lighting.cpp`
-  (`light_storeAllocate/Free/Clear`). Entirely disabled on `LOW_MEM_DEVICE`, as before.
+  (`light_storeAllocate/Free/Clear`).
   - **Bricks are never freed during play.** (Written for the dormant `MeshPool` workers, deleted in SM.8, which
     called `calcLight` off the main thread; the rule stays as defence in depth.) `light_storeClear()` (what the memset was) NULLs each lit slot,
     zeroes the brick in place and moves it to a pool that `addlight` reuses; only `light_storeFree()`
@@ -136,6 +136,15 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
     `=wrap` fails `--light-selftest`'s window-edge step. **Test at night**:
     by day `TerrainChunk` never calls `calcLight` (`skylight==1.0`), so a mesh baked from stale light is
     invisible to every checksum; the lattice prep paints all 16 sky regions night (palette 54) and saves.
+- **Light after a bulk edit.** When `Region::write` (world-and-terrain.md "Boxes of blocks") puts in, takes out or repaints a lamp, it calls
+  `light_relightAround` for that chunk column, which marks it and its 8 neighbours. `light_relightSlice`, right after
+  `light_syncLandedColumns`, re-lights the marked columns one at a time from the lamps of the 3×3 around each: the same rebuild as above
+  with `reach` 0. It does at least one a frame, then goes on until `LIGHT_RELIGHT_FRAME_MS` (4 ms) is spent: a *New Dawn* lamp costs about
+  67 µs on a Mac (Legacy 2.4), and a lit city block holds hundreds. The result is the full sweep's, byte for byte.
+  - **Never by `addlight(-1)`.** Light is clamped at 255, so subtracting a lamp where several overlap leaves the others too dark. One lamp
+    taken out by hand still does this.
+  - A full sweep that starts meanwhile clears the marks, since it lights every column.
+  - Gate: `--region-selftest`; `--region-mutate=norelight` (`g_light_test_mutation` 6) must fail it.
 - **The scan is a `memchr` (Stage R / R.1, 2026-10-03).** `blockarray` is y-fastest, so each (x,z) of a
   column is one contiguous `T_HEIGHT`-byte strip; `sweepLightingColumn` runs `memchr` for
   `TYPE_LIGHTBOX` over each strip instead of a `getLandc` per voxel (~5.3M calls at 64z, ~21M at 256z,
@@ -267,6 +276,7 @@ Water and lava are voxels with the fill level encoded in the type
   the main reason big waterfalls tank the frame rate.
 - `clearLiquids()` — called by `endDynamics` (save, overload valve): stops all flow
   but leaves the liquid blocks as-is.
+- `dropAt(pred)` drops the nodes at the cells `pred` accepts, without touching the blocks (a bulk edit, `Terrain::dropDynamicsAt`).
 - **B.5b-1b (2026-10-12):** `dropColumn(cx,cz)` drops the nodes of one chunk column as ring
   streaming evicts it (it unlinks properly; stock `removePoint` sets `plist=NULL` on a head removal,
   orphaning the rest, and is left alone), and the spread skips a neighbour whose column is not

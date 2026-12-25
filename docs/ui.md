@@ -185,7 +185,7 @@ and can change mid-session. Stock's 568x320 is one value among many, and the HUD
 
 State machine over `mode`:
 `MODE_CAMERA(0)`, `MODE_PICK_BLOCK(1)`, `MODE_BUILD(2)`, `MODE_MINE(3)`,
-`MODE_BURN(4)`, `MODE_PAINT(5)`, `MODE_PICK_COLOR(6)` (the `MODE_*` defines in `Hud.h`).
+`MODE_BURN(4)`, `MODE_PAINT(5)`, `MODE_PICK_COLOR(6)`, `MODE_SELECT(7)` (the `MODE_*` defines in `Hud.h`).
 
 Responsibilities:
 - Mode buttons (build/mine/burn/paint/camera), jump button, joystick or lefty D-pad
@@ -281,6 +281,12 @@ Responsibilities:
   `Classes/Util.cpp` reads the real drawable size (`eden_gl_context_get_drawable_size`; `R::pickViewport` answers the point space for picking, so never size from it, H.16b), reads the frame with `R::readPixels` (G.5b-3), centre-crops to 3:2, box-downsizes to a long side ≤ 1440 and
   writes `<world>.png` with its own zlib PNG encoder (`photoEncodePNG`; the stock body is under `#if 0`
   because the shim's `UIImagePNGRepresentation` is a nil stub). Gate: `--photo-selftest`. A mouse click in camera mode is the shutter too: `eden_click_begin` forwards it without resolving a tool mode (X.24); `--shot` takes its photo that way.
+- `MODE_SELECT` (the building tools; player-input-camera.md "Select mode"): the way in is `rtools`, a 45-point cube 50 points under the gear, there while
+  `BuildTools::available()`. In the mode the tool column, size badge, hotbar, version tag and controller hints are gone, and `BuildTools::render()` draws a
+  toolbar along the top (`kSelectBar[]`, or `kPasteBar[]` in the paste step), Undo, Redo, Out, In and *Move box* on the right, and *Corner here* at the bottom. The paste step
+  has *Lock* / *Place* instead of the last two, above Jump on touch. A button shows its
+  key's cap or controller picture (`GLW::drawHintButton`). All its rectangles go into one `FillBatch`; text that changes without end (sizes, block names) has a
+  label of its own, since `hintLabel` keeps a texture for every text it is given. `BuildTools::hit()` and `buttonRect()` are the one layout; a touch on it is claimed as `TOUCH_HUD_TOOLS`.
 - Golden-cube counter, health/damage flash (`flash`, `flashcolor`), underwater tint
   (`underLiquid`), FPS counter, fade-in on load (`fade_out`, `justLoaded`).
 - `worldLoaded()` resets per-world UI state.
@@ -694,10 +700,37 @@ Console key and chat refuse while it is open (`eden_console_menu_toggle`, `eden_
 play (`ModMenuScreen::back`: closes, then `ModScript::menuClosed`). Focus: `Focus::screen(owner, NULL, true)`, Back and every
 enabled row is a Tab stop in row order (an ITEM row is its own `FI_BUTTON` stop with a ring; RowList's other kinds register
 their controls), Return taps the focused one; nothing on touch.
+A screen of the game's own uses it too: `Spec::pressed` takes the taps instead of `ModScript`, and `Row::pictureH` with `setPicture()` gives a row a
+picture (the prefab list, player-input-camera.md "Prefabs").
 
 - Gates: `--lua-selftest` leg 27 (open, the clock runs, a tap's edit lands that frame, `m:set`, values, busy, caps with paths, Tab
   order + Return on a pointer profile, no ring or tint on touch, Back / Escape / `m:close` with `on_close` once, the world's close);
   `--shot` / `--fit-selftest` pages `mod-menu` (every row type), `mod-menu-rail`, `mod-menu-tabs` (opened directly with a C++ spec).
+
+### The map (`Classes/MapScreen`, `Classes/MapTiles`)
+A play-only screen over a frozen world, like Settings: `World::update` runs `MapScreen::update` and nothing else while it is open. It is there while
+`BuildTools::available()` (Settings › Experiments › *Building tools*, and not in a session): the pause menu's *Map*, key `map` (M), or a controller
+button of your choice. A tap picks a block and shows *Teleport here* and *Save this place*; `Terrain::warpToPoint` does the rest, then the player is put on
+the surface that was really loaded (the generator's may be a few blocks out), or at the top of water. Escape and B let go of the spot first, then close.
+On a controller the stick or D-pad moves the map, LT / RT zoom, X finds the player (or saves the chosen spot), Y lists the places and A picks the block under the cross.
+`GLW::Focus` holds only the cross or the spot's buttons, so the title bar's buttons are not drawn then.
+
+**Saved places** (`Classes/Places`; `Classes/PlacesMenu`, the list behind *Places*, a `ModMenuScreen` over the map) are up to 64 named spots, kept in
+the world's file (`PLACES`, [emod-file-format.md](emod-file-format.md)). *Save where you are* keeps the feet and view exactly; a spot tapped on the map is kept on
+top of what is there. Each is a blue pin; a tap within a finger of one chooses it and offers *Go to*. `Places::go` warps, puts the player on the exact
+spot, lifts them out of anything built there since, and starts flying if there is nothing within 4 blocks below (only with *Allow fly*).
+A change is saved with the next save of any kind, and is reason enough for an autosave. The list is read again by every warp, so nothing may hold a
+reference into it across one.
+
+`MapTiles` makes the pictures, on the main thread, only while the map is open, for 10 ms a frame checked after every column. North (-z) is up.
+- A **tile** is 256 × 256 pixels of 2^level blocks (levels 0–4), a texture; a **surface** is 256 × 256 blocks (`top`, `type`, `paint`), what it is
+  built and cached from. At most 24 tiles are held on `mobile_low` (6 MB) and 64 elsewhere, but never fewer than the view needs; closing frees everything.
+- A column's surface comes from the loaded area, else its saved record, else `horizon::Generator`. So edits not yet saved show, and the
+  surface rule and the colours are the horizon's (`horizon::surfaceOf`, `horizon::Palette`), mod blocks included.
+- **`map.cache`**, beside the world, keeps the surfaces read from saved columns (never the loaded area): append-only, `EMODMAP1` then records of a
+  32-byte head and a zstd frame. A record's tag is a hash of its columns' record CRCs, so an edit saved by the game or by another program rebuilds just
+  that surface. A damaged, foreign or missing file is built again, and one that is over half waste (past 4 MB) starts over. Safe to delete.
+- Gate: `--map-selftest`.
 
 ### Lists and scrolling
 - **`GLW::ScrollView`** scrolls by points: `offset()` runs from 0 to `maxOffset()` and stops dead at both ends. A
@@ -818,8 +851,9 @@ top screen drew last frame.
   (`gamepad_card`, the one `KIND_ACTION` row) opens it any time. With *Fullscreen* on, off the touch profile, it also offers
   *Bigger text*: one step up *UI scale*, then the card again.
 - **Tool wheel** (`Classes/ToolWheel`), on the `toolWheel` button (D-pad down): paint in the last colour, build with the last
-  block and *No tool* in the top half; whole, half and quarter blocks in the bottom half. Without Small blocks, or in
-  multiplayer, the sizes are not there and the tools keep their places, so a flick learned once stays right. The tool in hand and the
+  block and *No tool* in the top half; whole, half and quarter blocks and the building tools (`TOOLS`) in the bottom half. With their setting
+  off, or in multiplayer, the sizes or `TOOLS` are not there; the top half keeps its places, so a flick learned once stays right, and the bottom
+  half shares its room (`ToolWheel::angleOf`). The tool in hand and the
   size in use have a lime border. It takes no input itself: `pad_wheel_tick()` (`Input_native.cpp`) opens, aims and
   closes it, and `World`'s update runs on.
   - The press opens it. **Let go within 0.2 s, it stays open** (the D-pad and the left stick share a thumb): A takes the item
@@ -871,11 +905,10 @@ changing anything here; the summary:
   SDL that renumbered would break the build rather than silently rebind every keyboard.
 - **`kKeyNames[]`** is the one place the key's spelling, the HID number and the display label are
   related.
-- **`kKeybinds[]`** is the action table: id, label, group, default primary, a fixed secondary, the
-  continuous/momentary dispatch class, and which hosts implement it (the `KB_WEB`-only `settings` row and the JSON exports `eden_keybinds_schema()`/`eden_keybind_code_table()` went with the web page; `eden_keybind_native_hidden()` is how the GL screen skips them — the same
-  policy `eden_settings_native_hidden()` applies to settings rows).
+- **`kKeybinds[]`** is the action table: id, label, group, default primary, and a fixed secondary.
+  Every row is offered on every host.
 - **These are NOT `kSettings[]` rows.** The stage plan called for a `KIND_KEY` row type inside
-  `Setting`; a keybind carries four fields a float row has no place for, and `min/max/step/def`
+  `Setting`; a keybind carries fields a float row has no place for, and `min/max/step/def`
   would all be dead weight. `KIND_KEY` exists as a kind constant for row dispatch, not as a member
   of `kSettings[]`. `eden_settings_reset_all()` resets both tables.
 - **Conflicts are allowed, deliberately.** Ctrl ships bound to *both* `flyDown` and `crouch`, so a

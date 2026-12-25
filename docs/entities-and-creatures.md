@@ -61,8 +61,7 @@ everything is creature-specific.
 - Constants: `NUM_CREATURES 7`, `M_MOOF..M_STALKER` (`Constants.h`).
 
 ## Lifecycle
-- `LoadModels(resourcePath)` — on world entry (only if `CREATURES_ON`, which is off
-  for `LOW_MEM_DEVICE`): loads the 7 `.edm` files, computes per-species bounds
+- `LoadModels(resourcePath)` — on world entry (only if `CREATURES_ON`): loads the 7 `.edm` files, computes per-species bounds
   (`cmin/cmax`, collision polyhedra `mpolys`), builds VBOs.
 - `LoadModels2()` — after `LoadCreatures` filled `creatureData` from the save file:
   instantiates entities from the saved slots (`type == -1` ⇒ empty).
@@ -100,13 +99,11 @@ everything is creature-specific.
   Terrain/Graphics move (G.5b-6); the tint that `glColor4f` used to be (`modelTint`: flash, on fire,
   ghost alpha). A skin is picked into `tex` on every branch (2.1 bound the rage/default skins in place).
   `LoadModels` no longer gates on `GL_EXTENSIONS`. Creature shadows (`DrawShadows`: `R::drawWorld`
-  strips, blended, depth not written, fog off) and the dead `DRAW_BOUNDING_BOXES` boxes (`DrawBox`:
-  `R::drawWorld` lines; a former `GL_LINE_LOOP` is a closed `LINE_STRIP`) are on `R::` too, so `Model.cpp`
-  makes no GL call. 2.1 left `GL_LIGHT0` enabled after this pass; nothing reads that now (only
+  strips, blended, depth not written, fog off) are on `R::` too, so `Model.cpp` makes no GL call. 2.1 left `GL_LIGHT0` enabled after this pass; nothing reads that now (only
   `--state-trace`'s `light=` field showed it).
   distance/frustum-culled (`insideView`), colored by `Resources::getSkin` textures
   (each species has per-color skin variants), damage flash, env-map shine on some.
-- `MMM::ExplodeModels(pos, color)` — TNT blast: kills or paints creatures in radius
+- `ExplodeModels(pos, color)` — TNT blast: kills or paints creatures in radius
   (painted TNT recolors creatures — matches the paint-bomb block behaviour).
 
 ## Interaction entry points
@@ -172,8 +169,7 @@ it does not fly in its walk animation. `CreatureKnocked(slot)` is for `--lua-sel
   golden-cube env-map (`CalcEnvMap`).
 
 ## Common pitfalls
-- Entity positions are **absolute world coordinates**. `wrapx/wrapz` are now identity stubs (their
-  toroidal mapping is commented out); block lookups wrap inside `getLandc2` (which answers -1 above and below the
+- Entity positions are **absolute world coordinates**. block lookups wrap inside `getLandc2` (which answers -1 above and below the
   world: index `blockinfo` through `trait_info`), so compare against block
   coordinates only through it. Spawning offsets by `fm->chunkOffsetX/Z * CHUNK_SIZE`.
 - The pool is fixed at 300. `slotFree` in `Model.cpp` is the one test for reuse: any dead slot, or a live
