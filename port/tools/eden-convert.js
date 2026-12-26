@@ -206,6 +206,17 @@ function computeSpans(entries, header, creatureBytes, colSize) {
     return sorted;
 }
 
+// EdenWorldStore.cpp fixed_stride: do fewer than half of the columns miss the fixed stride?
+function fixedStride(header, sorted, colSize) {
+    const o = [...new Set(sorted.map((e) => e.offset))];
+    if (!o.length) return true;
+    let misses = 0;
+    for (let i = 1; i < o.length; i++) if ((o[i] - o[i - 1]) % colSize !== 0) misses++;
+    const gap = header.directoryOffset - o[o.length - 1] - colSize;
+    if (gap < 0 || gap % ENTITY_SIZE !== 0 || gap > CREATURES_256 * ENTITY_SIZE) misses++;
+    return misses * 2 < o.length;
+}
+
 function readColumn(fd, entry, colSize) {
     const buf = Buffer.alloc(colSize); // zero-filled: a short span reads as air, not as a neighbour
     if (entry.span > 0) fs.readSync(fd, buf, 0, entry.span, entry.offset);
@@ -417,16 +428,11 @@ function openSource(inPath, opts) {
     const creature = deriveCreatureBlock(header, entries, colSize, bands);
     const sorted = computeSpans(entries, header, creature.bytes, colSize);
 
-    // Version 6 from a newer Eden: variable-size column records that start with the magic `EC61`.
+    // Version 6 from a newer Eden: the columns are not fixed-stride blocks.
     // Read as fixed-stride blocks they would convert to garbage, so refuse (not even --force).
-    if (header.version === 6) {
-        const m = Buffer.alloc(4);
-        for (const e of sorted) {
-            if (e.span >= 4 && fs.readSync(fd, m, 0, 4, e.offset) === 4 && m.toString('latin1') === 'EC61') {
-                throw new Error("this world was saved by a newer version of Eden (variable-size column records) " +
-                                "that Emod does not open. Share it from Eden instead.");
-            }
-        }
+    if (header.version === 6 && !fixedStride(header, sorted, colSize)) {
+        throw new Error("this world was saved by a newer version of Eden " +
+                        "that Emod does not open. Share it from Eden instead.");
     }
 
     // The bundled Eden.eden template stores RLE-compressed columns of wildly varying length; this

@@ -1,6 +1,7 @@
 // BuildTools: Select mode (MODE_SELECT), the building tools' hand. Two corners make a box of blocks; its sides are nudged; a
 // tool acts on it through RegionUndo. Copy and Cut go on to the paste step: a preview follows the view, is locked, placed. Stack
 // and Replace are steps of their own too; Fill and Repaint use the block and colour in hand at once. Behind Settings > Experiments > Building tools, single-player only.
+// The tools are BuildTools.cpp, their buttons BuildButtons.cpp, the box in the world BuildBox.cpp.
 // Every input ends in press(), hold(), moveFocus() or tap(). docs/player-input-camera.md "Select mode".
 #ifndef Eden_BuildTools_h
 #define Eden_BuildTools_h

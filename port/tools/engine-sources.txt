@@ -76,6 +76,8 @@ Classes/UseAction.cpp
 Classes/Region.cpp
 Classes/RegionUndo.cpp
 Classes/BuildTools.cpp
+Classes/BuildButtons.cpp
+Classes/BuildBox.cpp
 Classes/BuildGhost.cpp
 Classes/Prefab.cpp
 Classes/PrefabMenu.cpp

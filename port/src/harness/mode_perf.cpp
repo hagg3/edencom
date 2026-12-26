@@ -129,7 +129,7 @@ struct Phase {
     std::vector<Rec>* sink = nullptr;   // when set every frame is also kept here, tagged
     const char* tag = "";
     std::vector<double> allocs, allocKB;   // main-thread malloc calls / KB per frame (g_allocOn)
-    std::vector<double> frame, mesh, stream, light, dyn, update, render, present, act, horizon;
+    std::vector<double> frame, mesh, stream, light, dyn, update, render, present, act, horizon, tools;
     double passSum[P_COUNT] = {0};
     long drawSum = 0;
     double drawsPass[P_COUNT] = {0};
@@ -168,6 +168,7 @@ struct Phase {
         render.push_back(g_pass.ms[P_RENDER]);
         present.push_back(g_pass.ms[P_PRESENT]);
         horizon.push_back(g_pass.ms[P_U_HORIZON] + g_pass.ms[P_R_HORIZON]);
+        tools.push_back(g_pass.ms[P_U_TOOLS] + g_pass.ms[P_R_TOOLBOX] + g_pass.ms[P_R_TOOLBAR]);
         for (int i = 0; i < P_COUNT; ++i) passSum[i] += g_pass.ms[i];
         drawSum += g_pass.draws[P_RENDER];
         for (int i = 0; i < P_COUNT; ++i) drawsPass[i] += (double)g_pass.draws[i];
@@ -251,6 +252,7 @@ void emit(const char* phase, const Phase* ph, double extraMs) {
         out += dist("render_ms", ph->render);
         out += dist("present_ms", ph->present);
         out += dist("horizon_ms", ph->horizon);   // RD.7e: P_U_HORIZON + P_R_HORIZON, CPU only
+        out += dist("tools_ms", ph->tools);       // BLD.14: P_U_TOOLS + P_R_TOOLBOX + P_R_TOOLBAR, CPU only
         if (!ph->act.empty()) { out += dist("action_frame_ms", ph->act); }
         if (g_allocOn) { out += dist("main_allocs_per_frame", ph->allocs); out += dist("main_alloc_kb_per_frame", ph->allocKB); }
         // every PassTimers pass, mean ms per frame (passes nest: kEdenPassNames / PassTimers.h)
@@ -525,9 +527,8 @@ int run_load_scenario() {
 // ---------------------------------------------------------------------------------------------
 // BLD.9: --perf-scenario=build, the building tools' and the map's budgets on a device. Give it a COPY of a world
 // (--world=NAME): it pastes into it and undoes, and deletes its map.cache. It stands where the player was saved
-// (or --at). Per box of 32^3 and 64^3: the cost of update() and of drawing the buttons (`bld-us`), then frames with the
-// box, the copy's frame, the preview, the placing and the undoing. Then the map at 1, 1/4 and 1/16 point a block,
-// built from nothing and again from its cache.
+// (or --at). Per box of 32^3 and 64^3: frames with the box (`tools_ms` is what the tools cost of each), the copy's
+// frame, the preview, the placing and the undoing. Then the map at 1, 1/4 and 1/16 point a block, built from nothing and again from its cache.
 int run_build_scenario() {
     using namespace BuildTools;
     if (g_opt.world.empty()) { std::fprintf(stderr, "[eden-perf] build needs --world=NAME (a copy)\n"); return 2; }
@@ -559,15 +560,6 @@ int run_build_scenario() {
         ph.timed(1, [&](int) { stand(); press(a); return true; });
         emit(name.c_str(), &ph, -1.0);
     };
-    const auto costs = [&](const std::string& name) {
-        std::vector<double> up, draw;
-        for (int i = 0; i < 100; ++i) {
-            tick(1);
-            double t = now_ms(); update(0.0f); up.push_back(1000.0 * (now_ms() - t));
-            t = now_ms(); render(); draw.push_back(1000.0 * (now_ms() - t));
-        }
-        std::printf("[eden-perf] bld-us {\"of\":\"%s\"%s%s}\n", name.c_str(), dist("update_us", up).c_str(), dist("buttons_us", draw).c_str());
-    };
     frames("bld-off", settle);
     set_setting_by_key("build_tools", 1);
     tick(3);
@@ -575,7 +567,6 @@ int run_build_scenario() {
     tick(30);
     if (!active()) { std::fprintf(stderr, "[eden-perf] Select mode did not open\n"); return 1; }
     frames("bld-select", settle);
-    costs("select");
     for (int n : {32, 64}) {
         const std::string tag = std::to_string(n);
         const int x = (int)at[0] - n / 2, z = (int)at[2] + 4, y = std::max(0, std::min((int)at[1] - 8, g_opt.height - n));
@@ -588,11 +579,9 @@ int run_build_scenario() {
         const Region::Box b = box();
         std::printf("[eden-perf] bld-box {\"asked\":%d,\"got\":[%d,%d,%d],\"at\":[%d,%d,%d]}\n", n, b.nx, b.ny, b.nz, b.x, b.y, b.z);
         frames("bld-box-" + tag, settle);
-        costs("box-" + tag);
         action("bld-copy-" + tag, COPY);
         if (!pasting()) { std::printf("[eden-perf] bld-skip {\"size\":%d,\"why\":\"no copy (over the cap?)\"}\n", n); continue; }
         frames("bld-ghost-" + tag, settle);
-        costs("ghost-" + tag);
         press(PLACE);
         tick(5);
         action("bld-place-" + tag, PLACE);

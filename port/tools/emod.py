@@ -291,19 +291,29 @@ class Layout:
         if offsets != canon or self.dir_off != EDEN_HEADER + n * self.col + ENT * slots:
             self.flags |= PF_NONCANONICAL_LAYOUT
             self.notes.append('columns are not packed from offset 192 at full stride (%d dead bytes)' % self.dead_bytes)
-        if self.version == 6:
-            self.notes.append('version 6 stamp stored and exported as 5')
+        if not shape_ok(self.bands, self.version, slots):
+            self.notes.append('version %d with %d creature slots: exported as version %d with %d' % (
+                self.version, slots, 5 if self.bands == 16 else self.version, 400 if self.bands == 16 else 200))
         hs = hashlib.sha256()
         hs.update(h)
         hs.update(raw)
         self.source_hash = hs.digest()
 
+    def fixed_stride(self):
+        """EdenWorldStore.cpp fixed_stride: do fewer than half of the columns miss the fixed stride?"""
+        o = sorted(set(c[2] for c in self.cols))
+        if not o:
+            return True
+        misses = sum((b - a) % self.col != 0 for a, b in zip(o, o[1:]))
+        gap = self.dir_off - o[-1] - self.col
+        misses += gap < 0 or gap % ENT != 0 or gap // ENT > MAX_SLOTS
+        return misses * 2 < len(o)
+
     def identical_expected(self):
-        return self.flags == 0 and self.version != 6
+        return self.flags == 0 and shape_ok(self.bands, self.version, self.slots)
 
 
-V6_MAGIC = b'EC61'
-V6_MSG = ('this world was saved by a newer version of Eden (variable-size column records) that Emod '
+V6_MSG = ('this world was saved by a newer version of Eden that Emod '
           "does not open. Share it from Eden instead.")
 
 
@@ -333,11 +343,8 @@ class Eden(Layout):
         _, dir_off = check_eden_header(path, h, size)
         self.f.seek(dir_off)
         Layout.__init__(self, path, h, size, self.f.read(size - dir_off))
-        if self.version == 6:
-            for x, z, o, span in self.cols:
-                self.f.seek(o)
-                if span >= 4 and self.f.read(4) == V6_MAGIC:
-                    die('%s: %s' % (path, V6_MSG))
+        if self.version == 6 and not self.fixed_stride():
+            die('%s: %s' % (path, V6_MSG))
         self.f.seek(self.block_end)
         self.creatures = self.f.read(ENT * self.slots)
         if len(self.creatures) != ENT * self.slots:
@@ -1022,10 +1029,8 @@ class StreamConverter:
         self.spill.flush()
         L = Layout(self.name, bytes(self.hdr), self.pos, bytes(self.dir))
         self.bands, self.col = L.bands, L.col
-        if L.version == 6:
-            for x, z, o, span in L.cols:
-                if span >= 4 and self.read_source(o, 4) == V6_MAGIC:
-                    die('%s: %s' % (self.name, V6_MSG))
+        if L.version == 6 and not L.fixed_stride():
+            die('%s: %s' % (self.name, V6_MSG))
         creatures = self.read_source(L.block_end, ENT * L.slots)
         if len(creatures) != ENT * L.slots:
             die('%s: creature block runs past EOF' % self.name)
@@ -1580,6 +1585,33 @@ def drop_hosts(colbytes, bands):
     return bytes(b)
 
 
+def shape_ok(bands, version, slots):
+    """A (version, slot count) every Eden reads back as written; eden_shape() gives any other world one."""
+    return (version == 5 and slots == 400) if bands == 16 else (version < 3 or slots == 200)
+
+
+EMPTY_SLOT = bytes(28) + b'\xff\xff\xff\xff' + bytes(ENT - 32)      # type -1
+
+
+def eden_shape(bands, version, creatures):
+    """(version, creature block) an exported .eden carries. Eden finds the block by the version alone: >= 3 means
+    exactly 400 slots (200 at 64z) right before the directory, read there and written back there on save. So a 256z
+    file is always version 5 with 400 slots, and a 64z one of version >= 3 has 200 (EdenExporter::begin)."""
+    if bands == 16:
+        version = 5
+    elif version < 3:
+        return version, creatures
+    want = 400 if bands == 16 else 200
+    slots = [creatures[i:i + ENT] for i in range(0, len(creatures), ENT)]
+    out = slots[:want] + [EMPTY_SLOT] * (want - len(slots))
+    live = lambda s: s[28:32] != b'\xff\xff\xff\xff'
+    free = [i for i, s in enumerate(out) if not live(s)]
+    for s in slots[want:]:
+        if live(s) and free:
+            out[free.pop()] = s
+    return version, b''.join(out)
+
+
 def export(src, out, force=False, quiet=False):
     st = open_emod(src)
     probs = st.verify()
@@ -1608,9 +1640,11 @@ def export(src, out, force=False, quiet=False):
     cols = sorted(st.columns().items(), key=lambda kv: kv[1].aux)
     col = st.bands * BAND
     n = len(cols)
+    hdr = bytearray(hdr)
+    version, creatures = eden_shape(st.bands, struct.unpack_from('<i', hdr, 92)[0], creatures)
+    struct.pack_into('<i', hdr, 92, version)
     dir_off = EDEN_HEADER + n * col + len(creatures)
     total = dir_off + n * DIR_ROW + len(trailer)
-    hdr = bytearray(hdr)
     hdr[32:40] = struct.pack('<Q', dir_off)
     if st.live(T_GENERATOR):          # H.4: carried in reserved[] so a re-import keeps the settings
         _, gen, _ = st.decode_live(('T', T_GENERATOR))
@@ -1646,17 +1680,17 @@ def export(src, out, force=False, quiet=False):
 
 # ================================================================== logical comparison
 def logical(path):
-    """The engine-visible content of a .eden: header minus directory_offset (and a version 6 stamp read as the
-    5 that conversion stores), creatures, trailer, columns."""
+    """The engine-visible content of a .eden: header minus directory_offset, creatures (both in the shape an export
+    gives them), trailer, columns."""
     e = Eden(path)
     h = bytearray(e.header)
     h[32:40] = bytes(8)
-    if e.version == 6:
-        struct.pack_into('<i', h, 92, 5)
+    version, creatures = eden_shape(e.bands, e.version, e.creatures)
+    struct.pack_into('<i', h, 92, version)
     cols = {}
     for c in e.cols:
         cols[(c[0], c[1])] = hashlib.sha256(e.column(c)).digest()
-    return dict(header=bytes(h), creatures=e.creatures, trailer=e.trailer, cols=cols), e
+    return dict(header=bytes(h), creatures=creatures, trailer=e.trailer, cols=cols), e
 
 
 def files_equal(a, b):
@@ -1685,7 +1719,10 @@ def roundtrip(src, work, keep=False, determinism=True, epoch=None):
         return False
     export(m1, back)
     ident = files_equal(src, back)
-    ok = True
+    x = Eden(back)
+    ok = shape_ok(x.bands, x.version, x.slots) and x.bands == e.bands
+    if not ok:
+        print('  export is version %d with %d creature slots at %d bands: Eden would misread it' % (x.version, x.slots, x.bands))
     if e.identical_expected():
         print('  .eden -> .emod -> .eden byte-identical: %s' % ('YES' if ident else 'NO (expected yes)'))
         ok &= ident
@@ -2351,7 +2388,7 @@ def make_fixtures(d):
     # 256z with no creature block (the sibling editor's shape), version 6: the stamp comes back as 5
     cols = [((10 + i, 20), _column(rnd, 16, 4)) for i in range(4)]
     p = os.path.join(d, 'f256-v6-noslots.eden'); write_eden(p, 6, cols, 0); out.append((p, False))
-    # version 2: no creature block either
+    # version 2 at 64z: no creature block, and none is added
     cols = [((300, 300 + i), _column(rnd, 4, 3)) for i in range(3)]
     p = os.path.join(d, 'f64-v2.eden'); write_eden(p, 2, cols, 0); out.append((p, True))
     # 256z short span: record 2 starts 24,000 B early (Quarry's 107,072-byte column)
@@ -2377,11 +2414,11 @@ def make_fixtures(d):
     # sign trailer. Only the creature gap says 256z -- a `version >= 5` reader sees 64z and drops bands 4-15.
     cols = [((600 + i % 3, 700 + i // 3), _column(rnd, 16, 7)) for i in range(5)]
     p = os.path.join(d, 'f256-v2-signs.eden'); write_eden(p, 2, cols, 400, [2, 0, 4, 1, 3], bands=16,
-                                                          trailer=sign_trailer(['V2 AT 256Z'])); out.append((p, True))
+                                                          trailer=sign_trailer(['V2 AT 256Z'])); out.append((p, False))
     # S.3b: ONE 256z column under version 2 and no creature block: no offset gap to measure, so only the
     # creature-gap test (0 at 131,072) decides
     cols = [((610, 710), _column(rnd, 16, 10))]
-    p = os.path.join(d, 'f256-v2-single.eden'); write_eden(p, 2, cols, 0, bands=16); out.append((p, True))
+    p = os.path.join(d, 'f256-v2-single.eden'); write_eden(p, 2, cols, 0, bands=16); out.append((p, False))
     # K.1-4: what an own-format export of a world with mod blocks looks like -- a well-formed SGN1, then a BPL1
     # naming 128/129, both used. Converting gives BLOCK_PALETTE + flags bit 0; exporting rebuilds the BPL1 from
     # the record in its slot, so the round trip must be byte-identical.
@@ -2644,7 +2681,9 @@ def fixtures_pack(d):
         export(m, x, quiet=True)
         lines.append('export %s %s -' % (f, sha256_file(x)))
         os.remove(m); os.remove(x)
-    for f in ('f256-bpl1.eden.gz', 'f256-bpl1-latent.eden.gz', 'f64-bpl1-latent.eden.gz', 'f256-palette.2batch.emod'):
+    # The two v2 256z worlds and the 0-slot one come out as version 5 with 400 slots; f64-v2's export is its source.
+    for f in ('f256-bpl1.eden.gz', 'f256-bpl1-latent.eden.gz', 'f64-bpl1-latent.eden.gz', 'f256-palette.2batch.emod',
+              'f256-v2-signs.eden.gz', 'f256-v2-single.eden.gz', 'f256-v6-noslots.eden.gz', 'f64-v2.eden.gz'):
         export_line(f)
     # K.6-5a (C-4): `compact F` = copy F, EdenWorldStore::compact(), and the result must be emod.py's `compact` byte
     # for byte. F holds reserved types a newer build would write: 200 superseded once (zstd, then header fields

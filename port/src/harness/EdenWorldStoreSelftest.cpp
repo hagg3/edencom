@@ -44,6 +44,7 @@
 //    file          optional: a real world (raw or gzip) against emod.py's output for it, with time,
 //                  peak held bytes and (POSIX) peak RSS — Quarry's .gz is the gate-6 headline.
 //
+#include "WorldTrailer.h"
 #include "../../../Classes/EdenWorldStore.h"
 #include "../../../Classes/EdenWorldExport.h"
 
@@ -734,17 +735,26 @@ void section_errors() {
         check(!ok && c.err() == EdenEmodConverter::E_LEGACY && clean(), "legacy 1.x header refused as E_LEGACY, no temps");
     }
     {
-        // EDN.1: a version-6 world's columns are variable-size records that start with `EC61`
-        std::vector<uint8_t> b = w.bytes;
+        // A newer Eden's version-6 columns are not fixed-stride: three uneven ones and 400 creature slots
+        const uint64_t offs[3] = {EDEN_HEADER, EDEN_HEADER + 17001, EDEN_HEADER + 40010};
+        const uint64_t dir = EDEN_HEADER + 55555 + 400 * EDEN_ENT;
+        std::vector<uint8_t> b((size_t)dir + 3 * EDEN_DIR_ROW, 0);
+        std::memcpy(b.data(), w.bytes.data(), EDEN_HEADER);
         wr32(&b[92], 6u);
-        std::vector<uint8_t> plain = b;                  // a v6 stamp over fixed-stride bytes is still read
-        std::memcpy(&b[192], "EC61", 4);
+        wr64(&b[32], dir);
+        for (uint32_t i = 0; i < 3; i++) {
+            uint8_t* r = &b[(size_t)dir + i * EDEN_DIR_ROW];
+            wr32(r, 10 + i); wr32(r + 4, 20); wr64(r + 8, offs[i]);
+        }
+        std::vector<uint8_t> plain;                      // a v6 stamp over fixed-stride columns, one short, is still read
+        for (const SynthWorld& s : ws) if (s.name == "s256-short") plain = s.bytes;
+        wr32(&plain[92], 6u);
         EdenEmodConverter c;
         bool ok = c.begin(out.c_str(), o) && c.feed(b.data(), b.size()) && c.finish();
-        check(!ok && c.err() == EdenEmodConverter::E_V6 && clean(), "v6 EC61 column refused as E_V6, no temps");
+        check(!ok && c.err() == EdenEmodConverter::E_V6 && clean(), "v6 with uneven columns refused as E_V6, no temps");
         EdenEmodConverter c2;
         ok = c2.begin(out.c_str(), o) && c2.feed(plain.data(), plain.size()) && c2.finish();
-        check(c2.err() != EdenEmodConverter::E_V6, "a v6 stamp without EC61 is not refused as E_V6");
+        check(c2.err() != EdenEmodConverter::E_V6, "a v6 stamp over fixed-stride columns is not refused as E_V6");
         {   // the converted world's WORLD_HEADER stores version 5, never 6
             EdenWorldStore s;
             std::vector<uint8_t> h;
@@ -2344,6 +2354,155 @@ void section_interchange(const std::string& dir) {
     }
 }
 
+// ---- the creature contract of an exported `.eden` ---------------------------------------------------
+// Reads `f` the way Eden does: the height is the export's (`bands`), and the creature block is found by the version
+// alone (>= 3: exactly 400 slots, 200 at 64z, right before the directory; below 3: none). "" when that block is
+// clear of every column and holds only empty slots and creatures the source had; else what Eden would misread.
+std::string eden_misreads(const std::vector<uint8_t>& f, int bands, uint32_t creatures) {
+    if (f.size() < EDEN_HEADER) return "no header";
+    const uint32_t version = rd32(&f[92]);
+    const uint64_t dirOff = rd32(&f[32]) | ((uint64_t)rd32(&f[36]) << 32), col = (uint64_t)bands * BAND;
+    if (bands == 16 && version != 5) return sfmt("a 256z file stamped version %u", version);
+    if (bands == 4 && version > 4) return sfmt("a 64z file stamped version %u", version);
+    if (dirOff > f.size()) return "the directory is past the end";
+    uint64_t end = EDEN_HEADER;
+    for (uint64_t p = dirOff; p + 16 <= f.size(); p += 16)
+        if (rd32(&f[(size_t)p]) != 0xffffffffu) end = std::max(end, (rd32(&f[(size_t)p + 8]) | ((uint64_t)rd32(&f[(size_t)p + 12]) << 32)) + col);
+    if (version < 3) return end <= dirOff ? "" : "the directory overlaps a column";
+    const uint64_t block = (uint64_t)(bands == 16 ? 400 : 200) * EDEN_ENT;
+    if (dirOff < end + block) return sfmt("Eden's creature block starts %llu B inside the last column", (unsigned long long)(end + block - dirOff));
+    if (dirOff > end + block) return sfmt("%llu B between the last column and Eden's creature block", (unsigned long long)(dirOff - end - block));
+    uint32_t live = 0;
+    for (uint64_t p = dirOff - block; p < dirOff; p += EDEN_ENT) {
+        const uint32_t type = rd32(&f[(size_t)p + 28]);
+        if (type == 3u) live++;
+        else if (type != 0xffffffffu) return sfmt("a slot of creature type %u", type);
+    }
+    return live == creatures ? "" : sfmt("%u creatures, the source had %u", live, creatures);
+}
+
+void section_creature_contract() {
+    say("== exports: version and creature block as Eden reads them");
+    std::vector<SynthWorld> ws;
+    Rng r(20261226);
+    auto add = [&](const char* name, int version, int bands, uint32_t slots) {
+        const uint64_t col = (uint64_t)bands * BAND;
+        std::vector<std::pair<uint64_t, std::vector<uint8_t> > > b;
+        std::vector<std::pair<std::pair<int32_t, int32_t>, uint64_t> > rows;
+        for (int i = 0; i < 3; i++) {
+            std::vector<uint8_t> c = make_column(r, bands, 640 + i, 740, 50);
+            std::memset(&c[(size_t)(col - 24000)], 7, 24000);          // a tail no reader can take for empty slots
+            b.push_back(std::make_pair(EDEN_HEADER + i * col, c));
+            rows.push_back(std::make_pair(std::make_pair(640 + i, 740), EDEN_HEADER + i * col));
+        }
+        ws.push_back(build_eden(name, version, b, EDEN_HEADER + 3 * col, slots, rows, std::vector<uint8_t>(), std::vector<uint8_t>(), bands));
+    };
+    add("v5-256z-400", 5, 16, 400);          // already right: byte-identical
+    add("v5-256z-0", 5, 16, 0);              // a world editor's file with no creature block
+    add("v5-256z-37", 5, 16, 37);
+    add("v2-256z-400", 2, 16, 400);          // the 2026 game's
+    add("v2-256z-0", 2, 16, 0);
+    add("v4-256z-400", 4, 16, 400);
+    add("v6-256z-400", 6, 16, 400);          // a 6 over fixed-stride columns
+    add("v4-64z-200", 4, 4, 200);            // already right
+    add("v2-64z-0", 2, 4, 0);                // already right: no block below version 3
+    add("v4-64z-0", 4, 4, 0);
+    add("v4-64z-260", 4, 4, 260);
+    const std::set<std::string> same = {"v5-256z-400", "v4-64z-200", "v2-64z-0"};
+    const std::string png = P("cc.png");
+    write_file(png, (const uint8_t*)"\x89PNG\r\n\x1a\ncc", 10);
+    int outputs = 0, misread = 0, lost = 0, notSame = 0;
+    std::string bad, badCols, badSame;
+    for (const SynthWorld& w : ws) {
+        const std::string eden = P("cc.eden"), emod = P("cc.emod"), out = P("cc-out.eden");
+        write_file(eden, w.bytes);
+        if (!check(convert_file(eden, emod, 1u << 20, "cc.eden"), sfmt("%s: converts", w.name.c_str()).c_str())) continue;
+        const uint64_t dirOff = rd32(&w.bytes[32]);
+        const uint32_t creatures = dirOff > EDEN_HEADER + 3ull * w.bands * BAND ? 1 : 0;       // build_eden's slot 0
+        for (const std::string& src : {eden, emod})
+            for (int t = X_OWN; t <= X_NEWFORMAT256Z + 2; t++) {                               // + the two upload bodies
+                const bool upload = t > X_NEWFORMAT256Z;
+                const std::string what = " " + w.name + (src == emod ? ".emod" : ".eden") + (upload ? " upload " + std::string(t == X_NEWFORMAT256Z + 1 ? "Current" : "Legacy") : std::string(" -> ") + export_target_name(t));
+                ExportOptions o;
+                ExportReport rep;
+                std::string err;
+                std::vector<uint8_t> f;
+                bool ok;
+                if (upload) {
+                    ok = build_upload_body(t == X_NEWFORMAT256Z + 1 ? UPLOAD_CURRENT : UPLOAD_LEGACY, src, png, o, P("cc.body"), &rep, &err) && read_file(P("cc.body"), f);
+                    const std::string s(f.begin(), f.end());
+                    const size_t a = s.find("\r\n\r\n"), e = s.find(std::string("\r\n--") + UPLOAD_BOUNDARY + "\r\n");
+                    ok = ok && a != std::string::npos && e != std::string::npos && e > a + 4;
+                    f.clear();
+                    if (ok) write_file(P("cc-up.gz"), (const uint8_t*)s.data() + a + 4, e - a - 4);
+                    gzFile g = ok ? gzopen(P("cc-up.gz").c_str(), "rb") : nullptr;
+                    uint8_t b[1 << 16];
+                    int n;
+                    while (g && (n = gzread(g, b, sizeof b)) > 0) f.insert(f.end(), b, b + n);
+                    if (g) gzclose(g);
+                } else {
+                    o.target = t;
+                    ok = export_world_file(src, out, o, false, &rep, &err) && read_file(out, f);
+                }
+                outputs++;
+                const std::string m = ok ? eden_misreads(f, rep.bandsOut, creatures) : "failed: " + err;
+                if (!m.empty() || f.size() != rep.bytes) { misread++; bad += what + ": " + (m.empty() ? "size" : m) + ";"; }
+                if (!ok || rep.bandsOut != rep.bandsIn || (t != X_OWN && t != X_NEWFORMAT256Z)) continue;
+                const size_t cols = 3u * (size_t)w.bands * BAND;                               // no block id here needs a substitute
+                if (f.size() < EDEN_HEADER + cols || std::memcmp(&f[EDEN_HEADER], &w.bytes[EDEN_HEADER], cols)) { lost++; badCols += what; }
+                if (same.count(w.name) && f != w.bytes) { notSame++; badSame += what; }
+            }
+        std::remove(eden.c_str()); std::remove(emod.c_str()); std::remove(out.c_str());
+    }
+    check(misread == 0 && outputs == 11 * 2 * 6, sfmt("all %d exports and uploads: Eden finds exactly the source's creatures, clear of every column", outputs).c_str(), bad);
+    check(lost == 0, "the columns of an own-format or NewFormat256z export are the source's", badCols);
+    check(notSame == 0, "a source whose version and creature block are already right exports byte for byte", badSame);
+    std::remove(png.c_str()); std::remove(P("cc.body").c_str()); std::remove(P("cc-up.gz").c_str());
+}
+
+// Eden holds SIGNS_CAP signs: what is shared is cut to the ones nearest home, an own-format file keeps all.
+void section_sign_cap() {
+    say("== exports: the sign cap");
+    const uint32_t n = SIGNS_CAP + 52;
+    WorldTrailer wt;
+    int refused = 0;
+    refused += wt.addCmd(TrailerPos{10241, 11841, 30}, "say hi") != WorldTrailer::TR_OK;
+    for (uint32_t i = 0; i < n; i++)          // file order runs toward home: the first 52 are the farthest
+        refused += wt.addSign(TrailerPos{(int32_t)(10240 + n - i), 11840, 30}, 3, 1, 0, "s") != WorldTrailer::TR_OK;
+    Rng r(20261227);
+    std::vector<std::pair<uint64_t, std::vector<uint8_t> > > b(1, std::make_pair((uint64_t)EDEN_HEADER, make_column(r, 4, 640, 740, 50)));
+    std::vector<std::pair<std::pair<int32_t, int32_t>, uint64_t> > rows(1, std::make_pair(std::make_pair(640, 740), (uint64_t)EDEN_HEADER));
+    SynthWorld w = build_eden("signcap", 4, b, EDEN_HEADER + 4 * BAND, 200, rows, std::vector<uint8_t>(), wt.encode(), 4);
+    const float home[3] = {10240.0f, 30.0f, 11840.0f};                    // x, height, y
+    std::memcpy(&w.bytes[16], home, sizeof home);
+    const std::string eden = P("sc.eden"), out = P("sc-out.eden");
+    write_file(eden, w.bytes);
+    if (!check(refused == 0, "sign cap: the fixture world is built")) return;
+    struct T { int target; bool upload; uint32_t want; const char* name; };
+    const T ts[] = {{X_NEWFORMAT256Z, false, SIGNS_CAP, "NewFormat256z"}, {X_OWN, true, SIGNS_CAP, "own, as uploaded"},
+                    {X_OWN, false, n, "own file"}};
+    for (const T& t : ts) {
+        ExportOptions o;
+        o.target = t.target;
+        o.paletteFallbacks = t.upload;
+        ExportReport rep;
+        std::string err;
+        std::vector<uint8_t> f;
+        const bool ok = export_world_file(eden, out, o, false, &rep, &err) && read_file(out, f) && f.size() == rep.bytes;
+        WorldTrailer got;
+        const bool parsed = ok && rep.trailerBytesOut <= f.size() &&
+                            got.load(f.data() + f.size() - rep.trailerBytesOut, rep.trailerBytesOut);
+        int32_t far = 0;
+        for (size_t i = 0; i < got.signCount(); i++) far = std::max(far, got.sign(i).x - 10240);
+        check(parsed && got.signCount() == t.want && far == (int32_t)t.want && got.cmdCount() == 1 &&
+                  rep.signsOut == t.want && rep.signsCut == n - t.want &&
+                  rep.summary().find("Eden keeps only 2048") != std::string::npos,
+              sfmt("%s: %u of %u signs, the nearest home, and the report says so", t.name, t.want, n).c_str(),
+              err + " " + rep.json() + " " + rep.summary());
+    }
+    std::remove(eden.c_str()); std::remove(out.c_str());
+}
+
 void section_crash() {
     say("== crash: kill commitBatch() after every byte of a batch (K4)");
     std::vector<SynthWorld> ws = synth_worlds();
@@ -2695,6 +2854,7 @@ extern "C" EMOD_EXPORT int eden_emod_selftest_run(const char* fixtureDir, const 
     EdenWorldStore::testNoRenameRetry = (flags & 16) != 0;  // FX-9: --emod-mutate=norenameretry
     EdenWorldStore::testSmallNewest = (flags & 32) != 0;    // MB.1: --emod-mutate=smallnewest
     EdenWorldStore::testSmallNoFlag = (flags & 64) != 0;    // MB.1: --emod-mutate=smallnoflag
+    test_source_shape = (flags & 128) != 0;                 // --export-mutate=sourceshape
     // K.1-2: the gates read flagged files; the game kept this off until K.1-3 (EdenWorldStore.h). MB.1: bit 1 the
     // same, until MB.2.
     const bool acceptBefore = EdenWorldStore::acceptPaletteFlag, acceptSmallBefore = EdenWorldStore::acceptSmallFlag;
@@ -2724,6 +2884,8 @@ extern "C" EMOD_EXPORT int eden_emod_selftest_run(const char* fixtureDir, const 
         section_resync();
         section_palette();
         if (fixtureDir && *fixtureDir) section_interchange(fixtureDir);
+        section_creature_contract();
+        section_sign_cap();
         section_crash();
         section_corrupt();
         section_opentime();
@@ -2734,6 +2896,7 @@ extern "C" EMOD_EXPORT int eden_emod_selftest_run(const char* fixtureDir, const 
     EdenWorldStore::testSmallNoFlag = false;
     EdenWorldStore::testDropUnknown = false;
     test_strip_always = false;
+    test_source_shape = false;
     EdenWorldStore::testCreateOver = false;
     EdenWorldStore::testNoRenameRetry = false;
     say("%d checks, %d failed (%.1f s)%s", g_checks, g_fails, (now_ms() - t0) / 1000.0, g_fails ? "" : " -- ALL PASS");

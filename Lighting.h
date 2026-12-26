@@ -20,15 +20,15 @@ void calculateLightingSliceReset();
 void addlight(int xx,int zz,int yy,float brightness,Vector color);
 
 // LM.1: the lamp light profile. Stock Eden's lamps are a linear sphere of radius LIGHT_RADIUS (5);
-// "New Dawn" is the same formula, bytes and clamp at a wider radius (LIGHT_RADIUS_NEWDAWN, fitted
-// from screenshots). Only the radius differs, so every LIGHT_RADIUS use reads light_radius() now.
+// "New Dawn" is the same formula, bytes and clamp at a wider radius (LIGHT_RADIUS_NEWDAWN, measured in
+// the current Eden: its lamps reach zero at 15 blocks). Only the radius differs, so every LIGHT_RADIUS use reads light_radius() now.
 //
 // The radius is capped at LIGHT_RADIUS_MAX (17): a lamp's last non-zero voxel is ceil(R)-1 blocks
 // out, and light_rebuildNeighbourhood's 3x3-cleared / 5x5-re-lit rebuild is exact only while that
 // stays inside the lamp's own column's neighbours (ceil(R)-1 <= CHUNK_SIZE). 18 breaks the ring
 // walk (--light-mutate=r18 proves it). Main thread only, like every light write.
 enum { LIGHT_MODE_LEGACY=0, LIGHT_MODE_NEWDAWN=1 };
-#define LIGHT_RADIUS_NEWDAWN 16.0f
+#define LIGHT_RADIUS_NEWDAWN 15.0f
 #define LIGHT_RADIUS_MAX 17.0f
 float light_radius();             // the current profile's radius (Legacy: exactly LIGHT_RADIUS)
 int light_mode();
@@ -36,7 +36,7 @@ int light_mode();
 // most CHUNK_SIZE (its 27 probe points are +-r per axis, so r must not skip a neighbour chunk).
 int light_refreshRadius();
 // Switch profile. With a world loaded: a fresh light sweep (updateLightingBegin) and a re-mesh of
-// the whole window, because going New Dawn -> Legacy, chunks 5-16 blocks from a lamp would keep
+// the whole window, because going New Dawn -> Legacy, chunks 5-15 blocks from a lamp would keep
 // meshes baked from light that no longer exists. No-op if nothing changes.
 void light_setProfile(int mode);
 // New Dawn's radius (LM.4 tunes it in 12-17; native --lamp-radius=). Clamped to [1, LIGHT_RADIUS_MAX]

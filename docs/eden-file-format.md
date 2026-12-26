@@ -138,6 +138,21 @@ game writes version-2 256z worlds that *do* carry a 400-slot block, so since the
 "has a creature block" from the file (`deriveColumnSpans`, since deleted with the `.eden` reader; `EdenWorldStore`'s directory probe keeps the rule: version ≥ 3, or a non-zero gap that is a
 whole number of slots), not from `version < 3`.
 
+**The creature contract: what an exported file must have.** Eden takes the block's place and size from the
+version and never checks them against the columns. `version` ≥ 3 means exactly 200 slots (400 at 256z) right
+before the directory, read there on load and **written back there on every save**; below 3 it means no block, and
+the first save adds one. A file stamped 5 with fewer than 400 slots (some world editors write none) therefore
+shows the last column's tail as creatures, and saving overwrites those blocks. So every `.eden` Emod writes, on
+every target and upload, has one of these shapes, with missing slots written empty (`type` −1):
+
+| Height | `version` | Slots |
+|---|---|---|
+| 256z | always 5, whatever the source said (2, 4, 6) | 400 |
+| 64z | the source's, or 4 when cut from 256z | 200; for a `version` < 3 source, what it had (normally none) |
+
+A 64z source with more than 200 slots keeps its creatures by moving them into free ones. Code:
+`EdenExporter::begin` and `emod.py` `eden_shape`; gate: `--emod-selftest`, leg `--export-mutate=sourceshape`.
+
 ## Directory
 
 Read from `directory_offset` to EOF (`emod::` directory probe in `EdenWorldStore.cpp`, formerly `FileManager::readDirectory` — there is **no
@@ -365,27 +380,19 @@ Everything else is **identical** and needs no conversion:
   (x 4026–4251, z 3942–4182) still fit the 15-bit `twoToOne` key, but 3,891 of its offsets
   are ≥ 4 GiB — see the u64 warning below.
 
-Confidence: the 400-slot creature block is measured from **one** specimen (the gap between
-the last column's end and `directory_offset` is exactly 24,000 B, with `type == -1`
-sentinels at a 60-byte stride aligned to it) and every slot in it was empty, so the 60-byte
-`EntityData` *layout* inside a 256z file is inferred from the sentinel stride, not from real
-entity data. **Derive the creature-block size from the file** —
-`directory_offset − (max chunk_offset + column_size)` — rather than trusting the version;
-that makes the assumption self-checking, and it is also what copes with third-party writers
-that emit no creature block at all.
+The 400 slots are the same 60-byte `EntityData` as at 64z. **Derive the creature-block size from the file**
+(`directory_offset − (max chunk_offset + column_size)`) rather than trusting the version: that copes with
+third-party writers that emit fewer slots or none.
 
-**Version 6** is what newer Eden builds write for their own local worlds: every column is a
-variable-size record that starts with the magic `EC61` (an 84-byte column header with slot and payload
-sizes, a CRC-32 and a present-chunk mask, then per-chunk raw or run-length payloads), and slots move
-when they grow. The directory and header are laid out as in version 5, but the columns are not
-fixed-stride blocks. Emod does not read these, and will not (they were never a released file format; `.emod` replaces them in official): when the header says 6 and a live column starts with
-`EC61`, the converters (`EdenEmodConverter`, `emod.py`, `eden-convert.js`) refuse the file with "this
-world was saved by a newer version of Eden … Share it from Eden instead", before writing
-anything. A version 6 stamp over ordinary fixed-stride columns (no `EC61`) is still read as 256z, and Emod
-**writes it as 5** everywhere (the `.emod` `WORLD_HEADER`, every `.eden` export), so nothing Emod makes carries a 6. Worlds that a newer Eden shares leave it as version 5.
+**Version 6 is not supported.** When the header says 6 and half or more of the columns are not on the 131,072-byte
+stride described here (distance to the next column, or to the creature block for the last), the converters
+(`EdenEmodConverter`, `emod.py`, `eden-convert.js`) refuse the file before writing anything:
+"this world was saved by a newer version of Eden … Share it from Eden instead". A 6 over ordinary fixed-stride
+columns is read as 256z and written as 5 everywhere (the `.emod` `WORLD_HEADER`, every `.eden` export).
 
-Still unknown: whether a 256z bundled template uses the same per-band RLE framing with 16 bands;
-whether anything is ever written into `reserved[]`.
+Still unknown: whether a 256z bundled template uses the same per-band RLE framing with 16 bands.
+Eden has not been seen to write anything into `reserved[]`; Emod writes only the generator mirror above
+(bytes 152..187).
 
 ### Height detection (S.3b, 2026-10-09)
 
@@ -531,6 +538,8 @@ engine-written world.
   bundled `Eden.eden` by the same algorithm) or ungenerated flat terrain.
 - When writing: append the column at `directory_offset − 12000`, bump
   `directory_offset` by 32768, rewrite creatures + directory + header.
+- **Always write the full creature block** (400 slots at 256z with `version` 5, 200 at 64z), even with no
+  creatures: Eden assumes it is there and overwrites that many bytes on save ("The creature contract" above).
 - **When rewriting the directory, re-emit the sign trailer** (above) if the file had one, or you
   will silently delete every sign the game put in that world.
 - **Decode `chunk_offset` as the full 64-bit field, never as its low 32 bits.**

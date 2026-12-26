@@ -28,6 +28,7 @@ extern bool pendingRespawnSound;
 #include "BlockRegistry.h"
 #include "Hotbar.h"
 #include "ToolWheel.h"
+#include "PassTimers.h"
 #include "BuildTools.h"
 #include "MapScreen.h"
 #include "UseAction.h"
@@ -2228,6 +2229,12 @@ CGRect Hud::playRect(){
     return r;
 }
 
+// Behind HUD words that sit on the world: white alone is lost against a bright sky.
+static void wordPlate(float x,float yMid,float w,float h){
+    GLW::fill(x-GLW::du(3),yMid-h*0.5f-GLW::du(2),w+GLW::du(6),h+GLW::du(4),GLW::rgb(0x000000,0.6f));
+    Pen::textured(true);
+}
+
 void Hud::renderHotbar(){
     using namespace GLW;
     GLW::Toast::setLift(0);
@@ -2313,8 +2320,12 @@ void Hud::renderHotbar(){
     over.flush();
     if(n<NS){   // more slots that way
         if(chevL.empty()){chevL.set("<",du(14),UITextAlignmentCenter);chevR.set(">",du(14),UITextAlignmentCenter);}
-        if(start>0) chevL.drawCentered(left-du(6),y+cell*0.5f+chevL.height()*0.5f,GLW::kText);
-        if(start+n<NS) chevR.drawCentered(left+stripW+du(6),y+cell*0.5f+chevR.height()*0.5f,GLW::kText);
+        const auto chevron=[&](const GLW::Label& l,float cx){
+            wordPlate(cx-GLW::du(2),y+cell*0.5f,GLW::du(4),l.height());
+            l.drawCentered(cx,y+cell*0.5f+l.height()*0.5f,GLW::kWhite);
+        };
+        if(start>0) chevron(chevL,left-GLW::du(6));
+        if(start+n<NS) chevron(chevR,left+stripW+GLW::du(6));
     }
     // The item name for 1.5 s after a selection change; above the strip (desktop) or below it (touch).
     static GLW::Label nameLbl;
@@ -2324,7 +2335,8 @@ void Hud::renderHotbar(){
         if(t!=nameTxt||nameLbl.empty()){nameTxt=t;nameLbl.set(t.c_str(),du(16),UITextAlignmentCenter);}
         const float cx=left+stripW*0.5f;
         const float yTop=touch?y-du(6)-hintRow:y+cell+du(2)*2+du(6)+hintRow+nameLbl.height();
-        nameLbl.drawChrome(cx,yTop,GLW::kText,GLW::rgb(0x000000,0.8f));
+        wordPlate(cx-nameLbl.width()*0.5f,yTop-nameLbl.height()*0.5f,nameLbl.width(),nameLbl.height());
+        nameLbl.drawCentered(cx,yTop,GLW::kWhite);
     }
     Pen::textured(true);
     Pen::color(1,1,1,1);
@@ -2483,7 +2495,7 @@ void Hud::renderPadHints(){
             {code("build"),tool==MODE_PAINT?"Paint":tool==MODE_BURN?"Burn":"Build"},
             {code("pickBlock"),"Pick"}};
     const auto width=[](int c){ return hintButtonWidth(c,true); };
-    const auto button=[](int c,float x,float yMid){ drawHintButton(c,true,x,yMid,kText); };
+    const auto button=[](int c,float x,float yMid){ drawHintButton(c,true,x,yMid,kWhite); };
     const float sz=padGlyphSize(),near=du(3),apart=du(12),u1=GLW::u();
     Pen::color(1,1,1,1);
     Pen::blend(true);
@@ -2499,20 +2511,25 @@ void Hud::renderPadHints(){
         const float out=L.n<Hotbar::SLOTS?du(14):0.0f;   // past the chevrons
         const float mid=L.y+L.cell*0.5f;
         const int prev=code("hotbarPrev"),next=code("hotbarNext");
-        if(prev>=0){ button(prev,L.left-L.gap-out-width(prev),mid); m_padHints+="prev "; }
-        if(next>=0){ button(next,L.left+L.stripW+L.gap+out,mid); m_padHints+="next "; }
+        const auto side=[&](int c,float x){   // a button with no picture is a word, so it gets a plate
+            if(padGlyphOf(c)<0) wordPlate(x,mid,width(c),sz);
+            button(c,x,mid);
+        };
+        if(prev>=0){ side(prev,L.left-L.gap-out-width(prev)); m_padHints+="prev "; }
+        if(next>=0){ side(next,L.left+L.stripW+L.gap+out); m_padHints+="next "; }
     }else GLW::Toast::setLift(padHintRow()+du(8));
 
     float w=-apart;
     for(const PadHint& h:hints) if(h.code>=0) w+=apart+width(h.code)+near+hintLabel(h.text).width();
     float x=cx-w*0.5f;
+    if(w>0) wordPlate(x,yMid,w,sz);
     for(const PadHint& h:hints){
         const int c=h.code;
         if(c<0) continue;
         button(c,x,yMid);
         x+=width(c)+near;
         const Label& t=hintLabel(h.text);
-        t.drawShadowed(x,yMid+t.height()*0.5f,kText,kHintShade);
+        t.draw(x,yMid+t.height()*0.5f,kWhite);
         x+=t.width()+apart;
         m_padHints+=h.text; m_padHints+=' ';
     }
@@ -2702,7 +2719,7 @@ void Hud::render(){
         Pen::blend(true);
         Pen::blendFunc(R::B_ALPHA);
         GLW::fill(r,GLW::rgb(0x000000,rflyrender.pressed?0.8f:0.55f));
-        flyLbl[st].drawCentered(r.origin.x+r.size.width/2,r.origin.y+r.size.height/2+flyLbl[st].height()/2,st?GLW::rgb(0xc6f175):GLW::kText);
+        flyLbl[st].drawCentered(r.origin.x+r.size.width/2,r.origin.y+r.size.height/2+flyLbl[st].height()/2,st?GLW::rgb(0xc6f175):GLW::kWhite);
         Pen::color(1,1,1,1);
     }
 
@@ -2758,7 +2775,7 @@ void Hud::render(){
     }
     renderHotbar();   // UX.8-4 (sets the toast lift before the toast draws)
     renderPadHints();
-    BuildTools::render();   // likewise
+    { PassScope ps(P_R_TOOLBAR); BuildTools::render(); }   // likewise
     ToolWheel::render();
     renderUse();
 	sb->render();

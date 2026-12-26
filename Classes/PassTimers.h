@@ -39,6 +39,9 @@ enum EdenPass {
     P_U_LIGHT,       //   OPT.0, inside P_U_MESH: light_syncLandedColumns (re-light around landed columns)
     P_U_HORIZON,     //   RD.7: horizon::update (grid fill, patch meshes, uploads)
     P_R_HORIZON,     //     RD.7: horizon::render, inside P_R_OPAQUE
+    P_U_TOOLS,       //   BuildTools::update, inside P_U_EFFECTS
+    P_R_TOOLBOX,     //   BuildTools::renderBox (the box, the preview), inside P_R_EFFECTS
+    P_R_TOOLBAR,     //   BuildTools::render (the buttons), inside P_R_HUD
     P_COUNT
 };
 
@@ -70,6 +73,7 @@ static const char* const kEdenPassNames[P_COUNT] = {
     "update", "u_terrain", "u_hud", "u_creatures", "u_player", "u_effects", "u_mesh", "u_upload",
     "render", "r_setup", "r_opaque", "r_cull", "r_chunks", "r_objects", "r_sky", "r_models",
     "r_signs", "r_transparent", "r_tchunks", "r_effects", "r_upscale", "r_hud", "present", "u_stream", "u_light", "u_horizon", "r_horizon",
+    "u_tools", "r_toolbox", "r_toolbar",
 };
 
 struct PassState {

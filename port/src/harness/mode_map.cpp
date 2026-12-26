@@ -224,16 +224,19 @@ void section_budget() {   // a clock that moves on by one each time it is asked
     MapScreen::open();
     MapScreen::lookAt(at.x, at.z, 1);
     MapTiles::g_clock = [] { return g_ticks += 1; };
-    int most = 0, frames = 0;
-    const int start = MapTiles::stats().columns;
-    for (int before = start; !view().ready && frames < 20000; ++frames) {
+    int most = 0, mostLoaded = 0, frames = 0;
+    const MapTiles::Stats start = MapTiles::stats();
+    for (MapTiles::Stats before = start; !view().ready && frames < 20000; ++frames) {
         tick(1);
-        most = std::max(most, MapTiles::stats().columns - before);
-        before = MapTiles::stats().columns;
+        const MapTiles::Stats now = MapTiles::stats();
+        most = std::max(most, now.columns - before.columns);
+        mostLoaded = std::max(mostLoaded, now.loaded - before.loaded);
+        before = now;
     }
     MapTiles::g_clock = eden_platform_now_ms;
-    std::snprintf(d, sizeof d, "at most %d of %d columns a frame, %d frames", most, MapTiles::stats().columns - start, frames);
-    check(view().ready && most > 0 && most <= 10, "a frame stops at its budget, within a surface too", d);
+    std::snprintf(d, sizeof d, "at most %d of %d saved columns a frame and %d of %d loaded ones, %d frames", most, MapTiles::stats().columns - start.columns,
+                  mostLoaded, MapTiles::stats().loaded - start.loaded, frames);
+    check(view().ready && most > 0 && most <= 10 && mostLoaded > 0 && mostLoaded <= 10, "a frame stops at its budget, within a surface too", d);
     MapScreen::close();
 }
 

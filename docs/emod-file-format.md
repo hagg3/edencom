@@ -11,10 +11,9 @@ rationale, rejected alternatives and the roadmap live in
 `WORKING/emod-format-implementation-plan-2026-10-03.md`; this file states only what a file must
 look like and how to read it.
 
-**Revision 2026-12-11 (EDN.16).** This file is Emod's own copy of the spec it shares with the official Eden
-build, which also reads and writes `.emod`. Added since the first copy: the record-id ranges (96–175 official,
-176–255 joint), extra bytes after PROVENANCE's lists, the other game's files in a world folder, and the over-cap
-sign rule. Each sits where it applies below.
+**Other writers.** Other Eden builds may read and write `.emod` too. The rules that exist for them are the
+record-id ranges (96–175 never allocated by Emod, 176–255 joint), extra bytes after PROVENANCE's lists, their files
+in a world folder, and the over-cap sign rule. Each sits where it applies below.
 
 `.emod` holds exactly the content of a [`.eden`](eden-file-format.md) world in a different
 container:
@@ -117,7 +116,7 @@ the version S.2 vendors. Offline artefacts (the bundled map) may use level 19.
 | type | name | key | payload (decoded) | codec | notes |
 |---|---|---|---|---|---|
 | 1 | `COLUMN` | `(x, z)` | for each set bit *b* of `band_mask`, ascending: that band's 8,192 bytes | any | decoded length **must** equal popcount(band_mask) × 8,192 |
-| 2 | `WORLD_HEADER` | singleton | the 192-byte `.eden` `WorldFileHeader`, verbatim | **0** | including 2.1.1-era garbage in `reserved[]`. Its `directory_offset` is stale and ignored; export recomputes it. Its `version` is 1–6 and kept verbatim, except that a 6 is stored as 5 (6 means variable-size column records to a newer Eden, and a converted world never has them); 5/6 ⇒ `bands` 16, **not the converse** — the 2026 game writes v2 256z worlds (S.3b), so a v1–v4 header may sit in a 4- or 16-band file. |
+| 2 | `WORLD_HEADER` | singleton | the 192-byte `.eden` `WorldFileHeader`, verbatim | **0** | including 2.1.1-era garbage in `reserved[]`. Its `directory_offset` is stale and ignored; export recomputes it. Its `version` is 1–6 and kept verbatim, except that a 6 is stored as 5 (a newer Eden uses 6 for a layout Emod does not read); 5/6 ⇒ `bands` 16, **not the converse** — the 2026 game writes v2 256z worlds (S.3b), so a v1–v4 header may sit in a 4- or 16-band file. |
 | 3 | `CREATURES` | singleton | the `.eden` creature block, verbatim: *slots* × 60 bytes | any | 0–400 slots; 0 is legal (the sibling editor writes none), and the engine then loads with 200 slots (400 at 256z), which the next save writes. For a `version` < 3 world the engine ignores it on load, as it does in `.eden`. |
 | 4 | `SIGN_TRAILER` | singleton | the opaque gate-failing directory tail, verbatim | any | a multiple of 16 bytes, ≤ 1 MiB. Absent ⇔ no trailer; a later empty one removes it. *Informative:* despite the name it carries every trailer section — command blocks (`CMB1`) as well as signs (`SGN1`); see eden-file-format.md "The trailer model". The name is kept because this spec is frozen; to the store the payload stays opaque. |
 | 5 | `PROVENANCE` | singleton | what the world was converted from (below) | any | written once by conversion; never by the engine's saves |
@@ -239,7 +238,7 @@ The fields are packed with no padding. All offsets after `name` vary with the na
 | type | field |
 |---|---|
 | u32 | prov_version = 1 |
-| u32 | flags: the reasons an export cannot be byte-identical to the source (table below); 0 ⇔ it will be |
+| u32 | flags: the reasons an export cannot be byte-identical to the source (table below); 0 ⇔ it will be, if the source's version and creature block already have the export's shape ("Export to `.eden`" step 4) |
 | u64 | source_size |
 | i64 | source_mtime (seconds) |
 | `u8[32]` | SHA-256 of the source's first 192 bytes followed by its whole directory region (`directory_offset`..EOF) |
@@ -250,7 +249,7 @@ The fields are packed with no padding. All offsets after `name` vary with the na
 | u32, bytes | name_len, then the source file name (UTF-8, no path) |
 | u32, n × (i32 x, i32 z, u32 span) | short column spans |
 | u32, n × (i32 x, i32 z) | the live directory rows **in source row order** |
-| bytes | *optional:* anything after the last list is another writer's counters (the official build adds some). A reader ignores it, `verify` accepts it and compaction keeps the record verbatim. |
+| bytes | *optional:* anything after the last list is another writer's counters. A reader ignores it, `verify` accepts it and compaction keeps the record verbatim. |
 
 | flag | meaning |
 |---|---|
@@ -354,7 +353,7 @@ saves but drops it if it compacts (the weather then starts clear again).
 ### LIGHTING (8 bytes, LM.2)
 
 The lamp light mode (`Lighting.h` `light_recordDecode`): **Legacy** (stock's radius-5 lamps) or **New Dawn**
-(the same falloff at radius 16; `docs/lighting-liquids-effects.md`). Written only when the player picks a mode in
+(the same falloff at radius 15; `docs/lighting-liquids-effects.md`). Written only when the player picks a mode in
 World Properties › World › *Lamp light*, in that screen's Save batch; absent means Legacy. Never written by
 conversion, never exported to `.eden`, not in the state digest. Codec 0.
 
@@ -429,7 +428,7 @@ copies it verbatim, in the reserved types' pass. Not in the state digest.
 ### SMALL_BLOCKS (keyed, MB.1)
 
 A column's **small-block hosts**: voxels holding ½ or ¼ blocks (2³ or 4³ cells, one size per voxel). A host is
-a voxel whose type byte is **80** (`TYPE_CUSTOM`) and whose paint byte is 0, in a file with `flags` bit 1; its
+a voxel whose type byte is **80** (`TYPE_CUSTOM`, a block no Eden world has been seen to use) and whose paint byte is 0, in a file with `flags` bit 1; its
 cells are this record's entry at the same position. Keyed by `(x, z)` in the record header, exactly like
 `COLUMN` (the only other keyed type): `band_mask` 0, `aux` the decoded length. Codec: the engine stores a
 payload of up to 64 bytes with codec 0 and a larger one with the store's codec (zstd); a reader takes any.
@@ -716,10 +715,13 @@ directory region over 256 MiB, and an optional temp-bytes cap (S.5's 500 MB).
    192 + *n* × stride + creature bytes + 16 × *n* + trailer bytes,
    where stride = `bands` × 8,192.
 2. **Header:** `WORLD_HEADER` with bytes 32..39 (`directory_offset`) set to
-   192 + *n* × stride + creature bytes.
+   192 + *n* × stride + creature bytes, and bytes 92..95 (`version`) set to 5 in a 16-band world.
 3. **Columns:** in ascending ord, the *i*-th at offset 192 + *i* × stride, full stride, cleared
    bands zero.
-4. **Creature block:** `CREATURES`.
+4. **Creature block:** `CREATURES`, brought to the slot count Eden assumes: 400 in a 16-band world, 200 in a
+   4-band one of `version` ≥ 3; below 3, as it is. Missing slots are written empty (`type` −1, other bytes 0).
+   Of slots past the count, each live one moves into the highest-numbered free slot left. Why:
+   eden-file-format.md "The creature contract".
 5. **Directory:** one row per live column. Rows come in `PROVENANCE`'s source row order (keys still
    live), then any other columns in ord order. Each row is `{i32 x, i32 z, u64 offset}`.
 6. **Trailer:** `SIGN_TRAILER`; for a flagged world (K.1-4) with its `BPL1` section set to the live
@@ -737,10 +739,11 @@ directory region over 256 MiB, and an optional temp-bytes cap (S.5's 500 MB).
    `.eden`, and there is no Emod trailer section for it). This runs first, before the palette and 112–127
    rules, and covers a stray 80 in an unflagged world too. `emod.py export` does the same byte for byte.
 
-The output goes to `<name>.eden.exporting`, is `fsync`ed and renamed. **When `PROVENANCE.flags` = 0
-and the world has not been saved since conversion, the export is byte-identical to the source.**
-Otherwise it is *logically* identical: the same header apart from `directory_offset`, the same
-creature block, the same trailer, and the same engine view of every column.
+The output goes to `<name>.eden.exporting`, is `fsync`ed and renamed. **When `PROVENANCE.flags` = 0,
+the source's version and creature block already have the shape of steps 2 and 4, and the world has not been
+saved since conversion, the export is byte-identical to the source.** Otherwise it is *logically* identical: the
+same header apart from `directory_offset` and `version`, the same creatures, the same trailer, and the same
+engine view of every column.
 
 ### Files beside a world (K.0w, 2026-10-31) — not part of the container
 
@@ -750,19 +753,22 @@ An `.emod` is one file; the port keeps it in a folder with Emod-only sidecars: `
 and nothing inside the `.emod` records it, so the format, header and records are unchanged and the file can be
 moved out and opened alone. Rules and crash safety: `save-load.md` "World folders".
 
-The official build shares the folder layout and adds files Emod never writes; Emod keeps them all and counts them:
+Another Eden build may use the same folder layout and add files Emod never writes. Emod keeps them all:
 - `original-older.<ext>` (a second source kept when the first was older) and `original.eden.pending` (a plain
   source waiting for compression) are source files like `original.<ext>`. The list row's "(+X MB original kept)"
   sums all of them and deleting the original removes all of them.
-- A world folder holding **`.adopt`** (the official post-commit adoption journal) is mid-move: the list skips it
-  until the journal is gone.
-- `Worlds/.mp/world.emod` (the official multiplayer scratch world) and `Caches/` (its private caches) are not
+- A world folder holding **`.adopt`** is mid-move: the list skips it until that file
+  is gone.
+- `Worlds/.mp/world.emod` (a multiplayer scratch world) and `Caches/` are not
   worlds: an id never starts with `.`, so neither is listed, and Emod never reads or deletes them.
 - Any other file in a folder is left alone (`save-load.md` "Other files in a world's folder are kept").
 
 **Sign caps.** A trailer over what a reader holds is never cut: Emod keeps every sign it parses, writes an
-untouched trailer back byte for byte, though the official build keeps only 2,048 signs
-([eden-file-format.md](eden-file-format.md) "Over-cap rule"; the export pre-flight is EDN.3).
+untouched trailer back byte for byte, though Eden keeps only 2,048 signs
+([eden-file-format.md](eden-file-format.md) "Over-cap rule"). What is shared is cut to that cap: an upload and a
+NewFormat256z export write the 2,048 signs nearest the home position (horizontally, in their file order) and the
+report counts the rest (`signsCut`); an own-format file keeps every sign and `summary()` says Eden
+will not. The source world is never changed.
 
 ### Target formats (S.5b, 2026-10-10) — not part of the container
 
@@ -772,10 +778,10 @@ none of them changes what an `.emod` holds:
 
 | Target | Height | `version` | Creature block | Ids 112–127 | Bytes 128–255 (K.1-4) | Sign trailer | Byte 80 (MB.2) |
 |---|---|---|---|---|---|---|---|
-| own format | the source's | the source's | the source's | kept | kept, palette as `BPL1` | kept, or pruned | → air |
+| own format | the source's | 5 at 256z, else the source's | 400 slots at 256z; 200 at 64z (`version` < 3: the source's) | kept | kept, palette as `BPL1` | kept, or pruned | → air |
 | Legacy64z | 64 (bands 0–3; `convertWorldTo64`'s cut: lost type bytes counted, doors/portals orphaned at y = 63 cleared) | 4 if the source is 256z, else the source's | 200 slots; y ≥ 64 dropped, survivors relocated | → stone (2), painted the nearest swatch (D.2b) | → fallback | dropped | → air |
 | NewDawn256z | 256 (64z padded with air) | 5 | 400 slots, padding type −1 | → painted stone | → fallback | dropped | → air |
-| NewFormat256z | 256 | the source's if 256z, else 5 | 400 slots | kept | → fallback, no `BPL1` | kept, or pruned (no `BPL1`) | → air |
+| NewFormat256z | 256 | 5 | 400 slots | kept | → fallback, no `BPL1` | kept, or pruned (no `BPL1`) | → air |
 
 **Small blocks (MB.2).** `ExportReport::smallBlocks` is the number of entries in the source's live
 `SMALL_BLOCKS` records, counted without decoding a column (a stray 80 in an unflagged world becomes air
@@ -801,8 +807,8 @@ used names in `summary()`) whenever the pre-flight scans: always for Legacy64z /
 NewFormat256z / an upload only when the source has a palette.
 
 `pos.y` / `home.y` are clamped on a 256→64 cut. **Pruning** keeps a trailer record (sign or command
-block) only when its column `(floor(x/16), floor(y/16))` is in the world; the trailer is rebuilt only
-when something is actually dropped, so a keep-all export carries the original bytes. The pre-flight
+block) only when its column `(floor(x/16), floor(y/16))` is in the world. Pruning and the sign cap rebuild the
+trailer only when something is actually dropped, so any other export carries the original bytes. The pre-flight
 (`begin()`) scans columns only for Legacy64z / NewDawn (the cut and the substitution need it), or a
 source with a block palette going to a fallback target (K.1-4), and
 reports the exact output size and every loss — blocks above 63, ids replaced, signs and command
@@ -820,7 +826,7 @@ specified.
 - The pre-flight size equals the written size on every export (all targets, keep and prune, `.eden` and
   `.emod` sources, native and wasm).
 - alpinecraft (v2 256z, 250 signs) → each of the four targets × keep/prune: the outputs from the `.eden` and
-  from the `.emod` are identical. Own format is byte-identical to the source. Legacy64z equals
+  from the `.emod` are identical. Own format is the source apart from its version, 5 for 2. Legacy64z equals
   `convertWorldTo64`'s output except the 1,675 ids 112–127 now stone, and the report's counters match
   that function's (229,854 blocks discarded / 138 columns / 0 doors / 3 creatures). NewDawn has no id > 111
   and no trailer. Prune keeps 158 of 250 signs, all in-region, and the trailer parses. `emod.py`
@@ -866,8 +872,8 @@ Results: `WORKING/archive/s1-results-2026-10-09.md`.
 - **Fixtures:** `emod.py fixtures` writes synthetic `.eden` files covering:
   - a paint-only band;
   - an all-air column;
-  - a 0-slot creature block, in a v6 and a v2 world (the v6 one round-trips logically, not byte for
-    byte: its stamp comes back as 5);
+  - a 0-slot creature block, in a 256z v6 and v2 world (they round-trip logically, not byte for byte: they come
+    back as version 5 with 400 empty slots) and in a 64z v2 one (byte for byte);
   - a sign trailer;
   - a short span;
   - a dead record, a duplicate key and an interior bad row;

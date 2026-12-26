@@ -495,10 +495,12 @@ every sign later cannot resurrect them. Refused edits (over 1 MiB, an opaque tra
 - **Export (S.5 + S.5b).** `emod::EdenExporter` (`Classes/EdenWorldExport.{h,cpp}`) turns an `.emod`
   or a `.eden` back into a `.eden` as a pulled byte stream — a pre-flight `begin()` that knows the
   exact output size and every loss before any byte, then `read()` a column at a time. Four targets:
-  **own format** (byte-identical to the source `.eden`; an `.emod` exports to the `.eden` it was
-  converted from), **Legacy64z** (bands 0–3 with `convertWorldTo64`'s cut rules, version 4 from a
+  **own format** (byte-identical to a source `.eden` whose version and creature block have the shape below;
+  an `.emod` exports to the `.eden` it was converted from), **Legacy64z** (bands 0–3 with `convertWorldTo64`'s cut rules, version 4 from a
   256z source, ≤ 200 creature slots), **NewDawn256z** (version 5, 64z padded with air, 400 slots)
-  and **NewFormat256z** (the source's version if 256z, else 5). Legacy64z and NewDawn map ids
+  and **NewFormat256z** (version 5). Every 256z output is version 5 with 400 creature slots and every 64z one of
+  version ≥ 3 has 200, because Eden assumes that count and writes it back in place on save
+  (`eden-file-format.md` "The creature contract"). Legacy64z and NewDawn map ids
   112–127 to stone (D.2b refines it) and drop the sign trailer (signs and command blocks, counted in
   the report); own/NewFormat can prune trailer records outside the world's columns. **Mod blocks
   (K.1-4):** own format keeps bytes ≥ 128 and writes the world's palette as a `BPL1` trailer section; every

@@ -31,6 +31,7 @@ horizon::Cell surfaceAt(int x, int z);
 struct Stats {
     int built = 0, fromCache = 0;   // surfaces of 256 x 256 blocks read from the world's columns, and from map.cache
     int columns = 0;                // saved columns read
+    int loaded = 0;                 // loaded columns read
     int held = 0;                   // tiles
 };
 const Stats& stats();

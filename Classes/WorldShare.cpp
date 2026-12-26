@@ -202,7 +202,7 @@ void signs() {
         emod::EdenExporter ex;
         if (ex.begin(s.src, o)) {
             const emod::ExportReport& r = ex.report();
-            const uint32_t drop = (r.signsIn - r.signsOut) + (r.cmdsIn - r.cmdsOut);
+            const uint32_t drop = (r.signsIn - r.signsOut - r.signsCut) + (r.cmdsIn - r.cmdsOut);
             if (drop) {
                 static std::string body;
                 char t[200];

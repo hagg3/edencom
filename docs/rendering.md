@@ -462,7 +462,8 @@ time becomes an upper bound that includes its own GPU work.
 - **Passes nest.** `r_opaque` (all of `Terrain::render`) contains `r_cull`, `r_chunks`,
   `r_objects`, `r_sky` and `r_horizon`; `r_transparent` contains `r_tchunks` and the flower part of
   `r_objects`; `r_cull` covers the single `renderTree` walk (P.7; was two) and the back-to-front `qsort`. Sum only the
-  leaves. `render` is the play branch only, so a GL dialog drawn over it is not counted. On the update side `u_mesh`
+  leaves. The building tools are `u_tools` (in `u_effects`),
+  `r_toolbox` (in `r_effects`) and `r_toolbar` (in `r_hud`). `render` is the play branch only, so a GL dialog drawn over it is not counted. On the update side `u_mesh`
   (all of `Terrain::prepareAndLoadGeometry`) contains `u_upload`, `u_stream` (`Terrain::landColumn`: evict-save,
   read, decode and publish one column; column streaming happens here, not in `u_terrain`, which is fire, liquids
   and autosave) and `u_light` (`light_syncLandedColumns`, `light_relightSlice`). `u_horizon` is `horizon::update`, beside `u_mesh`.

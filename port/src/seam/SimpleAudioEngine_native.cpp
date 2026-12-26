@@ -103,6 +103,7 @@ struct Clip {
     int channels = 0;
     int rate = 0;
     unsigned long long lastUse = 0;   // g_useTick at the last clip_for hit: the LRU key
+    bool keep = false;                // preloaded: never evicted, until unloadEffect
     bool ok() const { return !pcm.empty() && channels > 0 && rate > 0; }
 };
 
@@ -187,7 +188,7 @@ void evict_clips_to_cap(const Clip* keep) {
         auto victim = g_clips.end();
         for (auto it = g_clips.begin(); it != g_clips.end(); ++it) {
             const Clip* c = &it->second;
-            if (c == keep || c->pcm.empty()) continue;
+            if (c == keep || c->keep || c->pcm.empty()) continue;
             bool busy = false;
             for (const Voice& v : g_voices) if (v.clip == c) { busy = true; break; }
             if (busy) continue;
@@ -554,13 +555,12 @@ void SimpleAudioEngine::resumeAllEffects() {
         if (v.paused) { SDL_BindAudioStream(g_device, v.stream); v.paused = false; }
 }
 
-// Decode now so the first play does not pay for it. The engine's own preload loop is commented
-// out in Classes/Resources.cpp (loadGameAssets), so in practice every clip is decoded lazily on
-// its first play — a sub-millisecond hitch for a one-second .caf, but a real one for a long .mp3.
+// Decode now so the first play does not pay for it, and keep the clip: a rare sound warmed at world load
+// would otherwise be the cache's least recently used long before it plays.
 void SimpleAudioEngine::preloadEffect(const char* pszFilePath) {
     if (!g_enabled || !pszFilePath) return;
     if (!ensure_device()) return;
-    clip_for(pszFilePath);
+    if (clip_for(pszFilePath)) g_clips[pszFilePath].keep = true;
 }
 
 void SimpleAudioEngine::unloadEffect(const char* pszFilePath) {

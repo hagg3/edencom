@@ -73,8 +73,10 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   creature's transition into `DEFAULT_WALK`, at most once per creature per 8 s, never for Batty
   (`Model.cpp setState`).
 - `playSound(soundId)` — `NUM_SOUNDS 80` effect groups (`enum SOUND_TYPES`,
-  `Resources.h`), each with random variants, preloaded via
-  `[SimpleAudioEngine preloadEffect:]`. `S_MENU_BUTTON_PRESS`/`_RELEASE`,
+  `Resources.h`), each with random variants, decoded on first play into a 16 MB least-recently-used cache.
+  The firework fuse and the three thunders are slow to decode (16 ms or more on an iPad Air 2), so
+  `Resources::stepGameSounds` preloads them, one a loading frame; `preloadEffect` keeps a clip until
+  `unloadEffect`. `S_MENU_BUTTON_PRESS`/`_RELEASE`,
   `S_SKY_CHANGE_DARK_TO_LIGHT`/`_LIGHT_TO_DARK`/`S_SKY_PAINTING`,
   `S_WARP_HOME_ACTIVATED`/`_LOCATION_SET`, `S_WORLD_SAVED`, `S_EXIT_WORLD` (53-61)
   were appended to wire up `media/new_sound/*.mp3` files that shipped in the repo
@@ -275,8 +277,6 @@ both swapped in `World::loadWorld`/`exitToMenu`.
   source not yet found, 2026-10-27) that blanked the crouch button. Since G.5b-3 `initData` uploads through
   `R::texCreate` and checks only that it returned a texture, so a stale error can no longer blank one; the
   drain stays as a diagnostic.
-- Every effect is preloaded (decoded) in `Resources::loadGameAssets`, which is most of the world-entry
-  cost on a slow device.
 - `Sound.h/.m` (a distinct, older wrapper) coexists with CocosDenshion in stock; neither is compiled
   by the port (both in `archive/stock-unbuilt/` since G.2b-2, which also dropped `Resources`' dead
   `Sound* sound` member and `Resources.cpp`'s dead `CDAudioManager.h` import). `Resources` is the only sanctioned entry point — don't call the engines directly.

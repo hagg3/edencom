@@ -6,10 +6,15 @@
 - **Saved places (experiment):** on the map, choose *Places* to save where you stand under a name, or tap a spot and save that. Going back puts you on the exact spot with the same view. Places are kept in the world's file, so they come along when you copy it to another device.
 
 ## Fixes
+- **Lamp light matches Eden:** in worlds with *New Dawn* lamp light, a lamp now reaches 15 blocks, the same as in the current Eden, instead of 16. Colours already matched.
+- **Readable text over the world:** the hotbar's item name and arrows, the controller hints and the fly button's *OFF* are white now, not black on black.
 - **Reset all:** `reset all yes` now gives your device its own defaults, not the desktop ones, and so does resetting a single setting from the console.
 - **iPhone and iPad settings:** a 60 fps cap saved by an old version stays 60, and a first launch on an older device shows the Default graphics preset.
 - **Key names:** the Backslash key is shown with one backslash.
+- **Fewer stutters:** the first thunderclap or firework fuse no longer makes older iPads skip a frame.
 - **Safer warps:** Warp Home and respawning no longer drop you into an empty world, losing signs and golden cubes, when the world's file can't be opened at that moment. They are a little faster in big worlds too.
+- **Lots of signs:** Eden only keeps 2,048 signs in a shared world. Uploads and NewFormat256z exports now include the 2,048 nearest your home instead of letting Eden pick or lose them, and tell you before you send. Your own world keeps every sign.
+- **Safer exports and uploads:** some 256-tall worlds, such as ones made in a world editor, could show garbage creatures in the original Eden and lose blocks when saved there. Exported and uploaded worlds now always carry the creature data Eden expects.
 
 # Beta 0.9
 

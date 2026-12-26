@@ -18,13 +18,15 @@
 //  every column; the others decode nothing until read().
 //
 //  Targets (plan §4 table):
-//    OWN            the world's own format; for an engine-written source with no short spans and
-//                   no dead records the output is byte-identical to the original `.eden`
+//    OWN            the world's own height, ids and trailer; for an engine-written source with no short spans and
+//                   no dead records, whose version and creature block already have the shape below, the output is
+//                   byte-identical to the original `.eden`
 //    LEGACY64Z      bands 0-3, FileManager::convertWorldTo64's cut rules, version 4 (a 64z source
 //                   keeps its own version); trailer dropped; 112-127 -> painted stone
 //    NEWDAWN256Z    16 bands (a 64z source pads with air), version 5, trailer dropped, 112-127 -> painted stone
-//    NEWFORMAT256Z  16 bands, ids kept, trailer kept (or pruned), version: the source's if it is
-//                   256z, else 5
+//    NEWFORMAT256Z  16 bands, ids kept, trailer kept (or pruned), version 5
+//  Every target: a 256z output is version 5 with exactly 400 creature slots, and a 64z one of version >= 3 has
+//  exactly 200 (missing slots are written empty). Eden assumes that count and writes the block back in place.
 //  K.1-4, a world with mod blocks (type bytes 128-255; the BLOCK_PALETTE record of a flagged `.emod`, or the
 //  BPL1 trailer section of a `.eden` source): OWN keeps the raw bytes and writes the palette as BPL1 (an
 //  `.emod` source's section is rebuilt from the record); every other target writes each byte's palette
@@ -34,6 +36,8 @@
 //  Signs: KEEP (what the game does) or PRUNE — drop sign / command-block records whose (x, y)
 //  block position is in a column the world does not contain (a world captured from a hosted
 //  server carries the whole server's).
+//  Sign cap: Eden holds SIGNS_CAP signs in a shared world. An upload (paletteFallbacks) and NewFormat256z write
+//  the SIGNS_CAP nearest the home position; an own-format file keeps them all, and summary() says so.
 //
 #ifndef Eden_EdenWorldExport_h
 #define Eden_EdenWorldExport_h
@@ -45,6 +49,7 @@ namespace emod {
 
 enum ExportTarget { X_OWN = 0, X_LEGACY64Z = 1, X_NEWDAWN256Z = 2, X_NEWFORMAT256Z = 3 };
 enum SignPolicy { SIGNS_KEEP = 0, SIGNS_PRUNE = 1 };
+const uint32_t SIGNS_CAP = 2048;
 const char* export_target_name(int target);   // "own", "Legacy64z", "NewDawn256z", "NewFormat256z"
 int export_target_from_name(const char* s);    // -1 if unknown
 
@@ -75,6 +80,7 @@ struct ExportReport {
     uint32_t trailerBytesIn, trailerBytesOut;
     bool trailerParsed;                     // the trailer's sections were understood (counts valid)
     uint32_t signsIn, signsOut, cmdsIn, cmdsOut, otherIn, otherOut;
+    uint32_t signsCut;                      // of signsIn - signsOut: left out by SIGNS_CAP
     uint32_t creaturesDropped, creaturesRelocated, creaturesOverflow;
     bool posClamped, homeClamped;
     // K.1-4: type bytes >= 128 written as their palette fallback. Counted whenever the pre-flight scans: always
@@ -196,6 +202,9 @@ private:
 // MB.2 (D2): every `.eden` output writes air (type 0, paint 0) at each type byte 80 and changes nothing else.
 // --export-mutate=keep80 puts the old verbatim copy back (the --smallblocks-selftest gate must go red).
 extern bool test_keep80;
+// --export-mutate=sourceshape puts the source's version and creature slots back in a same-height export (the
+// --emod-selftest creature-contract section must go red).
+extern bool test_source_shape;
 // MB.2 (D3): the small-block hosts in an `.emod`'s live records (0 for a `.eden`, an unflagged world or a
 // missing file; -1 if a record does not decode). The world copy's warning and the Convert-to-64z refusal ask it.
 int64_t world_small_blocks(const std::string& srcPath);

@@ -278,7 +278,7 @@ struct Options {
     std::string mpHold;                  // --mp-hold=FILE: ... the watcher, until FILE exists
     int mpUnfocusSecs = 0;               // --mp-unfocus=SECS: QA.8, the session survives an unfocused window
     std::string emodFixtures, emodWork, emodFile, emodRef;   // --emod-selftest's inputs
-    std::string exportMutate;            // --export-mutate=keep80: --smallblocks-selftest's exporter leg (MB.2)
+    std::string exportMutate;            // --export-mutate=keep80 (--smallblocks-selftest, MB.2) or =sourceshape (--emod-selftest)
     std::string meshMutate;              // --mesh-mutate=hostcount: --smallblocks-selftest's mesher leg (MB.3)
     std::string smallSub;                // --smallblocks-selftest=budget: the MB.3 vertex-budget fixture instead (MB.3)
     std::string emodMutate;              // --emod-mutate=dropunknown: --emod-selftest's mutation leg (K.6-5a, C-4)

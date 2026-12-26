@@ -45,9 +45,11 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
   Called when lightboxes are placed/destroyed/repainted.
   **Lamp light profiles (LM.1, 2026-11-17).** Two profiles, `light_setProfile(mode)` in `Lighting.h`:
   **Legacy** (R = 5, stock) and **New Dawn** (the same formula, bytes and clamp at a wider radius,
-  `LIGHT_RADIUS_NEWDAWN` 16; `light_setNewDawnRadius` tunes it). New Dawn's radius is a fit to
-  screenshots of the 2010s game after its New Dawn update (a straight falloff to ambient at about 16.5
-  blocks; confidence: medium, not measured against its code). Every former `LIGHT_RADIUS` use reads the profile:
+  `LIGHT_RADIUS_NEWDAWN` 15; `light_setNewDawnRadius` tunes it). New Dawn is what the current Eden draws:
+  the same worlds shot from the same pose in both (eight paints, four overlapping lamps, a wall, a painted
+  floor, day) agree on how much each channel brightens: within 0.03× per block on a plain floor, within 0.09× for
+  patches of wall and painted floor (texture rounding). The light
+  is gone at 15 blocks. The lamp block's own face differs: that is each game's texture art, not light. Every former `LIGHT_RADIUS` use reads the profile:
   the splat, and `refreshChunksInRadius` through `light_refreshRadius()` (Legacy: 5, as stock; else
   `ceil(R)` capped at `CHUNK_SIZE`, because its 27 probe points sit at ±r per axis and an r of 17
   from a lamp at local 15 lands two chunks over, skipping the neighbour it lit). The mesher samples only a block's own voxel, so a
@@ -60,15 +62,15 @@ exactly that until R.3 and now imports `"../Lighting.h"`.
     `--ring-light-selftest` (it does: the walked light and meshes differ from a re-sweep).
   - **A switch** with a world open is a fresh sweep (`updateLightingBegin`) plus a re-mesh of the whole
     window (`terrain_requestWindowRemesh`), not a `refreshChunksInRadius` per lamp: going New Dawn →
-    Legacy, chunks 5–16 blocks from a lamp would keep meshes baked from light that no longer exists.
+    Legacy, chunks 5–15 blocks from a lamp would keep meshes baked from light that no longer exists.
     `--light-selftest=modes` checks a switch each way equals a fresh load (light hash and night meshes).
   - **Stored per world (LM.2).** `.emod` record 14 `LIGHTING` (`docs/emod-file-format.md`), read at load and written by World Properties › World › *Lamp light* (origin 1). No record = the detector (LM.3): `light_detectMode` gives New Dawn when Settings › World › *Auto-detect lamp light* (`auto_lamp_light`, default on; `EDEN_AUTO_LAMP_LIGHT=0|1` overrides) is on and the world has 16 bands, a `PROVENANCE` record and `PROVENANCE` flag 256 (promoted from 64z) clear, which is what a converted 256z `.eden` (Get Worlds, import, convert-on-play) looks like; everything else (64z, promoted, a world made in Emod, the bundled worlds) is Legacy. A usable record always wins, so the toggle never overrides a player's pick. The first open applies it, shows *"Lamp light: New Dawn, as this world was built. Change it in World Properties."* once, and the next save stores it (origin 0, detector revision 1); toggle off stores nothing. A multiplayer session has no store: it follows Settings › World › *Server lamp light* (`server_lamp_light`, default New Dawn; `EDEN_SERVER_LAMP_LIGHT=0|1` overrides) whatever its height, nothing saved, no toast.
   - **The sphere is precomputed** per radius (`light_buildOffsets`: each (x,z) of the disc in stock's loop
     order with its run of (y, intensity)), the intensity being stock's expression evaluated once, so the
     bytes are stock's. Legacy's `.light` hashes (`--stage1` on a lattice world at 64z and 256z,
     `--light-selftest`, `--ring-light-selftest`) are unchanged from before LM.1.
-  - **Cost (Mac M-series, 2026-11-17, F3 build).** New Dawn writes 17,077 voxels per lamp to Legacy's
-    515. Lamps every 23 blocks, 160+160+32-block walk: per landed column 0.31 → 2.2 ms average (max
+  - **Cost (Mac M-series, 2026-11-17, F3 build).** New Dawn writes 14,147 voxels per lamp to Legacy's
+    515; the times here were taken at R = 16 (17,077 voxels), so they are slightly high. Lamps every 23 blocks, 160+160+32-block walk: per landed column 0.31 → 2.2 ms average (max
     1.5 → ~10). Lamps every 4 blocks (5,184 in the window, an extreme): rebuild 2.3 → 8.3 ms average
     (max 4–5 → 10–15) and the sliced load sweep 22 → 310 ms in all, spread over ~160 frames. Light store
     16–20 MB at New Dawn (5–6 MB Legacy) on the 23-block lattice. The A8X is about 3× slower.

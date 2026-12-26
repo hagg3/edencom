@@ -1868,9 +1868,10 @@ void section_tools() {
 
     BuildTools::render();
     const int labels = GLW::hintLabelsHeld();
+    const long textures = R::texLiveCount();
     for (int i = 0; i < 40; ++i) { press(OUT); BuildTools::render(); }
-    std::snprintf(d, sizeof d, "%d, then %d", labels, GLW::hintLabelsHeld());
-    check(GLW::hintLabelsHeld() == labels, "forty sizes on the box's label keep no texture each", d);
+    std::snprintf(d, sizeof d, "%d labels, %ld textures, then %d, %ld", labels, textures, GLW::hintLabelsHeld(), R::texLiveCount());
+    check(GLW::hintLabelsHeld() == labels && R::texLiveCount() == textures, "forty sizes on the box's label keep no texture each", d);
 
     hud->mode = MODE_PAINT;
     tick(1);

@@ -285,8 +285,9 @@ Responsibilities:
   `BuildTools::available()`. In the mode the tool column, size badge, hotbar, version tag and controller hints are gone, and `BuildTools::render()` draws a
   toolbar along the top (`kSelectBar[]`, or `kPasteBar[]` in the paste step), Undo, Redo, Out, In and *Move box* on the right, and *Corner here* at the bottom. The paste step
   has *Lock* / *Place* instead of the last two, above Jump on touch. A button shows its
-  key's cap or controller picture (`GLW::drawHintButton`). All its rectangles go into one `FillBatch`; text that changes without end (sizes, block names) has a
-  label of its own, since `hintLabel` keeps a texture for every text it is given. `BuildTools::hit()` and `buttonRect()` are the one layout; a touch on it is claimed as `TOUCH_HUD_TOOLS`.
+  key's cap or controller picture (`GLW::drawHintButton`). All its rectangles go into one `FillBatch` and all its words into one
+  `GLW::WordSheet`, a draw each. The sheet is one texture that starts over when full, so its text may change without end (sizes, block names); `hintLabel`
+  keeps a texture for every text it is given. `BuildTools::hit()` and `buttonRect()` are the one layout; a touch on it is claimed as `TOUCH_HUD_TOOLS`.
 - Golden-cube counter, health/damage flash (`flash`, `flashcolor`), underwater tint
   (`underLiquid`), FPS counter, fade-in on load (`fade_out`, `justLoaded`).
 - `worldLoaded()` resets per-world UI state.
@@ -378,6 +379,8 @@ Nine slots per world; the strip and its interaction are the next two sections.
   a slot `handAvailable` refuses is dimmed. Desktop cells carry the live binding of `hotbarN` as a key hint; while a controller is in use the number goes, and a slot with a button of its own shows its picture instead.
 - **Name label** 1.5 s after a selection change (not on the first frame of a world), above (desktop) / below (touch)
   the strip: `Hotbar::label` ("Stone ramp 1", "Sign", "Colour 12", painted adds " (colour N)").
+- **Words on the world** (the name label, the chevrons, the controller hint row) are white on a 60 % black plate:
+  `kText` is the menus' ink for light panels, and white with only a shadow is lost against a bright sky.
 - **Hidden** with F1, camera mode, the pause menu, and under a picker when the picker panel (`rpaintframe`)
   intersects it (always, on the touch top strip).
 
@@ -722,7 +725,8 @@ spot, lifts them out of anything built there since, and starts flying if there i
 A change is saved with the next save of any kind, and is reason enough for an autosave. The list is read again by every warp, so nothing may hold a
 reference into it across one.
 
-`MapTiles` makes the pictures, on the main thread, only while the map is open, for 10 ms a frame checked after every column. North (-z) is up.
+`MapTiles` makes the pictures, on the main thread, only while the map is open, for 10 ms a frame. A surface is made in small steps
+(checksums, saved columns, the cache record, loaded and generated columns, colours) with the clock asked after each, so new work there is a step, not a loop. North (-z) is up.
 - A **tile** is 256 × 256 pixels of 2^level blocks (levels 0–4), a texture; a **surface** is 256 × 256 blocks (`top`, `type`, `paint`), what it is
   built and cached from. At most 24 tiles are held on `mobile_low` (6 MB) and 64 elsewhere, but never fewer than the view needs; closing frees everything.
 - A column's surface comes from the loaded area, else its saved record, else `horizon::Generator`. So edits not yet saved show, and the

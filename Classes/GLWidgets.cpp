@@ -742,15 +742,13 @@ void addHintFrame(FillBatch& to, int code, bool pad, float x, float yMid) {
     const float size = padGlyphSize();
     if (!pad) to.border(CGRectMake(x, yMid - size * 0.5f, hintButtonWidth(code, false), size), u(), rgb(0xffffff, 0.9f));
 }
-void drawHintButton(int code, bool pad, float x, float yMid, Color c, bool framed) {
+void drawHintButton(int code, bool pad, float x, float yMid, Color c) {
     if (!pad) {
         const Label& key = hintLabel(eden_keybind_code_label(code));
         const float w = hintButtonWidth(code, false);
-        if (!framed) {
-            FillBatch frame;
-            addHintFrame(frame, code, pad, x, yMid);
-            frame.flush();
-        }
+        FillBatch frame;
+        addHintFrame(frame, code, pad, x, yMid);
+        frame.flush();
         key.draw(x + (w - key.width()) * 0.5f, yMid + key.height() * 0.5f, kWhite);
         return;
     }
@@ -758,6 +756,99 @@ void drawHintButton(int code, bool pad, float x, float yMid, Color c, bool frame
     if (g >= 0) { Pen::textured(true); drawPadGlyph(g, x, yMid); return; }
     const Label& l = hintLabel(eden_padbind_code_label(code));
     l.drawShadowed(x, yMid + l.height() * 0.5f, c, kHintShade);
+}
+
+// --- WordSheet ---------------------------------------------------------------------------------
+extern "C" void eden_rasterize_text_rgba(const char* text, int width, int height, float fontPx, int align, unsigned char* out);
+static int wordBoxH(float pt) { return potAtLeast((int)std::ceil(pt * uiScale() * 1.6f)); }   // Label::build's m_texH
+static float rasterDensity() { const float d = eden_ui_raster_density(); return d > 0.0f ? d : 1.0f; }
+
+float WordSheet::height() { return osPt(textStyle(TXT_BTN).pt) * textStyle(TXT_BTN).lead; }
+
+const WordSheet::Word& WordSheet::word(const std::string& text) {
+    const TextStyle st = textStyle(TXT_BTN);
+    const float pt = osPt(st.pt), k = uiScale() * rasterDensity(), px = pt * k;   // texels a point, and the letters' size in them
+    if (m_gen != eden_ui_raster_generation() || m_pt != pt) {
+        flush();
+        if (m_tex) R::texDestroy(m_tex);
+        m_tex = 0;
+        m_words.clear();
+        m_gen = eden_ui_raster_generation();
+        m_pt = pt;
+    }
+    const auto it = m_words.find(text);
+    if (it != m_words.end()) return it->second;
+    if (!m_tex) {
+        m_side = 512;
+        while (m_side < 20 * px) m_side *= 2;
+        R::TexDesc d = {};
+        d.w = d.h = m_side;
+        d.format = R::TF_LA88;
+        d.clampS = d.clampT = true;
+        d.label = "words";
+        m_tex = R::texCreate(d, std::vector<uint8_t>((size_t)m_side * m_side * 2, 0).data());
+        m_x = m_y = m_row = 0;
+    }
+    // The raster a Label makes of it, less the empty texels round its ink.
+    const float wide = textWidth(text, pt, st.face);
+    const int W = std::min(m_side, (int)std::ceil(wide * k) + 16), H = (int)lroundf(wordBoxH(pt) * rasterDensity());
+    std::vector<uint8_t> rgba((size_t)W * H * 4, 0);
+    eden_text_raster_set_face(st.face);
+    eden_rasterize_text_rgba(text.c_str(), W, H, px, UITextAlignmentLeft, rgba.data());
+    eden_text_raster_set_face(FACE_BODY);
+    int x0 = W, x1 = 0, y0 = H, y1 = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (rgba[4 * ((size_t)y * W + x) + 3]) { x0 = std::min(x0, x); x1 = std::max(x1, x + 1); y0 = std::min(y0, y); y1 = std::max(y1, y + 1); }
+    Word w = {wide, 0, 0, std::max(0, x1 - x0), std::max(0, y1 - y0), x0, H - y0};
+    if (w.w && w.h) {
+        if (m_x + w.w > m_side) { m_x = 0; m_y += m_row; m_row = 0; }
+        if (m_y + w.h > m_side) {   // full: over again, with what is asked for from now on
+            flush();
+            m_words.clear();
+            m_x = m_y = m_row = 0;
+        }
+        w.x = m_x;
+        w.y = m_y;
+        m_x += w.w + 1;
+        m_row = std::max(m_row, w.h + 1);
+        std::vector<uint8_t> ink((size_t)w.w * w.h * 2);
+        for (int y = 0; y < w.h; ++y)
+            for (int x = 0; x < w.w; ++x) {
+                ink[2 * ((size_t)y * w.w + x)] = 255;
+                ink[2 * ((size_t)y * w.w + x) + 1] = rgba[4 * ((size_t)(y0 + y) * W + x0 + x) + 3];
+            }
+        R::texUpdate(m_tex, w.x, w.y, w.w, w.h, R::TF_LA88, ink.data());
+    }
+    return m_words.emplace(text, w).first->second;
+}
+
+void WordSheet::draw(const std::string& s, float x, float yTop, Color c) {
+    const Word w = word(s);
+    if (g_dbgRec) debugRecordText(s.c_str(), textStyle(TXT_BTN).face, m_pt);
+    if (!w.w || !w.h) return;
+    // Where Label::blit and Texture2D::drawText put it: its box's corner on a device pixel.
+    const float k = uiScale(), d = rasterDensity(), side = (float)m_side;
+    const float left = roundf(x * k * d), bottom = roundf(((yTop - height() * 0.5f) * k - wordBoxH(m_pt) * 0.5f) * d);
+    const float x0 = (left + w.left) / d, x1 = (left + w.left + w.w) / d, y1 = (bottom + w.up) / d, y0 = (bottom + w.up - w.h) / d;
+    const float s0 = w.x / side, s1 = (w.x + w.w) / side, t0 = w.y / side, t1 = (w.y + w.h) / side;
+    const V a = {x0, y0, 0, c.r, c.g, c.b, c.a, s0, t1}, b = {x1, y0, 0, c.r, c.g, c.b, c.a, s1, t1},
+            e = {x0, y1, 0, c.r, c.g, c.b, c.a, s0, t0}, f = {x1, y1, 0, c.r, c.g, c.b, c.a, s1, t0};
+    m_v.insert(m_v.end(), {a, b, e, b, f, e});
+}
+
+void WordSheet::flush() {
+    if (m_v.empty()) return;
+    static const R::VertexFormat fmt = {sizeof(V), {R::A_F32, 3, 0}, {R::A_F32, 4, 12}, {R::A_F32, 2, 28}, {}, {}, {}, {}};
+    R::setState(R::State{R::B_ALPHA, false, false, false, 0.0f, 0.0f});
+    R::Geometry g = {};
+    g.fmt = &fmt; g.vmem = m_v.data(); g.itype = R::I_NONE; g.first = 0; g.count = (int)m_v.size(); g.prim = R::TRIANGLES;
+    R::draw2D(g, m_tex, R::Rgba{1, 1, 1, 1});
+    m_v.clear();
+    if (m_y > m_side * 3 / 4) {   // nearly full: over again between two frames, not in the middle of one
+        m_words.clear();
+        m_x = m_y = m_row = 0;
+    }
 }
 
 static float g_toastLift = 0.0f;

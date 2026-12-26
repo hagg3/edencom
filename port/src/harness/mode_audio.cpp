@@ -107,6 +107,11 @@ static int bench_library() {
     for (size_t i = 0; i < rows.size() && i < 12; ++i)
         std::printf("[eden-audio-bench] biggest {\"file\":\"%s\",\"seconds\":%.1f,\"pcm_bytes\":%lld,\"decode_ms\":%.1f}\n",
                     rows[i].n.c_str(), rows[i].sec, rows[i].bytes, rows[i].ms);
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms > b.ms; });
+    for (size_t i = 0, k = 0; i < rows.size() && k < 40; ++i)   // AUD.3d: what a cache miss can stall the frame on
+        if (rows[i].sec <= 20.0 && ++k)
+            std::printf("[eden-audio-bench] slowest {\"file\":\"%s\",\"seconds\":%.2f,\"pcm_bytes\":%lld,\"decode_ms\":%.2f}\n",
+                        rows[i].n.c_str(), rows[i].sec, rows[i].bytes, rows[i].ms);
     eden_native_audio_set_clip_cap(16ll * 1024 * 1024);
     eden_native_audio_drop_clips();
     std::fflush(stdout);

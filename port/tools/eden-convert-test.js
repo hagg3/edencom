@@ -285,21 +285,29 @@ const legacy = path.join(tmp, 'legacy.eden');
 }
 expectFailure('refuses a 1.x legacy world', ['--to-256', legacy, '-o', path.join(tmp, 'x.eden')], /outside 1\.\.1000/);
 {
-    // EDN.1: a version-6 world from a newer Eden has variable-size records starting with `EC61`.
+    // A version-6 world from a newer Eden: its columns are not fixed-stride. Three uneven columns, 400 slots.
     const v6 = path.join(tmp, 'v6.eden');
-    const b = fs.readFileSync(src64);
-    b.write('EC61', HEADER_SIZE, 'latin1');
+    const offs = [HEADER_SIZE, HEADER_SIZE + 17001, HEADER_SIZE + 40010];
+    const dir = HEADER_SIZE + 55555 + 24000;
+    const b = Buffer.alloc(dir + offs.length * 16);
+    fs.readFileSync(tall).copy(b, 0, 0, HEADER_SIZE);
     b.writeInt32LE(6, H_VERSION);
+    b.writeBigUInt64LE(BigInt(dir), 32);
+    offs.forEach((o, i) => {
+        b.writeInt32LE(10 + i, dir + i * 16);
+        b.writeInt32LE(20, dir + i * 16 + 4);
+        b.writeBigUInt64LE(BigInt(o), dir + i * 16 + 8);
+    });
     fs.writeFileSync(v6, b);
-    expectFailure('refuses a v6 (EC61) world', ['--to-256', v6, '-o', path.join(tmp, 'x.eden')], /newer version of Eden/);
-    expectFailure('refuses a v6 (EC61) world even with --force', ['--to-256', v6, '-o', path.join(tmp, 'x.eden'), '--force'], /newer version of Eden/);
-    // a version-6 stamp on ordinary fixed-stride bytes is still read (no EC61 magic)
+    expectFailure('refuses a v6 world with uneven columns', ['--to-256', v6, '-o', path.join(tmp, 'x.eden')], /newer version of Eden/);
+    expectFailure('refuses a v6 world with uneven columns even with --force', ['--to-256', v6, '-o', path.join(tmp, 'x.eden'), '--force'], /newer version of Eden/);
+    // a version-6 stamp on fixed-stride columns, one of them a short span, is still read
     const b2 = fs.readFileSync(tall);
     b2.writeInt32LE(6, H_VERSION);
     const v6plain = path.join(tmp, 'v6plain.eden');
     fs.writeFileSync(v6plain, b2);
-    try { run(['--to-64', v6plain, '-o', path.join(tmp, 'y.eden'), '--yes']); check('a v6 stamp without EC61 still converts', true); }
-    catch (e) { check('a v6 stamp without EC61 still converts', false, String(e.stderr || e.stdout).trim().split('\n').pop()); }
+    try { run(['--to-64', v6plain, '-o', path.join(tmp, 'y.eden'), '--yes']); check('a v6 stamp on fixed-stride columns still converts', true); }
+    catch (e) { check('a v6 stamp on fixed-stride columns still converts', false, String(e.stderr || e.stdout).trim().split('\n').pop()); }
 }
 const bundled = path.join(__dirname, '..', '..', 'Eden.eden');
 if (fs.existsSync(bundled)) {

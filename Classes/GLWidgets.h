@@ -21,6 +21,7 @@
 #include "UIIcons.h"
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace GLW {
@@ -211,9 +212,28 @@ private:
 const Label& hintLabel(const char* text);   // kept for good, a texture each: for a fixed set of words
 int hintLabelsHeld();
 extern const Color kHintShade;           // the word's shadow
+// Many words (TXT_BTN, one line each) in one draw: their rasters share a texture, draw() queues and flush() draws, with the
+// pixels of a Label each. Words may change without end: when the texture is full it starts over.
+class WordSheet {
+public:
+    float width(const std::string& s) { return word(s).width; }
+    float height();
+    void draw(const std::string& s, float x, float yTop, Color c);   // the left edge and the top, as Label::draw
+    void flush();
+private:
+    struct Word { float width; int x, y, w, h, left, up; };   // its ink in the sheet, and that in its line: from the left, and the top's height over the bottom
+    struct V { float x, y, z, r, g, b, a, s, t; };
+    const Word& word(const std::string& s);
+    unsigned m_tex = 0;
+    int m_side = 0, m_x = 0, m_y = 0, m_row = 0;      // px; where the next word goes, and the height of its row
+    unsigned m_gen = 0;                               // the raster generation and size it was made for
+    float m_pt = 0;
+    std::unordered_map<std::string, Word> m_words;
+    std::vector<V> m_v;
+};
 float hintButtonWidth(int code, bool pad);
-void  drawHintButton(int code, bool pad, float x, float yMid, Color c, bool framed = false);   // c: the name's; a cap is always white
-void  addHintFrame(FillBatch& to, int code, bool pad, float x, float yMid);   // a key's frame, for a batch of them: then `framed`
+void  drawHintButton(int code, bool pad, float x, float yMid, Color c);   // c: the name's; a cap is always white
+void  addHintFrame(FillBatch& to, int code, bool pad, float x, float yMid);   // a key's frame, for a batch of them
 
 // --- Toast (N.5.11) ------------------------------------------------------------------------
 // `.eden-toast`, the in-game one-line message: a dark 85% pill with the 2u grey keyline and white

@@ -34,7 +34,7 @@ namespace emod {
 namespace {
 
 // WorldFileHeader / EntityData field offsets (FileManager.h, Vector.h; docs/eden-file-format.md)
-const size_t H_POS_Y = 8, H_HOME_Y = 20, H_DIR_OFF = 32, H_VERSION = 92, H_HASH = 96, HASH_LEN = 36;
+const size_t H_POS_Y = 8, H_HOME_X = 16, H_HOME_Y = 20, H_HOME_Z = 24, H_DIR_OFF = 32, H_VERSION = 92, H_HASH = 96, HASH_LEN = 36;
 const size_t H_RESERVED = 152;   // reserved[40]; H.4's GENERATOR mirror is its first 36 bytes
 const size_t E_POS_Y = 4, E_TYPE = 28;
 const uint32_t SLOTS_64 = 200, SLOTS_256 = 400;
@@ -110,6 +110,18 @@ bool parse_trailer(const std::vector<uint8_t>& t, std::vector<uint8_t>& pay, std
 
 bool is_magic(const Section& s, const char* m) { return std::memcmp(s.magic, m, 4) == 0; }
 
+// Cuts `at` (record offsets in `pay`) to the `cap` records nearest (hx, hy), horizontally; file order is kept.
+void keep_nearest(const std::vector<uint8_t>& pay, std::vector<size_t>& at, size_t cap, double hx, double hy) {
+    if (!std::isfinite(hx) || !std::isfinite(hy)) hx = hy = 0;
+    auto d2 = [&](size_t o) {
+        const double dx = (int32_t)rd32(&pay[o]) - hx, dy = (int32_t)rd32(&pay[o + 4]) - hy;
+        return dx * dx + dy * dy;
+    };
+    std::stable_sort(at.begin(), at.end(), [&](size_t a, size_t b) { return d2(a) < d2(b); });
+    at.resize(cap);
+    std::sort(at.begin(), at.end());
+}
+
 }  // namespace
 
 const char* export_target_name(int t) {
@@ -154,12 +166,12 @@ std::string ExportReport::json() const {
                "\"columns\":%u,\"creatureSlotsIn\":%u,\"creatureSlotsOut\":%u,\"scanned\":%s,\"blocksAbove63\":%llu,"
                "\"columnsAffected\":%u,\"doorsOrphaned\":%u,\"newBlocksReplaced\":%llu,\"newBlockColumns\":%u,"
                "\"trailerBytesIn\":%u,\"trailerBytesOut\":%u,\"trailerParsed\":%s,\"signsIn\":%u,\"signsOut\":%u,"
-               "\"cmdsIn\":%u,\"cmdsOut\":%u,\"otherIn\":%u,\"otherOut\":%u,\"creaturesDropped\":%u,"
+               "\"signsCut\":%u,\"cmdsIn\":%u,\"cmdsOut\":%u,\"otherIn\":%u,\"otherOut\":%u,\"creaturesDropped\":%u,"
                "\"creaturesRelocated\":%u,\"creaturesOverflow\":%u,\"posClamped\":%s,\"homeClamped\":%s,\"smallBlocks\":%llu,\"lossy\":%s",
                export_target_name(target), bandsIn, bandsOut, versionIn, versionOut, (unsigned long long)bytes, columns,
                creatureSlotsIn, creatureSlotsOut, scanned ? "true" : "false", (unsigned long long)blocksAbove63,
                columnsAffected, doorsOrphaned, (unsigned long long)newBlocksReplaced, newBlockColumns, trailerBytesIn,
-               trailerBytesOut, trailerParsed ? "true" : "false", signsIn, signsOut, cmdsIn, cmdsOut, otherIn, otherOut,
+               trailerBytesOut, trailerParsed ? "true" : "false", signsIn, signsOut, signsCut, cmdsIn, cmdsOut, otherIn, otherOut,
                creaturesDropped, creaturesRelocated, creaturesOverflow, posClamped ? "true" : "false",
                homeClamped ? "true" : "false", (unsigned long long)smallBlocks, lossy() ? "true" : "false") + paletteJson() + "}";
 }
@@ -199,16 +211,21 @@ std::string ExportReport::summary() const {
         add(fmt("%llu mod blocks become their stock fallback (%s%s)", (unsigned long long)paletteReplaced, top.c_str(), more ? ", ..." : ""));
     }
     if (newBlocksReplaced) add(fmt("%llu new-block-type blocks become painted stone", (unsigned long long)newBlocksReplaced));
-    uint32_t sDrop = signsIn - signsOut, cDrop = cmdsIn - cmdsOut;
+    uint32_t sDrop = signsIn - signsOut - signsCut, cDrop = cmdsIn - cmdsOut;
+    if (signsCut) add(fmt("%u signs farthest from home left out (Eden keeps only %u)", signsCut, SIGNS_CAP));
     if (sDrop) add(fmt("%u of %u signs dropped", sDrop, signsIn));
     if (cDrop) add(fmt("%u of %u command blocks dropped", cDrop, cmdsIn));
     if (!trailerParsed && trailerBytesOut < trailerBytesIn) add("signs dropped");
     if (creaturesDropped + creaturesOverflow) add(fmt("%u creatures dropped", creaturesDropped + creaturesOverflow));
     if (posClamped || homeClamped) add("player/home moved below the 64-block ceiling");
-    const std::string sb = smallBlocksSentence();
-    if (s.empty()) return sb.empty() ? "Nothing is lost." : sb;
+    std::string more = smallBlocksSentence();
+    if (signsOut > SIGNS_CAP) {            // an own-format file: written whole, but Eden won't hold them all
+        const std::string w = fmt("This world has %u signs: Eden keeps only %u of them.", signsOut, SIGNS_CAP);
+        more += more.empty() ? w : " " + w;
+    }
+    if (s.empty()) return more.empty() ? "Nothing is lost." : more;
     s[0] = (char)std::toupper((unsigned char)s[0]);
-    return s + "." + (sb.empty() ? "" : " " + sb);
+    return s + "." + (more.empty() ? "" : " " + more);
 }
 
 std::string ExportReport::smallBlocksSentence() const {
@@ -218,6 +235,7 @@ std::string ExportReport::smallBlocksSentence() const {
 }
 
 bool test_keep80 = false;
+bool test_source_shape = false;
 
 int64_t world_small_blocks(const std::string& srcPath) {
     if (!ends_with(srcPath, ".emod")) return 0;
@@ -418,11 +436,12 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
     const int t = opt.target;
     rep_.versionIn = (int32_t)rd32(&header_[H_VERSION]);
     rep_.bandsOut = t == X_OWN ? rep_.bandsIn : (t == X_LEGACY64Z ? 4 : 16);
-    if (t == X_OWN) rep_.versionOut = rep_.versionIn;
-    else if (t == X_LEGACY64Z) rep_.versionOut = rep_.bandsIn == 16 ? 4 : rep_.versionIn;
-    else if (t == X_NEWDAWN256Z) rep_.versionOut = 5;
-    else rep_.versionOut = rep_.bandsIn == 16 ? rep_.versionIn : 5;
-    if (rep_.versionOut == 6) rep_.versionOut = 5;      // never stamp 6: a newer Eden reads it as variable-size records
+    // Eden finds the creature block by the version alone: >= 3 means exactly 400 slots (200 at 64z) right before the
+    // directory, read there and written back there on save, so a shorter block costs the last column its tail. A 256z
+    // file is therefore always 5 + 400 slots, whatever the source carried, and a 64z one >= 3 has 200.
+    const bool sourceShape = test_source_shape && rep_.bandsIn == rep_.bandsOut;
+    if (rep_.bandsOut == 16) rep_.versionOut = sourceShape ? rep_.versionIn : 5;
+    else rep_.versionOut = rep_.bandsIn == 16 ? 4 : rep_.versionIn;
     rep_.columns = (uint32_t)keys_.size();
 
     // ---- K.1-4: the block palette. Stock targets get fallbacks; OWN (and keepPalette) the raw bytes + BPL1.
@@ -445,6 +464,9 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
     std::vector<uint8_t> pay;
     std::vector<Section> secs;
     rep_.trailerParsed = trailer_.empty() || parse_trailer(trailer_, pay, secs);
+    if (!rep_.trailerParsed) secs.clear();       // kept verbatim or dropped whole: nothing in it is counted
+    const bool keepsTrailer = t == X_OWN || t == X_NEWFORMAT256Z;
+    const bool capSigns = t == X_NEWFORMAT256Z || opt.paletteFallbacks;   // shared with other players
     std::set<uint64_t> have;
     if (opt.signs == SIGNS_PRUNE) for (const auto& k : keys_) have.insert(colKey(k.first, k.second));
     std::vector<uint8_t> outPay;
@@ -457,16 +479,20 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
         uint32_t& in = is_magic(s, "SGN1") ? rep_.signsIn : is_magic(s, "CMB1") ? rep_.cmdsIn : rep_.otherIn;
         uint32_t& out = is_magic(s, "SGN1") ? rep_.signsOut : is_magic(s, "CMB1") ? rep_.cmdsOut : rep_.otherOut;
         in += s.count;
-        std::vector<uint8_t> recs;
-        uint32_t kept = 0;
+        std::vector<size_t> at;
         for (uint32_t k = 0; k < s.count; k++) {
-            const uint8_t* r = &pay[s.recs + (size_t)k * s.rs];
+            const size_t o = s.recs + (size_t)k * s.rs;
             if (opt.signs == SIGNS_PRUNE &&
-                !have.count(colKey(floordiv16((int32_t)rd32(r)), floordiv16((int32_t)rd32(r + 4))))) continue;
-            recs.insert(recs.end(), r, r + s.rs);
-            kept++;
+                !have.count(colKey(floordiv16((int32_t)rd32(&pay[o])), floordiv16((int32_t)rd32(&pay[o + 4]))))) continue;
+            at.push_back(o);
         }
-        bool keepsTrailer = t == X_OWN || t == X_NEWFORMAT256Z;
+        if (keepsTrailer && capSigns && is_magic(s, "SGN1") && at.size() > SIGNS_CAP) {
+            rep_.signsCut += (uint32_t)at.size() - SIGNS_CAP;
+            keep_nearest(pay, at, SIGNS_CAP, rdf(&header_[H_HOME_X]), rdf(&header_[H_HOME_Z]));
+        }
+        std::vector<uint8_t> recs;
+        for (size_t o : at) recs.insert(recs.end(), &pay[o], &pay[o] + s.rs);
+        const uint32_t kept = (uint32_t)at.size();
         if (keepsTrailer) out += kept;
         if (!kept) continue;
         uint8_t h[24];
@@ -475,24 +501,18 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
         outPay.insert(outPay.end(), h, h + 24);
         outPay.insert(outPay.end(), recs.begin(), recs.end());
     }
-    if (t == X_LEGACY64Z || t == X_NEWDAWN256Z) {
+    if (!keepsTrailer) {
         trailer_.clear();
-    } else if (opt.signs == SIGNS_PRUNE && rep_.trailerParsed && !secs.empty()) {
-        // Rebuilt only when something was dropped, so "prune" on a world with nothing outside its
-        // columns stays byte-identical.
-        if (rep_.signsOut + rep_.cmdsOut + rep_.otherOut != rep_.signsIn + rep_.cmdsIn + rep_.otherIn) {
-            outPay.resize((outPay.size() + 11) / 12 * 12, 0);
-            trailer_.clear();
-            for (size_t i = 0; i < outPay.size(); i += 12) {
-                static const uint8_t tag[4] = {0xff, 0xff, 0xff, 0xff};
-                trailer_.insert(trailer_.end(), tag, tag + 4);
-                trailer_.insert(trailer_.end(), outPay.begin() + i, outPay.begin() + i + 12);
-            }
+    } else if (rep_.signsOut + rep_.cmdsOut + rep_.otherOut != rep_.signsIn + rep_.cmdsIn + rep_.otherIn) {
+        // Rebuilt only when something was dropped, so a world with nothing to drop stays byte-identical.
+        outPay.resize((outPay.size() + 11) / 12 * 12, 0);
+        trailer_.clear();
+        for (size_t i = 0; i < outPay.size(); i += 12) {
+            static const uint8_t tag[4] = {0xff, 0xff, 0xff, 0xff};
+            trailer_.insert(trailer_.end(), tag, tag + 4);
+            trailer_.insert(trailer_.end(), outPay.begin() + i, outPay.begin() + i + 12);
         }
-    } else {
-        rep_.signsOut = rep_.signsIn; rep_.cmdsOut = rep_.cmdsIn; rep_.otherOut = rep_.otherIn;
     }
-    if (t == X_LEGACY64Z || t == X_NEWDAWN256Z) { rep_.signsOut = rep_.cmdsOut = rep_.otherOut = 0; }
     // K.1-4: BPL1 from the record (OWN / keepPalette), or no BPL1 at all (fallbacks)
     if (writeBpl1 || (subPal_ && !trailer_.empty())) {
         std::vector<uint8_t> nt;
@@ -505,8 +525,10 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
     // ---- creatures
     const uint32_t srcSlots = (uint32_t)(creatures_.size() / EDEN_ENT);
     rep_.creatureSlotsIn = srcSlots;
-    if (rep_.bandsIn == 16 && rep_.bandsOut == 4) {
-        // convertWorldTo64: keep slot positions, drop y >= 64, relocate survivors from slots >= 200
+    const bool cut = rep_.bandsIn == 16 && rep_.bandsOut == 4;
+    const uint32_t wantSlots = rep_.bandsOut == 16 ? SLOTS_256 : rep_.versionOut >= 3 ? SLOTS_64 : srcSlots;
+    if (cut || (srcSlots > wantSlots && !sourceShape)) {
+        // convertWorldTo64: keep slot positions, drop y >= 64 (a cut only), relocate survivors from slots >= 200
         std::vector<uint8_t> out((size_t)SLOTS_64 * EDEN_ENT, 0);
         std::vector<uint32_t> freeSlots;
         for (uint32_t i = 0; i < SLOTS_64; i++) {
@@ -514,7 +536,7 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
             if (i < srcSlots) {
                 std::memcpy(d, &creatures_[(size_t)i * EDEN_ENT], EDEN_ENT);
                 int32_t type = (int32_t)rd32(d + E_TYPE);
-                if (type != -1 && rdf(d + E_POS_Y) >= 64) { wr32(d + E_TYPE, 0xffffffffu); rep_.creaturesDropped++; freeSlots.push_back(i); }
+                if (cut && type != -1 && rdf(d + E_POS_Y) >= 64) { wr32(d + E_TYPE, 0xffffffffu); rep_.creaturesDropped++; freeSlots.push_back(i); }
                 else if (type == -1) freeSlots.push_back(i);
             } else {
                 wr32(d + E_TYPE, 0xffffffffu);
@@ -524,7 +546,7 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
         for (uint32_t i = SLOTS_64; i < srcSlots; i++) {
             const uint8_t* s = &creatures_[(size_t)i * EDEN_ENT];
             if ((int32_t)rd32(s + E_TYPE) == -1) continue;
-            if (rdf(s + E_POS_Y) >= 64) { rep_.creaturesDropped++; continue; }
+            if (cut && rdf(s + E_POS_Y) >= 64) { rep_.creaturesDropped++; continue; }
             if (freeSlots.empty()) { rep_.creaturesOverflow++; continue; }
             uint32_t dst = freeSlots.back();
             freeSlots.pop_back();
@@ -532,10 +554,10 @@ bool EdenExporter::begin(const std::string& srcPath, const ExportOptions& opt) {
             rep_.creaturesRelocated++;
         }
         creatures_.swap(out);
-    } else if (rep_.bandsIn == 4 && rep_.bandsOut == 16 && srcSlots < SLOTS_256) {
-        // eden-convert.js --to-256: the source's slots verbatim, then empty slots out to 400
+    } else if (srcSlots < wantSlots && !sourceShape) {
+        // the source's slots verbatim, then empty ones (eden-convert.js --to-256 does the same)
         size_t was = creatures_.size();
-        creatures_.resize((size_t)SLOTS_256 * EDEN_ENT, 0);
+        creatures_.resize((size_t)wantSlots * EDEN_ENT, 0);
         for (size_t o = was; o < creatures_.size(); o += EDEN_ENT) wr32(&creatures_[o + E_TYPE], 0xffffffffu);
     }
     rep_.creatureSlotsOut = (uint32_t)(creatures_.size() / EDEN_ENT);

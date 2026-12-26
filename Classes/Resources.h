@@ -56,6 +56,7 @@ public:
     // whole set is up. World::loadWorld steps it each frame while a world loads; loadGameAssets finishes whatever is left.
     bool stepGameTextures(float budgetMs);
     bool gameTexturesReady() const;
+    bool stepGameSounds();   // likewise for the few slow-to-decode effects; true once they are cached
     void abandonGameTextures();   // a failed load: free the half-built set
     void unloadGameAssets();
     void update(float etime);
@@ -92,6 +93,7 @@ private:
     std::vector<uint8_t> stockAtlasPx[2];   // K.2-4: decoded atlas.png / atlas2.png (empty until needed)
     std::vector<uint8_t> modAtlasPx[2];     // what the live atlas holds when it is not stock (empty: stock)
     int atlasUploadCount[2] = {0, 0};
+    int gameSndNext = 0;                    // AUD.3d: how many of the slow effects are cached
     int gameTexNext = 0;                    // OPT.F2: how many of the game set are loaded (kGameTexCount: all)
     void unloadGameTextures();
     void loadGameTextures();

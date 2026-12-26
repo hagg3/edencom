@@ -106,7 +106,8 @@ void World::loadWorld(const std::string& nameIn){
     // OPT.F2: the game textures decode and upload a few ms a frame while the world loads (main thread: GL), so the
     // join frame below does not pay the ~36 ms of the whole set. A load that finishes first waits here for the rest.
     const bool texturesUp=Resources::getResources->stepGameTextures(GAME_TEX_FRAME_MS);
-    if(doneLoading==2&&texturesUp)finishLoad();
+    const bool soundsUp=Resources::getResources->stepGameSounds();
+    if(doneLoading==2&&texturesUp&&soundsUp)finishLoad();
 }
 // True once `*name` can be loaded; false while it converts, or when it cannot and the menu stays up.
 bool World::convertBeforeLoad(std::string* name){
@@ -469,7 +470,7 @@ bool World::update(float etime){
          if(!player->dead)
 		effects->update(etime);
         UseAction::update();      // before the scripts it starts; after the player, so its button sits where this frame draws
-        BuildTools::update(etime);   // a tool's edit, before meshing
+        { PassScope ps(P_U_TOOLS); BuildTools::update(etime); }   // a tool's edit, before meshing
         CmdScript::update(etime); //D.4c: command-block scripts edit before this frame's meshing
         ModScript::update(etime); //K.4: mod scripts after the blocks, sharing their WORK_PER_FRAME, before meshing
         MpWorld::update(etime);   //MP.3b step 5c: remote edits after this frame's local ones, before meshing
@@ -550,7 +551,7 @@ void World::renderFrame(bool draw){
          R::mv().pop();
         if(!pexp(EDEN_PEXP_NOEFFECTS)) Precip::render();   // AT.2b: rain, one draw, render-local coordinates
         if(!pexp(EDEN_PEXP_NOEFFECTS)) { Ambient::render(); Ambient::renderHalos(); }   // AT.7: one point batch, render-local coordinates; AT.8: lamp halos
-        if(BuildTools::active()) BuildTools::renderBox();   // likewise render-local
+        if(BuildTools::active()) { PassScope ps(P_R_TOOLBOX); BuildTools::renderBox(); }   // likewise render-local
         pass_end(P_R_EFFECTS);
         pass_begin(P_R_UPSCALE);
         if(far)R::depthRange(0,1);

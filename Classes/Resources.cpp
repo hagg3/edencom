@@ -708,6 +708,7 @@ void Resources::unloadGameAssets(){
     for(int i=0;i<NUM_SOUNDS;i++)
          for(int j=0;j<sfxNumVariations[i];j++)
         audio->unloadEffect(soundFiles[i][j]);
+    gameSndNext=0;
     
     if(CREATURES_ON)
     for(int i=0;i<NUM_CREATURES;i++){
@@ -1219,8 +1220,16 @@ bool Resources::stepGameTextures(float budgetMs){
     }
     return gameTexNext>=kGameTexCount;
 }
+// The effects whose first decode can stall a frame by 16 ms or more on an iPad Air 2 (--audio-bench's
+// `slowest` lines; everything else is far under). Decoded one a loading frame and kept in the cache.
+bool Resources::stepGameSounds(){
+    const char* slow[]={soundFiles[S_FIREWORK_FUSE][0],soundFiles[S_THUNDER][0],soundFiles[S_THUNDER][1],soundFiles[S_THUNDER][2]};
+    const int n=sizeof(slow)/sizeof(slow[0]);
+    if(gameSndNext<n&&playsound)audio->preloadEffect(slow[gameSndNext++]);
+    return gameSndNext>=n||!playsound;
+}
 bool Resources::gameTexturesReady() const{return gameTexNext>=kGameTexCount;}
-void Resources::abandonGameTextures(){unloadGameTextures();}   // a load that failed: free the half-built set
+void Resources::abandonGameTextures(){unloadGameTextures(); gameSndNext=0;}   // a load that failed: free the half-built set
 
 void Resources::loadGameTextures(){
     stepGameTextures(0);

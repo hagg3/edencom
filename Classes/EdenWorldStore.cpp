@@ -2071,6 +2071,22 @@ bool parse_layout(const uint8_t* h, uint64_t size, const std::vector<uint8_t>& r
     return true;
 }
 
+// Are the columns fixed-stride blocks? Each one's distance to the next distinct offset must be a whole number
+// of strides (more than one = dead records), the last one's to the directory a stride plus a creature block.
+// Fewer than half may miss (a short span is one miss). emod.py fixed_stride and eden-convert.js fixedStride
+// are the same rule.
+bool fixed_stride(const Layout& L) {
+    std::vector<uint64_t> o;
+    for (const LCol& c : L.cols) if (o.empty() || c.off != o.back()) o.push_back(c.off);   // cols are in offset order
+    size_t misses = 0;
+    for (size_t i = 0; i < o.size(); i++) {
+        if (i + 1 < o.size()) { misses += (o[i + 1] - o[i]) % L.col != 0; continue; }
+        const uint64_t tail = o[i] <= L.dirOff ? L.dirOff - o[i] : 0;
+        misses += tail < L.col || (tail - L.col) % EDEN_ENT != 0 || (tail - L.col) / EDEN_ENT > EDEN_MAX_SLOTS;
+    }
+    return o.empty() || misses * 2 < o.size();
+}
+
 void provenance_payload(const Layout& L, int64_t mtime, const std::string& name, std::vector<uint8_t>& p) {
     p.clear();
     put32(p, 1);
@@ -2256,18 +2272,10 @@ bool EdenEmodConverter::finish() {
     if (!parse_layout(hdr_, pos_, dir_, L)) return fail(E_LAYOUT, "creature block would start inside the header");
     bands_ = L.bands;                                   // the detected height, from here on
     col_ = L.col;
-    if ((int32_t)rd32(hdr_ + 92) == 6) {
-        // Newer Eden stamps version 6 on worlds whose columns are variable-size records that start with
-        // the magic `EC61` (84-byte header, CRC, per-chunk payload). Read as fixed-stride blocks they
-        // would convert to garbage, so refuse before anything is written.
-        std::vector<uint8_t> magic;
-        for (const LCol& c : L.cols) {
-            if (c.off < EDEN_HEADER || c.span < 4) continue;
-            if (!readSource(c.off, 4, magic)) return fail(E_IO, "cannot read the spill back");
-            if (magic.size() >= 4 && std::memcmp(magic.data(), "EC61", 4) == 0)
-                return fail(E_V6, "this world was saved by a newer version of Eden (variable-size column records) that Emod does not open. Share it from Eden instead.");
-        }
-    }
+    // A newer Eden stamps version 6 on worlds whose columns are not fixed-stride blocks. Read as blocks they
+    // would convert to garbage, so refuse before anything is written.
+    if (L.version == 6 && !fixed_stride(L))
+        return fail(E_V6, "this world was saved by a newer version of Eden that Emod does not open. Share it from Eden instead.");
     std::vector<uint8_t> creatures, data, rec, payload, enc;
     if (!readSource(L.blockEnd, (uint64_t)EDEN_ENT * L.slots, creatures) || creatures.size() != (size_t)EDEN_ENT * L.slots)
         return fail(E_IO, "cannot read the creature block back from the spill");
@@ -2280,8 +2288,8 @@ bool EdenEmodConverter::finish() {
     const uint64_t outCol = (uint64_t)outBands * BAND;
     uint8_t hdrOut[EDEN_HEADER];
     std::memcpy(hdrOut, hdr_, EDEN_HEADER);
-    // A version 6 stamp over fixed-stride columns (the EC61 case was refused above) is the same layout as 5:
-    // store 5, so no Emod output carries a stamp that a newer Eden would read as variable-size records.
+    // A version 6 stamp over fixed-stride columns (anything else was refused above) is the same layout as 5:
+    // store 5, so no Emod output carries a stamp that a newer Eden would read differently.
     if ((int32_t)rd32(hdrOut + 92) == 6) wr32(hdrOut + 92, 5);
     if (up) {
         int32_t v = (int32_t)rd32(hdrOut + 92);

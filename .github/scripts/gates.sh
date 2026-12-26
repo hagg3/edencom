@@ -260,6 +260,8 @@ pmutant "emod-stripalways" all 'Include is the source byte for byte' $B --emod-s
 pmutant "emod-smallnewest" all 'compaction keeps every column.s hosts' $B --emod-selftest --emod-quick --emod-mutate=smallnewest --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
 # MB.1: hosts written without the small-blocks flag compaction (the reader drops them) must FAIL.
 pmutant "emod-smallnoflag" all 'the small-blocks flag compaction sets bit 1' $B --emod-selftest --emod-quick --emod-mutate=smallnoflag --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
+# An export that keeps the source's version and creature slots (Eden then reads and overwrites column bytes) must FAIL.
+pmutant "export-sourceshape" all 'Eden finds exactly the source.s creatures' $B --emod-selftest --emod-quick --export-mutate=sourceshape --emod-fixtures=../port/tools/fixtures/emod --emod-work=@DOCS@
 # MB.2/MB.3: small-block hosts in the engine, every `.eden` output writing them as air, and their meshing
 # (port/src/harness/mode_smallblocks.cpp).
 pgate "smallblocks selftest" every $B --smallblocks-selftest --emod-fixtures=../port/tools/fixtures/emod --docs=@DOCS@

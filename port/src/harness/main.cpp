@@ -398,7 +398,8 @@
 //                        --emod-mutate=dropunknown (compaction drops reserved types again, C-4) or =stripalways (K.6-5b: the Include copy strips record 13)
 //                        or =createover (FX-3: a new world is created over an existing one) or =norenameretry
 //                        (FX-9: a failed first-commit rename closes the store) or =smallnewest (MB.1: compaction keeps
-//                        only the newest SMALL_BLOCKS) or =smallnoflag (MB.1: hosts without the flag compaction) must FAIL it.
+//                        only the newest SMALL_BLOCKS) or =smallnoflag (MB.1: hosts without the flag compaction) must FAIL it,
+//                        and so must --export-mutate=sourceshape (a same-height export keeps the source's version and creature slots).
 //   --export=SRC         Stage S / S.5(b): export a world (`.emod` or `.eden`) with --export-out=PATH,
 //                        --export-target=own|Legacy64z|NewDawn256z|NewFormat256z, --export-signs=keep|prune,
 //                        --export-gz, --export-dry (pre-flight only). Prints `export-report {json}`.
@@ -429,7 +430,7 @@
 //                        New Dawn at radius 18, one past the cap. Each must FAIL the ring-light gate
 //                        (wrap: --light-selftest's window-edge step).
 //   --lamp-light=legacy|newdawn  LM.1: the lamp light profile for this run (Lighting.h; default Legacy).
-//   --lamp-radius=R      LM.1: New Dawn's radius (default 16), clamped to [1,17].
+//   --lamp-radius=R      LM.1: New Dawn's radius (default 15), clamped to [1,17].
 //   --docs=DIR           the save directory. WORKS AS OF STAGE 2 — through Stage 1 it was inert,
 //                        because Classes/FileManager.cpp asked real Foundation for
 //                        NSSearchPathForDirectoriesInDomains(NSDocumentDirectory) and the
@@ -1335,11 +1336,13 @@ static int eden_main_after_args(int argc, char** argv) {
         else if (!std::strcmp(g_opt.mode, "props-selftest")) rc = run_props_selftest();
         else if (!std::strcmp(g_opt.mode, "creature-selftest")) rc = eden_creature_selftest_run(eden_platform_bundle_root());
         else if (!std::strcmp(g_opt.mode, "emod-selftest"))
-            rc = !mutation_known("eden-emod", "--emod-mutate", g_opt.emodMutate, {"dropunknown", "stripalways", "createover", "norenameretry", "smallnewest", "smallnoflag"}) ? 2 :
+            rc = !mutation_known("eden-emod", "--emod-mutate", g_opt.emodMutate, {"dropunknown", "stripalways", "createover", "norenameretry", "smallnewest", "smallnoflag"}) ||
+                 !mutation_known("eden-emod", "--export-mutate", g_opt.exportMutate, {"sourceshape"}) ? 2 :
                  eden_emod_selftest_run(g_opt.emodFixtures.c_str(), g_opt.emodWork.c_str(),
                                         (g_opt.emodQuick ? 1 : 0) | (g_opt.emodMutate == "dropunknown" ? 2 : 0) | (g_opt.emodMutate == "stripalways" ? 4 : 0) |
                                         (g_opt.emodMutate == "createover" ? 8 : 0) | (g_opt.emodMutate == "norenameretry" ? 16 : 0) |
-                                        (g_opt.emodMutate == "smallnewest" ? 32 : 0) | (g_opt.emodMutate == "smallnoflag" ? 64 : 0),
+                                        (g_opt.emodMutate == "smallnewest" ? 32 : 0) | (g_opt.emodMutate == "smallnoflag" ? 64 : 0) |
+                                        (g_opt.exportMutate == "sourceshape" ? 128 : 0),
                                         g_opt.emodFile.c_str(), g_opt.emodRef.c_str());
         else if (!std::strcmp(g_opt.mode, "recolor-selftest")) rc = run_recolor_selftest();
         else if (!std::strcmp(g_opt.mode, "display-selftest")) rc = run_display_selftest();

@@ -634,6 +634,24 @@ int run_audio_selftest() {
         }
     }
 
+    // AUD.3d: the world load cached the slow-to-decode effects, and the LRU never takes them.
+    if (World::getWorld && World::getWorld->player) {
+        auto decodes = [] {
+            char st[512];
+            eden_native_audio_stats(st, sizeof st);
+            const char* k = std::strstr(st, "\"decodes\":");
+            return k ? std::atoi(k + 10) : -1;
+        };
+        eden_native_audio_set_clip_cap(0);
+        const int before = decodes();
+        for (const char* f : {"firework_fuse.mp3", "thunder_01.mp3", "thunder_02.mp3", "thunder_03.mp3"})
+            eden_native_audio_probe(f, nullptr, nullptr, nullptr);
+        const int after = decodes();
+        std::snprintf(detail, sizeof(detail), "%d new decode(s) with the cache capped at 0", after - before);
+        check(before >= 0 && after == before, "the slow effects were warmed by the world load and are kept", detail);
+        eden_native_audio_set_clip_cap(16ll * 1024 * 1024);
+    }
+
     // AUD.3c: one layer, one channel. Lava two blocks away plays on its own channel (2) and never cuts
     // the bed (channel 1); stock 2.1 played every layer on one channel, so lava replaced the bed.
     {

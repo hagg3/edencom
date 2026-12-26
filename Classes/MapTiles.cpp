@@ -107,13 +107,15 @@ struct Surface {
     void set(size_t i, Cell c) { raw[i] = c.top; raw[PLANE + i] = c.type; raw[2 * PLANE + i] = c.paint; }
 };
 
+enum Step { SUMS, READ, KEEP, FILL, COLOUR, READY };   // tag it; its saved columns; into the cache; the rest of it; its colours
 struct Job {   // the surface being built, kept between frames
     bool on = false;
     int x = 0, z = 0;                    // in surfaces
     bool saved[COLUMNS * COLUMNS];
-    int next = 0;                        // the first column still to be read
+    Step step = SUMS;
+    int next = 0;                        // the step's first column still to be done
     uint64_t tag = 0;
-    bool fromCache = false;
+    void go(Step s) { step = s; next = 0; }
 };
 
 struct Held {
@@ -201,18 +203,9 @@ void start(int sx, int sz, bool any) {
     j.on = true;
     j.x = sx;
     j.z = sz;
-    j.next = any ? 0 : COLUMNS * COLUMNS;
-    j.fromCache = false;
     j.tag = 14695981039346656037ull;
-    for (int i = 0; any && i < COLUMNS * COLUMNS; ++i) {
-        const uint32_t v = j.saved[i] ? fm()->savedColumnCrc(sx * COLUMNS + i % COLUMNS, sz * COLUMNS + i / COLUMNS) : 0;
-        j.tag = ((j.tag ^ v) * 1099511628211ull ^ (uint64_t)j.saved[i]) * 1099511628211ull;
-    }
-    if (any && S->cache.read(sx, sz, j.tag, &S->work.raw)) {
-        j.fromCache = true;
-        j.next = COLUMNS * COLUMNS;
-        ++S->stats.fromCache;
-    } else std::fill(S->work.raw.begin(), S->work.raw.end(), 0);
+    j.go(any ? SUMS : FILL);
+    if (!any) std::fill(S->work.raw.begin(), S->work.raw.end(), 0);
 }
 
 void putColumn(int i, const uint8_t* column) {
@@ -222,43 +215,24 @@ void putColumn(int i, const uint8_t* column) {
             S->work.set((size_t)(z0 + z) * PIXELS + x0 + x, horizon::surfaceOf(column, CHUNKS_PER_COLUMN, x, z));
 }
 
-// The job's columns until the deadline, a column at least. True when they are all in.
-bool readColumns(double deadline) {
-    Job& j = S->job;
-    if (j.next == COLUMNS * COLUMNS) return true;
-    while (j.next < COLUMNS * COLUMNS) {
-        const int i = j.next++;
-        if (!j.saved[i]) continue;
-        putColumn(i, fm()->readSavedColumn(j.x * COLUMNS + i % COLUMNS, j.z * COLUMNS + i / COLUMNS));
-        ++S->stats.columns;
-        if (g_clock() >= deadline) break;
-    }
-    if (j.next < COLUMNS * COLUMNS) return false;
-    S->cache.write(j.x, j.z, j.tag, S->work.raw);
-    ++S->stats.built;
-    return true;
-}
-
-// The saved surface is in: the rest of it, and what is loaded over it.
-void complete() {
+// What is not saved, and what is loaded over what is.
+void fillColumn(int i) {
     const Job& j = S->job;
-    for (int i = 0; i < COLUMNS * COLUMNS; ++i) {
-        const int cx = j.x * COLUMNS + i % COLUMNS, cz = j.z * COLUMNS + i / COLUMNS;
-        const bool loaded = resident(cx, cz);
-        S->coarse[i] = !loaded && !j.saved[i];
-        if (loaded) putColumn(i, residentColumn(cx, cz));
-        if (!S->coarse[i]) continue;
-        const horizon::ColumnCells c = S->gen.column(cx, cz);
-        for (int z = 0; z < CHUNK_SIZE; ++z)
-            for (int x = 0; x < CHUNK_SIZE; ++x)
-                S->work.set((size_t)(i / COLUMNS * CHUNK_SIZE + z) * PIXELS + i % COLUMNS * CHUNK_SIZE + x,
-                            c.c[z / horizon::kCellBlocks * horizon::kColumnCells + x / horizon::kCellBlocks]);
-    }
+    const int cx = j.x * COLUMNS + i % COLUMNS, cz = j.z * COLUMNS + i / COLUMNS;
+    const bool loaded = resident(cx, cz);
+    S->coarse[i] = !loaded && !j.saved[i];
+    if (loaded) { putColumn(i, residentColumn(cx, cz)); ++S->stats.loaded; }
+    if (!S->coarse[i]) return;
+    const horizon::ColumnCells c = S->gen.column(cx, cz);
+    for (int z = 0; z < CHUNK_SIZE; ++z)
+        for (int x = 0; x < CHUNK_SIZE; ++x)
+            S->work.set((size_t)(i / COLUMNS * CHUNK_SIZE + z) * PIXELS + i % COLUMNS * CHUNK_SIZE + x,
+                        c.c[z / horizon::kCellBlocks * horizon::kColumnCells + x / horizon::kCellBlocks]);
 }
 
-void colourWork() {
+void colourRow(int row) {   // of columns
     const Surface& w = S->work;
-    for (int z = 0; z < PIXELS; ++z)
+    for (int z = row * CHUNK_SIZE; z < (row + 1) * CHUNK_SIZE; ++z)
         for (int x = 0; x < PIXELS; ++x) {
             const size_t i = (size_t)z * PIXELS + x;
             const int cell = S->coarse[z / CHUNK_SIZE * COLUMNS + x / CHUNK_SIZE] ? horizon::kCellBlocks : 1;   // a cell slopes as one
@@ -266,6 +240,50 @@ void colourWork() {
             const uint32_t v = colourOf(w.at(i), x > in ? w.raw[i - in - 1] : 0, z > down ? w.raw[i - (size_t)(down + 1) * PIXELS] : 0, cell);
             std::memcpy(&S->rgba[4 * i], &v, 4);
         }
+}
+
+// The least of the job that can be done at once: a column, a row of them, or the cache's record.
+void advance() {
+    const int all = COLUMNS * COLUMNS;
+    Job& j = S->job;
+    switch (j.step) {
+    case SUMS:
+        for (int end = j.next + COLUMNS; j.next < end; ++j.next) {
+            const int i = j.next;
+            const uint32_t v = j.saved[i] ? fm()->savedColumnCrc(j.x * COLUMNS + i % COLUMNS, j.z * COLUMNS + i / COLUMNS) : 0;
+            j.tag = ((j.tag ^ v) * 1099511628211ull ^ (uint64_t)j.saved[i]) * 1099511628211ull;
+        }
+        if (j.next < all) return;
+        if (S->cache.read(j.x, j.z, j.tag, &S->work.raw)) {
+            ++S->stats.fromCache;
+            j.go(FILL);
+        } else {
+            std::fill(S->work.raw.begin(), S->work.raw.end(), 0);
+            j.go(READ);
+        }
+        return;
+    case READ:
+        while (j.next < all && !j.saved[j.next]) ++j.next;
+        if (j.next == all) { j.go(KEEP); return; }
+        putColumn(j.next, fm()->readSavedColumn(j.x * COLUMNS + j.next % COLUMNS, j.z * COLUMNS + j.next / COLUMNS));
+        ++j.next;
+        ++S->stats.columns;
+        return;
+    case KEEP:
+        S->cache.write(j.x, j.z, j.tag, S->work.raw);
+        ++S->stats.built;
+        j.go(FILL);
+        return;
+    case FILL:
+        fillColumn(j.next++);
+        if (j.next == all) j.go(COLOUR);
+        return;
+    case COLOUR:
+        colourRow(j.next++);
+        if (j.next == COLUMNS) j.go(READY);
+        return;
+    case READY: return;
+    }
 }
 
 // The coloured surface into its place in a tile, each pixel the average of its blocks.
@@ -348,11 +366,11 @@ int nearestMissing(const Held& t, double x, double z) {
     return best;
 }
 
-// One surface of the tile, or part of it if time runs out.
+// One surface of the tile, or part of it: the clock is asked after every step of one.
 void work(Held& t, double x, double z, double deadline) {
     const int n = 1 << t.level;
     Job& j = S->job;
-    // A job that is not this tile's was left by a view since gone: finished first, its columns are read already.
+    // A job that is not this tile's was left by a view since gone: it goes on as far as the cache, its columns are read already.
     int i = nearestMissing(t, x, z);
     if (!j.on) {
         const int sx = t.x * n + i % n, sz = t.z * n + i / n;
@@ -362,13 +380,17 @@ void work(Held& t, double x, double z, double deadline) {
         if (!j.on) generateInto(t, i % n, i / n);
     }
     if (j.on) {
-        if (!readColumns(deadline)) return;
+        const int in = (j.z - t.z * n) * n + j.x - t.x * n;
+        const bool ours = floorDiv(j.x, n) == t.x && floorDiv(j.z, n) == t.z && !t.in[(size_t)in];
+        while (j.step != READY) {
+            if (!ours && j.step >= FILL) { j.on = false; return; }
+            advance();
+            if (j.step != READY && g_clock() >= deadline) return;
+        }
         j.on = false;
-        if (floorDiv(j.x, n) != t.x || floorDiv(j.z, n) != t.z || t.in[(size_t)((j.z - t.z * n) * n + j.x - t.x * n)]) return;
-        i = (j.z - t.z * n) * n + j.x - t.x * n;
+        if (!ours) return;
+        i = in;
         if (t.px.empty()) t.px.assign(4 * PLANE, 0);
-        complete();
-        colourWork();
         shrinkInto(t, i % n, i / n);
     }
     t.in[(size_t)i] = 1;
@@ -430,10 +452,10 @@ bool update(int level, const Rect& view, double ms) {
     size_t done = 0;
     while (done < todo.size()) {
         work(*todo[done], x, z, deadline);
-        if (!todo[done]->todo) ++done;
+        if (!todo[done]->todo) upload(*todo[done++]);
         if (g_clock() >= deadline) break;
     }
-    for (Held* t : todo) if (t->dirty) upload(*t);
+    if (done < todo.size() && todo[done]->dirty) upload(*todo[done]);
     trim();
     S->stats.held = (int)S->held.size();
     return done == todo.size();

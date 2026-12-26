@@ -120,6 +120,8 @@ One action on every input (key E, controller X, both rebindable; a round button 
 The building tools' hand, `MODE_SELECT` (Settings › Experiments › *Building tools*, `build_tools`, off by default; single-player only): two
 corners make a box of blocks, its sides are nudged, and a tool acts on it: Copy, Cut, Paste, Stack, Fill, Replace, Repaint, Clear, Undo and Redo, or it is saved as a prefab. What a tool writes goes
 through `RegionUndo` ([world-and-terrain.md](world-and-terrain.md) "Undo for boxes").
+- **Files:** `BuildTools.cpp` is the mode and its tools, `BuildButtons.cpp` the buttons and their layout, `BuildBox.cpp` the box and the preview's copies in the
+  world. The last two read the tools' state (`BuildToolsState.h`) and do not write it.
 - **Every input ends in the same few calls:** `press(action)`, `hold(action, down, source)`, `moveFocus` / `pressFocus` (controller) and `tap`.
   They do nothing while dead or under the pause menu, a dialog or the Console. A corner and a nudge act at once; what edits the world is queued and runs in
   `BuildTools::update()`, in `World::update` after *Use* and before the command blocks and the frame's meshing.
