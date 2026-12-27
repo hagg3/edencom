@@ -31,7 +31,7 @@ extern float SCREEN_HEIGHT;
 // read-only row with right-aligned text; the rest are New World's controls.
 static const NWOption kLamp[]={ { "Legacy", LIGHT_MODE_LEGACY }, { "New Dawn", LIGHT_MODE_NEWDAWN } };   // LM.2: Lamp light
 
-enum { WPK_PHOTO=0, WPK_TEXT=1, WPK_VALUE=2, WPK_CHOICE=3, WPK_SLIDER=4, WPK_TOGGLE=5 };
+enum { WPK_PHOTO=0, WPK_TEXT=1, WPK_VALUE=2, WPK_CHOICE=3, WPK_SLIDER=4, WPK_TOGGLE=5, WPK_BUTTON=6 };
 
 static const int usage_id=TOUCH_PROPS;
 static const int kNameBytes=48; // New World's name rule (NewWorldMenu.cpp kRows "name")
@@ -201,6 +201,8 @@ void WorldPropertiesMenu::buildRows(){
     if(p.originalBytes>0)
         addRow(TAB_WORLD,WPK_VALUE,"original","Original kept","",
                wp_bytes(p.originalBytes).c_str());
+    if(p.kind==WP_KIND_EMOD)
+        addRow(TAB_WORLD,WPK_BUTTON,"plain","Plain copy","For other Eden tools: no mod or small blocks","Save plain copy...");
 
     // ---- Terrain
     if(p.kind!=WP_KIND_EMOD){
@@ -396,6 +398,44 @@ void WorldPropertiesMenu::confirmCb(int chosen){
     if(chosen==0&&s&&s->m_open) s->commit();
 }
 
+void WorldPropertiesMenu::plainCb(int chosen){
+    WorldPropertiesMenu* s=s_confirming;
+    s_confirming=NULL;
+    if(chosen==0&&s&&s->m_open) s->savePlain();
+}
+
+void WorldPropertiesMenu::askPlainCopy(){
+    if(GLDialog::active()) return;
+    blurFields();
+    static const char* const kOk[]={"OK"};
+    if(saveEnabled()){   // the copy is made from the saved world, and closing would drop the edits
+        GLDialog::show("Save your changes first",NULL,kOk,1,NULL);
+        return;
+    }
+    static const char* const kButtons[]={"Save copy","Cancel"};
+    s_confirming=this;
+    GLDialog::show("Save a plain copy?",
+                   "This makes a second world in which mod blocks and small blocks are empty space, "
+                   "so other Eden tools can read it. This world isn't changed.",
+                   kButtons,2,plainCb);
+}
+
+void WorldPropertiesMenu::savePlain(){
+    std::string why;
+    if(World::getWorld->fm->savePlainCopy(m_fileName,&why).empty()){
+        static const char* const kOk[]={"OK"};
+        GLDialog::show("Couldn't save the plain copy",why.c_str(),kOk,1,NULL);
+        return;
+    }
+    Menu* menu=World::getWorld->menu;
+    close();
+    m_node=NULL;   // the rescan frees the list's nodes
+    if(menu){
+        menu->loadWorlds();
+        menu->sbar->setStatus("Plain copy saved",2);
+    }
+}
+
 void WorldPropertiesMenu::save(){
     if(!saveEnabled()) return;
     blurFields();
@@ -475,6 +515,10 @@ void WorldPropertiesMenu::buildList(){
             row.choice=c;
             break;
         }
+        case WPK_BUTTON:
+            row.kind=GLW::RowList::BUTTON;
+            row.text=R.value;
+            break;
         case WPK_SLIDER:
             row.kind=GLW::RowList::SLIDER;
             row.min=0; row.max=(float)(R.nOpts-1); row.step=1;
@@ -560,7 +604,10 @@ void WorldPropertiesMenu::update(float etime){
     m_rl.update(etime);
     {
         int k; RowList::Event ev;
-        while(m_rl.takeChange(&k,&ev)) if(ev==RowList::EV_COMMIT){ save(); return; }
+        while(m_rl.takeChange(&k,&ev)){
+            if(ev==RowList::EV_COMMIT){ save(); return; }
+            if(ev==RowList::EV_ACTIVATE&&k==rowOf("plain")){ askPlainCopy(); return; }
+        }
     }
     if(float wheel=eden_ui_take_scroll()) m_rl.scrollBy(-wheel);
 
@@ -670,6 +717,7 @@ CGRect WorldPropertiesMenu::controlRect(const char* which){
     if(!std::strcmp(which,"save")) return m_save.rect();
     if(!std::strcmp(which,"photo")) return m_photoRect;
     CGRect r=CGRectMake(0,0,0,0);
+    if(!std::strcmp(which,"plain")&&reveal(rowOf("plain"))) m_rl.controlRect(rowOf("plain"),&r);
     if(!std::strcmp(which,"name")&&rowVisible("name")&&m_rows[rowOf("name")].kind==WPK_TEXT) m_rl.controlRect(rowOf("name"),&r);
     return r;
 }

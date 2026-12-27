@@ -4,6 +4,21 @@
 - **Building tools (experiment):** pick two corners, stretch or move the box, then copy, cut, clear, fill or repaint everything in it, replace one block with another, or stack copies of it in a row with a gap of your choosing, all with undo and redo. A copy shows a preview where you look: tap to lock it, nudge, rotate or flip it, then place it as often as you like, in other worlds too. Save a box as a prefab to keep it: *Prefabs* lists them with a picture, and opens `.epfab` files from VuencEdit. Turn on *Building tools* in Settings > Experiments, then use the cube under the gear, key G, or the controller's tool wheel. Single-player only for now.
 - **Map (experiment):** see your whole world from above, drag and zoom it, and tap a spot to teleport there. Turn on Building tools in Settings > Experiments, then press M or choose Map in the pause menu. Single-player only.
 - **Saved places (experiment):** on the map, choose *Places* to save where you stand under a name, or tap a spot and save that. Going back puts you on the exact spot with the same view. Places are kept in the world's file, so they come along when you copy it to another device.
+- **Save a plain copy:** *Properties > Save plain copy* makes a second world, "<name> (plain)", with mod blocks and small blocks left out (they become empty space), for other Eden tools such as VuencEdit that can't read them. The original world isn't changed.
+
+## Command blocks
+- **Scripts now act as they do in Eden:** a world shared either way keeps its machines working. Old Emod scripts may need a look at these:
+  - **Time:** `time` counts from dawn, so 0.25 is noon, 0.5 dusk and 0.75 midnight (it was 0.5 for noon). `night` is now the middle of the night, not sunset. The console's `time` changed too; the *Time of day* setting and mods did not.
+  - **Overlapping runs:** pressing or triggering a block that is still running starts it again beside the first run, up to 32 at once.
+  - **`run`** starts the other block when your script next waits or ends, not in the middle of it.
+  - **`if A; if B; ...`** no longer means "A and B": each `if` or `unless` guards only the one statement after it.
+  - **`sound`** uses Eden's numbers. 0 to 52 are unchanged and 86 is thunder; Eden sounds Emod doesn't have are silent.
+  - **Triggers:** `@near` and `@timer` work without a number (3 blocks, 5 seconds). A timer fires at most twice a second, and `@near` reaches up to 64 blocks.
+- **Numbers and variables in scripts:** start a value with `$` to work it out: `set 0 $n 0 glass`, `say you have $gold cubes`, `$rand(1,6)`. `let score score + 10` sets a variable that every command block in the world can read. Scripts can also read your position, health, the time, the weather and any nearby block. In `say`, a word starting with `$` is now worked out too, so `$5` shows as 5.
+- **Blocks and loops in scripts:** `if gold>=5; say Rich!; else; say Poor; end` runs several statements on one condition, `repeat 10; ...; end` runs them ten times, and `while n<5; ...; end` keeps going as long as it holds. `stop` ends a script early.
+- **Runaway scripts can't freeze the game:** a script that never waits is spread over many frames, and one that runs far too long, changes more than 20,000 blocks, or sets off more than 20 explosions, 50 fires or 10 creatures in one run is stopped with a message. A very big machine that did all that in one run needs splitting up.
+- **More block names:** Eden's own names such as `voidstone`, `skypillar`, `jungle`, `futuretech` and `log` work in scripts and the console.
+- **New words:** `clone` copies a box of blocks somewhere else, `weather` holds rain, storms, snow or mist until `weather auto`, `lightning` strikes with thunder, and `press` is another way to say `run`. Weather and lightning need *Settings > Gameplay > Weather* on. Mods get `eden.clone` and `eden.lightning`.
 
 ## Fixes
 - **Lamp light matches Eden:** in worlds with *New Dawn* lamp light, a lamp now reaches 15 blocks, the same as in the current Eden, instead of 16. Colours already matched.

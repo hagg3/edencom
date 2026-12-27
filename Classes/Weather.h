@@ -60,6 +60,15 @@ namespace Weather {
     State state();
 
     // ---- the state, and the verbs AT.1c wires to the console / World Properties / Lua -------------
+    // CS2.4: a command script's `weather`: that sky until unpin(). Runtime only: the schedule (its lock included)
+    // stands still under it and is what a save writes. set(), reset() and load() end it. mist: the valley mist and
+    // its nearer fog, whatever the time of day.
+    void pin(Kind k, bool snow, bool mist);
+    void unpin();
+    bool pinnedMist();
+    // CS2.4: a script's lightning, `distance` blocks off: a flash (none within a second of the last) and thunder.
+    void strike(float distance);
+
     Kind kind();               // the current spell's target
     float intensity();         // eased; 0 clear .. 1 a full storm
     float secondsLeft();

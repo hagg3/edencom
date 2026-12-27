@@ -55,6 +55,7 @@ reverse-engineering: start with the overview, then jump to your subsystem.
 - [emod-file-format.md](emod-file-format.md) — **normative spec** of the `.emod` container
   (this fork's append-only, per-column-compressed world file; Stage S). Played by the engine since
   S.4 (S.8: the only world format; `.eden` is import/convert/export only); reference tool `port/tools/emod.py`.
+- [command-blocks.md](command-blocks.md) — writing command-block scripts (for players)
 - [save-load.md](save-load.md) — FileManager pipeline, `.emod` saves, autosave triggers,
   `.eden` import/convert/export.
 

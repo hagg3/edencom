@@ -51,6 +51,8 @@ float g_thunderIn[MAX_THUNDER];
 int g_thunderVar[MAX_THUNDER];
 int g_thunderN=0;
 int g_strikes=0,g_lastVar=-1,g_played=0;
+const float FLASH_GAP=1.0f;         // between flashes, however fast a script asks
+float g_sinceFlash=FLASH_GAP;
 uint64_t g_lrng=0x4C49474854ull;    // "LIGHT"
 void (*g_thunderHook)(int)=NULL;
 double lrand(){
@@ -81,6 +83,11 @@ int g_lastKind=-1;            // AT.1c: for the Lua `weather` event; -1 = adopt 
 bool g_seeded=false;          // false after reset(): the first active update seeds from LEVEL_SEED
 State g_s={CLEAR,0,0.0f,1.0f,0,0};
 State g_saved=g_s;            // what the file holds (or, with no record, the freshly seeded state)
+bool g_pinned=false;          // CS2.4: g_s is a script's sky; g_under is the schedule's, held still
+State g_under=g_s;
+bool g_pinMist=false;
+float g_mist=0.0f;            // the pinned mist, easing as the intensity does
+State& schedule(){return g_pinned?g_under:g_s;}
 int g_forced=-1;              // the --weather= kind applied (1..5), so it is applied once per change
 float g_snowline=0.75f;
 float g_mistHeight=0.40f;   // AT.5: the valley mist's top, a fraction of T_HEIGHT (cvar weather.mistheight)
@@ -135,6 +142,8 @@ void nextSpell(){
     g_s.spells++;
 }
 
+void clearPin(){g_pinned=false;g_pinMist=false;g_mist=0.0f;}
+
 void seed(uint32_t levelSeed){
     g_s.kind=CLEAR;
     g_s.flags=0;
@@ -148,6 +157,15 @@ void seed(uint32_t levelSeed){
 
 float cover(){float c=g_s.intensity/kTarget[OVERCAST];return c>1?1:c<0?0:c;}
 float heavy(){float h=(g_s.intensity-kTarget[OVERCAST])/(1.0f-kTarget[OVERCAST]);return h>1?1:h<0?0:h;}
+float ease(float v,float to,float step){return v<to?(v+step>to?to:v+step):(v-step<to?to:v-step);}
+void seedFromWorld(){
+    World* w=World::getWorld;
+    seed(w&&w->terrain&&w->terrain->tgen?(uint32_t)w->terrain->tgen->LEVEL_SEED:0u);
+}
+void queueThunder(float delay,int var){
+    g_lastVar=var;
+    if(g_thunderN<MAX_THUNDER){g_thunderIn[g_thunderN]=delay;g_thunderVar[g_thunderN]=var;g_thunderN++;}
+}
 }
 
 namespace Weather {
@@ -181,10 +199,7 @@ void update(float etime,bool paused){
 static void updateInner(float etime,bool paused){
     g_active=eden_weather_enabled()!=0;
     if(!g_active)return;
-    if(!g_seeded){
-        World* w=World::getWorld;
-        seed(w&&w->terrain&&w->terrain->tgen?(uint32_t)w->terrain->tgen->LEVEL_SEED:0u);
-    }
+    if(!g_seeded)seedFromWorld();
     // --weather=KIND: that kind at full strength for the run, held, never saved (needsSave()).
     const int ov=eden_weather_override();
     if(ov>=1){
@@ -197,11 +212,10 @@ static void updateInner(float etime,bool paused){
         return;
     }
     if(paused||!(etime>0))return;
-    const float target=kTarget[g_s.kind];
     const float step=etime/SWING_SECONDS;
-    if(g_s.intensity<target)g_s.intensity=g_s.intensity+step>target?target:g_s.intensity+step;
-    else if(g_s.intensity>target)g_s.intensity=g_s.intensity-step<target?target:g_s.intensity-step;
-    if(!(g_s.flags&FLAG_LOCKED)){
+    g_s.intensity=ease(g_s.intensity,kTarget[g_s.kind],step);
+    g_mist=ease(g_mist,g_pinMist?1.0f:0.0f,step);
+    if(!g_pinned&&!(g_s.flags&FLAG_LOCKED)){
         g_s.secondsLeft-=etime;
         if(g_s.secondsLeft<=0)nextSpell();
     }
@@ -209,6 +223,7 @@ static void updateInner(float etime,bool paused){
 
 void reset(){
     lightningReset();
+    clearPin();
     g_s.kind=CLEAR; g_s.flags=0; g_s.intensity=0.0f; g_s.secondsLeft=1.0f; g_s.spells=0; g_s.rng=0;
     g_saved=g_s;
     g_seeded=false;
@@ -243,6 +258,7 @@ bool decode(const uint8_t* rec,size_t n,State* out){
 void load(const uint8_t* rec,size_t n){
     State s;
     if(!decode(rec,n,&s)){reset();return;}
+    clearPin();
     g_s=s;
     g_saved=s;
     g_seeded=true;
@@ -251,35 +267,55 @@ void load(const uint8_t* rec,size_t n){
 }
 
 void encode(uint8_t out[RECORD_BYTES]){
+    const State& st=schedule();
     memset(out,0,RECORD_BYTES);
-    out[0]=(uint8_t)g_s.kind;
-    out[1]=(uint8_t)(g_s.flags&(FLAG_LOCKED|FLAG_SNOW));
-    float i=g_s.intensity<0?0:g_s.intensity>1?1:g_s.intensity;
-    float s=g_s.secondsLeft>0?g_s.secondsLeft:1.0f;
+    out[0]=(uint8_t)st.kind;
+    out[1]=(uint8_t)(st.flags&(FLAG_LOCKED|FLAG_SNOW));
+    float i=st.intensity<0?0:st.intensity>1?1:st.intensity;
+    float s=st.secondsLeft>0?st.secondsLeft:1.0f;
     memcpy(out+4,&i,4);
     memcpy(out+8,&s,4);
-    memcpy(out+12,&g_s.spells,4);
-    memcpy(out+16,&g_s.rng,8);
+    memcpy(out+12,&st.spells,4);
+    memcpy(out+16,&st.rng,8);
 }
 
 bool needsSave(){
     if(!g_seeded||eden_weather_override()>=1)return false;
-    return g_s.kind!=g_saved.kind||g_s.flags!=g_saved.flags||
-        fabsf(g_s.secondsLeft-g_saved.secondsLeft)>=30.0f||fabsf(g_s.intensity-g_saved.intensity)>=0.1f;
+    const State& st=schedule();
+    return st.kind!=g_saved.kind||st.flags!=g_saved.flags||
+        fabsf(st.secondsLeft-g_saved.secondsLeft)>=30.0f||fabsf(st.intensity-g_saved.intensity)>=0.1f;
 }
 
-void saved(){g_saved=g_s;}
+void saved(){g_saved=schedule();}
 
 State state(){return g_s;}
 
 Kind kind(){return (Kind)g_s.kind;}
 float intensity(){return g_s.intensity;}
 float secondsLeft(){return g_s.secondsLeft;}
-bool locked(){return (g_s.flags&FLAG_LOCKED)!=0;}
-void setLocked(bool on){if(on)g_s.flags|=FLAG_LOCKED; else g_s.flags&=~FLAG_LOCKED;}
+bool locked(){return (schedule().flags&FLAG_LOCKED)!=0;}
+void setLocked(bool on){if(on)schedule().flags|=FLAG_LOCKED; else schedule().flags&=~FLAG_LOCKED;}
 bool forceSnow(){return (g_s.flags&FLAG_SNOW)!=0;}
 
+void pin(Kind k,bool snow,bool mist){
+    if(!g_seeded)seedFromWorld();
+    if(!g_pinned){g_under=g_s;g_pinned=true;}
+    g_s.kind=k;
+    if(snow)g_s.flags|=FLAG_SNOW; else g_s.flags&=~FLAG_SNOW;
+    g_pinMist=mist;
+}
+void unpin(){
+    if(!g_pinned)return;
+    const float i=g_s.intensity;   // the sky eases back from here
+    g_s=g_under;
+    g_s.intensity=i;
+    g_pinned=false;
+    g_pinMist=false;
+}
+bool pinnedMist(){return g_pinMist;}
+
 void set(Kind k,float secs,bool snow){
+    unpin();
     if(k<CLEAR||k>=KIND_COUNT)k=CLEAR;
     g_s.kind=k;
     if(snow)g_s.flags|=FLAG_SNOW; else g_s.flags&=~FLAG_SNOW;
@@ -321,9 +357,10 @@ float clearSky(){return 1.0f-cover();}
 void greySky(float rgb[3]){
     if(!g_active)return;
     const float t=skyGrey();
-    if(!(t>0))return;
-    const float g=0.8f*(0.299f*rgb[0]+0.587f*rgb[1]+0.114f*rgb[2]);
-    for(int c=0;c<3;c++)rgb[c]+=(g-rgb[c])*t;
+    if(t>0){
+        const float g=0.8f*(0.299f*rgb[0]+0.587f*rgb[1]+0.114f*rgb[2]);
+        for(int c=0;c<3;c++)rgb[c]+=(g-rgb[c])*t;
+    }
     const float f=flashMul();   // AT.4: the lightning flash / dim (1 outside a strike)
     if(f!=1.0f)for(int c=0;c<3;c++){rgb[c]*=f;if(rgb[c]>1.0f)rgb[c]=1.0f;}
 }
@@ -339,11 +376,11 @@ float dawnMist(){
 float mist(){
     if(!g_active)return 0.0f;
     const float d=dawnMist(),r=heavy();
-    return d>r?d:r;
+    return fmaxf(g_mist,d>r?d:r);
 }
 float fogScale(){
     if(!g_active)return 1.0f;
-    return (1.0f-0.10f*cover()-0.30f*heavy())*(1.0f-0.30f*dawnMist());
+    return (1.0f-0.10f*cover()-0.30f*heavy())*(1.0f-0.30f*fmaxf(g_mist,dawnMist()));
 }
 bool heightFog(float params[4]){
     const float m=mist();
@@ -378,6 +415,7 @@ float flashMul(){
 }
 
 void lightningUpdate(float etime,bool eligible,bool dry){
+    g_sinceFlash+=etime;
     if(g_flashT>=0){
         g_flashT+=etime;
         if(g_flashT>=(eden_reduce_flashing()?DIM_SECONDS:(g_second?SECOND_AT+FLASH_FADE:FLASH_FADE)))g_flashT=-1.0f;
@@ -395,16 +433,25 @@ void lightningUpdate(float etime,bool eligible,bool dry){
     if(!eligible){g_untilStrike=-1.0f;return;}
     if(g_untilStrike<0)g_untilStrike=(float)((dry?8.0:4.0)+lrand()*(dry?12.0:8.0));   // dry: rarer
     g_untilStrike-=etime;
-    if(g_untilStrike>0)return;
+    if(g_untilStrike>0||g_sinceFlash<FLASH_GAP)return;
     g_untilStrike=(float)((dry?8.0:4.0)+lrand()*(dry?12.0:8.0));
     g_flashT=0.0f;
+    g_sinceFlash=0.0f;
     g_second=!eden_reduce_flashing()&&lrand()<0.4;
     g_strikes++;
     // thunder: 0.5-4 s later; the longer the delay the further the strike (dry regions: always distant)
     const float delay=dry?(float)(2.5+lrand()*1.5):(float)(0.5+lrand()*3.5);
     const int var=delay<1.5f?0:delay<2.8f?1:2;
-    g_lastVar=var;
-    if(g_thunderN<MAX_THUNDER){g_thunderIn[g_thunderN]=delay;g_thunderVar[g_thunderN]=var;g_thunderN++;}
+    queueThunder(delay,var);
+}
+void strike(float distance){
+    if(g_sinceFlash>=FLASH_GAP){
+        g_flashT=0.0f;
+        g_second=false;
+        g_sinceFlash=0.0f;
+    }
+    g_strikes++;
+    queueThunder(0.1f+fminf(distance,180.0f)/60.0f,distance<24?0:distance<64?1:2);
 }
 int strikeCount(){return g_strikes;}
 int lastThunderVariation(){return g_lastVar;}
@@ -412,6 +459,7 @@ int thunderPlayed(){return g_played;}
 void lightningReset(){
     g_flashT=-1.0f;g_second=false;g_untilStrike=-1.0f;g_thunderN=0;
     g_strikes=0;g_lastVar=-1;g_played=0;g_lrng=0x4C49474854ull;
+    g_sinceFlash=FLASH_GAP;
 }
 void setThunderHook(void (*hook)(int)){g_thunderHook=hook;}
 

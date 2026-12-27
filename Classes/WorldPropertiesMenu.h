@@ -26,7 +26,7 @@
 #include "Util.h"        // WorldNode
 #include <string>
 
-#define WP_MAX_ROWS 22   // both tabs: up to 13 World rows + 8 Terrain rows
+#define WP_MAX_ROWS 26   // both tabs: up to 16 World rows + 8 Terrain rows
 #define WP_MAX_OPTS 5
 
 class Texture2D;
@@ -68,7 +68,7 @@ public:
 
     // --- harness surface (--ui-selftest / --shot / --props-selftest): point space, y up ---------
     // controlRect: "back", "save", "name" (the field), "photo". tabRect: a rail tile (0 World,
-    // 1 Terrain). rowVisible: the key is in the current tab's list. value(): a read-only row's text.
+    // 1 Terrain). "plain" (the Plain copy button) scrolls into view first. rowVisible: the key is in the current tab's list. value(): a read-only row's text.
     CGRect controlRect(const char* which);
     CGRect tabRect(int t);
     int    tab() const        { return m_tab; }
@@ -112,6 +112,9 @@ private:
     void selectTab(int t);
     void loadPhoto();
     void commit();                              // applyWorldProperties, then close or report
+    void askPlainCopy();                        // the Plain copy row: confirm, then savePlain
+    void savePlain();
+    static void plainCb(int chosen);
     std::string trimmedName() const;
     static void confirmCb(int chosen);
 

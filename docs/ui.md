@@ -241,8 +241,8 @@ Responsibilities:
   **Pushing a command block (D.4c, `Classes/CmdScript.{h,cpp}`):** the *Use* action
   (player-input-camera.md "Use") on one runs its script (`CmdScript::press`) and plays the door
   sound (the 2026 game's). Using a block whose script is still running (a
-  `wait`) does nothing. A build tap on it builds against it; SIGN armed hangs a sign on it, CMD armed edits it. The language and every
-  rule Emod chose where cmd.html is silent: the header comment of `CmdScript.h`;
+  `wait`) starts another run beside it. A build tap on it builds against it; SIGN armed hangs a sign on it, CMD armed edits it. The language and its
+  rules: [console.md](console.md) "What a script does" and the header comment of `CmdScript.h`;
   docs/eden-file-format.md "Command-block scripts".
   **Multi-line prompts (D.4b):** `GLDialog::prompt(..., lines)` / `GLW::TextField::setLines(n)`
   wrap the field to its width (`Label::set`'s `keepLastLines`, which also cuts a word longer than a
@@ -510,7 +510,10 @@ Nine slots per world; the strip and its interaction are the next two sections.
     (1.x) / Classic (newer Emod)) and file size. Then the name field (48 bytes, New World's rule; blank
     keeps the name; read-only inside an archive), and read-only `WPK_VALUE` rows (right-hand text): Seed
     (Classic), Height, Saved land (columns), Signs, Golden cubes held, Created / Last saved (the `.emod`
-    file header's `created_unix` / the file's mtime), Converted from (`PROVENANCE`), Original kept (S.5).
+    file header's `created_unix` / the file's mtime), Converted from (`PROVENANCE`), Original kept (S.5). Last, on
+    an `.emod`, the **Save plain copy...** button (`WPK_BUTTON`): it asks, then `FileManager::savePlainCopy`
+    writes a second world without mod and small blocks (save-load.md), the screen closes and the list is
+    rescanned. With unsaved edits on the screen it only says to save them first.
   - *Terrain*: a Classic world gets a lead row (what a change does) and New World's Classic rows over
     the same option tables (`Classes/ClassicOptions.h`): Hilliness (a notched slider), Caves (a detected
     legacy value says so in its hint), Trees, Flowers, Clouds, Size, and Scale — a notched slider on a new 256z
@@ -1002,7 +1005,7 @@ Most actions are console lines run through `Console::run` (the body shows the la
   *1280x720 px* / *1920x1080 px* size the window so its drawable is that many device pixels
   (`eden_window_set_pixel_size`, desktop and not fullscreen/maximized); *Open folder* is `eden_reveal_folder`
   (`SDL_OpenURL`, desktop). Those seam calls and `eden_clipboard_set` live in `WindowState_native.cpp`.
-- **Time & weather**: dawn (`time 0.27`), `noon`, dusk (`time 0.73`), `midnight`, `timefreeze on|off`, and
+- **Time & weather**: dawn (`world.time 0.27`), `noon`, dusk (`world.time 0.73`), `midnight`, `timefreeze on|off`, and
   *Next weather* steps `weather.now` Clear → Overcast → Rain → Storm → Snow.
 - **Player**: Fly / Noclip cycle through `fly_set_state` (ignores Gameplay › *Allow fly*), `heal`, `gold 100`, `save`.
 - **View**: HUD on/off (`hud->hideui`, as F1), `video.camera_view`, `video.fov` presets 60/70/80/95/110, `atmo.clouds`.

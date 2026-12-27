@@ -519,6 +519,12 @@ every sign later cannot resurrect them. Refused edits (over 1 MiB, an opaque tra
   source byte for byte; *Leave out* is the copy compacted without record 13 (`EdenWorldStore::compactWithoutModData`),
   which verifies clean; the source is only read. No record, no dialog. `.eden` export and upload have no slot for the
   record and never carry it. `--emod-selftest` (moddata section) pins it; `--emod-mutate=stripalways` must fail it.
+- **Save plain copy (MB.14).** World Properties › *Save plain copy...* (`FileManager::savePlainCopy`), for tools that
+  read `.emod` but not mod or small blocks: a new folder world "<name> (plain)" (the name cut to fit 49 bytes) with
+  its photo. The file is copied into a staging dir and compacted there with `EdenWorldStore::compactPlain`: every type
+  byte >= 128 and every small-block host becomes air (not the palette's fallback block), no `SMALL_BLOCKS` or
+  `BLOCK_PALETTE` is written, both `FileHeader` flags are clear and every other record is copied. The source is only
+  read. `--folders-selftest` pins it.
 - Measured (S.4, on the retired web build): a 100-column world is 61 KB as `.emod` vs 3.29 MB as
   `.eden`; a one-column save appends 1,104 B vs 91,584 B written in place; a no-edit save 664 B vs
   26,024 B.

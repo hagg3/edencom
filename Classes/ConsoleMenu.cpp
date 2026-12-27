@@ -416,7 +416,7 @@ void ConsoleMenu::buildInfoRows(int tab){
         for(size_t i=0;i<n;i++){
             InfoRow* r=new InfoRow();
             r->title=std::string(v[i].name)+(v[i].usage&&v[i].usage[0]?std::string(" ")+v[i].usage:std::string());
-            r->hint=std::string(v[i].help?v[i].help:"")+" (also works in command blocks)";
+            r->hint=std::string(v[i].help?v[i].help:"")+(CmdScript::consoleOwns(v[i])?" (command blocks only)":" (also works in command blocks)");
             r->insert=std::string(v[i].name)+" ";
             rows.push_back(r);
         }

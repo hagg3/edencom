@@ -537,7 +537,8 @@ void cmdHelp(Ctx& c) {
         std::string blk, con;
         size_t n = 0;
         const CmdScript::Verb* vs = CmdScript::verbs(&n);
-        for (size_t i = 0; i < n; ++i) blk += (i ? " " : "") + std::string(vs[i].name);
+        for (size_t i = 0; i < n; ++i)   // each name once, `stop` with the console's
+            if (CmdScript::findVerb(vs[i].name) == &vs[i] && !CmdScript::consoleOwns(vs[i])) blk += (i ? " " : "") + std::string(vs[i].name);
         for (const CommandRec& r : g_cmds) con += (con.empty() ? "" : " ") + r.name;
         c.print("Block verbs (work in command blocks too): %s", blk.c_str());
         c.print("Console verbs: %s", con.c_str());
@@ -545,9 +546,15 @@ void cmdHelp(Ctx& c) {
         return;
     }
     const std::string a = lower(c.args[0]);
-    if (const CmdScript::Verb* v = CmdScript::findVerb(a.c_str())) {
-        c.print("%s %s", v->name, v->usage);
-        c.print("  %s (also works in a command block)", v->help);
+    const CmdScript::Verb* v = CmdScript::findVerb(a.c_str());
+    if (v && !CmdScript::consoleOwns(*v)) {
+        size_t n = 0;
+        const CmdScript::Verb* vs = CmdScript::verbs(&n);
+        for (size_t i = 0; i < n; ++i) {   // if and unless have two forms
+            if (std::strcmp(vs[i].name, v->name)) continue;
+            c.print("%s %s", vs[i].name, vs[i].usage);
+            c.print("  %s (also works in a command block)", vs[i].help);
+        }
     } else if (const CommandRec* r = findCmdRec(a)) {
         c.print("%s %s", r->name.c_str(), r->usage.c_str());
         c.print("  %s", r->help.c_str());
@@ -881,7 +888,8 @@ void Ctx::error(const char* fmt, ...) {
 void addCommand(const char* name, const char* usage, const char* help, int flags,
                 std::initializer_list<int> argKinds, CommandFn fn) {
     const std::string ln = lower(name ? name : "");
-    if (ln.empty() || ln.find('.') != std::string::npos || CmdScript::findVerb(ln.c_str()) || g_index.count(ln)) {
+    const CmdScript::Verb* v = CmdScript::findVerb(ln.c_str());
+    if (ln.empty() || ln.find('.') != std::string::npos || (v && !CmdScript::consoleOwns(*v)) || g_index.count(ln)) {
         std::fprintf(stderr, "[eden-console] verb '%s' is empty, dotted, a block verb or already registered: dropped\n", name ? name : "");
         return;
     }
@@ -1124,6 +1132,7 @@ Completion complete(const std::string& line) {
         switch (kind) {
         case CmdScript::ARG_BLOCK: for (const std::string& s : CmdScript::blockNames()) cand.push_back(s); break;
         case CmdScript::ARG_CREATURE: for (const std::string& s : CmdScript::creatureNames()) cand.push_back(s); break;
+        case CmdScript::ARG_WEATHER: for (const std::string& s : CmdScript::weatherNames()) cand.push_back(s); break;
         case ARG_CVAR: for (const CvarRec& c : g_cvars) cand.push_back(c.name); break;
         case ARG_VERB: addVerbs(false); break;
         case ARG_MODCMD: for (const std::string& s : ModScript::commandNames()) cand.push_back(s); break;

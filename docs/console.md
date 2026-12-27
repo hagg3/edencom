@@ -10,27 +10,121 @@ the screen and the selftest share. Command blocks themselves (D.4c) are describe
 
 ## One grammar, two front ends
 
-A console line **is** a command-block script: `;`-separated statements, the same verbs, the same
+A console line **is** a command-block script: statements separated by `;` or a line break, the same verbs, the same
 `execute()`, the same refusals and caps. A line that both a block and the console accept means the same
-thing relative to its **anchor**. `CmdScript::parse(src, out)` is the block path and behaves exactly as
-before C.1. `parseLine(src, out, opts)` is the shared path:
+thing relative to its **anchor**. `CmdScript::parse(src, out)` is the block path, `parseLine(src, out, opts)`
+the shared one:
 
 | `ParseOptions` field | Block (`blockOptions()`) | Console (`consoleOptions(ext)`) |
 |---|---|---|
 | `triggers` | an `@touch/@step/@near/@timer` header is allowed | any `@` statement is *Triggers only work in a command block* |
 | `absolute` | `=N` is *Not a coordinate: =N* | `=N` is the engine coordinate N (`Stmt::abs[i]`); the bound is ±10,000,000 (relative coordinates keep ±100,000) |
-| `ext` | none | the registry's verbs parse to `OP_EXT` (`Stmt::ext` = index, `Stmt::args` = the words). They are tried **after** every built-in verb, so a registry verb can never change a block's meaning; a block given one says *Unknown command* |
+| `ext` | none | the registry's verbs parse to `OP_EXT` (`Stmt::ext` = index, `Stmt::args` = the words). They are tried **after** every built-in verb, so a registry verb can never change a block's meaning; a block given one says *Unknown command*. The exception is `stop` (`consoleOwns`): with a registry that has one, it is the console's (it stops jobs), not the script's |
+| `luaApi` | false | false. True only for the `eden.*` wrappers ([scripting.md](scripting.md)): `eden.time` and `eden.sound` keep Emod's own clock and sound ids, and a colour past 54 is an error and `$` is plain text. `eden.cmd` is a plain script line |
+| `strictExpr` | false: a bad expression is 0 when it runs | true: it is a bad statement, so the line doesn't run (`eden.cmd` raises) |
 
 `Program::ext` records which registry parsed the program; `OP_EXT` calls `ext->run(index, ExtCall)` with
 the anchor, the words, the sink, the source and the job id. Registry verbs are plain `if`/`unless`-gated
 statements like any other: `if 0 0 0 grass; video.fov 100`.
+
+## What a script does (the rules Eden's players rely on)
+
+Scripts are shared between Emod and the official game inside worlds, so a word both know means the same in both. Emod's
+own additions (`timefreeze`, `=N`, the console's verbs) never change a shared word.
+
+- **Clock.** `time T` runs from dawn: 0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight; `day` = 0.1, `noon` = 0.25,
+  `night` = `midnight` = 0.75. `SkyCycle`'s clock (and `world.time`, the save) starts at midnight, a quarter day earlier:
+  the parser converts, so `Stmt::f` and `timeHook` carry `SkyCycle`'s.
+- **Headers.** `@` counts only as the script's very first character. `@near` alone is 3 blocks, clamped to 1..64, measured
+  from the block's centre; `@timer` alone is 5 s, at least 0.5 s, and runs within 48 blocks horizontally.
+- **Runs overlap.** A press, a trigger or a `run` always starts a new run, even of a block that is running, up to 32.
+- **`run` is queued** (`g_queue`, `startQueued`): the target starts in the same frame, once the caller has yielded (its
+  next `wait`, or its end). In a block a chain past 8 or a spot with no command block does nothing, silently.
+- **`if`/`unless` guard one statement.** In `if A; if B; X` a false A skips `if B`, and X runs.
+- **Sounds** are Eden's numbers, 0..89. 0..52 are Emod's own ids, 86 is thunder, the others are silent here.
+- **Colours** past 54 are no colour: `set`/`fill` place the block unpainted, `paint` does nothing.
+- **Block names.** Eden's names that Emod calls something else (`button`, `jungle`, `voidstone`, `skypillar`, `log`...)
+  are aliases in the stock `pack.json`.
+- **`say`** puts one space between its words; `msg` and `title` are unlisted synonyms (`findVerb` answers `say`'s row).
+
+## Expressions and variables
+
+`Classes/CmdExpr` (no engine includes) compiles an expression to a postfix program when the script is parsed and runs it
+when the statement does; `CmdScript.cpp`'s `ScriptScope` answers what it reads of the game. The player's view of the
+language is [console-reference.md](console-reference.md) "Expressions and variables".
+
+- **Where.** Any argument that starts with `$`, each word of `say` included (`dynamicStmt`; the statement keeps its words
+  in `Stmt::dyn`). `resolved()` puts each number in its word's place (`CmdExpr::format`: whole numbers bare, others with
+  4 decimals) and runs the parser's own argument checks on it, so `$` reaches nothing a typed number couldn't. The plain
+  arguments beside it are checked at parse. `let NAME EXPR` takes the rest of the statement and stores the full value.
+  Not worked out: a trigger header's number, `~$n`, `=$n`, the words of a console verb (`echo $n`).
+- **A bad expression** is 0 in a block and shows its message (for a `say`, instead of the text: there is one status line). A
+  number its argument can't take (`set 0 1 0 $t` with t 500) makes that statement a no-op with the usual message.
+- **The guard.** After every step a result that isn't finite, or is past 1e15, becomes 0. That is also the division by zero
+  rule (`--console-mutate=exprguard` drops it).
+- **Choices Eden's reference leaves open:** `block()`/`color()` of a cell that isn't loaded is -1; a function's name (`min`)
+  is a legal variable name; `rand(a,b)` rounds its bounds down; `weather` is never 5 (mist), which isn't a kind of weather
+  here, and is 4 wherever what falls on the player is snow; with *Day/night cycle* off `time` is 0.25 or 0.75, by the
+  painted sky.
+- **Variables** (`g_vars`): one table a world for blocks, console and `eden.cmd`, never saved. `CmdScript::reset(leaving)`
+  clears it when the world closes; a warp keeps it.
+
+## Blocks and `stop`
+
+`if EXPR` / `unless EXPR` (each with an optional `else`), `repeat N` and `while EXPR` run up to their `end`. An `if` or
+`unless` with one argument is the block form; with `X Y Z TYPE` it guards the next statement. The argument is an
+expression with or without `$`, one word.
+
+- **Matched once, at parse.** `matchBlocks` gives each opener its `end` and `else` (`Stmt::to`, `alt`), so running is a jump;
+  the script's text is never read again. A run keeps only its position and one counter per loop (`CmdScript::Cursor`, which
+  `runNow` hands back to Lua when a frame's work is spent).
+- **A guard takes a block whole:** `if X Y Z TYPE` before an opener skips to after that block's `end`.
+- **Loose ends:** an `else` or `end` with nothing to match does nothing (a second `else` too); a block with no `end` runs to
+  the end of the script, a loop's body once.
+- **Mistakes:** a `repeat` or `while` with no argument or several is a bad statement that still opens its block, so a
+  command block shows the message and skips the body. A bad expression reads 0. `if $gold >= 5` (spaces) is just a bad
+  statement: what follows runs, and its `end` is loose. The 9th block in a nest is *Blocks can nest 8 deep* and is
+  skipped, `else` part included.
+- **Loops:** `repeat` rounds down, and past 10,000 runs 10,000 times with a message. `while` is tested before every pass and
+  gives up after 10,000. Neither yields a frame by itself.
+- **`stop`** ends this run only; what it queued with `run` still starts.
+
+## `clone`, `weather`, `lightning`
+
+- **`clone`** reads the whole source (type and paint) before it writes, so overlapping boxes copy right, then writes each
+  cell through `setCell`, `set`'s refusals included. A cell that isn't loaded, or whose type `set` never places (door and
+  portal halves, type 80 with its small blocks), is counted refused. Its volume counts as edits, as `fill`'s does, and is
+  capped at 4096 the same way. It copies no sign and no command record (a copied command block is plain steel).
+- **`weather`** is `Weather::pin` / `unpin`: a sky held over the schedule, which stands still and is still what a save
+  writes, so nothing about it reaches the file ([lighting-liquids-effects.md](lighting-liquids-effects.md) "Weather").
+  `eden.weather` and `weather.now` start a real spell instead, which ends a script's hold.
+- **`lightning`** is `Weather::strike` with the horizontal distance from the player: a flash and, after a delay by
+  distance, thunder. No bolt is drawn.
+- Both refuse with *Weather is off (Settings > Gameplay > Weather)* while the setting is off.
+
+## Budgets
+
+| | Command block | Console line, `eden.*` |
+|---|---|---|
+| Statements a frame | 400 a run, 2,000 for all runs | `WORK_PER_FRAME`: 20,000 statements and cells together |
+| Edited cells a frame (`set`, `fill`, `clone`, `paint`; refused ones count) | 2,048 for all runs | the same 20,000 |
+| Statements a run | 100,000 | no limit (`stop` ends a job) |
+| Edited cells a run | 20,000 | no limit |
+| `explode` / `fire` / `spawn` a run | 20 / 50 / 10 | no limit |
+
+Past a frame's budget a run pauses where it stands (`pause`) and queues: in the next frame paused runs go first, in turns,
+so scripts that never wait share the frame evenly. A statement whose cells don't fit waits for a frame with room and then
+runs whole; one bigger than a frame's budget runs when it is first in its frame. Past a run's own total the run ends with
+*Script stopped: ... is the limit* (`charge`); the statement that would cross it doesn't run. Every executed statement
+counts, `end` and `else` included. The blocks' work also counts in `WORK_PER_FRAME`, which is what is left for Lua.
+`--console-mutate=slice` drops the two per-frame statement budgets.
 
 ## The verb table (`kVerbs`)
 
 `CmdScript::verbs()` / `findVerb()` hold one row per built-in verb in reference order: name, usage
 (`"X Y Z TYPE [COLOR]"`), the wording of its "needs" error when it isn't the usage (`spawn` → *a
 creature*, `time` → *T from 0 to 1*, `hurt/gold/sound/wait` → *a number*), a one-line help, and the
-argument kinds (`ARG_COORD/BLOCK/COLOR/CREATURE/NUMBER/TEXT/ONOFF`). The kinds drive the one argument parser
+argument kinds (`ARG_COORD/BLOCK/COLOR/CREATURE/NUMBER/TEXT/ONOFF/WEATHER`, and `let`'s `NAME/EXPR`; the block openers take one `EXPR`). `if` and `unless` have two rows, one a form; `findVerb` answers the `X Y Z TYPE` one. The kinds drive the one argument parser
 (`parseArgs`): one word per kind, left to right, the first bad word is the error; the arguments from the usage's first
 `[` on are an optional group, given all or none (`spawn moof 1 2` is *spawn needs CREATURE [X Y Z]*); words past the
 last argument are ignored except after `on|off`. What a row can't say (fill's 4096 cap, time's 0..1, the clamps of
@@ -39,11 +133,8 @@ A row with `luaArgs`/`luaDoc` is also its `eden.*` wrapper (`ModScriptApi.cpp` `
 Lua arguments by the same kinds) and that wrapper's `--lua-api-dump` line, so a new verb is its row, its `Op` and its
 `execute` case. Each row also names its `op` and its multiplayer `flags` (QA.20: `V_SAFE` runs in a session, `V_TIME` only with the Day/night cycle on, `V_EDITS_WORLD` never; `runLine` reads them via `CmdScript::stmtFlags`, and an op with no row is refused): a new verb must state its flags or `--console-selftest` fails. The parser builds every *X needs …*
 message from the row, so help, errors and (C.2) completion can't drift; `--console-selftest` checks
-that every row parses and that each bare verb's error is its row's. The messages are byte-identical to
-D.4c's (saved worlds' bad statements toast them). One exception to *Unknown command*: a word a newer Eden's script
-language added (`repeat while else end let clone title msg weather lightning press stop`, any case) or a `$` in a
-verb's arguments (not in `say`'s text) is *Needs a newer Eden script feature: WORD*. It is still a bad statement (a block
-toasts it and runs the rest; the console runs nothing), and a console verb of the same name (`stop`) still wins there.
+that every row parses and that each bare verb's error is its row's. Synonyms are in `findVerb`, not the table: `msg` and
+`title` are `say`, `press` is `run`.
 
 ## The anchor
 
@@ -64,7 +155,7 @@ block runs exactly as that block's script would (gate 2 proves it statement for 
    statements and toasts the bad ones (a saved world's scripts must not change meaning; a typed line
    that half-ran can't be undone).
 3. No world in play → `RUN_NO_WORLD`.
-4. A line containing `wait` while `MAX_JOBS` (4) jobs are waiting → `RUN_FULL`. A line with no `wait`
+4. A line containing `wait`, `repeat` or `while` while `MAX_JOBS` (4) jobs are waiting → `RUN_FULL`. Any other line
    always runs.
 5. Otherwise it becomes an instance with `source` (`SRC_CONSOLE`/`SRC_HARNESS`), the anchor, the sink
    and a job id, and executes **at once** up to its first `wait`. Finished → `RUN_DONE`; still waiting
@@ -72,9 +163,8 @@ block runs exactly as that block's script would (gate 2 proves it statement for 
 
 Jobs live in the same instance list as blocks and are resumed by `CmdScript::update` (step 5b), but
 they are **outside the 32-instance cap** (`liveCount()` counts blocks only) and have no green button.
-They share `WORK_PER_FRAME`. One known slack: a line run before `update` in a frame uses that frame's
-leftover budget, and `update` then resets it, so a frame in which a line was submitted can do up to 2×
-the budget. A job is **depth 0**, so a `run` from the console starts the target at depth 1 and chains
+One known slack: a line or a press before `update` in a frame uses the last frame's leftover budget, and `update` then
+resets it, so such a frame can do up to 2× the budget. A job is **depth 0**, so a `run` from the console starts the target at depth 1 and chains
 8 deep, exactly as from a block (`gold 1; run 0 0 0` on a block gives 9 golds either way).
 
 `jobs()` lists the waiting ones (id, wait left, pc, statement count, the line). `stop(N)` stops one,
@@ -88,18 +178,18 @@ restarts job ids at 1. Runtime state is never saved.
 console job:
 
 - `say TEXT` toasts (as in a block) **and** prints `TEXT`.
-- Refusals that a block toasts (rate-limited) print instead: *Command blocks can chain 8 deep*, *Too
-  many command blocks running (32)* (from a job's `run`), plus *No command block at X Y Z* for a `run`
-  with nothing there (a block says nothing).
+- A refusal that a block toasts (rate-limited) prints instead: *Too many command blocks running (32)* (from a job's
+  `run`). *Command blocks can chain 8 deep* and *No command block at X Y Z* (a `run` with nothing there) print too; a
+  block says nothing for either.
 - Cell edits are summarised as `N cells set, M refused` whenever the job yields (`wait`, the frame
   budget) or ends.
 - A job that waited prints `[job N] done` when it ends.
 
-A block instance has no sink: everything behaves exactly as in D.4c.
+A block instance has no sink.
 
 ## The time hook
 
-`OP_TIME` (`day/noon/night/midnight/time T`) calls `CmdScript::timeHook(t)`. The default is the region
+`OP_TIME` (`day/noon/night/midnight/time T`) calls `CmdScript::timeHook(t)`, `t` on `SkyCycle`'s clock (0 = midnight). The default is the region
 sky repaint (`CmdScript.h`: Eden has no clock). With World › *Day/night cycle* on (Stage DN), the
 default hook (`skyTime`) calls `SkyCycle::setTime` instead, so blocks and the console change together;
 `timefreeze on|off` (`OP_TIMEFREEZE`) holds or releases the clock, and `world.time` reads it.
@@ -256,13 +346,16 @@ macOS (the iOS simulator leg only runs the pass).
 
 ### C.1 gates
 
-World-free: the literal-script table shared with `--cmds-selftest` (`cmds_parser_cases`); **gate 1**,
-`port/tools/fixtures/cmds/corpus.txt` (108 lines: every cmd.html example and recipe, every verb, the
+World-free: the literal-script and expression tables shared with `--cmds-selftest` (`cmds_parser_cases`, `cmds_expr_cases`, `cmds_block_cases`); **gate 1**,
+`port/tools/fixtures/cmds/corpus.txt` (every cmd.html example and recipe, every verb, the
 boundaries, triggers, unknowns, `=` and stand-in registry lines), each parsed with both options and
-classified B/b/c/x as annotated, field-compared where both accept; the verb table vs the parser's
-errors; `runLine`'s refusals. In a fresh world in `--docs`: **gate 2**, 16 scripts each pressed on a
+classified B/b/c/x/e as annotated, field-compared where both accept; the verb table vs the parser's
+errors; `runLine`'s refusals. In a fresh world in `--docs`: **gate 2**, 21 scripts each pressed on a
 command block P and then typed with the player standing on P (cells of a 16×12×16 site, player
 position, purse, health, creatures, sky, `say`'s toast must match, and the scripts must have changed
-something); then jobs/`stop`/`=`/the sink/`OP_EXT`/the time hook. `--console-mutate=anchor`
+something); then jobs/`stop`/`=`/the sink/`OP_EXT`/the time hook, and the runtime rules of *What a script does* (overlapping runs,
+the `run` queue, one-statement `if`, trigger defaults, colours), and expressions in play (each builtin against the game's state, the 256
+names, a warp and a reload), blocks and `stop`, and every budget, `clone`/`press`/`weather`/`lightning`, and the worked
+examples of the players' reference page with what each promises. `--console-mutate=anchor`
 (`testAnchorFeet`: the feet cell instead of the one under) must fail it, and CI asserts that on every
 leg (Linux, Windows, macOS, the iOS simulator).

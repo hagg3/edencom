@@ -190,7 +190,7 @@ void Terrain::deallocateMemory(){
 
 void Terrain::unloadTerrain(bool exitToMenu){
     loaded=false;
-    CmdScript::reset(); //D.4c: a world that closes or warps stops every command-block script
+    CmdScript::reset(exitToMenu); //D.4c: a world that closes or warps stops every command-block script
 	if(exitToMenu){
         ModScript::reset(); //K.4: mod scripts outlive a warp, not the world
         openDoors.clear();

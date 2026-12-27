@@ -452,6 +452,65 @@ int run_folders_selftest() {
     std::set<std::string> w1 = worlds();
     w0.erase(pairKey);
     check(del && w1 == w0 && !eden_fs_exists(pdir), "delete removes exactly that folder", pdir.c_str());
+    // MB.14: Save plain copy. A world with both flags, a mod byte, a host and a saved-places record.
+    {
+        const std::string id = FileManager::newWorldId(dd, "plain-src");
+        const std::string key = FileManager::worldKeyOfId(id), src = dd + "/" + key;
+        bool ok = eden_fs_make_dirs(dd + "/" + FileManager::worldDirOf(key)) && write_emod(src, "plain source", 1, -1, "");
+        const size_t cell = 5, host = 16 * 256 / 8;   // band 0; band 1 holds only the mod byte
+        std::vector<uint8_t> col(4 * emod::BAND, 0);
+        col[cell] = 2; col[cell + 4096] = 7;
+        col[cell + 1] = 200; col[cell + 1 + 4096] = 9;
+        col[host] = emod::SMALL_HOST_TYPE;
+        col[emod::BAND] = 129;
+        const uint8_t other[8] = {1, 2, 3, 4, 5, 6, 7, 8};   // a record type this build does not know
+        {
+            emod::EdenWorldStore st;
+            std::vector<uint8_t> pal;
+            emod::PaletteEntry a; a.id = 129; a.fallbackType = 1; a.fallbackPaint = 0; a.flags = 0; a.name = "t:a";
+            emod::PaletteEntry b = a; b.id = 200; b.name = "t:b";
+            emod::palette_build({a, b}, pal);
+            emod::SmallBlockEntry e;
+            e.pos = (uint16_t)((host / 256) << 12 | (host / 16 % 16) << 8 | host % 16);
+            e.n = 2;
+            e.cells.assign(16, 0); e.cells[0] = 2;
+            ok = ok && st.open(src.c_str(), true) && st.compact(true, &pal, true);
+            st.beginBatch();
+            ok = ok && st.putColumn(3, 4, col.data()) && st.putSmallBlocks(3, 4, {e}) &&
+                 st.putRecord(200, other, sizeof other) && st.commitBatch();
+            if (!ok) std::printf("[eden-folders] plain copy fixture: %s\n", st.error().c_str());
+        }
+        ok = ok && put_file(dd + "/" + FileManager::photoPathOf(key), "plain photo");
+        const std::string before = sha_of(src);
+        std::string why;
+        const std::string copy = ok ? fm->savePlainCopy(key, &why) : std::string();
+        check(ok && !copy.empty() && copy != key, "plain copy: a second world is written", why.c_str());
+        check(sha_of(src) == before, "plain copy: the original's bytes are unchanged", src.c_str());
+        if (!copy.empty()) {
+            emod::EdenWorldStore st;
+            std::vector<uint8_t> got(4 * emod::BAND, 0xee), rec;
+            const bool opened = st.open((dd + "/" + copy).c_str(), false);
+            check(opened && !st.paletteFlag() && !st.smallFlag(), "plain copy: the flag bits are clear", copy.c_str());
+            check(!st.hasRecord(emod::T_BLOCK_PALETTE) && st.smallBlockKeys().empty(),
+                  "plain copy: no BLOCK_PALETTE or SMALL_BLOCKS", "");
+            std::vector<uint8_t> want = col;
+            want[cell + 1] = want[cell + 1 + 4096] = 0;
+            want[host] = 0;
+            want[emod::BAND] = 0;
+            check(st.readColumn(3, 4, got.data()) == emod::EdenWorldStore::READ_OK && got == want,
+                  "plain copy: mod bytes and hosts are air, the rest is kept", "");
+            check(st.readRecord(200, rec) == emod::EdenWorldStore::READ_OK && rec.size() == sizeof other,
+                  "plain copy: other records are kept", "");
+            const std::vector<std::string> v = st.verify();
+            check(v.empty(), "plain copy: verifies clean", v.empty() ? "" : v[0].c_str());
+            st.close();
+            check(fm->getName(copy) == "plain source (plain)", "plain copy: the name", fm->getName(copy).c_str());
+            check(sha_of(dd + "/" + FileManager::photoPathOf(copy)) == sha_of(dd + "/" + FileManager::photoPathOf(key)),
+                  "plain copy: the photo comes along", "");
+            fm->deleteWorld(copy);
+        }
+        fm->deleteWorld(key);
+    }
     // EFF.19: a 49-byte name (Rename's and the console's limit) survives Save & Quit, and a name the
     // header cannot hold leaves the one on disk alone.
     {

@@ -137,10 +137,11 @@ session both are no-ops ([networking.md](networking.md) "The live world").
 5. `effects->update`.
 5a. `UseAction::update()`: finds what the player could use and does it if asked ([player-input-camera.md](player-input-camera.md) "Use").
 5b. **`CmdScript::update(etime)` — not stock (D.4c, 2026-10-10):** command-block scripts resume their
-   `wait`s and `@step`/`@near`/`@timer` triggers fire. Their edits go through `updateChunks` like a
+   `wait`s and `@step`/`@near`/`@timer` triggers fire; what a script `run`s starts as soon as it yields. Their edits go through `updateChunks` like a
    build, so they land before this frame's meshing (edit-before-mesh). Using a command block runs
    its script in step 5a. `Terrain::unloadTerrain` (exit, warp, the
-   `do_reload` path — never ordinary streaming) calls `CmdScript::reset()`: no run survives it.
+   `do_reload` path — never ordinary streaming) calls `CmdScript::reset()`: no run survives it (scripts' variables
+   survive a warp, not an exit).
    Console jobs (C.1, [console.md](console.md): typed lines still waiting) resume here too;
    `CmdScript::runLine` executes a line at once, in the input phase.
 5c. **`MpWorld::update(etime)` — not stock (MP.3b, 2026-10-17):** a multiplayer session's queued world

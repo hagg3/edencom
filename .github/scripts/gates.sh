@@ -425,6 +425,8 @@ mutant "console-flipburst" all 'QA\.9 a night flip streams in'                  
 mutant "console-unbound"  all  'QA\.19 every settings value row is bound'         $B --console-selftest --console-mutate=unbound --docs=@DOCS@
 mutant "audio-shared-layer" all  'lava plays on its own channel and the bed keeps playing' $B --audio-selftest --audio-mutate=shared-layer
 mutant "background-audio" all  'WILL_ENTER_BACKGROUND ends all audio' $B --background-selftest --world=bg --docs=@DOCS@ --background-mutate=audio
+mutant "console-exprguard" all 'expr: precedence, unary'                         $B --console-selftest --console-mutate=exprguard --docs=@DOCS@
+mutant "console-slice"    all  'budget: a script that never waits'                 $B --console-selftest --console-mutate=slice --docs=@DOCS@
 mutant "console-noflag"   all  'QA\.20 every edit verb is refused'                 $B --console-selftest --console-mutate=noflag --docs=@DOCS@
 # C.5 gate 6: --live-cmds drives legacy verbs and `/` console lines; output pinned.
 gate "live-cmds gate"     all     ../port/tools/live-cmds-gate.sh $B @DOCS@

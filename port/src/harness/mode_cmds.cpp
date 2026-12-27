@@ -2,6 +2,8 @@
 #include "../../../Classes/UseAction.h"
 #include "harness.h"
 #include "SkyCycle.h"
+#include "Weather.h"
+#include <chrono>
 
 using namespace harness;
 
@@ -110,42 +112,230 @@ void cmds_parser_cases() {
               p.stmts[2].v[1] == 3 && p.stmts[2].type == TYPE_LIGHTBOX && p.stmts[3].op == CmdScript::OP_GOLD,
               "parse: cmd.html's first example", p.firstError.c_str());
         CmdScript::parse("@timer .1; if 0 -1 0 2; run 0 -2 0; set 0 -1 0 0", &p);
-        check(p.errors == 0 && p.trigger == CmdScript::TRIG_TIMER && std::fabs(p.triggerArg - 0.1f) < 1e-6f &&
+        check(p.errors == 0 && p.trigger == CmdScript::TRIG_TIMER && p.triggerArg == 0.5f &&
               p.stmts.size() == 3 && p.stmts[0].op == CmdScript::OP_IF && p.stmts[0].type == TYPE_STONE &&
               p.stmts[1].op == CmdScript::OP_RUN && p.stmts[1].v[1] == -2,
-              "parse: a header, block numbers, negative heights", p.firstError.c_str());
+              "parse: a header (a timer is 0.5 s at least), block numbers, negative heights", p.firstError.c_str());
         CmdScript::parse("@near 6;set ~ ~3 ~ glass;fill -1 0 -1 1 2 1 brick 19", &p);
         check(p.errors == 0 && p.trigger == CmdScript::TRIG_NEAR && p.triggerArg == 6 && p.stmts[0].v[0] == 0 &&
               p.stmts[0].v[1] == 3 && p.stmts[0].type == TYPE_GLASS && p.stmts[1].op == CmdScript::OP_FILL &&
               p.stmts[1].color == 19, "parse: tildes, fill with a colour", p.firstError.c_str());
-        CmdScript::parse("frob 1 2; fill 0 0 0 16 16 16 stone; say ok; @step; set 0 0 0 voidstone; wait 9999; colour", &p);
+        CmdScript::parse("frob 1 2; fill 0 0 0 16 16 16 stone; say ok; @step; set 0 0 0 nosuchblock; wait 9999; colour", &p);
         std::snprintf(d, sizeof(d), "errors %d, first '%s', wait %.0f", p.errors, p.firstError.c_str(),
                       p.stmts.size() > 5 ? p.stmts[5].f : -1.0f);
         check(p.errors == 5 && p.firstError == "Unknown command: frob" && p.stmts.size() == 7 &&
               p.stmts[2].op == CmdScript::OP_SAY && p.stmts[5].op == CmdScript::OP_WAIT && p.stmts[5].f == 600.0f,
               "parse: unknown command, fill > 4096, late trigger, unknown block; wait capped at 600", d);
-        // A newer Eden's script words: their own message, each one a no-op, the rest of the line still runs.
-        CmdScript::parse("repeat 3; say hi; END; set $n 0 0 glass; say costs $5; stop; Weather rain", &p);
-        std::snprintf(d, sizeof(d), "errors %d, first '%s', texts '%s' '%s' '%s' '%s'", p.errors, p.firstError.c_str(),
-                      p.stmts.size() > 2 ? p.stmts[2].text.c_str() : "", p.stmts.size() > 3 ? p.stmts[3].text.c_str() : "",
-                      p.stmts.size() > 5 ? p.stmts[5].text.c_str() : "", p.stmts.size() > 6 ? p.stmts[6].text.c_str() : "");
-        check(p.errors == 5 && p.stmts.size() == 7 && p.firstError == "Needs a newer Eden script feature: repeat" &&
-                  p.stmts[1].op == CmdScript::OP_SAY && p.stmts[2].text == "Needs a newer Eden script feature: END" &&
-                  p.stmts[3].text == "Needs a newer Eden script feature: $n" && p.stmts[4].op == CmdScript::OP_SAY &&
-                  p.stmts[4].text == "costs $5" && p.stmts[5].text == "Needs a newer Eden script feature: stop" &&
-                  p.stmts[6].text == "Needs a newer Eden script feature: Weather",
-              "parse: a newer Eden's words say so; say keeps a literal $", d);
-        // The last sound and one past it (NUM_SOUNDS grew from 73 to 79 in 6ef81de; this leg pinned 72/73).
-        std::snprintf(d, sizeof(d), "fill 0 0 0 15 15 15 stone; spawn moof; spawn charger 1 2 3; spawn dragon; sound %d; "
-                      "sound %d; time 0.5; time 2; paint 0 0 0 54; paint 0 0 0 55", NUM_SOUNDS - 1, NUM_SOUNDS);
-        CmdScript::parse(d, &p);
+        // CmdScript 2's words: `press` is run, `fog` is mist, lightning's spot is optional.
+        CmdScript::parse("clone 0 0 0 1 1 1 2 3 4; PRESS 0 1 0; Weather FOG; lightning; lightning 1 2 3; weather $w", &p);
+        std::snprintf(d, sizeof(d), "errors %d '%s', %zu statements", p.errors, p.firstError.c_str(), p.stmts.size());
+        check(p.errors == 0 && p.stmts.size() == 6 && p.stmts[0].op == CmdScript::OP_CLONE && p.stmts[0].v[6] == 2 &&
+                  p.stmts[0].v[8] == 4 && p.stmts[1].op == CmdScript::OP_RUN && p.stmts[1].v[1] == 1 &&
+                  p.stmts[2].op == CmdScript::OP_WEATHER && p.stmts[2].type == CmdScript::SKY_MIST &&
+                  p.stmts[3].op == CmdScript::OP_LIGHTNING && !p.stmts[3].hasPos && p.stmts[4].hasPos && p.stmts[4].v[2] == 3 &&
+                  p.stmts[5].dyn,
+              "parse: clone, press, weather, lightning", d);
+        const struct { const char* src; const char* want; } newer[] = {
+            {"weather hail", "weather needs clear, cloudy, rain, storm, snow, mist or auto"},
+            {"clone 0 0 0 16 15 15 0 0 0", "clone is over 4096 blocks"}, {"lightning 1 2", "lightning needs [X Y Z]"},
+            {"clone 1 2 3", "clone needs X1 Y1 Z1 X2 Y2 Z2 DX DY DZ"}};
+        std::string bad;
+        for (const auto& n : newer) {
+            CmdScript::parse(n.src, &p);
+            if (p.firstError != n.want) bad += std::string(n.src) + " -> " + p.firstError + "; ";
+        }
+        check(bad.empty(), "parse: the newer words' mistakes", bad.c_str());
+        CmdScript::parse("fill 0 0 0 15 15 15 stone; spawn moof; spawn charger 1 2 3; spawn dragon; sound 89; sound 90; "
+                         "time 0.5; time 2; paint 0 0 0 54; paint 0 0 0 -1", &p);
         std::snprintf(d, sizeof(d), "errors %d, first '%s'", p.errors, p.firstError.c_str());
         check(p.errors == 4 && p.stmts.size() == 10 && p.stmts[0].op == CmdScript::OP_FILL && p.stmts[2].hasPos &&
               p.stmts[2].type == M_CHARGER && p.stmts[3].op == CmdScript::OP_BAD && p.stmts[4].op == CmdScript::OP_SOUND &&
               p.stmts[5].op == CmdScript::OP_BAD && p.stmts[7].op == CmdScript::OP_BAD &&
               p.stmts[8].op == CmdScript::OP_PAINT && p.stmts[9].op == CmdScript::OP_BAD,
               "parse: fill at exactly 4096, creatures, sound/time/colour ranges", d);
+        // Sounds are Eden's numbers: shared up to 52, thunder at 86, the rest silent. A colour past 54 is none.
+        CmdScript::parse("sound 52; sound 53; sound 86; sound 60; paint 0 0 0 55; set 0 1 0 glass 200", &p);
+        std::snprintf(d, sizeof(d), "errors %d; sounds %.0f %.0f %.0f %.0f; colours %d %d", p.errors, p.stmts[0].f, p.stmts[1].f,
+                      p.stmts[2].f, p.stmts[3].f, p.stmts[4].color, p.stmts[5].color);
+        check(p.errors == 0 && p.stmts[0].f == S_METAL_DESTROY && p.stmts[1].f == -1 && p.stmts[2].f == S_THUNDER &&
+              p.stmts[3].f == -1 && p.stmts[4].color == -1 && p.stmts[5].color == -1,
+              "parse: Eden's sound numbers; a colour past the palette is no colour", d);
+        // The script clock starts at dawn; the statements hold SkyCycle's (0 = midnight).
+        CmdScript::parse("time 0; time .25; time .5; time .75; time 1; day; noon; night; midnight", &p);
+        const float clock[] = {0.25f, 0.5f, 0.75f, 0, 0.25f, 0.35f, 0.5f, 0, 0};
+        std::string got;
+        bool clockOk = p.errors == 0 && p.stmts.size() == 9;
+        for (size_t i = 0; clockOk && i < 9; ++i) {
+            got += std::to_string(p.stmts[i].f) + " ";
+            if (std::fabs(p.stmts[i].f - clock[i]) > 1e-6f) clockOk = false;
+        }
+        check(clockOk, "parse: time 0 dawn, .25 noon, .5 dusk, .75 midnight; day .1, noon .25, night and midnight .75", got.c_str());
+        // Headers: defaults, clamps, '@' only as the very first character; a line break separates.
+        const struct { const char* src; int trigger; float arg; size_t stmts; int errors; } heads[] = {
+            {"@near", CmdScript::TRIG_NEAR, 3, 0, 0},          {"@near 0.2;say x", CmdScript::TRIG_NEAR, 1, 1, 0},
+            {"@near 500;say x", CmdScript::TRIG_NEAR, 64, 1, 0}, {"@timer;say x", CmdScript::TRIG_TIMER, 5, 1, 0},
+            {"@timer 0;say x", CmdScript::TRIG_TIMER, 0.5f, 1, 0}, {"@near you;say x", CmdScript::TRIG_TOUCH, 0, 2, 1},
+            {" @step;say x", CmdScript::TRIG_TOUCH, 0, 2, 1},  {";@step;say x", CmdScript::TRIG_TOUCH, 0, 2, 1},
+            {"@step\nsay a\r\nsay b", CmdScript::TRIG_STEP, 0, 2, 0}};
+        std::string wrong;
+        for (const auto& h : heads) {
+            CmdScript::parse(h.src, &p);
+            if (p.trigger != h.trigger || p.triggerArg != h.arg || p.stmts.size() != h.stmts || p.errors != h.errors)
+                wrong += std::string("'") + h.src + "' trigger " + std::to_string(p.trigger) + " " + std::to_string(p.triggerArg) +
+                         " stmts " + std::to_string(p.stmts.size()) + " errors " + std::to_string(p.errors) + "; ";
+        }
+        check(wrong.empty(), "parse: trigger defaults and clamps, '@' only as the first character, line breaks", wrong.c_str());
+        CmdScript::parse("say  a   b ; MSG a b;title a b", &p);
+        check(p.errors == 0 && p.stmts.size() == 3 && p.stmts[0].text == "a b" && p.stmts[1].op == CmdScript::OP_SAY &&
+              p.stmts[1].text == "a b" && p.stmts[2].op == CmdScript::OP_SAY && p.stmts[2].text == "a b",
+              "parse: say puts one space between words; msg and title are say", p.firstError.c_str());
+        // The block names the official page and game accept, on the ids they stand for.
+        const struct { const char* name; int id; } names[] = {
+            {"none", TYPE_NONE}, {"log", TYPE_TREE}, {"cobblestone", TYPE_COBBLESTONE}, {"goldcube", TYPE_GOLDEN_CUBE},
+            {"light", TYPE_LIGHTBOX}, {"lightbox", TYPE_LIGHTBOX}, {"button", 112}, {"jungle", 120}, {"iceplains", 123},
+            {"futuretech", 124}, {"lavafield", 125}, {"voidstone", 126}, {"skypillar", 127}};
+        wrong.clear();
+        for (const auto& n : names)
+            if (CmdScript::blockByName(n.name) != n.id) wrong += std::string(n.name) + "=" + std::to_string(CmdScript::blockByName(n.name)) + " ";
+        check(wrong.empty(), "Eden's block names are accepted", wrong.c_str());
     }
+}
+
+// CS2.2: `$` expressions and `let`, with no world: the evaluator on a table, the variable table, what the parser makes
+// of them in a block, in the console and in an eden.* wrapper. Run by both selftests, like the cases above.
+void cmds_expr_cases() {
+    using CS = CmdScript;
+    char d[1024];
+    struct Fake : CmdExpr::Scope {
+        double builtin(int id) override { return 1000 + id; }
+        double cell(bool colour, double x, double h, double z) override { return x * 100 + h * 10 + z + (colour ? 0.5 : 0); }
+    } fake;
+    CmdExpr::Vars vars;
+    vars.set("x", 5);
+    vars.set("_a1", -2);
+    const std::string deep16 = std::string(16, '(') + "7" + std::string(16, ')'), deep17 = "(" + deep16 + ")";
+    const std::string name24(24, 'n'), name25(25, 'n');
+    std::string chain = "1";
+    for (int i = 0; i < 240; ++i) chain += "+1";
+    const struct { std::string src; double want; } good[] = {
+        {"1+2*3", 7}, {"(1+2)*3", 9}, {"10-4-3", 3}, {"100/10/5", 2}, {"2*3%4", 2}, {"5/2", 2.5}, {".5+1.", 1.5},
+        {"-2*-3", 6}, {"--3", 3}, {"-x+1", -4}, {"!0+1", 2}, {"!!5", 1}, {"!x==0", 1}, {"-!0", -1},
+        {"1<2", 1}, {"2<=1", 0}, {"3>=3", 1}, {"3>3", 0}, {"2!=2", 0}, {"1+1==2", 1}, {"3<2+2", 1},
+        {"1||0&&0", 1}, {"0&&1||1", 1}, {"1<2&&2<3", 1}, {"0||0", 0}, {"2&&3", 1}, {"1==1&&2!=2||1", 1},
+        {"X*2", 10}, {"_A1", -2}, {"nosuch", 0}, {"$x + $1", 6}, {"$$x", 5}, {" x > 3 ", 1}, {name24, 0},
+        {"px", 1000}, {"RAINING", 1012}, {"min(3,x)", 3}, {"max(3,x)", 5}, {"abs(-4.5)", 4.5}, {"floor(-1.5)", -2},
+        {"sqrt(16)", 4}, {"sqrt(-4)", 0}, {"block(1,2,3)", 123}, {"color(1,2,3)", 123.5}, {"Block(-1, x, min(1,2)+1)", -48},
+        {"rand(2,2)", 2}, {deep16, 7}, {chain, 241}, {"min", 0},
+        // the guard: every step's result is finite and within 1e15, or 0
+        {"1/0", 0}, {"-1/0", 0}, {"0/0+4", 4}, {"5%0", 0}, {"7%3", 1}, {"-7%3", -1}, {"5.5%2", 1.5},
+        {"1000000000*1000000000", 0}, {"100000000*10000000", 1e15}, {"1/0==0", 1}};
+    std::string wrong;
+    for (const auto& c : good) {
+        const CmdExpr e(c.src);
+        const double v = e.eval(vars, fake);
+        if (!e.error().empty() || v != c.want) wrong += c.src.substr(0, 40) + " = " + std::to_string(v) + " " + e.error() + "; ";
+    }
+    check(wrong.empty(), "expr: precedence, unary, comparisons, functions, division by zero, the 1e15 limit", wrong.c_str());
+
+    const std::string bads[] = {"", "$", "1+", "+1", "(1", "1)", "()", "1 2", "5x", "1..2", ".", "1e5", "1<2<3", "x=1", "a&b", "a|b", "x!",
+                                "foo(1)", "min(1)", "abs(1,2)", "block(1,2)", "rand()", "min(1,)", "px(1)", "#", "\xc3\xa9", "'a'",
+                                name25, deep17, "abs(" + deep16 + ")"};
+    wrong.clear();
+    for (const std::string& b : bads) {
+        const CmdExpr e(b);
+        if (e.error().compare(0, 14, "Bad expression") != 0 || e.eval(vars, fake) != 0) wrong += "'" + b + "' " + e.error() + "; ";
+    }
+    check(wrong.empty(), "expr: a bad expression has a message and is 0", wrong.c_str());
+
+    int seen[3] = {0, 0, 0}, out = 0;
+    const CmdExpr dice("rand(3,1)"), unit("rand");
+    for (int i = 0; i < 3000; ++i) {
+        const double v = dice.eval(vars, fake), u = unit.eval(vars, fake);
+        if (v == 1 || v == 2 || v == 3) seen[(int)v - 1]++; else ++out;
+        if (!(u >= 0 && u < 1)) ++out;
+    }
+    std::snprintf(d, sizeof(d), "%d %d %d, %d outside", seen[0], seen[1], seen[2], out);
+    check(!out && seen[0] > 800 && seen[1] > 800 && seen[2] > 800, "expr: rand(a,b) is every whole number a..b; rand is 0..1", d);
+
+    std::string f;
+    for (double v : {3.0, -0.0, -2.0, 0.5, 1.0 / 3, 1e15, -1.25}) f += CmdExpr::format(v) + " ";
+    check(f == "3 0 -2 0.5000 0.3333 1000000000000000 -1.2500 ", "expr: whole numbers print bare, others with 4 decimals", f.c_str());
+
+    vars.clear();
+    int kept = 0;
+    for (int i = 0; i < 300; ++i) kept += vars.set("v" + std::to_string(i), i);
+    const bool again = vars.set("v3", 33);
+    std::snprintf(d, sizeof(d), "%d of 300 kept, v3 %.0f, v299 %.0f", kept, vars.get("v3"), vars.get("v299"));
+    check(kept == 256 && vars.count() == 256 && again && vars.get("v3") == 33 && vars.get("v255") == 255 && vars.get("v299") == 0,
+          "expr: 256 variables; the 257th name is refused, a known one still changes", d);
+
+    // The parser. A block keeps a bad expression (0 when it runs); a line that has one doesn't run.
+    CS::Program b, c;
+    const char* src = "let N  2 +  3; set $n 1 $( glass $n; say hp $n of $n+1 a$b; let health 5; let 9a 1; let n; set $n 0 0 nosuchblock; set $n 0";
+    CS::parse(src, &b);
+    CS::parseLine(src, &c, CS::consoleOptions(NULL));
+    std::string texts;
+    for (const CS::Stmt& s : b.stmts) texts += s.op == CS::OP_BAD ? s.text + " | " : "";
+    const bool shape = b.stmts.size() == 8 && b.stmts[0].op == CS::OP_LET && b.stmts[0].text == "n" && b.stmts[0].dyn &&
+                       b.stmts[0].dyn->slots[0].expr.source() == "2 + 3" && b.stmts[1].op == CS::OP_SET && b.stmts[1].dyn &&
+                       b.stmts[1].dyn->slots.size() == 3 && b.stmts[2].op == CS::OP_SAY && b.stmts[2].dyn && b.stmts[2].dyn->slots.size() == 2;
+    check(shape && b.errors == 5 && texts == "health is built in: pick another variable name | Not a variable name: 9a | let needs NAME EXPR | "
+                                             "Unknown block: nosuchblock | set needs X Y Z TYPE [COLOR] | ",
+          "parse: let, `$` arguments, and the plain mistakes beside them", texts.c_str());
+    check(c.errors == 6 && c.stmts[1].op == CS::OP_BAD && c.stmts[1].text == "Bad expression $(: it ends too soon",
+          "parse: in the console a bad expression is a bad statement", c.stmts.size() > 1 ? c.stmts[1].text.c_str() : "");
+    CS::ParseOptions lua = CS::consoleOptions(NULL);
+    lua.luaApi = true;
+    CS::parseLine("say costs $5", &c, lua);
+    check(!c.errors && !c.stmts[0].dyn && c.stmts[0].text == "costs $5", "parse: an eden.* wrapper's text keeps its $", c.firstError.c_str());
+}
+
+// CS2.3: how the parser matches blocks, with no world. Run by both selftests.
+void cmds_block_cases() {
+    using CS = CmdScript;
+    CS::Program p;
+    // "op:to/alt" per statement; only what has a place in a block has one.
+    auto shape = [&](const std::string& src) {
+        CS::parse(src.c_str(), &p);
+        std::string r;
+        for (const CS::Stmt& s : p.stmts)
+            r += (s.op == CS::OP_BAD ? "bad" : s.opens ? "open" : s.op == CS::OP_ELSE ? "else" : s.op == CS::OP_END ? "end" : "-") +
+                 (s.opens || s.op == CS::OP_ELSE || s.op == CS::OP_END ? std::to_string(s.to) + (s.alt >= 0 ? "/" + std::to_string(s.alt) : "") : "") + " ";
+        return r;
+    };
+    const struct { const char* src; const char* want; int errors; } cases[] = {
+        {"if 1; heal; else; flash; end; heal", "open4/2 - else4 - end0 - ", 0},
+        {"REPEAT 2; While n<3; heal; End; unless $n; end; end", "open6 open3 - end1 open5 end4 end0 ", 0},
+        {"end; else; heal", "end-1 else-1 - ", 0},
+        {"repeat 2; else; end", "open2 else-1 end0 ", 0},
+        {"if 1; else; else; end", "open3/1 else3 else-1 end0 ", 0},
+        {"if 1; repeat 2; heal", "open3 open3 - ", 0},
+        {"if 1; heal; else; flash", "open4/2 - else4 - ", 0},
+        {"if 0 1 0 stone; repeat 2; end", "- open2 end1 ", 0},
+        {"while n < 5; heal; end", "bad2 - end0 ", 1},
+        {"if $n >= 5; heal; end", "bad - end-1 ", 1}};
+    std::string wrong;
+    for (const auto& c : cases) {
+        const std::string got = shape(c.src);
+        if (got != c.want || p.errors != c.errors) wrong += std::string("'") + c.src + "' " + got + "errors " + std::to_string(p.errors) + "; ";
+    }
+    check(wrong.empty(), "parse: every block is matched with its else and end; stray and missing ones", wrong.c_str());
+
+    std::string deep, closing;
+    for (int i = 0; i < 8; ++i) { deep += "if 1;"; closing += "end;"; }
+    CS::parse((deep + "heal;" + closing).c_str(), &p);
+    const int at8 = p.errors;
+    CS::parse((deep + "repeat 2;repeat 2;end;end;" + closing).c_str(), &p);
+    check(!at8 && p.errors == 1 && p.firstError == "Blocks can nest 8 deep" && p.stmts[8].op == CS::OP_BAD && p.stmts[8].opens &&
+              p.stmts[8].to == 11 && p.stmts[9].op == CS::OP_REPEAT, "parse: blocks nest 8 deep", p.firstError.c_str());
+
+    const struct { const char* src; const char* want; } errs[] = {
+        {"if", "if needs X Y Z TYPE, or one expression without spaces"}, {"unless 1 2", "unless needs X Y Z TYPE, or one expression without spaces"},
+        {"repeat", "repeat needs one number or expression without spaces"}, {"repeat 2 3", "repeat needs one number or expression without spaces"},
+        {"while", "while needs one expression without spaces"}};
+    wrong.clear();
+    for (const auto& e : errs) { CS::parse(e.src, &p); if (p.firstError != e.want) wrong += std::string(e.src) + " -> " + p.firstError + "; "; }
+    check(wrong.empty(), "parse: a block's opener says what it needs", wrong.c_str());
 }
 
 int run_cmds_selftest() {
@@ -158,6 +348,8 @@ int run_cmds_selftest() {
 
     // ---- the parser, on literal scripts (shared with --console-selftest)
     cmds_parser_cases();
+    cmds_expr_cases();
+    cmds_block_cases();
 
     if (g_opt.world.empty()) { check(false, "--world=NAME (the 3-bit adder) is given", ""); return 1; }
     if (!open_world(g_opt.world.c_str(), g_opt.height)) return 1;
@@ -293,18 +485,19 @@ int run_cmds_selftest() {
         CmdScript::press(A);
         tick(3);
         const bool mid = land(X, Y + 2, Z) == TYPE_STONE && CmdScript::busy(A) && CmdTool::running(A);
-        const int rb = CmdScript::press(A);   // busy: no re-entry
+        const int rb = CmdScript::press(A);   // a second run of the same block
+        const int live = CmdScript::liveCount();
         CmdScript::press(B);
         tick(2);
         const bool other = land(X + 2, Y + 2, Z) == TYPE_DIRT && land(X, Y + 2, Z) == TYPE_STONE;
         secs(1.2f);
-        std::snprintf(d, sizeof(d), "mid %d, re-press %d, other %d, after: %d busy %d green %d", mid, rb, other,
+        std::snprintf(d, sizeof(d), "mid %d, re-press %d (live %d), other %d, after: %d busy %d green %d", mid, rb, live, other,
                       land(X, Y + 2, Z), CmdScript::busy(A), CmdTool::running(A));
-        check(mid && rb == CmdScript::PRESS_BUSY && other && land(X, Y + 2, Z) == 0 && !CmdScript::busy(A) &&
-              !CmdTool::running(A), "wait holds only its own script; a busy block ignores a press", d);
+        check(mid && rb == CmdScript::PRESS_STARTED && live == 2 && other && land(X, Y + 2, Z) == 0 && !CmdScript::busy(A) &&
+              !CmdTool::running(A), "wait holds only its own run; a press on a running block starts another", d);
     }
 
-    // if / unless gate the next statement; a skipped if takes its gated statement along
+    // if / unless gate the next statement only: a skipped `if` leaves what it gates to run
     {
         put(X, Y + 2, Z, 0);
         const TrailerPos A = make(X, Y, Z, "if 0 2 0 air; set 0 3 0 dirt; unless 0 2 0 air; set 0 4 0 dirt; "
@@ -314,8 +507,8 @@ int run_cmds_selftest() {
         tick(2);
         std::snprintf(d, sizeof(d), "y+3 %d y+4 %d y+5 %d y+6 %d y+7 %d", land(X, Y + 3, Z), land(X, Y + 4, Z),
                       land(X, Y + 5, Z), land(X, Y + 6, Z), land(X, Y + 7, Z));
-        check(land(X, Y + 3, Z) == TYPE_DIRT && land(X, Y + 4, Z) == 0 && land(X, Y + 5, Z) == 0 &&
-              land(X, Y + 6, Z) == TYPE_DIRT && land(X, Y + 7, Z) == TYPE_DIRT, "if / unless, and chained (AND)", d);
+        check(land(X, Y + 3, Z) == TYPE_DIRT && land(X, Y + 4, Z) == 0 && land(X, Y + 5, Z) == TYPE_DIRT &&
+              land(X, Y + 6, Z) == TYPE_DIRT && land(X, Y + 7, Z) == TYPE_DIRT, "if / unless skip one statement, an `if` included", d);
         for (int y = 3; y <= 7; ++y) put(X, Y + y, Z, 0);
     }
 
@@ -425,11 +618,11 @@ int run_cmds_selftest() {
         CmdScript::press(A);
         tick(2);
         const bool night = sky_isNight();
-        tr()->setCmdScript((size_t)tr()->findCmd(A), "time 0.5");
+        tr()->setCmdScript((size_t)tr()->findCmd(A), "time 0.25");
         CmdScript::press(A);
         tick(2);
         const bool day = !sky_isNight();
-        check(night && day, "night paints the sky night, time 0.5 gives the day back",
+        check(night && day, "night paints the sky night, time 0.25 gives the day back",
               night && day ? "" : night ? "day failed" : "night failed");
         tr()->setCmdScript((size_t)tr()->findCmd(A), "spawn moof; spawn stumpy 0 1 3");
         const int c0 = CountActiveCreatures();
@@ -544,18 +737,17 @@ int run_cmds_selftest() {
         tick(2);
     }
 
-    // the frame budget: five 4096-cell fills in one script pause and finish on the next frames
+    // the frame budget: four 4096-cell fills in one script take a frame each
     {
         const CmdScript::Stats s0 = CmdScript::stats();
         const TrailerPos A = make(X - 1, Y - 1, Z - 1, "fill 0 1 0 15 16 15 air; fill 0 1 0 15 16 15 air; "
-                                                       "fill 0 1 0 15 16 15 air; fill 0 1 0 15 16 15 air; "
-                                                       "fill 0 1 0 15 16 15 air; set 0 1 0 dirt");
+                                                       "fill 0 1 0 15 16 15 air; fill 0 1 0 15 16 15 air; set 0 1 0 dirt");
         CmdScript::press(A);
         const bool paused = CmdScript::busy(A) && CmdScript::stats().suspended > s0.suspended;
-        tick(4);
+        tick(5);
         std::snprintf(d, sizeof(d), "paused %d, done %d, dirt %d", paused, !CmdScript::busy(A), land(X - 1, Y, Z - 1));
         check(paused && !CmdScript::busy(A) && land(X - 1, Y, Z - 1) == TYPE_DIRT,
-              "past 20,000 statements + cells a frame scripts pause and resume", d);
+              "past a frame's edits scripts pause and resume", d);
         put(X - 1, Y, Z - 1, 0);
         put(X - 1, Y - 1, Z - 1, 0);
     }
@@ -653,14 +845,21 @@ void test_ext_run(int i, const CmdScript::ExtCall& c) {
 }
 const CmdScript::Ext kTestExt = {test_ext_find, test_ext_run};
 
-bool stmt_eq(const CmdScript::Stmt& a, const CmdScript::Stmt& b) {
+// `shift`: how many statements further on b's program has the same thing.
+bool stmt_eq(const CmdScript::Stmt& a, const CmdScript::Stmt& b, int shift = 0) {
+    auto at = [shift](int i) { return i < 0 ? i : i + shift; };
+    if (a.opens != b.opens || at(a.to) != b.to || at(a.alt) != b.alt) return false;
     if (a.op != b.op || a.type != b.type || a.color != b.color || a.hasPos != b.hasPos || a.f != b.f ||
         a.text != b.text || a.ext != b.ext || a.args != b.args) return false;
-    for (int i = 0; i < 6; ++i) if (a.v[i] != b.v[i] || a.abs[i] != b.abs[i]) return false;
+    for (int i = 0; i < 9; ++i) if (a.v[i] != b.v[i] || a.abs[i] != b.abs[i]) return false;
+    if (!a.dyn || !b.dyn) return !a.dyn && !b.dyn;
+    if (a.dyn->verb != b.dyn->verb || a.dyn->words != b.dyn->words || a.dyn->slots.size() != b.dyn->slots.size()) return false;
+    for (size_t i = 0; i < a.dyn->slots.size(); ++i)
+        if (a.dyn->slots[i].word != b.dyn->slots[i].word || a.dyn->slots[i].expr.source() != b.dyn->slots[i].expr.source()) return false;
     return true;
 }
 bool any_abs(const CmdScript::Stmt& s) {
-    for (int i = 0; i < 6; ++i) if (s.abs[i]) return true;
+    for (int i = 0; i < 9; ++i) if (s.abs[i]) return true;
     return false;
 }
 
@@ -670,7 +869,7 @@ std::string corpus_line(char cls, const std::string& src) {
     CmdScript::parse(src.c_str(), &blk);
     CmdScript::parseLine(src.c_str(), &con, CmdScript::consoleOptions(&kTestExt));
     const bool bok = blk.errors == 0, cok = con.errors == 0;
-    const char got = bok && cok ? 'B' : bok ? 'b' : cok ? 'c' : 'x';
+    const char got = bok && cok ? 'B' : bok ? (con.firstError.compare(0, 14, "Bad expression") ? 'b' : 'e') : cok ? 'c' : 'x';
     if (got != cls)
         return std::string("is '") + got + "' (block: " + (bok ? "ok" : blk.firstError) + "; console: " +
                (cok ? "ok" : con.firstError) + ")";
@@ -687,7 +886,7 @@ std::string corpus_line(char cls, const std::string& src) {
             return "console error is '" + con.firstError + "'";
         if (c.size() != b.size() + 1) return "statement counts differ";
         for (size_t i = 0; i < b.size(); ++i)
-            if (!stmt_eq(b[i], c[i + 1])) return "statement " + std::to_string(i + 2) + " differs";
+            if (!stmt_eq(b[i], c[i + 1], 1)) return "statement " + std::to_string(i + 2) + " differs";
     } else if (cls == 'c') {
         if (b.size() != c.size()) return "statement counts differ";
         for (size_t i = 0; i < b.size(); ++i) {
@@ -715,6 +914,9 @@ const char* sample(int kind) {
     case CmdScript::ARG_CREATURE: return "moof";
     case CmdScript::ARG_NUMBER: return "1";   // sound takes whole numbers only
     case CmdScript::ARG_ONOFF: return "on";
+    case CmdScript::ARG_NAME: return "n";
+    case CmdScript::ARG_EXPR: return "1+2";
+    case CmdScript::ARG_WEATHER: return "rain";
     default: return "hi";
     }
 }
@@ -736,9 +938,11 @@ int run_console_selftest() {
     using namespace console_test;
     using CS = CmdScript;
     g_selftestTag = "eden-console";
-    if (!mutation_known("eden-console", "--console-mutate", g_opt.consoleMutate, {"anchor", "noreg", "flipburst", "unbound", "noflag"})) return 2;
+    if (!mutation_known("eden-console", "--console-mutate", g_opt.consoleMutate, {"anchor", "noreg", "flipburst", "unbound", "noflag", "exprguard", "slice"})) return 2;
+    CmdExpr::testNoGuard = g_opt.consoleMutate == "exprguard";   // CS2.2: a division by zero is not caught
     CS::testAnchorFeet = g_opt.consoleMutate == "anchor";
     CS::testFlagMutant = g_opt.consoleMutate == "noflag";
+    CS::testNoSlice = g_opt.consoleMutate == "slice";   // CS2.3: a run is not cut at a frame's statements
     Console::testNoBridge = g_opt.consoleMutate == "noreg";
     Terrain::testUnbudgetedMesh = g_opt.consoleMutate == "flipburst";   // QA.9: the flip meshes in one frame again
     CS::trace = g_opt.cmdsTrace;
@@ -746,12 +950,14 @@ int run_console_selftest() {
 
     // ---- the shared literal-script table (block options)
     cmds_parser_cases();
+    cmds_expr_cases();
+    cmds_block_cases();
 
     // ---- gate 1: the corpus
     {
         std::FILE* f = std::fopen(g_opt.consoleCorpus.c_str(), "rb");
         check(f != NULL, "gate 1: the corpus opens", g_opt.consoleCorpus.c_str());
-        int lines = 0, bad = 0, counts[4] = {0, 0, 0, 0};
+        int lines = 0, bad = 0, counts[5] = {0, 0, 0, 0, 0};
         std::string why;
         char buf[2048];
         while (f && std::fgets(buf, sizeof(buf), f)) {
@@ -759,7 +965,7 @@ int run_console_selftest() {
             while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();   // CRLF checkouts
             if (l.empty() || l[0] == '#') continue;
             const char cls = l[0];
-            const char* kinds = "Bbcx";
+            const char* kinds = "Bbcxe";
             const char* at = std::strchr(kinds, cls);
             if (!at || (l.size() > 1 && l[1] != ' ')) { ++bad; why += "unreadable: " + l + "; "; continue; }
             const std::string src = l.size() > 2 ? l.substr(2) : std::string();
@@ -772,9 +978,9 @@ int run_console_selftest() {
             }
         }
         if (f) std::fclose(f);
-        std::snprintf(d, sizeof(d), "%d lines (B %d, b %d, c %d, x %d), %d wrong %s", lines, counts[0], counts[1],
-                      counts[2], counts[3], bad, why.c_str());
-        check(f && lines >= 100 && bad == 0 && counts[0] && counts[1] && counts[2] && counts[3],
+        std::snprintf(d, sizeof(d), "%d lines (B %d, b %d, c %d, x %d, e %d), %d wrong %s", lines, counts[0], counts[1],
+                      counts[2], counts[3], counts[4], bad, why.c_str());
+        check(f && lines >= 100 && bad == 0 && counts[0] && counts[1] && counts[2] && counts[3] && counts[4],
               "gate 1: block and console parse the corpus alike", d);
     }
 
@@ -786,16 +992,17 @@ int run_console_selftest() {
         for (size_t i = 0; i < n; ++i) {
             const CS::Verb& v = vs[i];
             std::string line = v.name;
-            for (int k = 0; k < 9 && v.kinds[k]; ++k) line += std::string(" ") + sample(v.kinds[k]);
+            for (int k = 0; k < (int)CS::argCount(v); ++k) line += std::string(" ") + sample(v.kinds[k]);
             CS::Program p;
             CS::parse(line.c_str(), &p);
             if (p.errors || p.stmts.size() != 1) why += line + " -> " + p.firstError + "; ";
-            if (*v.usage && std::strcmp(v.name, "say")) {
+            if (CS::findVerb(v.name) != &v) continue;   // the block form of if and unless: cmds_block_cases
+            if (CS::requiredArgs(v) && std::strcmp(v.name, "say")) {
                 CS::parse(v.name, &p);
                 const std::string want = std::string(v.name) + " needs " + (v.needs ? v.needs : v.usage);
                 if (p.errors != 1 || p.firstError != want) why += std::string(v.name) + " -> '" + p.firstError + "' not '" + want + "'; ";
             }
-            if (v.kinds[0] == CS::ARG_COORD || v.kinds[0] == CS::ARG_CREATURE) {
+            if ((v.kinds[0] == CS::ARG_COORD && v.op != CS::OP_IF && v.op != CS::OP_UNLESS) || v.kinds[0] == CS::ARG_CREATURE) {
                 line = std::string(v.name) + (v.kinds[0] == CS::ARG_CREATURE ? " moof 1" : " 1");
                 CS::parse(line.c_str(), &p);
                 const std::string want = std::string(v.name) + " needs " + v.usage;
@@ -803,7 +1010,7 @@ int run_console_selftest() {
             }
         }
         std::snprintf(d, sizeof(d), "%zu verbs %s", n, why.c_str());
-        check(n == 23 && why.empty(), "kVerbs: every verb parses; its errors are its usage", d);
+        check(n == 34 && why.empty(), "kVerbs: every verb parses; its errors are its usage", d);
         check(CS::findVerb("FILL") && CS::findVerb("Unless") && !CS::findVerb("video.fov") && !CS::findVerb("echo"),
               "findVerb: case-insensitive, built-ins only", "");
     }
@@ -1018,6 +1225,11 @@ int run_console_selftest() {
             "set 4 0 4 lamp 12; set 4 1 4 lamp 3; set 4 0 4 air",
             "hurt 30; sound 8; flash",
             "fill -2 -1 -2 2 -1 2 stone; fill -1 -1 -1 1 -1 1 air",
+            "let n 2; set $n-1 $n+1 0 $block(2,0,0) $n*9; let n n+1; set $-n 1 0 glass $color(1,3,0)",
+            "say $gold cubes, block $block(3,0,0)",
+            "let i 0; while i<4; if $i%2; set $i 2 0 glass; else; set $i 3 0 brick $i; end; let i i+1; end; if 2 0 0 grass; repeat 9; gold 1; end; gold 2",
+            "repeat 3; gold 1; wait 0.1; end; unless gold>13; set 0 3 0 ice; end; stop; gold 5",
+            "set -4 1 -4 brick 19; set -3 2 -3 glass; clone -4 1 -4 -3 2 -3 0 1 -4; press 5 0 0",
         };
         int same = 0, total = 0, changed = 0;
         std::string why;
@@ -1025,7 +1237,7 @@ int run_console_selftest() {
         for (const char* sc : scripts) {
             ++total;
             Snap A, B, base;
-            const bool sayIt = std::strncmp(sc, "say", 3) == 0;
+            const bool sayIt = std::strstr(sc, "say") != NULL;
             // As a command block: press P.
             const TrailerPos P0 = setup(sc);
             int c0 = CountActiveCreatures();
@@ -1179,8 +1391,558 @@ int run_console_selftest() {
         CS::timeHook = defaultTime;
         std::snprintf(d, sizeof(d), "%zu calls: %.2f %.2f %.2f", times.size(), times.size() > 0 ? times[0] : -1.0f,
                       times.size() > 1 ? times[1] : -1.0f, times.size() > 2 ? times[2] : -1.0f);
-        check(times.size() == 3 && times[0] == 0.75f && std::fabs(times[1] - 0.3f) < 1e-6f && times[2] == 0.0f,
-              "day/night/time call CmdScript::timeHook from a line and a block", d);
+        check(times.size() == 3 && times[0] == 0 && std::fabs(times[1] - 0.55f) < 1e-6f && times[2] == 0,
+              "day/night/time call CmdScript::timeHook from a line and a block, on SkyCycle's clock", d);
+        setup("");
+    }
+
+    // ---- CS2.2: expressions and variables in play
+    {
+        // One script sets a variable, the block it runs reads it; numbers become coordinates, a block id and a colour.
+        TrailerPos A = setup("let n 1+1; set $n+1 $n 0 $block(2,0,0) $n*9; run 5 0 0; let N n*2");
+        make(PX + 5, PY, PZ, "set 0 $n $n-4 glass");
+        CS::press(A);
+        std::snprintf(d, sizeof(d), "own %d:%d, the other block's %d", land(PX + 3, PY + 2, PZ), paint(PX + 3, PY + 2, PZ), land(PX + 5, PY + 4, PZ));
+        check(land(PX + 3, PY + 2, PZ) == TYPE_STONE && paint(PX + 3, PY + 2, PZ) == 18 && land(PX + 5, PY + 4, PZ) == TYPE_GLASS,
+              "a variable one block sets, another reads; numbers stand in for coordinates, blocks, colours", d);
+
+        // Worked out when the statement runs, not when the script starts.
+        A = setup("let k 1; wait 0.2; set 0 $k 0 glass");
+        make(PX + 5, PY, PZ, "let k 4");
+        CS::press(A);
+        CS::press(P(PX + 5, PY, PZ));
+        secs(0.4f);
+        check(land(PX, PY + 4, PZ) == TYPE_GLASS && land(PX, PY + 1, PZ) == 0, "an expression is worked out when its statement runs", "");
+
+        // In a block a bad expression is 0 and says so; the statement still runs.
+        A = setup("set $0 3 $2+ brick");
+        CS::press(A);
+        const std::string t1 = toast();
+        A = setup("say hp $5!");
+        CS::press(A);
+        const std::string t2 = toast();
+        A = setup("say hp $5 $1/4 $5-5");
+        CS::press(A);
+        const std::string t3 = toast();
+        std::snprintf(d, sizeof(d), "cell %d '%s' | '%s' | '%s'", land(PX, PY + 3, PZ), t1.c_str(), t2.c_str(), t3.c_str());
+        A = setup("set $0 3 $2+ brick");
+        CS::press(A);
+        check(land(PX, PY + 3, PZ) == TYPE_BRICK && t1 == "Bad expression $2+: it ends too soon" && t2 == "Bad expression $5!: unexpected !" &&
+                  t3 == "hp 5 0.2500 0", "a bad expression is 0 with a message; say shows numbers", d);
+
+        // A number its argument can't take: the statement does nothing and says why, the rest runs. A false `if` still skips one.
+        setup("");
+        TestSink sk;
+        auto line = [&](const std::string& l) { sk.lines.clear(); return CS::runLine(l.c_str(), PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL); };
+        int r = line("let t 500; set 0 3 0 $t; time $t; wait $-1; if $2 0 0 $t-498; set 0 4 0 brick; if 2 0 0 $t; set 0 5 0 brick");
+        std::snprintf(d, sizeof(d), "r %d, cells %d %d %d | %s", r, land(PX, PY + 3, PZ), land(PX, PY + 4, PZ), land(PX, PY + 5, PZ), sk.all().c_str());
+        check(r == CS::RUN_DONE && land(PX, PY + 3, PZ) == 0 && land(PX, PY + 4, PZ) == TYPE_BRICK && land(PX, PY + 5, PZ) == TYPE_BRICK &&
+                  sk.has("Unknown block: 500") && sk.has("time needs T from 0 to 1") && sk.has("wait needs a number"),
+              "a number out of its argument's range is refused like a typed one", d);
+        r = line("let q 7; set 0 6 0 $q)");
+        check(r == CS::RUN_BAD && land(PX, PY + 6, PZ) == 0 && sk.has("2: Bad expression $q): unexpected )") && sk.has("line not run"),
+              "a typed line with a bad expression runs nothing", sk.all().c_str());
+
+        // The builtins, each against the game's own state.
+        auto say = [&](const std::string& words) { line("say " + words); return sk.lines.empty() ? std::string() : sk.lines[0].second; };
+        const bool cycle = SkyCycle::enabled();
+        pl->life = 0.7f;
+        hud->goldencubes = 42;
+        const std::string where = say("$px $py $pz $bx $by $bz $dist $health $gold");
+        const float dx = PX + 0.5f - pl->pos.x, dy = PY + 0.5f - pl->pos.y, dz = PZ + 0.5f - pl->pos.z;
+        const std::string wantWhere = CmdExpr::format(pl->pos.x) + " " + CmdExpr::format(pl->pos.y) + " " + CmdExpr::format(pl->pos.z) + " " +
+                                      std::to_string(PX) + " " + std::to_string(PY) + " " + std::to_string(PZ) + " " +
+                                      CmdExpr::format(sqrtf(dx * dx + dy * dy + dz * dz)) + " 70 42";
+        check(where == wantWhere, "expr: px py pz bx by bz dist health gold", (where + " | want " + wantWhere).c_str());
+        const std::string cells = say("$block(2,0,0) $block(0,9,0) $color(2,0,0) $block(0,0,5000) $block(0,-900,0) $color(99999999,0,0)");
+        check(cells == "2 0 0 -1 -1 -1", "expr: block() and color() read a cell from the anchor; an unloaded one is -1", cells.c_str());
+        SkyCycle::setEnabled(true);
+        CS::runLine("time 0.5", PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL);
+        std::string sky = say("$time $isnight");
+        CS::runLine("midnight", PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL);
+        sky += " / " + say("$time $isnight");
+        SkyCycle::setEnabled(false);
+        defaultTime(0.0f);
+        sky += " / " + say("$time $isnight");
+        defaultTime(0.5f);
+        sky += " / " + say("$time $isnight");
+        SkyCycle::setEnabled(cycle);
+        check(sky == "0.5000 0 / 0.7500 1 / 0.7500 1 / 0.2500 0", "expr: time counts from dawn; isnight; the painted sky with no clock", sky.c_str());
+
+        // Weather: the kinds by Eden's numbers, snow by what falls on the player.
+        const int wx = Console::cvarIndex("gameplay.weather");
+        const std::string wx0 = Console::cvarValue(wx);
+        std::string w;
+        for (const char* on : {"off", "on"}) {
+            Console::cvarSet(wx, on, NULL);
+            Weather::update(0.01f, false);
+            const struct { Weather::Kind k; bool snow; } kinds[] = {{Weather::CLEAR, false}, {Weather::OVERCAST, false}, {Weather::RAIN, true}, {Weather::STORM, true}};
+            for (const auto& k : kinds) {
+                Weather::set(k.k, 6000, k.snow);
+                for (int i = 0; i < 90; ++i) Weather::update(1.0f, false);   // the full swing
+                w += say("$weather $raining") + ", ";
+            }
+        }
+        Weather::set(Weather::RAIN, 6000, false);
+        const Vector home = pl->pos;
+        const float spots[3][2] = {{64196.5f, 64196.5f}, {64196.5f, 64916.5f}, {65636.5f, 65636.5f}};   // the default map's snow mountain, desert, middle
+        for (const auto& at : spots) {
+            pl->pos = MakeVector(at[0], 20, at[1]);
+            w += say("$weather $raining") + ", ";
+        }
+        pl->pos = home;
+        Weather::reset();
+        Console::cvarSet(wx, wx0.c_str(), NULL);
+        check(w == "0 0, 0 0, 0 0, 0 0, 0 0, 1 0, 4 1, 4 1, 4 1, 2 0, 2 1, ", "expr: weather and raining", w.c_str());
+
+        // 256 names a world; a warp keeps them (the world's next opening doesn't: the reload leg below).
+        for (int i = 0; i < 256; ++i) line("let v" + std::to_string(i) + " " + std::to_string(i));
+        const std::string full = sk.all();
+        r = line("let n 77");   // a name from before: still changes
+        const bool warped = World::getWorld->terrain->warpToPoint((float)PX, (float)PZ, (float)(PY + 1));
+        tick(5);
+        const std::string after = say("$n $v1 $v255");
+        std::snprintf(d, sizeof(d), "'%s', warp %d, then %s", full.c_str(), warped, after.c_str());
+        check(full.find("This world has 256 variables already: v255") != std::string::npos && r == CS::RUN_DONE && warped && after == "77 1 0",
+              "256 variables a world: a new name past them is refused; a warp keeps them", d);
+        setup("");
+    }
+
+    // ---- CS2.3: blocks, stop, and a command block's budgets
+    {
+        setup("");
+        TestSink sk;
+        // A typed line's `say`s and errors, once it is done.
+        auto out = [&](const std::string& l) {
+            sk.lines.clear();
+            const int r = CS::runLine(l.c_str(), PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL);
+            for (int i = 0; i < 60 && !CS::jobs().empty(); ++i) tick(1);
+            std::string o = r < CS::RUN_DONE ? "(not run) " : "";
+            for (const auto& s : sk.lines) if (s.first != CS::Sink::JOB) o += s.second + "|";
+            return o;
+        };
+        std::string eight, close;   // eight blocks deep
+        for (int i = 0; i < 8; ++i) { eight += i % 2 ? "if 1;" : "repeat 1;"; close += "end;"; }
+        const struct { std::string src; const char* want; } lines[] = {   // stone is at 2 0 0
+            {"if 1; say a; else; say b; end; say c", "a|c|"}, {"if 0; say a; else; say b; end; say c", "b|c|"},
+            {"unless 0; say a; else; say b; end", "a|"}, {"unless $gold; say a; else; say b; end", "b|"},
+            {"let n 3; if n>2&&n<4; say y; end; if $n==4; say z; end", "y|"},
+            {"repeat 3; say r; end; say z", "r|r|r|z|"}, {"repeat 0; say r; end; repeat -2; say r; end; repeat 1.9; say o; end", "o|"},
+            {"let n 2; repeat n; say a; end; repeat $n; let n 9; say b; end", "a|a|b|b|"},
+            {"let i 0; while i<3; say $i; let i i+1; end; say e", "0|1|2|e|"},
+            {"repeat 2; repeat 2; say i; end; say o; end", "i|i|o|i|i|o|"},
+            {"let i 0; repeat 3; let i i+1; if i==2; say two; else; say $i; end; end", "1|two|3|"},
+            {"end; else; say a; else; say b; end", "a|b|"}, {"if 1; say a; else; say b; else; say c; end", "a|"},
+            {"if 0; say a; else; say b; else; say c; end", "b|c|"},
+            {"if 0; say a", ""}, {"repeat 3; say a", "a|"}, {"while 1; say a", "a|"}, {"if 0; say a; else; say b", "b|"},
+            // X Y Z TYPE guards one statement, a block whole
+            {"if 2 0 0 grass; repeat 2; say a; end; say b", "b|"}, {"if 2 0 0 stone; repeat 2; say a; end; say b", "a|a|b|"},
+            {"if 2 0 0 grass; if 1; say a; else; say c; end; say b", "b|"}, {"unless 2 0 0 stone; while 1; say a", ""},
+            {"if 2 0 0 grass; if 2 0 0 grass; if 1; say a; end; say b", "a|b|"},
+            {"if 2 0 0 grass", ""}, {"repeat 2; if 2 0 0 grass; say a; say b; end", "b|b|"},
+            {"say a; stop; say b", "a|"}, {"repeat 5; say a; if 1; stop; end; end; say b", "a|"},
+            {eight + "say in;" + close + "say out", "in|out|"},
+            {eight + "if 1;say in;end;" + close + "say out", "(not run) 9: Blocks can nest 8 deep|line not run|"},
+            {"let i 0; repeat 10001; let i i+1; end; say $i", "repeat runs 10,000 times at most|10000|"},
+            {"let i 0; while 1; let i i+1; end; say $i", "while stopped after 10,000 passes|10000|"},
+            {"let i 0; while i<10000; let i i+1; end; say $i", "10000|"},
+            {"repeat 3; let i 0; while i<4000; let i i+1; end; end; say $i", "4000|"},
+            {"repeat 30; explode 0 0 5000; end; say typed lines have no such limit", "typed lines have no such limit|"},
+            {"while $n+; say a; end", "(not run) 1: Bad expression $n+: it ends too soon|line not run|"}};
+        std::string wrong;
+        for (const auto& c : lines) {
+            const std::string got = out(c.src);
+            if (got != c.want) wrong += "'" + c.src + "' said " + got + "; ";
+        }
+        check(wrong.empty(), "blocks: if / else / unless / repeat / while / stop, guards, nesting, the 10,000 passes", wrong.c_str());
+
+        // In a block a mistake in an opener skips (or, for a bad expression, reads 0) and the rest runs.
+        const struct { std::string src; int gold; const char* say; } odd[] = {
+            {"while x < 5; gold 1; end; gold 2", 12, "while needs one expression without spaces"},
+            {"if $(; gold 1; else; gold 4; end", 14, "Bad expression $(: it ends too soon"},
+            {eight + "repeat 2;gold 1;end;gold 5;" + close, 15, "Blocks can nest 8 deep"},
+            {"run 5 0 0; gold 3; stop; gold 1", 13, ""}};
+        wrong.clear();
+        for (const auto& c : odd) {
+            const TrailerPos A = setup(c.src.c_str());
+            hud->sb->clear();
+            CS::press(A);
+            const std::string t = toast();
+            tick(1);
+            if (hud->goldencubes != c.gold || t != c.say || CS::busy(A)) wrong += c.src + ": purse " + std::to_string(hud->goldencubes) + " '" + t + "'; ";
+        }
+        if (land(PX + 5, PY + 2, PZ) != TYPE_BRICK) wrong += "what a stopped script had pushed didn't run";
+        check(wrong.empty(), "blocks: a wrong opener in a command block; stop ends only its own run", wrong.c_str());
+        out("let n 0");
+
+        // A script that never waits: 400 statements a frame, 100,000 in all, then it ends. --console-mutate=slice runs it in one.
+        TrailerPos A = setup("while 1; repeat 10000; let n n+1; end; end");
+        const int s0 = CS::stats().statements;
+        CS::press(A);
+        int worst = CS::stats().statements - s0, frames = 1;
+        for (; CS::busy(A) && frames < 400; ++frames) {
+            const int s = CS::stats().statements;
+            tick(1);
+            worst = std::max(worst, CS::stats().statements - s);
+        }
+        std::snprintf(d, sizeof(d), "%d statements at most in a frame, %d in %d frames, '%s'", worst, CS::stats().statements - s0, frames, toast().c_str());
+        check(worst == 400 && CS::stats().statements - s0 == 100000 && frames == 250 && toast() == "Script stopped: 100,000 statements is the limit",
+              "budget: a script that never waits runs 400 statements a frame and ends at 100,000", d);
+
+        // Nine of them share 2,000 a frame, and none starves.
+        setup("");
+        std::vector<TrailerPos> many;
+        std::string counts = "say";
+        for (int k = 0; k < 9; ++k) {
+            const std::string n = "v" + std::to_string(k);   // names from the 256 above
+            many.push_back(make(PX - 6 + k, PY, PZ + 4, ("let " + n + " 0; while 1; let " + n + " " + n + "+1; say $" + n + "; end").c_str()));
+            counts += " $" + n;
+        }
+        tick(1);
+        for (const TrailerPos& p : many) CS::press(p);
+        worst = 0;
+        double ms = 0;
+        for (int k = 0; k < 18; ++k) {
+            const int s = CS::stats().statements;
+            const auto t0 = std::chrono::steady_clock::now();
+            tick(1);
+            ms = std::max(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            worst = std::max(worst, CS::stats().statements - s);
+        }
+        CS::stop(CS::STOP_ALL);
+        const std::string got = out(counts);
+        int lo = 1 << 30, hi = 0;
+        for (const char* c = got.c_str(); *c;) {
+            char* e;
+            const long v = std::strtol(c, &e, 10);
+            if (e == c) break;
+            lo = std::min(lo, (int)v);
+            hi = std::max(hi, (int)v);
+            c = e;
+        }
+        std::snprintf(d, sizeof(d), "%d statements at most in a frame (worst %.1f ms); passes %s", worst, ms, got.c_str());
+        check(worst == 2000 && lo > 1000 && hi - lo <= 134, "budget: every run together gets 2,000 statements a frame, in turns", d);
+
+        // Edits: 2,048 cells a frame; a bigger fill takes a frame of its own; 20,000 a run.
+        A = setup("let i 0; repeat 10; fill -5 2 -7 4 8 6 $2+i%2; let i i+1; end");
+        const int c0 = CS::stats().cells;
+        CS::press(A);
+        worst = CS::stats().cells - c0;
+        for (frames = 1; CS::busy(A) && frames < 60; ++frames) {
+            const int c = CS::stats().cells;
+            tick(1);
+            worst = std::max(worst, CS::stats().cells - c);
+        }
+        std::snprintf(d, sizeof(d), "%d cells at most in a frame, %d in %d frames", worst, CS::stats().cells - c0, frames);
+        const bool shared = worst == 1958 && CS::stats().cells - c0 == 9790 && frames == 5;   // 980 each, one of them in the player
+        A = setup("set 3 2 3 glass; fill -8 1 -8 7 16 7 air; set 4 2 4 glass");
+        CS::press(A);
+        const int g1 = land(PX + 3, PY + 2, PZ + 3), g2 = land(PX + 4, PY + 2, PZ + 4);
+        tick(1);
+        const int g3 = land(PX + 3, PY + 2, PZ + 3), g4 = land(PX + 4, PY + 2, PZ + 4);
+        tick(1);
+        std::snprintf(d + std::strlen(d), sizeof(d) - std::strlen(d), "; a 4,096 fill: %d %d, %d %d, %d", g1, g2, g3, g4, land(PX + 4, PY + 2, PZ + 4));
+        check(shared && g1 == TYPE_GLASS && !g2 && !g3 && !g4 && land(PX + 4, PY + 2, PZ + 4) == TYPE_GLASS,
+              "budget: 2,048 cells a frame; a statement that doesn't fit waits and then runs whole", d);
+
+        const struct { const char* stmt; int runs; const char* what; } caps[] = {
+            {"fill -8 1 -8 7 16 7 air", 4, "20,000 block edits"}, {"explode 0 0 5000", 20, "20 explosions"},
+            {"fire 0 0 5000", 50, "50 fires"}, {"spawn moof 0 0 5000", 10, "10 spawns"},
+            {"clone -8 1 -8 7 16 7 -8 1 -8", 4, "20,000 block edits"}};
+        wrong.clear();
+        for (const auto& c : caps) {
+            A = setup((std::string("let i 0; repeat 99; ") + c.stmt + "; let i i+1; end").c_str());
+            CS::press(A);
+            for (int i = 0; i < 20 && CS::busy(A); ++i) tick(1);
+            const std::string t = toast(), n = out("say $i");
+            if (CS::busy(A) || n != std::to_string(c.runs) + "|" || t != "Script stopped: " + std::string(c.what) + " is the limit")
+                wrong += std::string(c.stmt) + " ran " + n + " '" + t + "'; ";
+        }
+        check(wrong.empty(), "budget: a run ends at 20,000 edits (fill or clone), 20 explosions, 50 fires, 10 spawns", wrong.c_str());
+
+        // In the console `stop` is the jobs verb; everywhere else it ends the script.
+        CS::Program p;
+        CS::parseLine("stop all", &p, CS::consoleOptions(Console::ext()));
+        const int con = p.stmts[0].op;
+        CS::parse("stop", &p);
+        const int blk = p.stmts[0].op;
+        for (int i = 0; i < 4; ++i) CS::runLine("wait 5", PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL);
+        const int full = CS::runLine("while 1; end", PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL);
+        CS::stop(CS::STOP_ALL);
+        std::snprintf(d, sizeof(d), "console op %d, block op %d, a fifth lasting line %d", con, blk, full);
+        check(con == CS::OP_EXT && blk == CS::OP_STOP && full == CS::RUN_FULL, "stop is the console's own there; a loop counts as a line that can last", d);
+        setup("");
+    }
+
+    // ---- what a block does in Eden: overlapping runs, queued `run`, one-statement `if`, triggers, colours, 127
+    {
+        const int far = 30;   // out of every trigger's reach but @timer's
+        auto away = [&](float dx, float dy) {
+            pl->pos = MakeVector(PX + 0.5f + dx, PY + 0.5f + dy, PZ + 0.5f);
+            pl->vel = MakeVector(0, 0, 0);
+        };
+        TrailerPos A = setup("gold 1; wait 0.3; gold 1");
+        const int r1 = CS::press(A), r2 = CS::press(A), live = CS::liveCount();
+        secs(0.6f);
+        std::snprintf(d, sizeof(d), "press %d %d, live %d, purse %d, busy %d", r1, r2, live, hud->goldencubes, CS::busy(A));
+        check(r1 == CS::PRESS_STARTED && r2 == CS::PRESS_STARTED && live == 2 && hud->goldencubes == 14 && !CS::busy(A),
+              "a press on a running block starts a second run", d);
+
+        // The target (brick at +5, 2 up) starts after the caller's last statement, or its wait, in the same press.
+        A = setup("run 5 0 0; set 5 2 0 glass");
+        CS::press(A);
+        const int end = land(PX + 5, PY + 2, PZ);
+        A = setup("run 5 0 0; set 5 2 0 glass; wait 0.2; set 5 3 0 glass");
+        CS::press(A);
+        const int atWait = land(PX + 5, PY + 2, PZ), later = land(PX + 5, PY + 3, PZ);
+        secs(0.4f);
+        std::snprintf(d, sizeof(d), "at the end %d, at the wait %d, after it %d -> %d", end, atWait, later, land(PX + 5, PY + 3, PZ));
+        check(end == TYPE_BRICK && atWait == TYPE_BRICK && later == 0 && land(PX + 5, PY + 3, PZ) == TYPE_GLASS,
+              "run starts its target once the caller yields, in the same frame", d);
+
+        A = setup("if 2 0 0 grass; if 2 0 0 grass; set 0 3 0 brick; if 2 0 0 grass; set 0 4 0 brick");
+        CS::press(A);
+        check(land(PX, PY + 3, PZ) == TYPE_BRICK && land(PX, PY + 4, PZ) == 0, "a false `if` skips one statement, an `if` included", "");
+
+        A = setup("set 0 3 0 glass 99; paint 2 0 0 7; paint 2 0 0 99; set 0 4 0 skypillar\nset 0 5 0 dirt");
+        CS::press(A);
+        std::snprintf(d, sizeof(d), "glass %d:%d, stone paint %d, 127 %d, dirt %d", land(PX, PY + 3, PZ), paint(PX, PY + 3, PZ),
+                      paint(PX + 2, PY, PZ), land(PX, PY + 4, PZ), land(PX, PY + 5, PZ));
+        check(land(PX, PY + 3, PZ) == TYPE_GLASS && paint(PX, PY + 3, PZ) == 0 && paint(PX + 2, PY, PZ) == 7 &&
+                  land(PX, PY + 4, PZ) == TYPE_ALGAE && land(PX, PY + 5, PZ) == TYPE_DIRT,
+              "colour 99 is no colour; skypillar places block 127; a line break separates", d);
+
+        setup("@near; gold 1");
+        away(far, 0);
+        tick(3);
+        const int g0 = hud->goldencubes;
+        away(3.3f, 0);
+        tick(2);
+        const int g1 = hud->goldencubes;
+        away(2.7f, 0);
+        tick(2);
+        std::snprintf(d, sizeof(d), "purse %d, at 3.3 blocks %d, at 2.7 %d", g0, g1, hud->goldencubes);
+        check(g1 == g0 && hud->goldencubes == g0 + 1, "@near with no number is 3 blocks", d);
+
+        // 46 blocks off and 20 up: within 48 horizontally, 50 in a straight line. A run still waiting doesn't stop the timer.
+        setup("@timer 0.1; gold 1; wait 5");
+        away(46, 20);
+        hud->goldencubes = 10;
+        for (int k = 0; k < 120; ++k) { away(46, 20); tick(1); }
+        const int near = hud->goldencubes - 10, runs = CS::liveCount();
+        away(49.5f, 0);
+        hud->goldencubes = 10;
+        for (int k = 0; k < 90; ++k) { away(49.5f, 0); tick(1); }
+        std::snprintf(d, sizeof(d), "%d fires in 2 s (%d alive), %d at 49.5 blocks", near, runs, hud->goldencubes - 10);
+        check(near >= 3 && near <= 5 && runs == near && hud->goldencubes == 10,
+              "@timer: every 0.5 s at least, 48 blocks measured horizontally, runs overlap", d);
+        setup("");
+    }
+
+    // ---- CS2.4: clone, press, weather, lightning
+    {
+        TestSink sk;
+        auto line = [&](const std::string& l) {
+            sk.lines.clear();
+            CS::runLine(l.c_str(), PX, PY, PZ, CS::SRC_CONSOLE, &sk, NULL);
+            return sk.all();
+        };
+        auto cell = [&](int a, int b, int c) { return land(PX + a, PY + b, PZ + c) * 256 + paint(PX + a, PY + b, PZ + c); };
+
+        // A 2x2x2 box with air in it, copied from its high corner, over a stone the air must clear.
+        setup("");
+        line("set -6 1 -6 brick 19; set -5 1 -6 glass; set -6 2 -5 stone; set 1 2 4 stone");
+        const std::string said = line("clone -5 2 -5 -6 1 -6 0 1 3");
+        std::string wrong;
+        for (int a = 0; a < 2; ++a)
+            for (int b = 0; b < 2; ++b)
+                for (int c = 0; c < 2; ++c)
+                    if (cell(a, 1 + b, 3 + c) != cell(-6 + a, 1 + b, -6 + c)) wrong += std::to_string(a) + std::to_string(b) + std::to_string(c) + " ";
+        check(wrong.empty() && cell(0, 1, 3) == TYPE_BRICK * 256 + 19 && cell(1, 2, 4) == 0 && said.find("cells set, 0 refused") != std::string::npos,
+              "clone: type and paint, air included, the lowest corner on DX DY DZ", (wrong + said).c_str());
+
+        // Overlap, one block along: reading as it writes would smear the first block over the row.
+        setup("");
+        line("set -6 1 -6 brick; set -5 1 -6 glass; set -4 1 -6 stone; set -3 1 -6 dirt; clone -6 1 -6 -3 1 -6 -5 1 -6");
+        char d4[96];
+        std::snprintf(d4, sizeof(d4), "%d %d %d %d", land(PX - 5, PY + 1, PZ - 6), land(PX - 4, PY + 1, PZ - 6),
+                      land(PX - 3, PY + 1, PZ - 6), land(PX - 2, PY + 1, PZ - 6));
+        check(land(PX - 5, PY + 1, PZ - 6) == TYPE_BRICK && land(PX - 4, PY + 1, PZ - 6) == TYPE_GLASS &&
+                  land(PX - 3, PY + 1, PZ - 6) == TYPE_STONE && land(PX - 2, PY + 1, PZ - 6) == TYPE_DIRT,
+              "clone: an overlapping destination gets the source as it was", d4);
+        // set's refusals: over a command block (+5), and an unloaded source.
+        const std::string onCmd = line("clone -6 1 -6 -6 1 -6 5 0 0"), far = line("clone 0 0 5000 0 0 5000 0 4 0");
+        check(onCmd.find("0 cells set, 1 refused") != std::string::npos && land(PX + 5, PY, PZ) == TYPE_STEEL &&
+                  far.find("0 cells set, 1 refused") != std::string::npos,
+              "clone: refuses what set refuses, and a source that isn't loaded", (onCmd + far).c_str());
+
+        line("press 5 0 0");
+        check(land(PX + 5, PY + 2, PZ) == TYPE_BRICK, "press is run", "");
+
+        const int wx = Console::cvarIndex("gameplay.weather");
+        const std::string wx0 = Console::cvarValue(wx);
+        Console::cvarSet(wx, "off", NULL);
+        tick(2);
+        Weather::lightningReset();
+        const std::string off1 = line("weather rain"), off2 = line("lightning");
+        const std::string want = "Weather is off (Settings > Gameplay > Weather)";
+        check(off1.find(want) != std::string::npos && off2.find(want) != std::string::npos && !Weather::strikeCount(),
+              "weather and lightning say Weather is off", (off1 + off2).c_str());
+
+        Console::cvarSet(wx, "on", NULL);
+        tick(2);
+        std::string got;
+        for (const char* w : {"clear", "cloudy", "rain", "storm", "snow", "mist", "fog"}) {
+            line(std::string("weather ") + w + "; say $weather");
+            got += sk.lines.empty() ? "?" : sk.lines.back().second;
+        }
+        check(got == "0123455", "weather: each word, read back by the weather builtin", got.c_str());
+
+        // The schedule stands still under a script's sky, and is what a save writes.
+        line("weather auto");
+        Weather::set(Weather::OVERCAST, 10, false);
+        uint8_t before[Weather::RECORD_BYTES], during[Weather::RECORD_BYTES];
+        Weather::encode(before);
+        line("weather storm");
+        for (int i = 0; i < 100; ++i) Weather::update(1.0f, false);
+        Weather::encode(during);
+        const bool held = Weather::kind() == Weather::STORM && Weather::intensity() == 1.0f &&
+                          !std::memcmp(before + 8, during + 8, 16) && before[0] == during[0];
+        line("weather auto");
+        check(held && Weather::kind() == Weather::OVERCAST && Weather::secondsLeft() == 10,
+              "weather: a script's sky outlasts the schedule, which auto hands back", "");
+        line("weather mist");
+        for (int i = 0; i < 60; ++i) Weather::update(1.0f, false);
+        const float m1 = Weather::mist(), f1 = Weather::fogScale();
+        Weather::set(Weather::CLEAR, 1000, false);
+        for (int i = 0; i < 60; ++i) Weather::update(1.0f, false);
+        std::snprintf(d4, sizeof(d4), "mist %.2f fog %.2f, then %.2f %.2f", m1, f1, Weather::mist(), Weather::fogScale());
+        check(m1 == 1.0f && std::fabs(f1 - 0.7f) < 1e-4f && Weather::mist() == 0.0f && Weather::fogScale() == 1.0f,
+              "weather mist: the valley mist and its fog, until the weather is set", d4);
+
+        // A flash at most once a second however often it is asked; the thunder by how far the spot is.
+        Weather::lightningReset();
+        line("lightning");
+        const float first = Weather::flashMul();
+        const int nearVar = Weather::lastThunderVariation();
+        for (int i = 0; i < 8; ++i) Weather::update(0.05f, false);   // 0.4 s: the flash is over
+        line("lightning 100 0 0");
+        const float soon = Weather::flashMul();
+        const int farVar = Weather::lastThunderVariation();
+        for (int i = 0; i < 14; ++i) Weather::update(0.05f, false);
+        line("lightning");
+        const float again = Weather::flashMul();
+        std::snprintf(d4, sizeof(d4), "flash %.2f %.2f %.2f, thunder %d %d, %d strikes", first, soon, again, nearVar, farVar, Weather::strikeCount());
+        check(first == 1.5f && soon == 1.0f && again == 1.5f && nearVar == 0 && farVar == 2 && Weather::strikeCount() == 3,
+              "lightning: flashes a second apart at least; near and far thunder", d4);
+        Weather::reset();
+        Console::cvarSet(wx, wx0.c_str(), NULL);
+        setup("");
+    }
+
+    // ---- CS2.4: the worked examples of the player reference (db.edengame.net/cmd.html), each with what it promises
+    {
+        auto away = [&]() {
+            pl->pos = MakeVector(PX + 0.5f, PY + 1.5f, PZ + 20.5f);
+            pl->vel = MakeVector(0, 0, 0);
+            tick(2);
+        };
+        // The site with only the block in it (setup's stone, grass and second block gone).
+        auto only = [&](const char* script) {
+            setup("");
+            CS::runLine("set 2 0 0 air; set 3 0 0 air; set 5 0 0 air", PX, PY, PZ, CS::SRC_CONSOLE, NULL, NULL);
+            return make(PX, PY, PZ, script);
+        };
+        auto stand = [&]() {
+            pl->pos = MakeVector(PX + 0.5f, PY + 1 + pl->boxheight / 2 + 0.001f, PZ + 0.5f);
+            pl->vel = MakeVector(0, 0, 0);
+        };
+        auto at = [&](int a, int b, int c) { return land(PX + a, PY + b, PZ + c); };
+        std::string wrong;
+        auto expect = [&](bool ok, const char* what) { if (!ok) wrong += std::string(what) + "; "; };
+
+        TrailerPos A = only("say WELCOME TRAVELER;wait 1;set 0 3 0 lamp;gold 1");
+        CS::press(A);
+        expect(toast() == "WELCOME TRAVELER" && !at(0, 3, 0) && hud->goldencubes == 10, "greeting before its wait");
+        secs(1.2f);
+        expect(at(0, 3, 0) == TYPE_LIGHTBOX && hud->goldencubes == 11, "greeting after its wait");
+        for (const char* sc : {"set 0 3 0 glass", "set ~ ~3 ~ glass"}) {
+            A = only(sc);
+            CS::press(A);
+            expect(at(0, 3, 0) == TYPE_GLASS, sc);
+        }
+        for (const char* sc : {"set 5 0 0 stone", "set 5 0 0 glass"}) {
+            A = only(sc);
+            CS::press(A);
+            expect(at(5, 0, 0) == (std::strstr(sc, "stone") ? TYPE_STONE : TYPE_GLASS), sc);
+        }
+        A = only("tp 0 20 0");
+        CS::press(A);
+        expect(std::fabs(pl->pos.y - (PY + 20 + pl->boxheight / 2)) < 0.1f, "tp 0 20 0");
+
+        only("@step;tp 0 20 0;flash");
+        away();
+        hud->flash = 0;
+        stand();
+        tick(1);
+        expect(pl->pos.y > PY + 15 && hud->flash > 0, "the launch pad");
+
+        only("@near 6;say WELCOME TO MY WORLD;sound 8");
+        away();
+        hud->sb->clear();
+        pl->pos = MakeVector(PX + 0.5f, PY + 1.5f, PZ + 4.5f);
+        tick(1);
+        expect(toast() == "WELCOME TO MY WORLD", "welcome mat");
+        hud->sb->clear();
+        tick(5);
+        expect(toast().empty(), "welcome mat greets once a visit");
+        away();
+        pl->pos = MakeVector(PX + 0.5f, PY + 1.5f, PZ + 4.5f);
+        tick(1);
+        expect(toast() == "WELCOME TO MY WORLD", "welcome mat re-arms");
+
+        only("@step;say CHECKPOINT!;heal;flash");
+        away();
+        pl->life = 0.5f;
+        hud->flash = 0;
+        stand();
+        tick(1);
+        expect(toast() == "CHECKPOINT!" && pl->life == 1.0f && hud->flash > 0, "checkpoint");
+
+        // Lock and key: the wall opens only with a golden cube on the block.
+        A = only("unless 0 1 0 gold;say PLACE A GOLDEN CUBE ON TOP;if 0 1 0 gold;fill 2 0 0 2 3 1 air");
+        CS::runLine("fill 2 0 0 2 3 1 brick", PX, PY, PZ, CS::SRC_CONSOLE, NULL, NULL);
+        away();
+        hud->sb->clear();
+        CS::press(A);
+        expect(toast() == "PLACE A GOLDEN CUBE ON TOP" && at(2, 3, 1) == TYPE_BRICK, "lock and key, no key");
+        CS::runLine("set 0 1 0 gold", PX, PY, PZ, CS::SRC_CONSOLE, NULL, NULL);
+        hud->sb->clear();
+        CS::press(A);
+        expect(toast().empty() && !at(2, 0, 0) && !at(2, 3, 1), "lock and key, with the key");
+
+        A = only("@touch;night;set 0 8 0 firework;wait 2;set 3 8 3 firework;wait 2;run 5 0 0");
+        make(PX + 5, PY, PZ, "set 0 2 0 brick 7");
+        defaultTime(0.5f);
+        CS::press(A);
+        expect(sky_isNight() && at(0, 8, 0) == TYPE_FIREWORK && !at(3, 8, 3), "fireworks, the first");
+        secs(2.1f);
+        expect(at(3, 8, 3) == TYPE_FIREWORK && !at(5, 2, 0), "fireworks, the second");
+        secs(2.1f);
+        expect(at(5, 2, 0) == TYPE_BRICK, "fireworks run the next block");
+
+        // Last, as it blows the site up: the trap says RUN., waits 3 s, then the block and what is over it are lit TNT.
+        only("@step;say RUN.;wait 3;explode 0 0 0;explode 0 3 0");
+        away();
+        stand();
+        tick(1);
+        expect(toast() == "RUN." && at(0, 0, 0) == TYPE_STEEL, "timed trap warns");
+        away();
+        secs(3.0f);
+        expect(at(0, 0, 0) == TYPE_TNT && at(0, 3, 0) == TYPE_TNT, "timed trap arms");
+        secs(5.0f);
+        expect(at(0, 0, 0) != TYPE_STEEL && at(0, 0, 0) != TYPE_TNT, "timed trap destroys its block");
+        check(wrong.empty(), "the player reference's worked examples do what it says", wrong.c_str());
         setup("");
     }
 
@@ -1188,7 +1950,6 @@ int run_console_selftest() {
     {
         using namespace Console;
         init();
-        auto lowerS = [](std::string t) { for (char& ch : t) ch = (char)std::tolower((unsigned char)ch); return t; };
         auto numS = [](double v) { char b[48]; std::snprintf(b, sizeof(b), "%g", v); return std::string(b); };
         // Run one console line; the output is the scrollback it left.
         auto con = [&](const char* line, std::string* out = NULL) {
@@ -1487,7 +2248,7 @@ int run_console_selftest() {
         // cycle on: the same verbs set the clock and paint nothing; it runs, locks and stops under the pause menu
         SkyCycle::setEnabled(true);
         SkyCycle::setDayLengthMinutes(20);
-        Console::run("time 0.6");
+        Console::run("time 0.35");
         const double tA = SkyCycle::time();
         Console::run("world.time 0.9");
         const double tB = SkyCycle::time();
@@ -1499,12 +2260,12 @@ int run_console_selftest() {
         Console::run("timefreeze on");
         SkyCycle::update(1.0f, false);
         const double tL = SkyCycle::time();
-        Console::run("time 0.4");
+        Console::run("time 0.15");
         std::snprintf(d, sizeof(d), "time %.3f world.time %.3f +60s %.4f paused %.4f locked %.4f set-while-locked %.3f night %d",
                       tA, tB, tC, tP, tL, SkyCycle::time(), sky_isNight());
         check(std::fabs(tA - 0.6) < 1e-6 && std::fabs(tB - 0.9) < 1e-6 && std::fabs(tC - 0.95) < 1e-4 && tP == tC && tL == tC &&
               SkyCycle::locked() && std::fabs(SkyCycle::time() - 0.4) < 1e-6 && !sky_isNight() && SkyCycle::needsSave(),
-              "cycle on: time/world.time set the clock, it advances etime/dayLength, pause and timefreeze stop it, time T still sets it", d);
+              "cycle on: time (0 = dawn) and world.time (0 = midnight) set the clock, it advances etime/dayLength, pause and timefreeze stop it, time T still sets it", d);
         Console::run("gameplay.day_length 0");
         const double len10 = SkyCycle::dayLengthSeconds();
         Console::run("reset gameplay.day_length");
@@ -1518,8 +2279,12 @@ int run_console_selftest() {
         std::snprintf(d, sizeof(d), "saved-clean %d reopened %d t %.4f locked %d", clean, reopened, SkyCycle::time(), SkyCycle::locked());
         check(clean && reopened && std::fabs(SkyCycle::time() - 0.4) < 1e-6 && SkyCycle::locked() && !SkyCycle::needsSave(),
               "SKY_CLOCK round-trips t and the lock through a save and a reload", d);
+        Console::clear();
+        Console::run("let fresh 1; say $n $v1 $fresh");
+        const std::string vars = Console::scrollback().empty() ? "" : Console::scrollback().back().text;
+        check(vars == "0 0 1", "variables are forgotten when the world closes", vars.c_str());
         Console::run("timefreeze off");
-        Console::run("time 0.3");
+        Console::run("time 0.05");
         Console::run("save");
         SkyCycle::setEnabled(false);
         Console::init();

@@ -269,7 +269,7 @@ node ../port/tools/convert64-crosscheck.js ./build/eden_native ABS_DIR
                                                                   # Legacy). Mutations nogen (no GENERATOR) and nolamp (no LIGHTING) must FAIL.
 ./build/eden_native --photo-selftest                              # H.16: the in-game photo's PNG encoder (round-trip through zlib; headless); photo mode's fog stands farther back than play's at every Render distance
 ./build/eden_native --trailer-selftest [--trailer-file=W.eden|W.emod ...] [--world=NAME --docs=DIR] [--trailer-keep] [--trailer-no-dirty-mark]
-./build/eden_native --headless --folders-selftest --docs=DIR   # K.0w-2: loose .emod -> Worlds/<id>/ adoption on a fixture (layout, bytes unchanged, every .migrating state, delete/rename/photo, rule-4 guard); --folders-phase=fixture|adopt|verify are the steps of port/tools/folders-crash-gate.sh <eden_native> <abs scratch> (EDEN_TEST_ADOPT_KILL_AFTER=<n>)
+./build/eden_native --headless --folders-selftest --docs=DIR   # K.0w-2: loose .emod -> Worlds/<id>/ adoption on a fixture (layout, bytes unchanged, every .migrating state, delete/rename/photo, rule-4 guard, Save plain copy); --folders-phase=fixture|adopt|verify are the steps of port/tools/folders-crash-gate.sh <eden_native> <abs scratch> (EDEN_TEST_ADOPT_KILL_AFTER=<n>)
 port/tools/folders-crash-gate.sh <eden_native> <abs scratch>   # K.0w-2: 29 adoption kill points (EDEN_TEST_ADOPT_KILL_AFTER); in CI
 port/tools/folders-getworlds-gate.sh <eden_native> <abs scratch>   # K.0w-3a: --browser-selftest killed at staging steps 1-6 (EDEN_TEST_STAGE_KILL_AFTER); manual
 port/tools/folders-stage-gate.sh <eden_native> <abs scratch> <64z .eden named convert64-xcheck>   # K.0w-3: kills a convert-on-play at every staging step (EDEN_TEST_STAGE_KILL_AFTER=<n>); the same env var kills Get Worlds / Storage import commits
@@ -318,12 +318,12 @@ port/tools/folders-stage-gate.sh <eden_native> <abs scratch> <64z .eden named co
                                                                   # Fixed 1/60 s etime. nodepth must fail the depth leg.
                                                                   # Not in CI (the adder is gitignored); its literal-script
                                                                   # parser leg is shared with --console-selftest.
-./build/eden_native --console-selftest --docs=DIR [--console-corpus=PATH] [--console-reference=PATH] [--console-mutate=anchor|noreg|flipburst]
+./build/eden_native --console-selftest --docs=DIR [--console-corpus=PATH] [--console-reference=PATH] [--console-mutate=anchor|noreg|flipburst|unbound|noflag|exprguard|slice]
                                                                   # C.1 (docs/console.md): the command-block language as a
                                                                   # console line. World-free: the shared parser table, gate 1
                                                                   # (port/tools/fixtures/cmds/corpus.txt with block and console
                                                                   # options), the kVerbs table vs the parser's errors. Then a
-                                                                  # fresh world: gate 2 (16 scripts pressed on a block == typed
+                                                                  # fresh world: gate 2 (21 scripts pressed on a block == typed
                                                                   # standing on it), jobs/stop/`=`/sink/OP_EXT/timeHook.
                                                                   # C.2 adds gates 3-5 (cvars over Settings/keybinds/world,
                                                                   # completion/help/history, gating, world.name save+reload).

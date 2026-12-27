@@ -2431,6 +2431,51 @@ bool FileManager::readWorldProperties(const std::string& file_name,WorldProps* o
     return true;
 }
 
+std::string FileManager::savePlainCopy(const std::string& file_name,std::string* error){
+    auto fail=[&](const std::string& why){
+        printg("plain copy of %s: %s\n",file_name.c_str(),why.c_str());
+        if(error)*error=why;
+        return std::string();
+    };
+    if(!isEmodName(file_name)||!worldExists(file_name))return fail("no such world");
+    std::string name=getName(file_name);
+    if(name.empty()||name=="error~"||name=="error")name="World";
+    static const char kSuffix[]=" (plain)";
+    size_t keep=sizeof(((WorldFileHeader*)0)->name)-sizeof(kSuffix);   // the field holds 49 bytes and a NUL
+    if(name.size()>keep){
+        while(keep>0&&((unsigned char)name[keep]&0xC0)==0x80)keep--;    // never split a UTF-8 character
+        name.resize(keep);
+    }
+    name+=kSuffix;
+    const std::string id=newWorldId(docs,name);
+    const std::string stage=beginStaging(docs,id);
+    if(stage.empty())return fail("cannot make the new world's folder");
+    const std::string out=stage+"/"+kWorldFile;
+    std::string why;
+    if(!eden_fs_copy(docs+"/"+file_name,out))why="cannot copy the world (is the disk full?)";
+    if(why.empty()){
+        emod::EdenWorldStore st;
+        WorldFileHeader h;
+        bool ok=st.open(out.c_str(),true)&&fm_readHeader(&st,&h);
+        if(ok){
+            memset(h.name,0,sizeof(h.name));
+            memcpy(h.name,name.data(),name.size());
+            st.beginBatch();
+            ok=st.putRecord(emod::T_WORLD_HEADER,&h,sizeof(h))&&st.commitBatch()&&st.compactPlain();
+        }
+        if(!ok)why=st.error().empty()?std::string("the world does not read"):st.error();
+    }
+    if(why.empty()){
+        const std::string photo=docs+"/"+photoPathOf(file_name);
+        if(eden_fs_exists(photo))eden_fs_copy(photo,stage+"/photo.png");   // a missing picture is no failure
+        const std::string key=commitStaging(docs,id);
+        if(!key.empty())return key;
+        why="cannot move the copy into place";
+    }
+    discardStaging(docs,id);
+    return fail(why);
+}
+
 // --props-selftest's mutation leg (gate 1): the GENERATOR append is skipped, which the round trip must catch.
 bool g_wp_test_skip_generator=false;
 bool g_wp_test_skip_lighting=false;   // LM.2's mutation leg: the LIGHTING append is skipped (the round trip must catch it)

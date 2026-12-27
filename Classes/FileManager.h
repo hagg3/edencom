@@ -144,6 +144,10 @@ public:
     // Returns WP_WROTE_* / WP_LIFTED_* bits, 0 when nothing differed, -1 when the write failed.
     bool readWorldProperties(const std::string& file_name, WorldProps* out);
     int  applyWorldProperties(const std::string& file_name, const WorldProps& edited);
+    // Properties > Save plain copy: a new world folder "<name> (plain)" holding this `.emod` with mod and small
+    // blocks as air (EdenWorldStore::compactPlain), for tools that cannot read them. The source is only read.
+    // Returns the new world's key; "" on failure, with the reason in *error.
+    std::string savePlainCopy(const std::string& file_name,std::string* error);
     void setImageHash(const std::string& hash);
     void loadWorld(const std::string& name);
     bool deleteWorld(const std::string& name);

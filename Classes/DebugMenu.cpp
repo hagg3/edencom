@@ -197,9 +197,9 @@ static void onShot(int j) {
 static void onTime(int j) {
     static const char* kWeather[] = { "Clear", "Overcast", "Rain", "Storm", "Snow" };
     switch (j) {
-    case 0: run("time 0.27"); break;
+    case 0: run("world.time 0.27"); break;
     case 1: run("noon"); break;
-    case 2: run("time 0.73"); break;
+    case 2: run("world.time 0.73"); break;
     case 3: run("midnight"); break;
     case 4: run(cvar("world.locktime") == "on" ? "timefreeze off" : "timefreeze on"); break;
     case 5: {

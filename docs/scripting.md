@@ -61,7 +61,7 @@ No filesystem, network, clock or process access exists to escape to. `math.rando
 | `maxPreempts` | 600 frames | a handler paused that many frames in a row without an `eden.wait` is **stopped** with an error |
 | `hardPerResume` | 5 000 000 | code that can't pause (a `table.sort` comparator, a `gsub` callback, a metamethod called from C, a coroutine the script made itself) gets an error instead; also past 2× in a frame |
 | `maxErrors` | 100 | the pack's scripts are stopped (`scripts` says why) |
-| world edits | `CmdScript::WORK_PER_FRAME` (20 000, shared with command blocks) | the edit call pauses the handler to the next frame and carries on where it stopped |
+| world edits | `CmdScript::WORK_PER_FRAME` (20 000 a frame; what command blocks did this frame counts in it, and they have [budgets of their own](console.md)) | the edit call pauses the handler to the next frame and carries on where it stopped |
 
 The hook runs every 1000 instructions (`HOOK_EVERY`) of Lua code; it never runs inside a C function's own loop,
 so the vendored Lua bounds every loop whose length a script chooses (above; the patch is
@@ -92,11 +92,13 @@ any other (`setCell` refuses bedrock, door and portal halves), while `explode` r
 |---|---|---|---|
 | `eden.set(x, y, z, block [, colour])` | `ok, why` (false when refused) | `set` | 1 |
 | `eden.fill(x1, y1, z1, x2, y2, z2, block [, colour])` | `cells, refused, why` | `fill` | 1 |
-| `eden.cmd(line [, ax, ay, az])` | `cells, refused, why` | any block line; anchored at the player's feet cell (or the anchor given); `wait` is refused (use `eden.wait`) | 1 |
+| `eden.cmd(line [, ax, ay, az])` | `cells, refused, why` | any block line, meaning what it means in a command block; anchored at the player's feet cell (or the anchor given); `wait` is refused (use `eden.wait`). Blocks (`repeat 3; ...; end`), `stop`, `$` expressions and `let` work, on the same variables as the world's command blocks; a bad expression raises. The other calls take `$` as plain text | 1 |
+| `eden.clone(x1, y1, z1, x2, y2, z2, dx, dy, dz)` | `cells, refused, why` | `clone` | 1 |
+| `eden.lightning([x, y, z])` | `ok` | `lightning`; `false` while Gameplay > Weather is off | 1 |
 | `eden.paint(x, y, z, colour)`, `eden.explode(x, y, z)`, `eden.fire(x, y, z)`, `eden.tp(x, y, z)`, `eden.run(x, y, z)` | `ok` | `paint` `explode` `fire` `tp` `run`. `fire` lights only a flammable block (`Terrain::burnBlock`): an `eden:firework` set and fired launches when its 4 s fuse burns down, bursting in its paint colour, like one lit with the fire tool (checked 2026-11-19); `paint` on a lightbox changes its light's colour | 1 |
 | `eden.spawn(creature [, x, y, z])` | a creature handle, or `false, why` | `spawn`. K.6-4a: the handle is below ("Creatures"); `why` is `"creatures are off"`, `"every creature slot is in use"` or `"that spot isn't loaded"` (before K.6-4a a spawn that did nothing returned `true`) | 1 (handle 2) |
 | `eden.creatures(x, y, z, r)` | an array of handles, nearest first | K.6-4a: the live creatures within `r` (over 0, up to 64; else raises) of the point, at most 64; empty with no world open | 2 |
-| `eden.say(text)`, `eden.time(t)`, `eden.timefreeze(on)`, `eden.heal()`, `eden.hurt(n)`, `eden.gold(n)`, `eden.sound(n)`, `eden.flash()` | `ok` | the verbs of those names | 1 |
+| `eden.say(text)`, `eden.time(t)`, `eden.timefreeze(on)`, `eden.heal()`, `eden.hurt(n)`, `eden.gold(n)`, `eden.sound(n)`, `eden.flash()` | `ok` | the verbs of those names, except two scales: `eden.time` counts from midnight (0.25 sunrise, 0.5 noon, 0.75 sunset; the `time` verb counts from dawn) and `eden.sound` takes Emod's own numbers, 0 to 79 (the `sound` verb takes Eden's). `eden.cmd("time 0.25")` is the verb | 1 |
 | `eden.weather([kind [, secs]])` | `kind, intensity, locked, precip` | AT.1c: with `kind` (`clear` `overcast` `rain` `storm` `snow`; names from `Weather::kindByName`, shared with the console's `weather.now` cvar, QA.25) starts that spell now (`secs` optional); `precip` is what falls at the player (`none` `rain` `snow` `dry`). Errors while Gameplay > Weather is off | 1 |
 | `eden.weatherlock(on)` | — | AT.1c: a locked spell never ends | 1 |
 | `eden.get(x, y, z)` | `name, colour`, or nothing if the cell is not resident | — | 1 |

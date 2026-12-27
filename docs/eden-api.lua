@@ -26,13 +26,15 @@ function eden.set(x, y, z, block, colour) end
 function eden.fill(x1, y1, z1, x2, y2, z2, block, colour) end
 ---Paints one cell.
 function eden.paint(x, y, z, colour) end
+---Copies a box of at most 4096 cells; returns cells, refused, why.
+function eden.clone(x1, y1, z1, x2, y2, z2, dx, dy, dz) end
 ---Explodes at a cell.
 function eden.explode(x, y, z) end
 ---Sets a cell on fire.
 function eden.fire(x, y, z) end
 ---Spawns a creature; returns a handle, or false, why.
 function eden.spawn(creature, x, y, z) end
----Sets the world time.
+---Sets the world time: 0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset (not the `time` verb's scale).
 function eden.time(t) end
 ---Freezes or releases the world time.
 function eden.timefreeze(on) end
@@ -42,10 +44,12 @@ function eden.heal() end
 function eden.hurt(n) end
 ---Gives or takes golden cubes.
 function eden.gold(n) end
----Plays a sound by number.
+---Plays a sound by Emod's own number.
 function eden.sound(n) end
 ---Flashes the screen.
 function eden.flash() end
+---Lightning and thunder; the spot sets how near it sounds.
+function eden.lightning(x, y, z) end
 ---Runs the command block at a cell.
 function eden.run(x, y, z) end
 ---Runs any block-command line; returns cells, refused, why.

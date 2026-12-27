@@ -347,7 +347,7 @@ ignored (they stay saved; the sky brush toasts that the clock owns the sky) and:
 - **Clock** (`Classes/SkyCycle`): `t` in 0..1 (0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset; new worlds
   start at 0.30), full day = *Day length* (10/20/40/60 min, `experiments.day_length`). `update` runs from
   `World::update` and stops under the pause menu. `timefreeze` / World Properties › *Lock time of day* hold
-  it; `time T` / `day` / `night` set it (`world.time`). Saved per world as `.emod` record 11 `SKY_CLOCK`
+  it; `world.time` sets it, and so do `time T` / `day` / `night`, whose scale starts at dawn (`time 0.25` is noon; [console.md](console.md)). Saved per world as `.emod` record 11 `SKY_CLOCK`
   (`docs/emod-file-format.md`, `docs/save-load.md`); a multiplayer session has its own clock, reset once at
   `MpWorld::beginSession`, never saved.
 - **Sky** (`Classes/SkyLook`, `Terrain::render`'s sky pass, one `SkyCycle::enabled()` branch ahead of the stock
@@ -438,8 +438,13 @@ nothing is saved. On (with or without the day/night cycle):
   0.5–4 s later: delay < 1.5 s plays `thunder_01` (close), < 2.8 s `_02`, else `_03`; dry regions are always 2.5–4 s
   (distant). The three clips are synthesised in-house (filtered brown noise, `CREDITS-weather.txt`). Own RNG
   (not the schedule's `rng`), nothing saved, no night remesh (P6). No bolt sprite (the plan's optional item was
-  left out). Gate: `--weather-selftest=lightning` (peak ≤ 1.5, ≤ 2 flashes/s, reduce never brightens, delay
+  left out). A command script's `lightning` is `strike(distance)`: the same flash and thunder under any spell (none
+  within 1 s of the last flash, and no natural strike within 1 s of it), thunder by distance. With the cycle off and a
+  clear sky only the world and fog flash, not the sky. Gate: `--weather-selftest=lightning` (peak ≤ 1.5, ≤ 2 flashes/s, reduce never brightens, delay
   0.5–4 s, dry rarer + distant, off = exactly 1).
+- **A script's sky (`pin` / `unpin`).** A command script's `weather` replaces the spell until `weather auto`: the
+  schedule (and its lock) stands still underneath and is what `encode()` writes, so nothing is saved; `set()` (Lua, the
+  cvar) and a world load end it. `weather mist` also eases `mist()` and `fogScale()`'s dawn term to 1, at any hour.
 - **Mist (AT.5).** Three parts, all exactly absent with the weather off (`Weather::fogScale()` 1, `mist()` 0):
   - *Fog distance, every tier:* `Graphics::applyWorldFog` multiplies the stock start/end (`P_ZFAR − P_ZFAR/1.6`,
     `P_ZFAR − 30`) by `fogScale()` = (1 − 0.10 cover − 0.30 heavy) × (1 − 0.30 `dawnMist()`): 0.9 overcast, 0.6

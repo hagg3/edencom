@@ -23,20 +23,23 @@ diagnostics rows are listed); `--console-selftest` fails if a verb, variable or 
 
 ## Lines, statements, jobs
 
-A line is **statements separated by `;`**: `fill 0 0 0 3 0 3 stone; spawn moof 0 1 0`. They run in order, at once, up to a
+A line is **statements separated by `;`** (a line break works too, in a script that has one): `fill 0 0 0 3 0 3 stone; spawn moof 0 1 0`. They run in order, at once, up to a
 `wait`.
 
 - **A line with any mistake runs nothing.** Every mistake is printed as `N: message` (N = the statement number), then
   `line not run`. (A command *block* instead runs its good statements and toasts the bad ones, so a saved world's scripts
   never change meaning.)
 - **`wait S`** (0 to 600 seconds, at least one frame) pauses *this line* only; the game and other lines keep running.
-  The console prints `[job N] waiting S s`, and `[job N] done` at the end. At most **4** lines wait at once.
+  The console prints `[job N] waiting S s`, and `[job N] done` at the end. At most **4** lines wait or loop at once.
   `jobs` lists them, `stop N` ends one, `stop` ends every console job, `stop all` also stops every running command block.
   Closing the world stops everything.
-- **`if X Y Z TYPE`** / **`unless X Y Z TYPE`** make the *next* statement conditional; `if A; if B; X` means A and B.
-- **`run X Y Z`** pushes the command block at that spot; scripts chain up to **8** deep, with at most **32** command
-  blocks running at once.
-- Work is capped per frame (20,000 statements and filled cells); past that a line pauses until the next frame.
+- **`if X Y Z TYPE`** / **`unless X Y Z TYPE`** make the *next* statement conditional, and only that one: in `if A; if B; X` a false A skips
+  `if B`, and X runs.
+- **Blocks** (`if`, `unless`, `repeat`, `while` … `end`) run several statements: see *Blocks* below.
+- **`run X Y Z`** pushes the command block at that spot; it starts when your line next waits or ends. Scripts chain up to
+  **8** deep, with at most **32** command-block runs at once. A block can run more than once at a time.
+- Work is capped per frame (20,000 statements and filled cells); past that a line pauses until the next frame. Command
+  blocks have their own, smaller limits (*Blocks* below).
 
 ## Coordinates
 
@@ -60,14 +63,57 @@ block** the anchor is the block itself.
 |---|---|---|
 | Anchor | the block | the cell under your feet (or `anchor`) |
 | `=N` coordinates | not a coordinate | the world's coordinate |
-| `@touch` / `@step` / `@near N` / `@timer N` header | allowed | refused |
+| A bad `$` expression | counts as 0, with a message | runs nothing |
+| `@touch` / `@step` / `@near N` / `@timer N` header, as the script's first character | allowed | refused |
 | A mistake in the line | toasts it, runs the rest | runs nothing |
 | Console verbs (`help`, `anchor`, variables…) | *Unknown command* | work, in the same line |
 | Output | toasts | the scrollback |
 | Waiting | an instance on the block (32 at once) | a job (4 at once) |
+| `stop` | ends the script | stops jobs (*Console verbs*) |
 
 Everything a block can do, the console can do; a line you typed standing on a block does exactly what pressing that
 block would (that is a tested guarantee).
+
+## Expressions and variables
+
+An argument that starts with **`$`** is worked out when the statement runs, and its number takes the argument's place:
+`set 0 $n 0 glass`, `if 0 1 0 $t`, `say you have $gold cubes`. Write it without spaces. `let NAME EXPR` sets a variable;
+there spaces are fine and no `$` is needed: `let score score + 10`.
+
+| | |
+|---|---|
+| Operators, weakest first | `\|\|` · `&&` · one of `< <= > >= == !=` (gives 1 or 0) · `+ -` · `* / %` · `-x` `!x` · `( )` up to 16 deep |
+| The player | `px py pz` (position, with decimals; `py` is the middle of the body), `health` (0 to 100), `gold` (cubes held), `dist` (blocks to this command block) |
+| This block | `bx by bz` (the anchor, in the console). `$floor(px)-bx` is the player's X as a coordinate |
+| The world | `time` (0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight), `isnight`, `weather` (0 clear, 1 cloudy, 2 rain, 3 storm, 4 snow, 5 mist), `raining` (1 while rain or snow falls on the player) |
+| Functions | `block(x,y,z)` and `color(x,y,z)` (a cell from the anchor, height in the middle; -1 if it isn't loaded), `rand` (0 up to 1), `rand(a,b)` (a whole number from a to b), `min(a,b)` `max(a,b)` `abs(a)` `floor(a)` `sqrt(a)` |
+
+- **Variables** hold numbers. Every script in the world shares them, up to **256**; one that was never set is 0. A name is
+  letters, digits and `_`, at most 24, not starting with a digit; capitals don't matter, and the names above except the
+  functions are taken. They last until the world closes and aren't saved.
+- Whole numbers show without decimals, others with 4. Dividing by zero gives 0.
+- **A mistake** (`$n+`) counts as 0 in a command block and shows a message; the console doesn't run the line.
+- In text, `$` starts an expression only at the start of a word: `say $5` shows 5, `say US$5` shows US$5.
+- A counter: `let n n + 1; say Visitor $n; set 0 $n+1 0 lamp $rand(1,53)`.
+
+## Blocks
+
+```
+if gold>=5; say Rich!; else; say Poor; end
+let i 0; repeat 10; set $i 1 0 lamp $i+1; let i i+1; wait 0.2; end
+while dist<10; set 0 1 0 lamp $rand(1,53); wait 0.5; end
+```
+
+- **`if EXPR … else … end`** runs the first part when EXPR isn't 0, else the second. The `else` can be left out. `unless`
+  is the opposite. **`repeat N … end`** runs its part N times. **`while EXPR … end`** runs it as long as EXPR isn't 0.
+- Write EXPR **without spaces**; the `$` is optional: `if n>2&&n<5`. (With four words, `if X Y Z TYPE` guards one statement;
+  if that statement opens a block, the whole block.)
+- Blocks go inside each other up to **8** deep. A missing `end` means the end of the script (a loop then runs once).
+- `repeat` and `while` go round at most **10,000** times. They don't wait: put a `wait` inside to see each step.
+- **`stop`** ends the script there. In the console it stops jobs instead.
+- **A command block's limits.** Each run gets 400 statements a frame (2,000 for all scripts together) and all scripts together
+  change 2,048 blocks a frame; past that they carry on in the next frame. A run ends with a message after 100,000
+  statements, 20,000 changed blocks, 20 `explode`, 50 `fire` or 10 `spawn`.
 
 ## Block verbs
 
@@ -90,25 +136,36 @@ most 128 of them. A byte whose definition is not loaded draws as the magenta "mi
 | `tp` | `X Y Z` | Teleports the player, feet landing at that cell. |
 | `set` | `X Y Z TYPE [COLOR]` | Places or replaces one block; air removes it. Optional paint colour. |
 | `fill` | `X Y Z X2 Y2 Z2 TYPE [COLOR]` | Fills the box between the two corners, up to 4096 blocks. |
-| `paint` | `X Y Z COLOR` | Repaints an existing block (colour 0-54). |
+| `paint` | `X Y Z COLOR` | Repaints an existing block (colour 0-54; a higher number paints nothing). |
+| `clone` | `X1 Y1 Z1 X2 Y2 Z2 DX DY DZ` | Copies the box between the first two corners (up to 4096 blocks, with paint) so its lowest corner lands on DX DY DZ. |
 | `explode` | `X Y Z` | Drops a lit TNT block there: real fuse, real blast. |
 | `fire` | `X Y Z` | Ignites the block there, if it burns. |
 | `spawn` | `CREATURE [X Y Z]` | Spawns a creature, on the anchor unless you give a spot. |
-| `day` | - | Gives the region its day sky back (time 0.25). |
-| `noon` | - | The day sky (time 0.5). |
-| `night` | - | Paints the region's sky night (time 0.75). |
-| `midnight` | - | The night sky (time 0). |
-| `time` | `T` | Sets the time, T from 0 to 1: 0.25..0.75 is day, the rest night. |
+| `day` | - | Morning (time 0.1). |
+| `noon` | - | Noon (time 0.25). |
+| `night` | - | Night (time 0.75). |
+| `midnight` | - | The same as night (time 0.75). |
+| `time` | `T` | Sets the time, T from 0 to 1: 0 is dawn, 0.25 noon, 0.5 dusk, 0.75 midnight. |
 | `timefreeze` | `on\|off` | Stops or restarts the day/night clock; saved with the world. time T still sets it. |
+| `weather` | `clear\|cloudy\|rain\|storm\|snow\|mist\|auto` | Holds that weather (fog is mist) until auto hands it back. Needs Settings > Gameplay > Weather. |
 | `heal` | - | Full health. |
 | `hurt` | `N` | Deals N% damage. Only bites with Health on. |
 | `gold` | `N` | Grants N golden cubes (the purse holds 999). |
-| `sound` | `N` | Plays sound effect number N. |
+| `sound` | `N` | Plays sound effect number N, as Eden numbers them. One Emod doesn't have is silent. |
 | `flash` | - | White screen flash. |
+| `lightning` | `[X Y Z]` | Lightning and thunder at the block, or at the spot. Needs Settings > Gameplay > Weather. |
 | `wait` | `S` | Pauses this script S seconds (up to 600). Everything else keeps running. |
-| `run` | `X Y Z` | Pushes the command block at that spot. Chains up to 8 deep. |
+| `run` | `X Y Z` | Pushes the command block at that spot; it starts when this script next waits or ends. Chains up to 8 deep. press is the same. |
 | `if` | `X Y Z TYPE` | The next statement runs only if that cell holds that block. |
 | `unless` | `X Y Z TYPE` | The next statement runs only if it doesn't. |
+| `if` | `EXPR` | Runs the statements up to its end only if EXPR isn't 0, e.g. if gold>=5; say Rich!; else; say Poor; end. |
+| `unless` | `EXPR` | Runs the statements up to its end only if EXPR is 0. |
+| `else` | - | The statements from here to the end run when the block's if (or unless) didn't. |
+| `repeat` | `N` | Runs the statements up to its end N times (up to 10000). |
+| `while` | `EXPR` | Runs the statements up to its end again and again while EXPR isn't 0 (up to 10000 times). |
+| `end` | - | Closes an if, unless, repeat or while block. Blocks nest up to 8 deep. |
+| `stop` | - | Ends this script; what it pushed with run carries on. (In the console, stop ends jobs.) |
+| `let` | `NAME EXPR` | Sets a variable every script in this world can read as $NAME, e.g. let n n + 1. |
 <!-- END generated:block-verbs -->
 
 Limits and refusals worth knowing:
@@ -117,16 +174,29 @@ Limits and refusals worth knowing:
   area; a solid block will not overwrite a command block (`air` removes it, like mining). They never place doors,
   portals or custom blocks. The console prints `N cells set, M refused` whenever the line yields or ends.
 - `fill` covers at most **4096** cells. `paint` only repaints a block that exists.
-- `hurt` does nothing with *Health* off; `gold` fills a purse of at most **999**; `sound N` is a sound-effect number.
-- `day`/`noon` give the region its day sky (time 0.25 / 0.5), `night`/`midnight` paint it night (0.75 / 0); `time T`
-  takes any T from 0 to 1 (0.25 to 0.75 is day). Eden has no clock: this is a repaint of the region's sky.
+- `hurt` does nothing with *Health* off; `gold` fills a purse of at most **999**; `sound N` is one of Eden's
+  sound numbers, 0 to 89. 0 to 52 and 86 (thunder) play here; the others are silent.
+- `time T` takes any T from 0 to 1, counted from dawn: 0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight. `day` is 0.1, `noon`
+  0.25, `night` and `midnight` 0.75. The variable `world.time` counts from midnight instead (0.5 is noon). With *Day/night
+  cycle* off there is no clock: the day half gives the region its day sky, the night half paints it night.
+- A block takes the official game's names too: `none log cobblestone goldcube light lightbox button jungle iceplains
+  futuretech lavafield voidstone skypillar`.
+- `@near` alone is 3 blocks (1 to 64 allowed). `@timer` alone is 5 seconds (0.5 at least) and runs while a player is
+  within 48 blocks, however high or low.
 - `spawn CREATURE` with no position spawns on the anchor.
+- `clone` copies up to **4096** cells, type and paint, air included. It reads the whole box before writing, so the two
+  may overlap; each cell is then refused as `set` would refuse it, and so is one that isn't loaded. Signs, command-block
+  scripts and small blocks are not copied. `press` is another name for `run`.
+- `weather` holds that weather until `weather auto`, which gives the sky back to the usual changes (*Lock weather* stays
+  as it was). `fog` is `mist`. The sky changes over about 45 seconds, and the hold is not saved: reopening the world ends
+  it. `lightning` is a flash and thunder, with no bolt drawn; flashes come at most once a second. Both need *Weather* on
+  (*Settings > Gameplay*) and otherwise only say so.
 - Example: `fill 0 0 0 4 0 4 stone; wait 2; fill 0 0 0 4 0 4 air` (a stone pad that vanishes after two seconds).
 
 ## Console verbs
 
 Only in the console (a command block does not know them). Block verbs always win a name clash, so a saved world's
-meaning can never change.
+meaning can never change; only `stop` means the console's own verb here.
 
 <!-- BEGIN generated:console-verbs -->
 | Verb | Usage | What it does | Needs |

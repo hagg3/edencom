@@ -663,6 +663,40 @@ return table.concat(r, ","))");
                   unk == "false\tUnknown block: glas" && semi.find("no spaces or ';'") != std::string::npos &&
                   wt.find("eden.wait") != std::string::npos && rel == "1\t0\tnil" && trel == TYPE_GLASS,
               "eden.set/fill/get/cmd behave as the block verbs: same cells, refusals and errors", d);
+        // eden.time / eden.sound keep Emod's clock and sound ids; eden.cmd is a script line, on the script's.
+        static float clock;
+        void (*const hook)(float) = CmdScript::timeHook;
+        CmdScript::timeHook = [](float t) { clock = t; };
+        lua("return eden.time(0.5)");
+        const float own = clock;
+        lua("return eden.cmd(\"time 0.5\")");
+        const float script = clock;
+        CmdScript::timeHook = hook;
+        const std::string snd = lua("return pcall(eden.sound, 80)"), col = lua("return pcall(eden.paint, " + n3(x, Y, z) + ", 55)");
+        std::snprintf(d, sizeof(d), "eden.time %.2f, eden.cmd %.2f; sound 80 %s; colour 55 %s", own, script, snd.c_str(), col.c_str());
+        check(own == 0.5f && script == 0.75f && snd == "false\tNo such sound: 80" && col == "false\tColour must be 0-54: 55",
+              "eden.time and eden.sound use Emod's own numbers, eden.cmd a script's", d);
+        // CS2.2: `$` is an expression in eden.cmd and plain text in a wrapper.
+        const std::string ca = lua("return eden.cmd(\"let c 2+3; say costs $c\")");
+        auto toastText = []() { const std::string* m = World::getWorld->hud->sb->current(); return m ? *m : std::string(); };
+        const std::string said1 = toastText();
+        lua("eden.say(\"costs $5\")");
+        const std::string said2 = toastText(), cb = lua("return pcall(eden.cmd, \"say $c+\")");
+        std::snprintf(d, sizeof(d), "%s '%s'; '%s'; %s", ca.c_str(), said1.c_str(), said2.c_str(), cb.c_str());
+        check(ca == "0\t0\tnil" && said1 == "costs 5" && said2 == "costs $5" && cb == "false\tBad expression $c+: it ends too soon",
+              "eden.cmd works out `$`; eden.say keeps it as text", d);
+        // CS2.3: a loop longer than a frame's work carries on where it stood; `stop` ends the line.
+        lua("eden.cmd(\"let c 0; repeat 10000; let c c+1; end; say $c; stop; say no\"); print(\"looped\")");
+        const bool sameFrame = g_out.has("looped");
+        tick(3);
+        std::snprintf(d, sizeof(d), "same frame %d, '%s', %s", sameFrame, toastText().c_str(), g_out.all().c_str());
+        check(!sameFrame && g_out.has("looped") && toastText() == "10000", "eden.cmd: a loop past the frame's work carries on in the next", d);
+        // CS2.4: eden.clone returns fill's three; eden.lightning is its verb (weather is off here: refused).
+        const std::string cl = lua("return eden.clone(" + n3(x, Y, z) + ", " + n3(x, Y, z) + ", " + n3(x, Y + 1, z) + ")");
+        std::snprintf(d, sizeof(d), "%s -> %d; %s", cl.c_str(), eden_console_getblock(x, z, Y + 1), lua("return eden.lightning()").c_str());
+        check(cl == "1\t0\tnil" && eden_console_getblock(x, z, Y + 1) == eden_console_getblock(x, z, Y) &&
+                  lua("return eden.lightning(1, 2, 3)") == "false",
+              "eden.clone and eden.lightning", d);
     }
 
     // ---- 4. events from the player's edits

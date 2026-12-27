@@ -26,7 +26,7 @@ import os
 import re
 import sys
 
-PINNED = "e9931771d94da118d79001af2b8a5b50298ff0040c7209a0850884f971090a27"
+PINNED = "9f79fb495059bb4bc61a2074056835582fa0fdccc25ef90738bfc9ac60696bb7"
 # K.2-1's `## oracle` + `## tiles` text (from `## oracle` up to the next section after `## tiles`).
 ORACLE_PINNED = "0f22b291c563765a56691631f17a38c4246f130e5b66c8f9fdd9a4d3054265c6"
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",

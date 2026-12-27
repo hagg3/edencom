@@ -148,7 +148,7 @@ A trait or flag listed twice is an error.
 ## Aliases and picker pages (`eden` only)
 
 `"aliases": {"stone": "eden:stone", "lamp": "eden:lightbox", ...}`: the console's unqualified names, in
-`CmdScript`'s completion order (`[a-z0-9_]{1,24}`). `"picker_pages"`: exactly two arrays, of 35 and 20 cells
+`CmdScript`'s completion order (`[a-z0-9_]{1,24}`); a block may have several (the official game's names come last). `"picker_pages"`: exactly two arrays, of 35 and 20 cells
 (the stock grid, `Hud.h` `NUM_DISPLAY_BLOCKS` / `NUM_PICKER_PAGE2_CELLS`); a cell is a block name or a tool,
 `"tool:sign"` / `"tool:cmd"`. A block's page for "open on the current block's page" is read from these lists.
 

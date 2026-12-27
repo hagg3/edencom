@@ -34,7 +34,7 @@ struct CreatureUD { int slot; uint32_t gen; };   // K.6-4a
 enum { CREATURES_RADIUS_MAX = 64, CREATURES_RESULTS_MAX = 64 };
 struct EditJob {
     std::shared_ptr<const CmdScript::Program> prog;
-    size_t pc = 0;
+    CmdScript::Cursor at;
     int cells = 0, refused = 0, kind = K_NONE, ax = 0, ay = 0, az = 0;
     int spawnSlot = -1;        // K_SPAWN: the slot SpawnCreatureAt filled, and its generation then
     uint32_t spawnGen = 0;
@@ -60,7 +60,7 @@ int editStep(lua_State* L, int status, lua_KContext ctx) {
     CaptureSink sink(&j->firstRefusal);
     int lastSlot = -1;
     const uint32_t spawnsBefore = CreatureSpawns(&lastSlot);
-    const bool done = CmdScript::runNow(j->prog, &j->pc, j->ax, j->ay, j->az, &sink, &j->cells, &j->refused);
+    const bool done = CmdScript::runNow(j->prog, &j->at, j->ax, j->ay, j->az, &sink, &j->cells, &j->refused);
     if (j->kind == K_SPAWN && CreatureSpawns(&lastSlot) != spawnsBefore) {   // (one statement: nothing else spawns in this call)
         j->spawnSlot = lastSlot;
         j->spawnGen = CreatureGen(lastSlot);
@@ -97,13 +97,16 @@ int editStep(lua_State* L, int status, lua_KContext ctx) {
     }
 }
 
-// Parses `line` the console's way (no console verbs) and runs it at once, anchored at (ax, ay, az).
+// Parses `line` the console's way (no console verbs) and runs it at once, anchored at (ax, ay, az). `single`: a
+// wrapper's one statement, in the API's own terms (ParseOptions::luaApi).
 int edit(lua_State* L, const std::string& line, int ax, int ay, int az, bool single, int kind) {
     if (!worldOpen()) return luaL_error(L, "no world is open");
     if (MpWorld::active()) return luaL_error(L, "not in a multiplayer world");
     if (line.size() > CmdScript::MAX_LINE) return luaL_error(L, "a line holds up to 511 characters");
     std::shared_ptr<CmdScript::Program> prog = std::make_shared<CmdScript::Program>();
-    CmdScript::parseLine(line.c_str(), prog.get(), CmdScript::consoleOptions(NULL));
+    CmdScript::ParseOptions opts = CmdScript::consoleOptions(NULL);
+    opts.luaApi = single;
+    CmdScript::parseLine(line.c_str(), prog.get(), opts);
     if (prog->stmts.empty()) return luaL_error(L, "nothing to run");
     if (prog->errors) return luaL_error(L, "%s", prog->firstError.c_str());
     if (single && prog->stmts.size() != 1) return luaL_error(L, "one statement only: an argument holds ';'");
@@ -179,7 +182,7 @@ int apiVerb(lua_State* L) {
         }
         }
     }
-    const int kind = v.op == CmdScript::OP_SET ? K_SET : v.op == CmdScript::OP_FILL ? K_COUNT
+    const int kind = v.op == CmdScript::OP_SET ? K_SET : v.op == CmdScript::OP_FILL || v.op == CmdScript::OP_CLONE ? K_COUNT
                    : v.op == CmdScript::OP_SPAWN ? K_SPAWN : K_NONE;
     return edit(L, line, 0, 0, 0, true, kind);
 }

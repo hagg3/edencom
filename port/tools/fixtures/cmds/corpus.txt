@@ -10,7 +10,8 @@
 #   c  the console only: every statement the block calls bad is a registry verb or uses `=`;
 #      the rest is field-equal
 #   x  neither
-# '#' starts a comment line; blank lines are skipped. Sound bounds assume NUM_SOUNDS = 80.
+#   e  blocks only: the console's first error is a "Bad expression" (0 when a block runs it)
+# '#' starts a comment line; blank lines are skipped.
 
 # cmd.html: the examples
 B say WELCOME TRAVELER;wait 1;set 0 3 0 lamp;gold 1
@@ -54,13 +55,13 @@ B if 0 -1 0 grass;set 0 1 0 glass
 B unless 0 -1 0 2;set 0 1 0 glass
 B if 0 0 0 1;if 0 1 0 2;say both
 
-# boundaries: colour 0..54
+# boundaries: colour 0..54; a higher whole number is no colour
 B set 0 0 0 glass 0
 B set 0 0 0 glass 54
-x set 0 0 0 glass 55
+B set 0 0 0 glass 55
 x set 0 0 0 glass 1.5
 B paint 1 2 3 54
-x paint 1 2 3 55
+B paint 1 2 3 55
 x paint 1 2 3 -1
 # fill: 4096 cells and one row more
 B fill 0 0 0 15 15 15 stone
@@ -72,10 +73,10 @@ B time 1
 x time 1.01
 x time -0.1
 x time
-# sound 0..79
+# sound 0..89 (the official numbers)
 B sound 0
-B sound 79
-x sound 80
+B sound 89
+x sound 90
 x sound 1.5
 # wait: capped at 600, not refused
 B wait 600
@@ -87,7 +88,9 @@ x wait
 B set 0 0 0 127
 x set 0 0 0 128
 B set 0 0 0 darkmatter
-x set 0 0 0 voidstone
+B set 0 0 0 voidstone
+B if 0 1 0 log;set 0 1 0 none
+x set 0 0 0 nosuchblock
 # coordinates: '~', rounding, the 100000 limit
 B tp ~1 ~ ~-1
 B set 0.4 1.6 -0.6 glass
@@ -107,8 +110,12 @@ b @touch;say hi
 b @near 6;say x
 b @timer .1; if 0 -1 0 2; run 0 -2 0; set 0 -1 0 0
 b @step
-x @timer 0;say x
-x @near;say x
+b @timer 0;say x
+b @near;say x
+b @timer
+x @near you;say x
+x  @step;say x
+x ;@step;say x
 x @frob;say x
 x say a;@step
 x say a;@step;say b
@@ -117,7 +124,7 @@ x say a;@step;say b
 x frob 1 2
 x spawn dragon
 x colour
-x frob 1 2; fill 0 0 0 16 16 16 stone; say ok; @step; set 0 0 0 voidstone; wait 9999; colour
+x frob 1 2; fill 0 0 0 16 16 16 stone; say ok; @step; set 0 0 0 nosuchblock; wait 9999; colour
 
 # the console only: `=` coordinates
 c tp =65536 =40 =65536
@@ -140,12 +147,59 @@ c if 0 -1 0 grass;video.fov 100
 c say hi;echo done
 x video.fov 90;frob
 x echo hi;@step
-# a newer Eden's script words: "Needs a newer Eden script feature" in both, the rest still parses
-x repeat 3;say hi;end
+# blocks: if / unless with one argument, repeat, while, else, end, stop
+B repeat 3;say hi;end
+B if $n>5;say hi
+B if n>5;say hi;ELSE;say lo;End;stop
+B while i<3;repeat $i;let i i+1;end;end
+B unless raining;if 0 1 0 air;repeat 2;set 0 1 0 glass;end;end
+B end;else;say stray
+b @timer 5;if isnight;set 0 1 0 lamp;else;set 0 1 0 air;end
+e while $n+;say hi;end
+e if (n;say hi;end
+x if $gold >= 5;say hi;end
+x while n < 5;say hi;end
 x while 0 1 0 air;set 0 1 0 glass;end
-x let n 5
-x set $n 0 0 glass
-x title Welcome
-x weather rain
-x press 0 1 0
+x repeat;say hi;end
+x if 1;if 1;if 1;if 1;if 1;if 1;if 1;if 1;if 1;heal
+# synonyms of say
+B title Welcome
+B msg Welcome   back
+# CmdScript 2's words
+B clone 0 0 0 2 2 2 5 0 0
+B clone ~1 ~ ~ 0 0 0 $n 1 0
+B press 0 1 0
+B weather rain
+B weather FOG;wait 1;weather auto
+B lightning
+B lightning 4 0 4
+x weather
+x weather hail
+x lightning 1 2
+x clone 0 0 0 1 1 1
+x clone 0 0 0 16 15 15 0 0 0
+c clone =1 =2 =3 1 1 1 =4 =5 =6
+# expressions: any argument that starts with `$`, and `let`
 B say costs $5
+B let n 5
+B LET Score score + 10 * (n - 1) % 3;say $score
+B let x $n+$2
+B set $n 0 0 glass
+B set 0 $py-by 0 $rand(1,9) $n
+B fill 0 0 0 $n $n $n stone
+B if $x 0 0 $block(0,1,0);wait $rand
+B run $x 0 0;tp $bx ~2 0;time $t;hurt $5;spawn moof $1 2 $3;sound $s
+b @near 6;let near near+1;say $near of $dist
+c set =1 $n =2 glass
+e set $( 0 0 glass
+e say hi $5!
+e let x 1 +
+e let x = 5
+x let
+x let n
+x let $n 5
+x let 2n 5
+x let gold 5
+x set $n 0 0 nosuchblock
+x set $n 0
+x set ~$n 0 0 glass

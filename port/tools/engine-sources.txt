@@ -65,6 +65,7 @@ Classes/CreatureModel.cpp
 Classes/SignRenderer.cpp
 Classes/SignTool.cpp
 Classes/CmdScript.cpp
+Classes/CmdExpr.cpp
 Classes/Console.cpp
 Classes/ConsoleMenu.cpp
 Classes/MpWorld.cpp

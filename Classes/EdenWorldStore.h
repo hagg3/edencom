@@ -445,6 +445,10 @@ public:
     // K.6-5b (U1 "Leave out"): compact() with the MOD_DATA record left out of the new file; everything else is
     // copied as compact() does. For a scratch copy only: never call it on a player's world.
     bool compactWithoutModData() { dropModData_ = true; const bool ok = compact(); dropModData_ = false; return ok; }
+    // compact() into a world with no mod blocks and no small blocks: every type byte >= 128 and every host (type 80)
+    // becomes air, no SMALL_BLOCKS or BLOCK_PALETTE is written and the FileHeader flags are clear; every other
+    // record is copied as compact() does. Destructive: only ever on a copy of a player's world.
+    bool compactPlain() { plain_ = true; const bool ok = compact(); plain_ = false; return ok; }
     // The type bytes >= 128 the last flag compaction found in live columns (ascending).
     const std::vector<uint8_t>& latentIds() const { return latent_; }
 
@@ -488,6 +492,7 @@ public:
 
 private:
     bool dropModData_ = false;   // K.6-5b: compactWithoutModData's switch
+    bool plain_ = false;         // compactPlain's switch
     struct Rec {               // a framed record
         uint64_t off, end;
         uint32_t aux, plen, seq, crc;

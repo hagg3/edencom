@@ -282,7 +282,20 @@
     "moonrock": "eden:moonrock",
     "basalt": "eden:basalt",
     "darktile": "eden:dark_tile",
-    "algae": "eden:algae"
+    "algae": "eden:algae",
+    "none": "eden:none",
+    "log": "eden:tree",
+    "cobblestone": "eden:cobblestone",
+    "goldcube": "eden:golden_cube",
+    "light": "eden:lightbox",
+    "lightbox": "eden:lightbox",
+    "button": "eden:ore_sand",
+    "jungle": "eden:moss",
+    "iceplains": "eden:snow",
+    "futuretech": "eden:moonrock",
+    "lavafield": "eden:basalt",
+    "voidstone": "eden:dark_tile",
+    "skypillar": "eden:algae"
   },
   "picker_pages": [
     ["eden:grass", "eden:flower", "eden:dark_stone", "eden:stone", "eden:dirt", "eden:sand", "eden:tnt",

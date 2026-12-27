@@ -1503,7 +1503,7 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
         const std::vector<uint8_t>& pb = palette ? *palette : none;
         std::vector<std::string> pe;
         if (!palette_parse(pb.data(), pb.size(), &supplied, &pe)) return fail("the supplied palette breaks the rules: " + pe[0]);
-    } else if (flagged && latestT_[T_BLOCK_PALETTE] < 0) {
+    } else if (flagged && !plain_ && latestT_[T_BLOCK_PALETTE] < 0) {
         return fail("the file is flagged but has no BLOCK_PALETTE");
     }
     bool seen[256] = {false};
@@ -1515,7 +1515,7 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
     uint8_t fh[FILE_HEADER];
     // MB.1: bit 1 is kept, or set by the small-blocks flag compaction (smallnoflag: the bug of skipping it)
     const bool small = smallFlag();
-    const uint32_t newFlags = ((flagged || flagNow) ? (uint32_t)FH_FLAG_BLOCK_PALETTE : 0u) |
+    const uint32_t newFlags = plain_ ? 0u : ((flagged || flagNow) ? (uint32_t)FH_FLAG_BLOCK_PALETTE : 0u) |
                               ((small || (setSmallFlag && !testSmallNoFlag)) ? (uint32_t)FH_FLAG_SMALL_BLOCKS : 0u);
     file_header(fh, bands_, created_, newFlags);
     out.insert(out.end(), fh, fh + FILE_HEADER);
@@ -1596,13 +1596,39 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
         const Entry& ea = entries_[a.second]; const Entry& eb = entries_[b.second];
         return ea.x != eb.x ? ea.x < eb.x : ea.z < eb.z;
     });
+    uint16_t plainBandOr = 0;                       // compactPlain's SUMMARY: stripping can empty a band
+    std::vector<uint8_t> whole;
     for (size_t i = 0; ok && i < cols.size(); i++) {
+        if (plain_) {
+            const Entry& e = entries_[cols[i].second];
+            if (!decodeEntry(e, data) || (e.mask >> bands_)) {
+                damage_.push_back(fmt("compaction: live record @%llu does not decode", (unsigned long long)e.off));
+                ok = false;
+                break;
+            }
+            whole.resize((size_t)bands_ * BAND);
+            join_bands(e.mask, data.data(), bands_, whole.data());
+            bool changed = false;
+            for (size_t b = 0; b < whole.size(); b += BAND)
+                for (size_t j = b; j < b + BAND / 2; j++)
+                    if (whole[j] >= 128 || whole[j] == SMALL_HOST_TYPE) { whole[j] = 0; whole[j + BAND / 2] = 0; changed = true; }
+            const uint16_t mask = split_bands(whole.data(), bands_, data);
+            plainBandOr |= changed ? mask : e.mask;
+            if (changed) {
+                uint8_t codec;
+                ok = codecs_.encode(codec_, data.data(), data.size(), true, &codec, enc);
+                if (!ok) break;
+                crcs.push_back(append_record(out, e.type, codec, mask, e.x, e.z, e.aux, 1, enc.data(), enc.size()));
+                flush(false);
+                continue;
+            }
+        }
         ok = copy(entries_[cols[i].second], false);
         if (ok && flagNow) mark_high_types(data, seen);
     }
     // MB.1: each column's live SMALL_BLOCKS in the columns' order; count 0 (no hosts now) and a key without a live
     // COLUMN are dropped, and so is every type-16 record of a file without bit 1 (the reader ignores them).
-    for (size_t i = 0; ok && small && !testSmallNewest && i < cols.size(); i++) {
+    for (size_t i = 0; ok && small && !plain_ && !testSmallNewest && i < cols.size(); i++) {
         const Entry& ce = entries_[cols[i].second];
         auto it = smallIndex_.find(colKey(ce.x, ce.z));
         if (it == smallIndex_.end()) continue;
@@ -1645,13 +1671,13 @@ bool EdenWorldStore::compact(bool setPaletteFlag, const std::vector<uint8_t>* pa
         std::vector<uint8_t> pb;
         palette_build(all, pb);
         crcs.push_back(append_record(out, T_BLOCK_PALETTE, C_NONE, 0, 0, 0, (uint32_t)pb.size(), 1, pb.data(), pb.size()));
-    } else if (ok && flagged) {
+    } else if (ok && flagged && !plain_) {
         ok = copy(entries_[latestT_[T_BLOCK_PALETTE]], true);
     }
     if (ok) {
         Summary s = summary();
         uint8_t sp[SUMMARY_LEN];
-        summary_payload(sp, s.liveColumns, s.nextOrd, s.bandOr);
+        summary_payload(sp, s.liveColumns, s.nextOrd, plain_ ? plainBandOr : s.bandOr);
         crcs.push_back(append_record(out, T_SUMMARY, C_NONE, 0, 0, 0, SUMMARY_LEN, 1, sp, SUMMARY_LEN));
         uint32_t cc = 0;
         for (uint32_t c : crcs) { uint8_t b[4]; wr32(b, c); cc = crc32_of(b, 4, cc); }

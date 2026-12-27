@@ -331,6 +331,24 @@ int run_props_selftest() {
     check(ok && wp->props().type == WP_TYPE_CLASSIC && wp->props().genSource == WP_GEN_RECORD &&
           std::strcmp(wp->value("seed"), "4242") == 0 && !wp->rowEditable("seed"),
           "Properties opens on a Classic world, the seed read-only", d);
+    {   // MB.14: the button asks first; Save copy adds a world, closes the screen and rescans the list
+        const std::set<std::string> before = [&]() { std::vector<std::string> v = fm->folderWorldKeys(); return std::set<std::string>(v.begin(), v.end()); }();
+        ui_tap_rect(wp->controlRect("plain"));
+        tick(3);
+        const bool asked = GLDialog::active();
+        tap_dialog(1);   // Cancel
+        check(asked && wp->isOpen() && fm->folderWorldKeys().size() == before.size(), "Plain copy asks first; Cancel writes nothing", "");
+        ui_tap_rect(wp->controlRect("plain"));
+        tick(3);
+        tap_dialog(0);   // Save copy
+        std::vector<std::string> added;
+        for (const std::string& k : fm->folderWorldKeys()) if (!before.count(k)) added.push_back(k);
+        std::snprintf(d, sizeof d, "open %d, %zu new world(s), %d listed", wp->isOpen() ? 1 : 0, added.size(), eden_menu_world_count());
+        check(!wp->isOpen() && !menu()->showprops && added.size() == 1, "Save copy writes one world and closes", d);
+        for (const std::string& k : added) fm->deleteWorld(k);
+        ok = open_props(rk.c_str());
+        wp = menu()->props;
+    }
     ui_tap_rect(wp->tabRect(WorldPropertiesMenu::TAB_TERRAIN));
     tick(2);
     const bool rows = wp->rowEditable("hills") && wp->rowEditable("caves") && wp->rowEditable("trees") &&
