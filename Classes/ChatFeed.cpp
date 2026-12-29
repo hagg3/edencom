@@ -31,17 +31,20 @@ struct Entry { int kind; std::string text; float age; };
 std::vector<Console::Line> g_lines;
 std::vector<float> g_ages;               // parallel to g_lines: seconds since each arrived
 unsigned g_serial = 0;
-unsigned g_seenSerial = 0;               // markSeen(): lines up to here have been seen
+bool g_unseen = false;                   // another player's line since markSeen()
 std::vector<std::string> g_history;
 double g_tokens = 5.0;                   // the client-side bucket: 0.5/s, burst 5 (protocol § Chat)
 long long g_lastMs = 0;
 bool g_haveClock = false;
+long long g_lastChirpMs = 0;
+int g_chirps = 0;
 
 struct FeedLabel { GLW::Label label; std::string key; };
 std::map<unsigned, FeedLabel*> g_labels;   // serial -> label, only for lines still in the feed
 CGRect g_feedRect = CGRectMake(0, 0, 0, 0);
 int g_feedLines = 0;
 
+const size_t MAX_FEED_BYTES = MAX_BYTES + 24;   // a full chat line and its name
 const float kLifeSec = 10.0f, kFadeSec = 0.5f;
 
 long long realMs() {
@@ -77,23 +80,40 @@ std::string clean(const std::string& in) {
 }  // namespace
 
 long long (*clockMs)() = nullptr;
+bool soundOn = true;
+
+void chirp() {
+    const long long now = clockMs ? clockMs() : realMs();
+    if (!soundOn || (g_chirps && now - g_lastChirpMs < 1000)) return;
+    g_lastChirpMs = now;
+    ++g_chirps;
+    if (Resources::getResources) Resources::getResources->playSound(S_CHAT);
+}
+int chirps() { return g_chirps; }
 
 void reset() {
     g_lines.clear();
     g_ages.clear();
     g_history.clear();
     g_serial = 0;
-    g_seenSerial = 0;
+    g_unseen = false;
     g_tokens = 5.0;
     g_haveClock = false;
+    g_chirps = 0;
     freeLabels();
     g_feedRect = CGRectMake(0, 0, 0, 0);
     g_feedLines = 0;
 }
 
-void addWire(bool fromServer, const std::string& name, const std::string& text) {
-    if (fromServer) push(K_SERVER, "[Server] " + text);
-    else push(K_CHAT, name.empty() ? text : name + ": " + text);
+void addWire(bool fromServer, const std::string& name, const std::string& text, int say, bool own) {
+    if (fromServer) {
+        if (say == K_REPLY) push(K_REPLY, "-> " + text);   // the answer to what we typed
+        else push(K_SERVER, "[Server] " + text);
+        return;
+    }
+    const std::string who = say == K_BOT && !name.empty() ? name + " (bot)" : name;
+    push(say ? say : K_CHAT, who.empty() ? text : who + ": " + text);
+    if (!own) g_unseen = true;
 }
 
 void addNotice(const std::string& text) { push(K_NOTICE, text); }
@@ -116,6 +136,10 @@ SendResult send(const std::string& text0) {
     MpWorld::Link* link = MpWorld::link();
     if (!link || !MpWorld::active()) return NO_SESSION;
     const bool command = text[0] == '/';
+    if (!command && holdsPin(text)) {   // "login 12345678", not "login works again"
+        const size_t p = text.find_first_not_of(" \t", 5);
+        if (text.size() - p >= 4 && text.find_first_not_of("0123456789", p) == std::string::npos) return PIN_NO_SLASH;
+    }
     if (!command) {   // `/` lines have their own server budget (protocol § Chat)
         const long long now = clockMs ? clockMs() : realMs();
         if (g_haveClock) g_tokens = std::min(5.0, g_tokens + (now - g_lastMs) * 0.0005);
@@ -125,7 +149,7 @@ SendResult send(const std::string& text0) {
         g_tokens -= 1.0;
     }
     link->sendLine(("MSG:" + text).c_str());
-    const bool login = text.compare(0, 7, "/login ") == 0;
+    const bool login = holdsPin(text);
     if (command) push(K_CMD, login ? "> /login ****" : "> " + text);
     else push(K_SELF, "You: " + text);
     if (!login && (g_history.empty() || g_history.back() != text)) {
@@ -135,11 +159,18 @@ SendResult send(const std::string& text0) {
     return SENT;
 }
 
+bool holdsPin(const std::string& line) {
+    size_t i = line.find_first_not_of(" \t/");
+    if (i == std::string::npos) return false;
+    for (const char* w = "login"; *w; ++w, ++i) if (i >= line.size() || (line[i] | 0x20) != *w) return false;
+    return i < line.size() && (line[i] == ' ' || line[i] == '\t') && line.find_first_not_of(" \t", i) != std::string::npos;
+}
+
 size_t historyCount() { return g_history.size(); }
 std::string historyGet(size_t i) { return i < g_history.size() ? g_history[i] : std::string(); }
 
-bool unseen() { return g_serial != g_seenSerial; }
-void markSeen() { g_seenSerial = g_serial; }
+bool unseen() { return g_unseen; }
+void markSeen() { g_unseen = false; }
 
 void update(float etime) {
     for (float& a : g_ages) a += etime;
@@ -173,6 +204,10 @@ static GLW::Color kindColor(int kind) {
         case K_SELF:   return GLW::rgb(0xc6f175);               // lime
         case K_CMD:    return GLW::rgb(0xbdbdbd);
         case K_NOTICE: return GLW::rgb(0xff8a80);
+        case K_BOT:    return GLW::rgb(0x4dd0e1);               // cyan
+        case K_WHISPER: return GLW::rgb(0xd7a8ff);              // violet
+        case K_REPLY:  return GLW::rgb(0x9ec5ff);               // pale blue
+        case K_STAFF:  return GLW::rgb(0xff80c0);               // pink
         default:       return GLW::kWhite;
     }
 }
@@ -206,7 +241,14 @@ void renderHud(bool panelOpen) {
         const std::string key = g_lines[i].text + "|" + std::to_string(u()) + "|" + std::to_string((int)maxW);
         if (fl->key != key) {
             fl->key = key;
-            fl->label.set(g_lines[i].text.c_str(), du(15), UITextAlignmentLeft, maxW - pad * 2, FACE_BODY);
+            // The feed is a corner of the screen, not the scrollback: a line longer than a chat line can be is cut.
+            std::string text = g_lines[i].text;
+            size_t n = MAX_FEED_BYTES;
+            if (text.size() > n) {
+                while (n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80) --n;
+                text = text.substr(0, n) + "...";
+            }
+            fl->label.set(text.c_str(), textPt(15, FACE_BODY), UITextAlignmentLeft, maxW - pad * 2, FACE_BODY, BREAK_WORDS);
         }
         float alpha = 1.0f;
         const float left = kLifeSec - g_ages[i];
@@ -236,7 +278,7 @@ void renderButton(CGRect r, bool pressed) {
     if (pressed) Pen::color(0.7f, 0.7f, 0.7f, 1.0f);
     else Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
     Resources::getResources->getArtTex(ART_CHAT)->drawInRect(r);
-    if (unseen()) {   // a lime dot: lines arrived while the feed was hidden
+    if (unseen()) {   // a lime dot
         const float d = r.size.width * 0.22f;
         fill(r.origin.x + r.size.width - d - pad * 0.3f, r.origin.y + r.size.height - d - pad * 0.3f, d, d, rgb(0x89c31f));
     }

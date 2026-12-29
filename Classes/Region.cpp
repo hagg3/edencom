@@ -16,6 +16,8 @@
 
 namespace Region {
 
+bool testWholeBox = false;
+
 namespace {
 
 enum { DOORS = 1, PORTALS = 2 };
@@ -249,6 +251,35 @@ void repaint(Clip& k, int paint, std::vector<uint8_t>* mask) {
     eachCell(k, mask, [&](uint8_t&, uint8_t& p, bool) { p = (uint8_t)paint; });
 }
 
+void fill(Clip& k, FillStyle style, bool onlyEmpty, int type, int paint, std::vector<uint8_t>* mask) {
+    mask->assign(k.cells(), 0);
+    const auto inside = [&](int x, int z) {
+        return x >= 0 && z >= 0 && x < k.nx && z < k.nz && k.has(x, z);
+    };
+    const auto set = [&](int i) {
+        if (k.types[i] == type && k.paints[i] == paint) return;
+        k.types[i] = (uint8_t)type;
+        k.paints[i] = (uint8_t)paint;
+        (*mask)[i] = 1;
+    };
+    for (int x = 0; x < k.nx; ++x)
+        for (int z = 0; z < k.nz; ++z) {
+            if (!inside(x, z)) continue;
+            const int base = k.at(x, z, 0);
+            const bool outer = !inside(x - 1, z) || !inside(x + 1, z) || !inside(x, z - 1) || !inside(x, z + 1);
+            if (style == GROUND) {
+                int y = k.ny - 1;
+                while (y >= 0 && (k.types[base + y] == TYPE_NONE || k.types[base + y] == TYPE_FLOWER)) --y;
+                if (y >= 0) set(base + y);
+                continue;
+            }
+            for (int y = 0; y < k.ny; ++y) {
+                const bool wanted = style == SOLID || outer || (style == HOLLOW && (y == 0 || y == k.ny - 1));
+                if (wanted && !(onlyEmpty && k.types[base + y])) set(base + y);
+            }
+        }
+}
+
 void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint8_t>* mask) {
     const int len[3] = {k.nx, k.ny, k.nz};
     int to[3] = {k.nx, k.ny, k.nz};
@@ -258,6 +289,7 @@ void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint
     out->signs = k.signs * n;
     out->cmds = k.cmds * n;
     mask->assign(out->cells(), 0);
+    if (!k.columns.empty()) out->columns.assign((size_t)out->nx * out->nz, 0);
     for (int copy = 0; copy < n; ++copy) {
         int off[3] = {0, 0, 0};
         off[axis] = copy * (len[axis] + gap);
@@ -267,6 +299,7 @@ void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint
                 memcpy(&out->types[dst], &k.types[from], (size_t)k.ny);
                 memcpy(&out->paints[dst], &k.paints[from], (size_t)k.ny);
                 memset(&(*mask)[dst], 1, (size_t)k.ny);
+                if (!k.columns.empty()) out->columns[(size_t)(x + off[0]) * out->nz + z + off[2]] = k.has(x, z);
             }
         for (const Clip::Host& h : k.hosts) {
             const int col = h.at / k.ny;
@@ -293,11 +326,13 @@ void tidy(Clip& k) {
     }
 }
 
-bool read(const Box& b, Clip* out, int flags, std::string* why) {
+bool read(const Box& b, Clip* out, int flags, std::string* why, const std::vector<uint8_t>* shape) {
     if (!boxOk(b, !(flags & EXACT), why)) return false;
     Clip& k = *out;
     k.size(b.nx, b.nz, b.ny);
-    runs(b, [&](TerrainChunk* ch, int i, int, int, int, int o, int n) {
+    if (shape) k.columns = *shape;
+    runs(b, [&](TerrainChunk* ch, int i, int x, int z, int, int o, int n) {
+        if (!k.has(x - b.x, z - b.z)) return;
         memcpy(&k.types[o], ch->pblocks + i, (size_t)n);
         memcpy(&k.paints[o], ch->pcolors + i, (size_t)n);
         if (ch->hosts.empty()) return;
@@ -308,7 +343,7 @@ bool read(const Box& b, Clip* out, int flags, std::string* why) {
     std::sort(k.hosts.begin(), k.hosts.end(), [](const Clip::Host& a, const Clip::Host& c) { return a.at < c.at; });
     const WorldTrailer* t = World::getWorld->fm->trailer();
     const auto in = [&](const TrailerPos& p) {   // the file's (x, y, z) is (x, z, y) here
-        return p.x >= b.x && p.x < b.x + b.nx && p.y >= b.z && p.y < b.z + b.nz && p.z >= b.y && p.z < b.y + b.ny;
+        return p.x >= b.x && p.x < b.x + b.nx && p.y >= b.z && p.y < b.z + b.nz && p.z >= b.y && p.z < b.y + b.ny && k.has(p.x - b.x, p.y - b.z);
     };
     for (size_t i = 0; i < t->signCount(); ++i) k.signs += in(t->sign(i).pos());
     for (size_t i = 0; i < t->cmdCount(); ++i) k.cmds += in(t->cmd(i).pos());
@@ -336,10 +371,10 @@ bool write(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, R
     r = Result();
     const Box b = {x, z, y, k.nx, k.nz, k.ny};
     if (!boxOk(b, !(flags & EXACT), why)) return false;
-    const bool skipAir = flags & SKIP_AIR;
+    const bool skipAir = flags & SKIP_AIR, shaped = !k.columns.empty() && !testWholeBox;
     // Does the clip decide this cell? (Bedrock apart: that is the world's say too.)
     const auto asked = [&](int o) {
-        if (mask && !mask[o]) return false;
+        if ((mask && !mask[o]) || (shaped && !k.columns[o / k.ny])) return false;
         const int t = k.types[o];
         return t != TYPE_BEDROCK && !(skipAir && !t);
     };
@@ -366,6 +401,7 @@ bool write(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, R
     const Remap m = exact ? Remap() : remapFor(k);   // the last thing that can touch the world's file; from here on it is done
     Writer w;
     runs(b, [&](TerrainChunk* ch, int i, int cx, int cz, int cy, int o, int n) {
+        if (shaped && !k.columns[o / k.ny]) return;
         w.enter(ch);
         const uint8_t *t = &k.types[o], *c = &k.paints[o];
         const block8* pt = ch->pblocks + i;
@@ -516,10 +552,53 @@ int flipType(int t, bool alongX) {
     return b + ((o & 1) == (alongX ? 1 : 0) ? o ^ 2 : o);
 }
 
-std::vector<uint8_t> shapeMask(const Clip& k) {
-    std::vector<uint8_t> mask(k.columns.empty() ? 0 : k.cells());
-    for (size_t i = 0; i < mask.size(); ++i) mask[i] = k.columns[i / k.ny];
-    return mask;
+bool footprint(const std::vector<Column>& points, Box* b, std::vector<uint8_t>* columns) {
+    columns->clear();
+    if (points.empty()) return false;
+    Column lo = points[0], hi = lo;
+    for (const Column& p : points) {
+        lo = {std::min(lo.x, p.x), std::min(lo.z, p.z)};
+        hi = {std::max(hi.x, p.x), std::max(hi.z, p.z)};
+    }
+    const long long wide = (long long)hi.x - lo.x + 1, deep = (long long)hi.z - lo.z + 1;
+    if (wide > maxCells() || wide * deep > maxCells()) return false;
+    const int nx = hi.x - lo.x + 1, nz = hi.z - lo.z + 1;
+    b->x = lo.x; b->z = lo.z; b->nx = nx; b->nz = nz;
+    enum { FLIP = 1, LINE = 2 };   // FLIP: from here on along x, inside becomes outside or the other way
+    std::vector<uint8_t>& c = *columns;
+    c.assign((size_t)nx * nz, 0);
+    const auto cell = [&](int x, int z) -> uint8_t& { return c[(size_t)(x - lo.x) * nz + z - lo.z]; };
+    for (size_t i = 0; i < points.size(); ++i) {
+        const Column p = points[i], q = points[(i + 1) % points.size()];
+        const Column &low = p.z < q.z ? p : q, &high = p.z < q.z ? q : p;
+        for (int z = low.z; z < high.z; ++z) {   // without its last row: a corner between two sides counts once
+            const long long rise = (long long)(high.x - low.x) * (z - low.z), run = high.z - low.z;
+            const int x = low.x + (int)(rise / run - (rise % run < 0)) + 1;   // the first column past the line
+            if (x <= hi.x) cell(x, z) ^= FLIP;
+        }
+        // Every column the line passes through; exactly over a corner, it goes from one to the other across it.
+        const long long dx = std::abs(q.x - p.x), dz = std::abs(q.z - p.z);
+        int x = p.x, z = p.z;
+        cell(x, z) |= LINE;
+        for (long long ix = 0, iz = 0; ix < dx || iz < dz;) {
+            const long long side = (1 + 2 * ix) * dz - (1 + 2 * iz) * dx;
+            if (side <= 0) { x += q.x > p.x ? 1 : -1; ++ix; }
+            if (side >= 0) { z += q.z > p.z ? 1 : -1; ++iz; }
+            cell(x, z) |= LINE;
+        }
+    }
+    bool whole = true;
+    for (int z = 0; z < nz; ++z) {
+        int in = 0;
+        for (int x = 0; x < nx; ++x) {
+            uint8_t& v = c[(size_t)x * nz + z];
+            in ^= v & FLIP;
+            v = in || (v & LINE);
+            whole &= v != 0;
+        }
+    }
+    if (whole) c.clear();
+    return true;
 }
 
 void turn(Clip& k) {

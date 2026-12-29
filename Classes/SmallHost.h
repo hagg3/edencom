@@ -62,6 +62,28 @@ static inline void sh_set(SmallHost& h, int m, int cx, int cz, int cy, int type,
             }
 }
 
+// The paint of the non-air cells under that same 1/m cell; types and air stay. Returns true when any paint changed.
+static inline bool sh_paint(SmallHost& h, int m, int cx, int cz, int cy, int paint) {
+    const bool finer = m > h.n;
+    if (finer) sh_upgrade(h);
+    const int k = h.n / m, c = h.count();
+    bool changed = false;
+    for (int x = 0; x < k; x++)
+        for (int z = 0; z < k; z++)
+            for (int y = 0; y < k; y++) {
+                const int i = sh_index(h.n, cx * k + x, cz * k + z, cy * k + y);
+                if (!h.cells[i] || h.cells[c + i] == paint) continue;
+                h.cells[c + i] = (uint8_t)paint;
+                changed = true;
+            }
+    return changed;
+}
+
+// The same size and the same cells.
+static inline bool sh_same(const SmallHost& a, const SmallHost& b) {
+    return a.n == b.n && !memcmp(a.cells, b.cells, (size_t)(2 * a.count()));
+}
+
 // D7, the canonical form, applied in place. Returns true when the host collapses to a plain voxel (*type, *paint):
 // every cell the same (all air is air, paint 0). Otherwise false, and a 1/4 host whose every 2x2x2 group is uniform
 // has become the equivalent 1/2 host.

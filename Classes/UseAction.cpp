@@ -6,6 +6,8 @@
 #include "FileManager.h"
 #include "Hud.h"
 #include "Input.h"
+#include "ModScript.h"
+#include "Model.h"
 #include "MpWorld.h"
 #include "Player.h"
 #include "SmallPick.h"
@@ -29,6 +31,10 @@ static bool s_press = false, s_hold = false;
 
 const Target& target() { return s_target; }
 const char* verb() {
+    if (s_target.kind == CREATURE) {
+        const char* v = CreatureUseVerb(s_target.slot);
+        return v ? v : "Use";
+    }
     if (s_target.kind != DOOR) return "Use";
     return World::getWorld->terrain->doorIsOpen(s_target.x, s_target.z, s_target.y) ? "Close" : "Open";
 }
@@ -61,7 +67,19 @@ static Target atCrosshair() {
     Target t;
     const int cx = (int)(SCREEN_WIDTH / 2), cy = (int)(Input::getInput()->scr_height - SCREEN_HEIGHT / 2);
     const Point3D p = findWorldCoords(cy, cx, FC_DESTROY, (int)REACH + 1);
-    if (p.x == -1 || fwc_result != -1) return t;
+    if (p.x == -1) return t;
+    const int creature = fwc_result;
+    if (creature != -1) {   // only one a script made usable; any other just stands in the way
+        const Camera* eye = World::getWorld->cam;
+        const float d2 = (fpoint.x - eye->px) * (fpoint.x - eye->px) + (fpoint.y - eye->py) * (fpoint.y - eye->py) +
+                         (fpoint.z - eye->pz) * (fpoint.z - eye->pz);
+        if (d2 <= REACH * REACH && CreatureUseVerb(creature)) {
+            t.kind = CREATURE;
+            t.slot = creature;
+            t.gen = CreatureGen(creature);
+        }
+        return t;
+    }
     const Camera* c = World::getWorld->cam;
     const float o[3] = {c->px, c->py, c->pz};
     float d[3] = {fpoint.x - o[0], fpoint.y - o[1], fpoint.z - o[2]};
@@ -89,6 +107,11 @@ static Target nearestCentre(const Target& was, bool locked) {
 
     Target best, kept;
     float bestD = 0, keptD = 0;
+    const auto offer = [&](const Target& t, bool same) {   // one that passed the checks: nearest the screen's middle wins
+        const float d = hypotf(t.sx - SCREEN_WIDTH / 2, t.sy - SCREEN_HEIGHT / 2);
+        if (same) { kept = t; keptD = d; }
+        if (!best.kind || d < bestD) { best = t; bestD = d; }
+    };
     const auto consider = [&](int kind, int x, int z, int y) {
         const bool same = was.kind == kind && was.x == x && was.z == z && was.y == y;
         if (locked && !same) return;
@@ -106,10 +129,26 @@ static Target nearestCentre(const Target& was, bool locked) {
         if (fwc_result != -1 || hit.x != x || hit.z != z || hit.y < y || hit.y >= y + size[1]) return;
         Target t;
         t.kind = kind; t.x = x; t.z = z; t.y = y; t.sx = sx; t.sy = sy;
-        const float d = hypotf(sx - SCREEN_WIDTH / 2, sy - SCREEN_HEIGHT / 2);
-        if (same) { kept = t; keptD = d; }
-        if (!best.kind || d < bestD) { best = t; bestD = d; }
+        offer(t, same);
     };
+
+    for (int s = 0, n = CreatureSlots(); s < n; ++s) {   // the creatures a script made usable
+        if (!CreatureUseVerb(s)) continue;
+        const uint32_t gen = CreatureGen(s);
+        const bool same = was.kind == CREATURE && was.slot == s && was.gen == gen;
+        Vector lo, hi;
+        if ((locked && !same) || !CreatureBounds(s, &lo, &hi)) continue;
+        const float ox = fmaxf(fmaxf(lo.x - eye[0], eye[0] - hi.x), 0), oy = fmaxf(fmaxf(lo.y - eye[1], eye[1] - hi.y), 0),
+                    oz = fmaxf(fmaxf(lo.z - eye[2], eye[2] - hi.z), 0);
+        if (ox * ox + oy * oy + oz * oz > REACH * REACH) continue;
+        Target t;
+        if (!screen.at((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f, &t.sx, &t.sy)) continue;
+        if (t.sx < 0 || t.sy < 0 || t.sx >= SCREEN_WIDTH || t.sy >= SCREEN_HEIGHT) continue;
+        findWorldCoords((int)t.sy, (int)t.sx, FC_DESTROY, (int)REACH + 2);
+        if (fwc_result != s) continue;   // something in the way
+        t.kind = CREATURE; t.slot = s; t.gen = gen;
+        offer(t, same);
+    }
 
     const WorldTrailer* t = w->fm->trailer();
     for (size_t i = 0; i < t->cmdCount(); i++) {
@@ -131,7 +170,8 @@ static Target nearestCentre(const Target& was, bool locked) {
 }
 
 static void use(const Target& t) {
-    if (t.kind == COMMAND) CmdScript::press(TrailerPos::fromTerrainArgs(t.x, t.z, t.y));
+    if (t.kind == CREATURE) ModScript::noteInteract(t.slot, t.gen);
+    else if (t.kind == COMMAND) CmdScript::press(TrailerPos::fromTerrainArgs(t.x, t.z, t.y));
     else if (t.kind == BLOCK) MpWorld::intentUse(t.x, t.z, t.y);
     else if (t.kind == DOOR) World::getWorld->terrain->toggleDoor(t.x, t.z, t.y);
 }

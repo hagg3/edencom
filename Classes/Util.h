@@ -31,7 +31,6 @@ typedef struct _worldnode{
 	Button rect;
 	Button anim;
     
-	Texture2D* tex;
 	struct _worldnode* next;
 	struct _worldnode* prev;
 }WorldNode;

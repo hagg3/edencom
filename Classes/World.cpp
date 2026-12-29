@@ -551,7 +551,7 @@ void World::renderFrame(bool draw){
          R::mv().pop();
         if(!pexp(EDEN_PEXP_NOEFFECTS)) Precip::render();   // AT.2b: rain, one draw, render-local coordinates
         if(!pexp(EDEN_PEXP_NOEFFECTS)) { Ambient::render(); Ambient::renderHalos(); }   // AT.7: one point batch, render-local coordinates; AT.8: lamp halos
-        if(BuildTools::active()) { PassScope ps(P_R_TOOLBOX); BuildTools::renderBox(); }   // likewise render-local
+        if(BuildTools::inMode()) { PassScope ps(P_R_TOOLBOX); BuildTools::renderBox(); }   // likewise render-local
         pass_end(P_R_EFFECTS);
         pass_begin(P_R_UPSCALE);
         if(far)R::depthRange(0,1);

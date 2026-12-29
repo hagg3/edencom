@@ -27,10 +27,11 @@ struct Clip {
     struct Host { int at; SmallHost h; };
     std::vector<Host> hosts;
     std::vector<LocalName> names;         // one per mod block in the clip; empty in an exact clip
-    // A prefab's shape, one byte a column (x * nz + z): 0 = not part of it, and air here. Empty = all of the box.
+    // Its shape, one byte a column (x * nz + z): 0 = not part of it, and air here. Empty = all of the box.
     std::vector<uint8_t> columns;
     int signs = 0, cmds = 0;              // signs and command blocks in the box that the clip does not carry
     int at(int x, int z, int y) const { return (x * nz + z) * ny + y; }
+    bool has(int x, int z) const { return columns.empty() || columns[(size_t)x * nz + z]; }
     size_t cells() const { return types.size(); }
     const SmallHost* hostAt(int at) const;
     void size(int nx, int nz, int ny);    // all air
@@ -66,8 +67,10 @@ bool loaded(const Box& b);   // are all its columns in the window?
 // Both refuse, with *why and nothing changed: a multiplayer session, a box that is empty, too big, above or below the
 // world, or not wholly loaded. A write also refuses when a chunk would hold more than 256 small-block hosts or the world
 // file cannot take small blocks.
-bool read(const Box& b, Clip* out, int flags, std::string* why);
-// The clip at (x, z, y), whole, in this call. Only the lamps' light and the meshes follow over the next frames.
+// `shape` becomes Clip::columns: nx * nz bytes, or empty (as NULL) for all of the box. What is outside it is not read or counted.
+bool read(const Box& b, Clip* out, int flags, std::string* why, const std::vector<uint8_t>* shape = NULL);
+// The clip at (x, z, y), whole, in this call. Only the lamps' light and the meshes follow over the next frames. Columns outside
+// the clip's shape are the world's, whatever `flags` and `mask` say.
 // `mask` (NULL = all): one byte per cell, 0 = leave the world's. Bedrock is never written or overwritten. No half door or
 // portal is left behind, in the box or beside it. Liquids stay as written (nothing starts to flow), fires in the box go
 // out, doors in it are shut.
@@ -77,14 +80,24 @@ bool write(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, R
 // small-block cells turn with it.
 void turn(Clip& k);
 void flip(Clip& k, bool alongX);   // x -> nx-1-x, or z -> nz-1-z
-std::vector<uint8_t> shapeMask(const Clip& k);   // Clip::columns as a mask for write(); empty when the clip has none
+
+// The shape of a closed outline through the middles of these columns: those inside by the even-odd rule, and every one the outline
+// crosses. Sets x, z, nx and nz of *b; *columns comes out empty when that is the whole box. False: no points, or more columns
+// than maxCells() (nothing is allocated).
+struct Column { int x, z; };
+bool footprint(const std::vector<Column>& points, Box* b, std::vector<uint8_t>* columns);
 
 // The tools' changes to a clip read with EXACT. `mask` comes out 1 where the cell differs, for write().
 // Replace: the blocks of `type` painted `paint` become `with` painted `withPaint`. A ramp or corner piece matches all four
 // ways it can face and keeps its own when `with` is one too; a door or portal matches either half. Small cells count.
 void replace(Clip& k, int type, int paint, int with, int withPaint, std::vector<uint8_t>* mask);
 void repaint(Clip& k, int paint, std::vector<uint8_t>* mask);   // everything but air; 0 = unpainted
-// Stack: `n` copies of k in a row along `axis` (0 x, 1 y, 2 z), `gap` cells apart; `mask` is 0 in the gaps.
+// Fill: the cells of a style become `type` painted `paint`. SOLID every cell, HOLLOW the outer layer on all six sides, WALLS the
+// outer columns, GROUND the highest cell of each column that is neither air nor a flower. A column is outer when one beside it
+// is outside the box or its shape (Clip::columns). `onlyEmpty` keeps to air, and does nothing to GROUND.
+enum FillStyle { SOLID, HOLLOW, WALLS, GROUND, FILL_STYLES };
+void fill(Clip& k, FillStyle style, bool onlyEmpty, int type, int paint, std::vector<uint8_t>* mask);
+// Stack: `n` copies of k, its shape too, in a row along `axis` (0 x, 1 y, 2 z), `gap` cells apart; `mask` is 0 in the gaps.
 void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint8_t>* mask);
 
 // What read() does to a copy, for a clip from a file: half doors and portals and an 80 without cells become air, air is
@@ -95,6 +108,8 @@ bool sameHost(const SmallHost* a, const SmallHost* b);   // false when either is
 
 int turnType(int type);
 int flipType(int type, bool alongX);
+
+extern bool testWholeBox;   // --region-mutate=wholebox: write() ignores the clip's shape
 
 }  // namespace Region
 

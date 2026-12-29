@@ -69,8 +69,8 @@ public:
     void postMove(float etime);       // FM.2: a step's tail after move(), shared with noclip
     void updateAmbience(float etime); // once a frame
     void noclipUpdate(float etime);   // FM.2
-    bool boxBlocked(float pad=0,bool doors=true); // FM.2: box overlaps a block vertc() treats as solid
-    bool touches(float x0,float x1,float z0,float z1,float y0,float y1,float pad=0);   // the player's box is in this one
+    bool boxBlocked(float padX=0,float padZ=0,bool doors=true); // FM.2: box (padded per axis) overlaps a block vertc() treats as solid
+    bool touches(float x0,float x1,float z0,float z1,float y0,float y1,float padX=0,float padZ=0);   // the player's box is in this one
     void unstick();                   // FM.2: pop up out of solid on leaving noclip
 private:
     struct Push;
@@ -85,7 +85,9 @@ private:
     void tapCreature(int mode);
     // vertc's steps
     void collideHost(int x,int z,int y,float bot,Push& push,StepUp& step);
-    void collideBlock(int type,int x,int z,int y,float bot,Push& push);
+    void collideBlock(int type,int x,int z,int y,float bot,Push& push,StepUp& step);
+    bool canStep(float rise);
+    bool onSmallBlock(float bot);
     void touchWater(int x,int z,int y);
     void stepUp(const StepUp& step,Push& push);
     void pushOut(const Push& push);

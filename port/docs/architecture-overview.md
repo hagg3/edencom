@@ -25,7 +25,7 @@ engine (less the rest of the PowerVR SDK, which LG.7 replaced with `Classes/Crea
 
 | Lever | What it's for | Example |
 |---|---|---|
-| **Build flag** | Toggle behaviour already conditional in the code | `EDEN_PLATFORM_IOS`, `EDEN_GL_ES_DIALECT`, `EDEN_DIAGNOSTICS` |
+| **Build flag** | Toggle behaviour already conditional in the code | `EDEN_PLATFORM_MOBILE`, `EDEN_GL_ES_DIALECT`, `EDEN_DIAGNOSTICS` |
 | **Seam** (`port/src/seam/*`) | A whole engine file has no portable equivalent (UIKit shell, image decode, audio), or a port-owned C accessor surface | `Texture2D.cpp`, `Settings.cpp`, `App.cpp`, `SimpleAudioEngine_native.cpp` |
 | **Shim** (`port/src/shim/*`) | A whole missing platform layer with no 1:1 engine file | the portable file/prefs/image helpers (`foundation/`), vendored stb/zstd/Lua (`vendor/`) |
 | **Direct edit** (`Classes/`) | The change is to the *game/engine*, not the platform: perf, correctness, a feature | the mesher and draw path, `.emod` saves, the derived point space, the GL UI kit |

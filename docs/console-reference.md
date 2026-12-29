@@ -269,8 +269,8 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `experiments.crouch` | on / off | off | at once | Crouch mode |
-| `experiments.small_blocks` | on / off | off | at once | Half and quarter blocks (Build long-press, key X). Off hides the size control; existing small blocks stay. |
-| `experiments.build_tools` | on / off | off | at once | Copy, move or clear a box of blocks, with undo: the cube under the gear, or key G. Also a map to teleport with: the pause menu, or key M. Not in multiplayer. |
+| `experiments.small_blocks` | on / off | off | at once | Half and quarter blocks (the size button on the left, key X). Off hides the size control; existing small blocks stay. |
+| `experiments.build_tools` | on / off | off | at once | Copy, move or clear a box of blocks, with undo: the flag under the gear, or key G. Also a map to teleport with: the pause menu, or key M. Not in multiplayer. |
 | `experiments.developer_tools` | on / off | off | at once | Developer console and debug menu |
 
 #### `weather.`
@@ -297,6 +297,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `audio.sound` | on / off | on | at once | Sound effects |
 | `audio.effects_volume` | 0 to 1 | 1 | at once | Effects volume |
 | `audio.creature_walk_voices` | on / off | off | at once | Creature walking sounds |
+| `audio.chat_sound` | on / off | on | at once | When another player says something. |
 | `audio.touch_controls_sound` | on / off | off | at once | Touch controls sound (diagnostics builds) |
 
 #### `controls.`
@@ -352,6 +353,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | Variable | Values | Default | Applies | What |
 |---|---|---|---|---|
 | `interface.crosshair` | on / off | on | at once | Crosshair |
+| `interface.nameplates` | Off, Nearby, Any distance | Any distance | at once | Over other players. Nearby is within 64 blocks. |
 | `interface.block_preview` | on / off | off | at once | Block preview |
 
 #### `atmo.`
@@ -418,6 +420,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `keys.toolsOut` | a key name, or none | - | at once | Side out |
 | `keys.toolsIn` | a key name, or none | - | at once | Side in |
 | `keys.toolsMove` | a key name, or none | - | at once | Move box |
+| `keys.toolsPolygon` | a key name, or none | - | at once | Polygon |
 | `keys.toolsTurn` | a key name, or none | - | at once | Rotate copy |
 | `keys.toolsFlip` | a key name, or none | - | at once | Flip copy |
 | `keys.toolsPlace` | a key name, or none | - | at once | Lock, then place |

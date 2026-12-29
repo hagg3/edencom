@@ -17,6 +17,7 @@
 // ("Health", "Autojump", "Creatures", "Sound effects", "Music": SettingBinding::stock) so existing
 // prefs files read back. SettingsMenu::load() still reads those five once at construction, through
 // eden_settings_boot_stock(), so the title tune obeys Music before this model loads.
+#include "ChatFeed.h"
 #include "../shim/foundation/eden_base.h"
 #include "../shim/foundation/eden_image.h"
 #include "../shim/foundation/eden_prefs.h"
@@ -137,6 +138,7 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   { "sound",             "Sound effects",     "Audio",     KIND_TOGGLE, 0,   1,   1,   1,  NULL,                                                               NULL },
   { "effects_volume",    "Effects volume",    "Audio",     KIND_RANGE,  0,   1, .05f,  1,  NULL,                                                               NULL, "sound" },
   { "creature_walk_voices", "Creature walking sounds", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, "sound", "Experiments" },
+  { "chat_sound",        "Chat sound",        "Audio",     KIND_TOGGLE, 0,   1,   1,   1,  "When another player says something.", NULL, "sound" },
   { "touch_controls_sound", "Touch controls sound", "Audio", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL },
 
   // input_mode: 0=Auto (first-input detection), 1=Touch,
@@ -214,6 +216,7 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   { "heading_video_view", "View", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
   { "fov",               "Field of view",     "Video",     KIND_RANGE,  60, 110,   1,  80,  "80 is the original.",                    NULL },
   { "crosshair",         "Crosshair",         "Interface", KIND_TOGGLE, 0,   1,   1,   1,  NULL,             NULL },
+  { "nameplates",        "Player names",      "Interface", KIND_ENUM,   0,   2,   1,   2,  "Over other players. Nearby is within 64 blocks.", "Off,Nearby,Any distance" },
   { "block_preview",     "Block preview",     "Interface", KIND_TOGGLE, 0,   1,   1,   0,  NULL, NULL, NULL, "Experiments" },
   { "ui_scale",          "UI scale",          "Video",     KIND_ENUM,   0,   5,   1,   0,  NULL, "Auto,100%,125%,150%,175%,200%" },
   { "heading_video_comfort", "Comfort", "Video", KIND_HEADING, 0, 0, 0, 0, NULL, NULL },
@@ -246,9 +249,9 @@ static Setting kSettings[] = {   // mutable only for kMobileRows[] (N.6-2b), app
   // the radius; no effect in a multiplayer session. Off by default on every device and left alone by the presets.
   // --horizon= overrides it for one run.
   { "horizon",           "Horizon",           "Video",     KIND_ENUM,   0,   2,   1,   0,  "Low-detail land past the render distance.", "Off,Near,Far", NULL, "Experiments" },
-  // MB.4: the small-blocks size control (Build long-press, key X) exists only while this is on (default off).
-  { "small_blocks",      "Small blocks",      "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Half and quarter blocks (Build long-press, key X). Off hides the size control; existing small blocks stay.", NULL },
-  { "build_tools",       "Building tools",    "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Copy, move or clear a box of blocks, with undo: the cube under the gear, or key G. Also a map to teleport with: the pause menu, or key M. Not in multiplayer.", NULL },
+  // MB.4: the small-blocks size control (Hud::rsize, key X) exists only while this is on (default off).
+  { "small_blocks",      "Small blocks",      "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Half and quarter blocks (the size button on the left, key X). Off hides the size control; existing small blocks stay.", NULL },
+  { "build_tools",       "Building tools",    "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Copy, move or clear a box of blocks, with undo: the flag under the gear, or key G. Also a map to teleport with: the pause menu, or key M. Not in multiplayer.", NULL },
   { "developer_tools",   "Developer tools",   "Experiments", KIND_TOGGLE, 0,   1,   1,   0,  "Developer console and debug menu", NULL },
   // DN.2 (WORKING/day-night-cycle-plan-2026-10-31.md U1): the clock runs and is saved per world, but
     // MP.8: comma-separated matchmaker addresses (host[:port], default 27020); empty = no Matchmakers tab.
@@ -354,6 +357,7 @@ float eden_gamepad_toggle_crouch = 0.0f;
 float eden_gamepad_vibration = 2.0f;         // 0 = off, 1 = low, 2 = high
 float eden_gamepad_aim_slowdown = 1.0f;
 float eden_gamepad_pictures = 0.0f;          // 0 = from the pad, else a PadKind + 1
+extern float eden_nameplates;                // Classes/MpPeers.cpp
 float eden_gamepad_hints = 1.0f;             // read by Classes/Hud.cpp
 float eden_key_hints = 1.0f;                 // likewise
 // S.5e: read once per conversion through eden_get_upgrade_256z(). Default ON (the user's decision).
@@ -674,6 +678,8 @@ static const SettingBinding kBindings[] = {
   { "gamepad_aim_slowdown", &eden_gamepad_aim_slowdown },
   { "gamepad_pictures", &eden_gamepad_pictures },
   { "gamepad_hints",   &eden_gamepad_hints },
+  { "nameplates",      &eden_nameplates },
+  { "chat_sound",      nullptr, [](int, float v, bool) { ChatFeed::soundOn = on(v); } },
   { "key_hints",       &eden_key_hints },
 
   { "graphics_preset", nullptr, [](int, float v, bool commit) {
@@ -1451,7 +1457,7 @@ static const char* eden_keybind_code_name_internal(int code) {
 // These are the same numbers SDL's headers give; native asserts the identity in its selftest so a
 // future SDL that renumbered scancodes would fail loudly instead of rebinding everyone's keyboard.
 enum {
-    KC_A = 4, KC_C = 6, KC_D = 7, KC_E = 8, KC_F = 9, KC_G = 10, KC_H = 11, KC_L = 15, KC_M = 16, KC_N = 17, KC_O = 18, KC_Q = 20, KC_R = 21,
+    KC_A = 4, KC_C = 6, KC_D = 7, KC_E = 8, KC_F = 9, KC_G = 10, KC_H = 11, KC_L = 15, KC_M = 16, KC_N = 17, KC_O = 18, KC_P = 19, KC_Q = 20, KC_R = 21,
     KC_S = 22, KC_T = 23, KC_V = 25, KC_W = 26, KC_X = 27, KC_Y = 28, KC_Z = 29, KC_B = 5,
     KC_1 = 30, KC_2 = 31, KC_3 = 32, KC_4 = 33, KC_5 = 34,
     KC_6 = 35, KC_7 = 36, KC_8 = 37, KC_9 = 38,
@@ -1520,6 +1526,7 @@ static const Keybind kKeybinds[] = {
   { "toolsOut",   "Side out",       "Building tools", KC_RBRACKET, 0 },
   { "toolsIn",    "Side in",        "Building tools", KC_LBRACKET, 0 },
   { "toolsMove",  "Move box",       "Building tools", KC_N,        0 },
+  { "toolsPolygon", "Polygon",      "Building tools", KC_P,        0 },
   { "toolsTurn",  "Rotate copy",    "Building tools", KC_R,        0 },
   { "toolsFlip",  "Flip copy",      "Building tools", KC_H,        0 },
   { "toolsPlace", "Lock, then place", "Building tools", KC_ENTER,  0 },

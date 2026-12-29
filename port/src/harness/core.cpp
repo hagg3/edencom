@@ -375,6 +375,11 @@ std::string default_bundle(const char* argv0) {
         if (!rp.empty()) return rp;
     }
     return ".";
+#elif defined(EDEN_PLATFORM_ANDROID)
+    // The assets are extracted from the APK into the app's private storage: the engine opens files by path.
+    (void)argv0;
+    const char* files = SDL_GetAndroidInternalStoragePath();   // null with no Java VM (native/android/headless_main.cpp)
+    return files ? std::string(files) + "/bundle" : ".";
 #else
     std::string p = argv0 ? argv0 : "";
     // BOTH separators on Windows. The CRT hands back argv[0] with backslashes when the process is
@@ -418,6 +423,10 @@ std::string default_docs() {
         if (*appdata) return std::string(appdata) + "\\" EDEN_APP_DIR_NAME "\\Documents";
     }
     return "./emod-documents";
+#elif defined(EDEN_PLATFORM_ANDROID)
+    // The app's private storage, not shared storage: atomic renames and fsync matter more than being browsable.
+    const char* files = SDL_GetAndroidInternalStoragePath();
+    return files ? std::string(files) + "/Documents" : "./emod-documents";
 #else
     const char* home = getenv("HOME");
     if (!home || !*home) return "./eden-documents";

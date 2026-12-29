@@ -19,7 +19,7 @@ bool mesh(const Region::Clip& k, std::vector<Vert>* out);
 std::vector<uint8_t> picture(const Region::Clip& k, int side);
 
 void set(const Region::Clip& k);          // builds and keeps it
-void drop();                              // frees all of it
+void drop();                              // frees the preview
 void render(float x, float y, float z);   // the clip's corner, in render-local coordinates. Leaves its depth behind
 int  quads();                             // drawn; 0 = none, or the clip has too many
 

@@ -3,6 +3,7 @@
 #include "BlockRegistry.h"
 #include "Horizon.h"
 #include "Renderer.h"
+#include "Resources.h"
 #include "TerrainChunk.h"   // tc_quadIndices
 #include <algorithm>
 #include <cmath>
@@ -17,13 +18,15 @@ const int UNIT = 4;           // of a vertex, in a block
 
 R::Buf g_buf = 0;
 int g_quads = 0;
-horizon::Palette g_palette;   // the open world's: a mod pack brings tiles of its own
-bool g_paletteOk = false;
-
+// The tiles' average colours, kept between previews: reading them decodes both atlases. A mod pack brings tiles of its own
+// and uploads its atlas again, which reads them again.
 const horizon::Palette& palette() {
-    if (!g_paletteOk) for (int atlas = 0; atlas < 2; ++atlas) g_palette.build(atlas);
-    g_paletteOk = true;
-    return g_palette;
+    static horizon::Palette p;
+    static int read = -1;   // the atlas uploads it was read after
+    const int uploads = Resources::getResources->atlasUploads(1) + Resources::getResources->atlasUploads(2);
+    if (uploads != read) for (int atlas = 0; atlas < 2; ++atlas) p.build(atlas);
+    read = uploads;
+    return p;
 }
 
 // What a block of the clip looks like in this world: a mod block's byte is the number it had where it was copied.
@@ -88,26 +91,33 @@ bool mesh(const Region::Clip& k, std::vector<Vert>* out) {
     out->clear();
     Builder b = {Looks(k), *out};
     const int N[3] = {k.nx, k.ny, k.nz};
-    // The air that reaches the outside, found from a border of one cell round the clip.
-    const int X = k.nx + 2, Y = k.ny + 2, Z = k.nz + 2;
-    const auto id = [&](int x, int y, int z) { return (x * Z + z) * Y + y; };
-    std::vector<uint8_t> open((size_t)X * Y * Z, 0);
-    const auto solid = [&](int x, int y, int z) {
-        if (x < 1 || y < 1 || z < 1 || x > k.nx || y > k.ny || z > k.nz) return false;
-        const int t = k.types[k.at(x - 1, z - 1, y - 1)];
-        return t && t != TYPE_CUSTOM;
-    };
-    std::vector<int> todo(1, 0);
-    open[0] = 1;
+    // The air that reaches the outside: flooded a vertical run at a time, from a layer of air round the clip that is itself
+    // inside a layer of walls, so no step needs a bounds check. 0 = air not reached, 1 = reached, 2 = solid or wall.
+    const int Y = k.ny + 4, Z = k.nz + 4, DX = Y * Z;
+    const auto id = [&](int x, int y, int z) { return (x * Z + z) * Y + y; };   // of a clip cell; -1 = the air round it
+    std::vector<uint8_t> air((size_t)(k.nx + 4) * DX, 2);
+    for (int x = -1; x <= k.nx; ++x)
+        for (int z = -1; z <= k.nz; ++z) std::fill_n(&air[id(x + 2, 1, z + 2)], Y - 2, (uint8_t)0);
+    for (int x = 0; x < k.nx; ++x)
+        for (int z = 0; z < k.nz; ++z) {
+            const uint8_t* t = &k.types[k.at(x, z, 0)];   // y is consecutive
+            for (int y = 0; y < k.ny; ++y)
+                if (t[y] && t[y] != TYPE_CUSTOM) air[id(x + 2, y + 2, z + 2)] = 2;
+        }
+    std::vector<int> todo(1, id(1, 1, 1));
     while (!todo.empty()) {
-        const int i = todo.back();
+        int i = todo.back();
         todo.pop_back();
-        for (int f = 0; f < 6; ++f) {
-            int p[3] = {i / Y / Z, i % Y, i / Y % Z};
-            p[f / 2] += f & 1 ? 1 : -1;
-            if (p[0] < 0 || p[1] < 0 || p[2] < 0 || p[0] >= X || p[1] >= Y || p[2] >= Z || solid(p[0], p[1], p[2])) continue;
-            const int o = id(p[0], p[1], p[2]);
-            if (!open[o]) { open[o] = 1; todo.push_back(o); }
+        if (air[i]) continue;
+        while (!air[i - 1]) --i;
+        for (bool in[4] = {}; !air[i]; ++i) {
+            air[i] = 1;
+            const int side[4] = {i - DX, i + DX, i - Y, i + Y};
+            for (int f = 0; f < 4; ++f) {   // one cell of each run beside this one
+                const bool open = !air[side[f]];
+                if (open && !in[f]) todo.push_back(side[f]);
+                in[f] = open;
+            }
         }
     }
     std::vector<int> face;   // one layer: type and paint where it shows, else 0
@@ -121,7 +131,7 @@ bool mesh(const Region::Clip& k, std::vector<Vert>* out) {
                     p[a] = s; p[u] = i; p[v] = j;
                     const int o = k.at(p[0], p[2], p[1]), t = k.types[o];
                     p[a] += step;
-                    face[i * N[v] + j] = t && t != TYPE_CUSTOM && open[id(p[0] + 1, p[1] + 1, p[2] + 1)] ? t | k.paints[o] << 8 : 0;
+                    face[i * N[v] + j] = t && t != TYPE_CUSTOM && air[id(p[0] + 2, p[1] + 2, p[2] + 2)] == 1 ? t | k.paints[o] << 8 : 0;
                 }
             for (int i = 0; i < N[u]; ++i)
                 for (int j = 0; j < N[v];) {
@@ -208,7 +218,6 @@ void drop() {
     if (g_buf) R::bufDestroy(g_buf);
     g_buf = 0;
     g_quads = 0;
-    g_paletteOk = false;
 }
 
 int quads() { return g_quads; }

@@ -90,6 +90,7 @@ int  eden_mp_profile_character(void);                         // 0..6 (character
 int  eden_mp_join(const char* host, int port, const char* name, int characterType, const char* password);
 int  eden_mp_join_state(EdenMpJoinState* out);                // the stage
 int  eden_mp_join_line(int i, char* buf, int cap);
+int  eden_mp_session_name(char* buf, int cap);                // who the server says we are ("Sam-2"); 0 = no connection
 void eden_mp_join_cancel(void);                               // before LOADING: closes it, back to IDLE
 void eden_mp_join_ack(void);                                  // FAILED -> IDLE once the UI has shown it
 // --- matchmakers (MP.8): Experiments > Matchmakers (`mp_matchmakers`), LIST results as list rows ---

@@ -97,14 +97,25 @@ Plain C++ in `port/src/net/` (no `Classes/` includes; compiled into `eden_native
 `ws2_32` on Windows). Wire spec: `ewb-server/docs/protocol.md`; plan: `WORKING/multiplayer-engine-plan-2026-10-17.md` §4.
 - `NetSock` — non-blocking TCP (POSIX + Winsock): `tcpConnect` with a deadline and `CONN_DNS/REFUSED/TIMEOUT/OTHER`,
   `sendSome`/`recvSome` (`IO_WOULDBLOCK`, `IO_ERROR`, 0 = closed), loopback listen/accept for the selftests.
-- `LineFramer` — `\n` framer. Cap 8192 bytes per line, 64 MB for a line starting `SNAPZ:`. A `\r` is kept (protocol).
+- `LineFramer` — `\n` framer. Cap 8192 bytes per line, 4 MB for a line starting `SNAPZ:` (the probe and the matchmaker
+  fetch take no such line, so 8192 for all). A `\r` is kept (protocol).
   Once a line past 1 MB (`kShrinkAbove`) is consumed its buffer is freed (Q.6), as is the session's line string.
 - `Snapz` — `SNAPZ:<count>:<b64>`: unpadded base64, raw DEFLATE, exactly `count*20` bytes of five LE int32
-  (`x y z flag type`). Rejects a count the payload cannot hold (deflate caps at ~1032:1), short/long/trailing data.
+  (`x y z flag type`). Rejects more than 131,072 records (real frames hold ≤ 3,000), a count the
+  payload cannot hold (deflate caps at ~1032:1), short/long/trailing data.
   Records come out in wire order; merging a cell's flag 0 / flag 3 and bucketing by column is `MpWorld::mergeSnapz` (below).
+- **Everything from the wire is a stranger's** (`WireText.h`): chat, `[Server]` lines and names pass `cleanText` (no control
+  bytes, no broken UTF-8; text ≤ 2048 bytes, names ≤ 31), and a `SPAWN` / `POS` / `VEL` number that is not finite or is beyond
+  ±2e7 drops the line. The network thread reads at most 1 MB before it looks at its stop flag, timers and outgoing lines, so a
+  server that never pauses can't hold a Cancel or our `PING`. A new verb with text or places goes through the same two.
+- **The link is plaintext, both ways and to the matchmaker.** Anyone on the path can read and change it: the server password,
+  a `/login` PIN, chat, names and positions. A matchmaker's listing proves nothing about who runs the address, so a password
+  typed for one goes to whoever listed it.
 - `MpSession` — one connection. `start()` runs a thread: connect (3 s) -> `JOIN:name:type:password:zr` (+ `SIGNQ`,
-  `REGION` back to back, as retail) -> welcome (10 s) -> `PING` every 10 s, `PONG` silence > 30 s is `Lost`. Output is
-  `MpSideEvent` (stage, welcome, rename, chat, spawn, caps, peer movement, pong RTT, the one terminal `Error`) and
+  `REGION` back to back, as retail) -> welcome (10 s) -> `PING` every 10 s, `PONG` silence > 30 s is `Lost`.
+  If the thread itself stood still for more than 5 s (a suspended app, a closed lid) the silence was its own: it pings at
+  once and gives the server 10 s. A failed send still reads what is waiting, so the server's last line is not lost. Output is
+  `MpSideEvent` (stage, welcome, rename, chat, spawn, caps, extras, peer movement, pong RTT, the one terminal `Error`) and
   `MpWorldEvent` (`ACTION`, `SIGNP`, `SNAPZ`, in server order) queues drained by the main thread. Any other verb is
   ignored without an event or an error, including what newer servers relay for command blocks (`CMDP`, `CMDA`, `CMDQ`)
   and PvP (`PVPMODE`, `PVPHP`, `PVPKO`); `--mp-selftest` sends each. This client neither runs nor relays command
@@ -114,8 +125,8 @@ Plain C++ in `port/src/net/` (no `Classes/` includes; compiled into `eden_native
 - **Memory cap (Q.6, F21).** Every world event (`SNAPZ` records, and `ACTION`/`SIGNP` too) counts
   `MpSession::eventBytes` against `worldQueueCapBytes` (256 MB), together with what the consumer reports it still holds
   (`setHeldBytes`; the join flow passes `MpWorld::heldBytes()` = `MpWorld`'s queued events + the burst/reconcile cell sets
-  every pump). So the cap spans drains, including while the load pthread runs and `MpWorld` cannot drain. Past it:
-  `TooMuchData`. **The side queue is capped too (QA.8, A3-08):** chat, peer movement, pongs count `sizeof(MpSideEvent)` +
+  every pump). So the cap spans drains, including while the load pthread runs and `MpWorld` cannot drain. The network thread
+  also checks the held bytes each round, because applied cells can take more room than queued ones. Past the cap: `TooMuchData`. **The side queue is capped too (QA.8, A3-08):** chat, peer movement, pongs count `sizeof(MpSideEvent)` +
   text + name against `sideQueueCapBytes` (4 MB) until drained; past it, `TooMuchData` (Stage and the terminal Error are
   exempt). An unfocused desktop window keeps draining it: the host loop's idle branch calls `eden_mp_idle_pump`
   (`MpLink_native.cpp`; docs/execution-flow.md). Gates: `--mp-selftest` flood leg (consumer paused vs draining),
@@ -180,11 +191,15 @@ Plan §5-§7; code `Classes/MpWorld.cpp` (second half), `Terrain::setCellState`,
   end of the tick when called inside `pump`). The native link drains `MpSession`'s queues into `enqueueSnapz/Action/Sign`.
 - **The queue.** The world stream is applied in server order, FIFO: an event the budget defers holds back everything behind
   it. A SNAPZ frame merges its columns that are not resident at once (`mergeRecs`, cheap) and walks its resident cells one
-  at a time (a cell's adjacent flag 0/3 records coalesce); an `ACTION` on a resident cell is §8.2's rule on the chunk's state;
+  at a time (a cell's adjacent flag 0/3 records coalesce). A cell this player changed after the oldest open `REGION` went out
+  (3 s ago if none is open) is skipped, because the snapshot may predate the edit (`editedSince`); a refused edit comes back
+  as the server's own `ACTION`, and the next reply settles the rest. An `ACTION` on a resident cell is §8.2's rule on the chunk's state;
   `SIGNP` upserts the trailer (`SignRenderer` reads it each frame). Bursts end explicitly: the pacer queues an `EndBurst`
-  behind a frame of < 3000 records, or after 300 ms of quiet.
+  behind a frame of < 3000 records. A pause ends nothing: after 3 s without a frame the burst is *stalled*, the pacer moves
+  on, and the rest of the reply still completes it. Only a frame that doesn't continue the reply's chunk order after a stall
+  ends it early (a reply of exactly 3000 × n records has no short frame), and then as "not whole".
 - **Step 5c** (`MpWorld::update`, after `CmdScript::update`, before `prepareAndLoadGeometry`; also in the two modal
-  early-outs): play only, never while `doneLoading`. Budget **2 ms or 24 dirtied chunks** (a write counts its chunk and the
+  early-outs): play only, never while `doneLoading`. Budget **2 ms or 24 dirtied chunks** (the clock is read after a write, or every 64 cells that change nothing; a write counts its chunk and the
   6 neighbours `updateChunks` queues; one write may overshoot by 6). A backlog older than 2 s shows "Syncing..." in the HUD
   status bar. Before the window loads, `tick()` drains into the overlay at **8 ms** a frame (the join's Syncing step).
 - **Resident writes** go through `Terrain::setCellState(x,z,y,type,colour)` (factored out of `CmdScript`'s `setCell`, which
@@ -197,17 +212,34 @@ Plan §5-§7; code `Classes/MpWorld.cpp` (second half), `Terrain::setCellState`,
 - **The pacer** (VuencLink `region.rs`'s rules): the point is `128·floor(p/128+½)` on each axis, switched when the player is
   more than 72 blocks from it; re-asked every time it becomes current (never deduplicated); one request in flight; 750 ms
   after a reply ends; no frame within 3 s = *unanswered* (not empty), re-asked after the gap, 3 times, then left until the
-  point changes; points outside 0..0xFFFFFF never sent. `serverSpawn` (a mid-session `SPAWN`) warps and sets the point. QA.2: `parseNum` rejects non-finite numbers (a `SPAWN:nan:…`, `POS`, `VEL`, `POSVEL` line is dropped as malformed) and `serverSpawn` ignores a spawn beyond ±10,000,000 (the console's `=N` ceiling).
-- **Reconcile** (§6.3) when a reply that answered our `REGION` is applied: every cell of the columns within ±208 of the point
+  point changes; points outside 0..0xFFFFFF never sent. `serverSpawn` (a mid-session `SPAWN`: `/tp`, `/home`) warps, sets the point and holds the player on the exact spot until
+  the `REGION` for it is settled (answered and applied, or 3 s without a frame; 10 s at most), then frees them if a block is
+  there. Without the hold they fell to the flat ground and the land buried them. A `SPAWN` that arrives while the world loads
+  is obeyed once in play, one during Syncing before the load. QA.2: `parseNum` rejects non-finite numbers (a `SPAWN:nan:…`, `POS`, `VEL`, `POSVEL` line is dropped as malformed) and `serverSpawn` ignores a spawn beyond ±10,000,000 (the console's `=N` ceiling).
+- **What it costs** (`--mp-replay=… --mp-legs=bench` prints it). Coming back to a lattice point brings the whole reply again:
+  614k records that change nothing take about 25 frames of the 2 ms budget on an M2 Mac, and a town costs about 1 MB per 128
+  blocks walked. The cells a reply names are kept as a bitmap per chunk (`CellSet`), not a hash node per cell. About a
+  quarter of a walk's bytes are the server's strips, sized for the official client's window; a server that speaks `EMOD` leaves
+  them out (`nostrips`, "Extras" below).
+- **Which burst is our answer** (`answerOf`). A reply carries no id, and the server also pushes strips of columns between
+  requests (its protocol's "Unsolicited `SNAPZ`"), so a burst that arrives while a `REGION` is in flight may be a strip or a
+  late reply to an earlier point. Mistaking one for the answer used to erase the whole area until the real reply came. A burst
+  may erase only if it is *sure*: it ended with a short frame, its blocks fit the box (±224, or the server's larger radius as
+  the first reply shows it) of an ask still open (60 s), and it is empty, or the session's first burst, or names a block within 64 of
+  the last sure answer's point while the player has stayed within 128 of it (a strip holds only columns the server thinks we
+  lack; a jump suspends this for 10 s). If several open asks fit, only the area all their boxes share is judged. An *unsure* burst
+  merges, and if the world here has more than it names, the point is asked again: two answers naming the same columns are sure
+  (at most 3 such asks a point; a server may serve only 256 `REGION`s a session).
+- **Reconcile** (§6.3) when a sure answer is applied: every cell of the columns within ±208 of the point
   that the burst didn't name (nor an `ACTION` relayed inside it) goes back to flat — resident columns are committed first,
   then written cell by cell under the budget; non-resident ones lose the entries in one pass. Spared: cells
   `noteLocalEdit` (MP.4's intent sites) stamped at or after that `REGION` went out; stamps older than it are pruned.
   Q.6: a session that never completes a reconcile would grow the stamps forever, so past 65,536 `noteLocalEdit` also drops
   stamps older than 60 s (the next sweep waits for twice what survived, so a big fill stays linear).
-  `--mp-reconcile=0` turns it off; an unsolicited burst (legacy push, a late reply) merges without reconcile.
+  `--mp-reconcile=0` turns it off; an unsolicited burst (legacy push, a strip) merges without reconcile.
 - **The join** (`MpLink_native.cpp`, §7): Connecting → welcome → `CAPS:region` then ≤ 500 ms for `SPAWN` (no CAPS in 1 s =
-  the legacy push: no `REGION`) → `beginSession`, `setSpawn`, `SIGNQ`, `startRegions` → Syncing until `joinReady()` (the
-  first reply applied, or its point unanswered 3 times) → `openSession` (Loading) → Play (`setPlaying`; an `[mp] mp.join`
+  the legacy push: no `REGION`, until a late `CAPS:region` starts the requests) → `beginSession`, `setSpawn`, `SIGNQ`, `startRegions` → Syncing until `joinReady()` (the
+  first reply applied or stalled half way, or its point unanswered 3 times) → `openSession` (Loading) → Play (`setPlaying`; an `[mp] mp.join`
   line with the phase times). A failure before Loading puts "Couldn't join: ..." on the menu status bar; in play (or once a
   load that failed lands) the "Disconnected" dialog offers **Reconnect** (a fresh join after `exitToMenu`) and **Exit**.
   Entry: `eden_mp_join(host, port, name, type, password)`; `--mp-join=HOST[:PORT]` (interactive, or `--headless` as a gate).
@@ -215,11 +247,40 @@ Plan §5-§7; code `Classes/MpWorld.cpp` (second half), `Terrain::setCellState`,
   re-`REGION` → grass again; a cell edited after the `REGION` is spared, and reconciled by the next reply; walking 80 blocks
   asks the next point, 3 unanswered asks, then quiet; walking back re-asks; `--mp-mutate=noreconcile` fails) and leg 4
   (614,400 records through the whole join flow, an `mp.join` line; a 2,000-cell relay storm, an `mp.storm` line; ≤ 24
-  chunks a frame). Live: `port/tools/mp-replay.py live --edenserver PATH` (Emod's joined window hash = the tool's decode of
-  a recorder client's reply). Mac numbers 2026-10-17: 614k records decode 23 ms, sync 25 ms over 3 frames (worst 12.7 ms),
+  chunks a frame). Leg 9, a session answered by hand: a reply that pauses 0.6 s or 5 s half way, a strip in front of the
+  answer, an answer later than the 3 s limit, and one after a warp erase nothing they shouldn't, and refused edits still go
+  (`--mp-mutate=quietend` / `stripanswer` fail). Live: `port/tools/mp-replay.py live --edenserver PATH` (Emod's joined window hash = the tool's decode of
+  a recorder client's reply). Leg 10a: an edit made while a reply is on its way stays (`--mp-mutate=staleedit` fails); 10b: a
+  teleport lands exactly, and an unanswered one lets go. Leg 11 runs the real join against a scripted loopback server. Mac numbers 2026-10-17: 614k records decode 23 ms, sync 25 ms over 3 frames (worst 12.7 ms),
   playable 100 ms; storm 32 frames, worst 1.7 ms; live join to a local server 101 ms.
 
 **Noclip in a session (FM.2).** Allowed: noclip is purely client-side (`Player::noclipUpdate`, `docs/player-input-camera.md`), and a vanilla server only sees the positions we send, including ones inside blocks, with no way to object. Golden cubes are scenery in a session anyway, and noclip fires no portals.
+
+## Extras: what Emod and `ewb-server` add (MPR.8)
+
+The two ends can agree on things the official protocol lacks. Neither ever sends a stranger anything new. The wire contract is
+`ewb-server/docs/protocol.md` § `EMOD`; code `port/src/net/MpExtras.h`, `MpSession::sendHello`, `NativeLink::pump`.
+- **Finding out.** At the welcome the link asks the same address for `INFO` on a second, short connection (the server list's probe,
+  on a `ServerProber` of its own). Only if the reply's `flags` hold `x` does `EMOD:hello:rev=1:app=<version>:can=nostrips,kinds` go out in the
+  session, once; the server answers `EMOD:hello:rev=1:use=…` with what both ends support (`MpSideEvent::Extras`, an `[mp] extras:` line).
+- **The rule: no `EMOD` byte to a server that didn't show `x`.** What the official server does with an unknown line is not known. It
+  gets the one `INFO` and, as it says nothing, no second. Only a server that was full or refused the connection is asked again, after
+  10 s and 60 s. Without extras nothing changes and nothing is said to the player.
+- After the welcome, not before: `ewb-server` allows one address two sockets that haven't joined, so asking first could keep a second
+  player in the same house out, and the join would be slower.
+- An `EMOD` line that arrives before we said hello is ignored, as is one that is malformed, over 512 bytes or a second answer. A
+  feature may be used only once `use=` names it. The server treats the hello as a claim: it never gives a right.
+- **`nostrips`**: the server stops pushing strips, since our `REGION` replies cover the window (at most 72 + 144 of ±224). They come back
+  by themselves while it refuses our `REGION`s. A walk through a dense town costs 28% fewer bytes. `answerOf` still judges every
+  burst: strips can be on their way when the hello lands, and other servers send them.
+- **`kinds`**: the server wraps the lines it can name as `EMOD:say:<kind>:<line>` (`bot`, `whisper`, `told`, `reply`, `staff`).
+  `MpSession` reads it only after the server agreed, and only as chat (the inner line starts with `[`); an unknown kind is the
+  plain line. Each kind has a colour in the HUD feed and the Chat tab and its own words: `Name (bot):`, `[Kim whispers]`,
+  `->` before a command's answer, `[Alert]`. A reply, and `told` (our own whisper), don't mark the chat unseen; `told` makes no
+  blip. An official server's lines look as they always did.
+- **Adding a feature:** a word in `can=` and in the server's `use=`; more lines are `EMOD:<kind>:…`, sent only after the hellos.
+- Gates: `--mp-selftest` `legExtras` (when to ask, what counts as an answer), `--mp-replay` leg 11f (the real join against a server that is
+  silent, one without `x` and one with it; `--mp-mutate=blindhello` fails).
 
 ## Edits out and in (Stage MP, MP.4)
 Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyActionLive`, `Terrain::update`'s burn list,
@@ -248,6 +309,12 @@ Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyAct
   carry `b = 0`, which the editor's range check refused, so those signs never appeared), and cleans the text to SGN1's 95
   printable ASCII (a UTF-8 sequence → one `?`; the server allows 256 bytes of any non-control text). Empty text
   (also after cleaning) removes the sign on that face and adds none: newer clients relay a removal as a `SIGNP` with empty text.
+- **How many.** A session's trailer is never written, so it isn't held to the 1 MB (6,553 signs) of a world file:
+  `setMaxBytes` gives it 8 MB, and a server keeps up to 20,000 (`--mp-replay` leg 10d).
+- **Signs follow their block.** The server sends its signs once, at the join, so a block that goes air in a session keeps
+  its signs waiting (`parkSigns`, from `SignTool::anchorBecameAir`). They return when a snapshot or a `server` restore puts a
+  block back there. A block a player or peer builds on the cell, or an empty `SIGNP`, drops them. `--mp-replay` leg 9e;
+  `--mp-mutate=signslost` fails it.
 - **Signs.** `SignTool::answer`, after a successful place or edit, sends `SIGNP:x:y:z:a:b:c:text` (the sign as stored: the
   wire's y is the trailer's z, §10). An emptied sign (removed) sends nothing, as retail.
 - **In.** A `server` restore and a peer's build stay state-level (`setCellState`). A peer's mine is `destroyBlock` (break
@@ -275,8 +342,8 @@ Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyAct
 ## Remote players (Stage MP, MP.5)
 
 Other players arrive as `POS` / `VEL` / `POSVEL:name:type:…` lines (the server never echoes a sender's own), become side events
-(`MpSideEvent::Peer`), and `MpLink_native` hands them to `MpWorld::peerSeen` (skipping our own name). Engine order (y up), blocks/second.
-- **Peers** (`MpWorld.cpp`, up to `MAX_REMOTE_BODIES` = 16, the rest not drawn): last report (`target`, `vel`) and a shown `pos`.
+(`MpSideEvent::Peer`), and `MpLink_native` hands them to `MpWorld::peerSeen` (skipping our own name, which is the welcome's: `Sam-2` if a `Sam` was there already). Engine order (y up), blocks/second.
+- **Peers** (`Classes/MpPeers.cpp`, up to `MAX_PEERS` = 64; `MAX_REMOTE_BODIES` = 16 wear an avatar, the rest have a tag only, and a freed body goes to one of them), made by a first `POS` or `POSVEL`, never by a `VEL`, which has no place: last report (`target`, `vel`) and a shown `pos`.
   Each frame (`update()`, play only) `pos` glides (rate 10/s) to `target + vel × age` (age capped at 0.6 s); farther than 12 blocks = snap.
   Yaw follows the horizontal velocity heading (the player's yaw convention), motion = jump if |vy| > 2, walk if h-speed² > 0.25.
   A peer is dropped by the server's `<name> has left.` (a `[Server]` chat line → `peerLeft`) or after 30 s without any line.
@@ -296,7 +363,7 @@ Other players arrive as `POS` / `VEL` / `POSVEL:name:type:…` lines (the server
   a tags-on frame adds over a tags-off one), in first and third person.
 - **POSVEL out**: `update()` sends the player's `pos` + `vel` at ≤ 4 Hz while either moved (> 0.01), else 1 Hz (which keeps the server's saved
   position fresh and peers' 30 s timer from firing). `--mp-replay` leg 7 pins the rates, the format, the glide, the snap and leaving.
-- **Left for later:** no avatar for the vanilla-only models; peers show no hit/burn/edit animation; tags ignore terrain; who is online is
+- **Left for later:** no avatar for the vanilla-only models; peers show no hit/burn/edit animation; tags ignore terrain (they show at any distance by default: *Player names*, `nameplates` Off / Nearby / Any distance; past `NameTags::RANGE` = 64 blocks of ground distance a tag is smaller and carries the distance, rounded to 5; `Hud::render` draws them before the controls); who is online is
   "seen" only (MP.7's list).
 
 ## Server list and join screens (Stage MP, MP.6)
@@ -309,7 +376,7 @@ The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, Connecting w
   header `emod-servers 1`, then `label<TAB>host<TAB>port<TAB>password<TAB>cache`; `cache` is `k=v;…` (keys `name`, `motd`,
   `flags`, `players`, `max`, `locked`, `seen`), values percent-escaped (`% ; = TAB CR LF`). Unknown keys and unparsable lines
   are kept and written back. ≤ 100 rows; written tmp + rename (Windows removes first). A password containing `:` is
-  refused (the JOIN line is `:`-separated).
+  refused (the JOIN line is `:`-separated). A remembered password is stored as plain text.
 - **Probe** (`probeServer`, `ServerProber`): TCP connect (ping = connect time, 3 s), send `INFO\n`, read one line for 1.5 s.
   `INFO:` → Online (name, motd, players/max, locked, flags, and since K.3 `mods=<64 hex>`, the server's mod-list hash
   (`ServerInfo::mods`, `"?"` when malformed, cached in servers.txt; `modsCompatible()`: a client that loads no packs in a
@@ -322,7 +389,14 @@ The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, Connecting w
 - **Join**: `eden_mp_join` → `MpLink_native`, whose stages (`EDEN_MP_JOIN_*`: Connecting, Joining, Receiving world,
   Loading world + %, Playing, Failed + `EDEN_MP_ERR_*` + sentence) drive the Connecting window. A locked row without a
   remembered password prompts first (secure field, "Join and remember"); a wrong password marks the row locked and prompts
-  again. Cancel works until Loading. Escape/Back goes form → cancel join → home (`Menu::back()`).
+  again. Cancel works until Loading. The list opens on the server last joined.
+- **Why it ended** (`errorText`, `MpLink_native.cpp`): a ban is told at once (`MpSession` knows the line: the server then holds the
+  socket open and silent); a join that times out quotes the last `[Server]` line; a session the server closes quotes a `[Server]` line
+  of the last 3 s, except joins and leaves. Lost in play, the Disconnected dialog closes the Console screen first, or a
+  phone's keyboard would cover its buttons.
+- **Several addresses:** `tcpConnect` tries a name's addresses in turn, each for its share of the 3 s (at least 1 s), so a dead IPv6
+  address leaves time for the IPv4 one.
+- Escape/Back goes form → cancel join → home (`Menu::back()`).
 - **Harness**: `--mp-mock` / `eden_mp_servers_mock(1)` is a 7-row fixture with canned probe results (no sockets, nothing
   written; 2 = empty list). `--shot` captures `mp-*`; `--ui-selftest` drives add/validate/save, profile-first join,
   Connecting + Cancel against a silent listener, delete, the secure prompt and the keyboard rule; `--mp-selftest` covers
@@ -346,34 +420,42 @@ The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, Connecting w
 - **Screen**: with at least one address the list screen has the tabs **Suggested · Show all · Custom**. A listing is a row with
   no ping (name; players, or `host:port` if the matchmaker sends none; lock). Its → button opens the server form pre-filled
   (Save adds it to `servers.txt` with its lock state and a probe, then shows Custom with it selected). Join is a direct
-  connect: a locked listing prompts for the password, a failure offers "Save server".
+  connect: a locked listing prompts for the password, a failure offers "Save server". A listing you have saved joins as the saved
+  server, with its password.
 - Seam: `Classes/MpServers.h` `eden_mp_matchmaker*`; `--mp-mock` gives two addresses and four canned listings.
   Gates: `--ui-selftest` (setting cleaned / rejected / capped, tabs, sort, Save), `--shot` `mp-list-matchmakers`.
 
 ## Chat (Stage MP, MP.7)
 
-- **`Classes/ChatFeed`** owns the chat: a 200-line scrollback (`Console::Line` kinds `K_CHAT` / `K_SERVER` / `K_SELF` / `K_CMD` / `K_NOTICE`),
+- **`Classes/ChatFeed`** owns the chat: a 200-line scrollback (`Console::Line` kinds `K_CHAT` / `K_SERVER` / `K_SELF` / `K_CMD` / `K_NOTICE`, and `K_BOT` / `K_WHISPER` / `K_REPLY` / `K_STAFF` from `kinds`),
   the HUD feed, sending and the touch button. `MpLink_native.cpp` feeds it (`addWire`: relayed chat as `name: text`, `[Server]` lines
   with the welcome and MOTD kept in the scrollback); `MpWorld::beginSession` resets it.
+- **Sound** (`ChatFeed::chirp`, `S_CHAT`): for another player's line or whisper in play, at most one a second; Settings › Audio › *Chat sound*.
+  Never for `[Server]` lines (the welcome, MOTD, joins and command replies look alike) or our own.
 - **Sending**: `send()` strips control bytes, trims, cuts at 256 bytes (UTF-8-safe), and sends `MSG:text` through `MpWorld::link()`. Plain
   text is echoed at once as `You: text` and passes a client bucket (0.5/s, burst 5, the server's defaults); a refused line (`TOO_FAST`)
   stays in the field with a red notice line. A line starting `/` is a server command: exempt from the bucket, echoed as `> /cmd`,
-  and `/login …` is echoed `> /login ****` and never kept in the Up/Down history (50 lines).
+  and `/login …` is echoed `> /login ****` and never kept in the Up/Down history (50 lines). `ChatFeed::holdsPin` decides, in any
+  case and without the slash too; the Console tab asks it as well, because its history is saved to a file. `login` and digits
+  *without* the slash is not sent (`PIN_NO_SLASH`: everyone would read it); the panel puts the slash in front and says so.
 - **HUD feed** (`ChatFeed::renderHud`, from `Hud::render` after the peer tags, so Hide HUD hides it): top-left of the safe rect under the
-  pause gear, ≤ 45% of the safe width / 420 pt, the newest 5 lines (3 on a screen under 360 pt high), each on a dark 85% backing, fading
-  after 10 s; `[Server]` amber, own lines lime. It claims no touches. It is not drawn while the Console screen is open.
+  pause gear, ≤ 45% of the safe width / 420 pt, the newest 5 lines (3 on a screen under 360 pt high), each on a dark 85% backing, at least 12 pt text on every device, fading
+  after 10 s; a line is cut at 280 bytes there (the scrollback has all of it) and a word wider than the box is broken; `[Server]` amber, own lines lime. It claims no touches. It is not drawn while the Console screen is open.
 - **Panel**: the Console screen. In a session the rail has five tiles, **Chat · Players · Console · Variables · Help**, and `T`
-  (keybind `chat`), `/` (`chatCommand`; opens with `/` typed) and the touch chat button (right of the pause gear; `ART_CHAT` art since 2026-10-27, dimmed while held; lime dot for unseen
-  lines) open it on Chat via `eden_chat_open`; the `` ` `` key and the pause menu's Console button still open it on the Console tile. The
+  (keybind `chat`), `/` (`chatCommand`; opens with `/` typed) and the touch chat button (right of the pause gear; `ART_CHAT` art since 2026-10-27, dimmed while held; lime dot when
+  another player spoke since you last looked, not for `[Server]` or own lines) open it on Chat via `eden_chat_open`; the `` ` `` key and the pause menu's Console button still open it on the Console tile. The
   Chat tab is the Console tab's scrollback + field with `ChatFeed`'s lines; Chat and Console keep separate drafts in the one field.
   Desktop closes the panel after a send (and on Enter in an empty field); touch keeps it open. On touch the field is prose (autocorrect
   on) until the text starts with `/`; desktop stays in code mode so Tab (complete a player name) and Up/Down (history) reach it.
-- **Players tile**: you, then the players `MpWorld` currently tracks (joined, moved or spoke; dropped on `has left.` or 30 s of silence),
+- **Players tile**: you (by the name the server gave you, `eden_mp_session_name`), then the players `MpWorld` currently tracks (joined, moved or spoke; dropped on `has left.` or 30 s of silence),
   with the distance in blocks. A tap puts `/msg name ` in the chat field. The protocol has no who-is-on query, so this is "seen",
   not "online".
 - Not built (plan §8.4): the hold-Tab player overlay, "server reports n" in the Players header (needs MP.9's `INFO`), the model name per
-  player, and Chat-specific `--shot` pages (`hud-chat`, `chat`, `players`; they need a live session).
-- Gates: `--mp-replay` leg 8 (lines in, `MSG:` out, `:` safe, the bucket, `/login`, the panel, Players, the feed's cap and fade).
+  player.
+- Pictures: `--shot` pages `session-hud`, `-chat-bar`, `-chat`, `-chat-keyboard`, `-players`, `-pause`, `-lost` (an offline session; also
+  walked by `--fit-selftest`).
+- Gates: `--mp-replay` leg 8 (lines in, `MSG:` out, `:` safe, the bucket, `/login`, the panel, Players, the feed's cap and fade);
+  leg 12b (7,000-byte lines and terminal escapes from a hostile server).
 
 ## Port-side files and gates
 
@@ -438,7 +520,7 @@ download path targets it).
 ## Identity & moderation
 No accounts. The device's `identifierForVendor` UUID accompanies uploads and reports
 (pre-iOS6 devices send a placeholder string). `report.php` + `Moderate.java` implement
-the flag-and-review loop (upstream); `report_flag.png` in the repo root is the client asset. Report is not
+the flag-and-review loop (upstream); the client's flag picture is now the building tools' button. Report is not
 implemented on the port.
 
 ## Common pitfalls

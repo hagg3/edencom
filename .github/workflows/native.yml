@@ -18,7 +18,7 @@ name: native
 
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!android"]   # the android branch runs android.yml only
     paths:
       - "Classes/**"
       - "Lighting.cpp"
@@ -283,10 +283,10 @@ jobs:
           bash ../.github/scripts/gates.sh sanitize
 
   # =============================================================================================
-  # Fuzz (K.0): libFuzzer + ASan/UBSan on the four readers strangers' files reach: the .emod reader, the
-  # .eden/.gz/.zip converter, Json.cpp (pack.json) and the net line framer + SNAPZ. 4 minutes a target, in
+  # Fuzz (K.0): libFuzzer + ASan/UBSan on the five readers strangers' bytes reach: the .emod reader, the
+  # .eden/.gz/.zip converter, Json.cpp (pack.json), the net line framer + SNAPZ, and the multiplayer lines. 4 minutes a target, in
   # parallel, seeded from the checked-in fixtures; a crash, leak, timeout or OOM fails the job and its input is
-  # uploaded. port/tools/fuzz/build.sh, run.sh. No SDL, no engine build: just the four sources.
+  # uploaded. port/tools/fuzz/build.sh, run.sh. No SDL, no engine build: just the sources they need.
   # =============================================================================================
   fuzz:
     runs-on: ubuntu-latest
@@ -298,7 +298,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang zlib1g-dev
 
-      - name: Build the four targets
+      - name: Build the five targets
         run: bash port/tools/fuzz/build.sh native/build-fuzz
 
       - name: Fuzz 4 minutes a target

@@ -21,7 +21,9 @@ bool startup();   // WSAStartup on Windows; idempotent, true elsewhere
 
 // Resolve and connect within `timeoutMs` (the DNS lookup itself cannot be interrupted). On
 // success `out` is non-blocking with TCP_NODELAY and `*connectMs` (if given) is the connect time.
+// A name's addresses are tried in turn, each for its share of the time.
 ConnErr tcpConnect(const char* host, int port, int timeoutMs, Sock& out, int* connectMs = nullptr);
+extern const char* g_testConnectFirst;   // --mp-selftest: an address tcpConnect tries before the host's own
 
 int  sendSome(Sock& s, const void* p, size_t n);   // bytes sent, IO_WOULDBLOCK or IO_ERROR
 int  recvSome(Sock& s, void* p, size_t n);         // bytes (>0), 0 = peer closed, IO_WOULDBLOCK, IO_ERROR

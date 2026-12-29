@@ -500,7 +500,6 @@ Menu::Menu(){
 		node->rect.size.height=70;
 		node->rect.origin.x=(SCREEN_WIDTH/2);
 		node->rect.origin.y=130;
-		node->tex=Resources::getResources->getMenuTex(MENU_BLOCK_UNSELECTED);
 		node->anim=node->rect;
 		node=node->next;
 	}

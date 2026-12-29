@@ -20,6 +20,7 @@
 #include "eden_image.h"
 
 #include <algorithm>
+#include <functional>
 #include <ctype.h>
 #include <map>
 #include <set>
@@ -637,6 +638,28 @@ bool readScriptFile(const std::string& dir, const std::string& p, std::string* b
     return true;
 }
 
+// A bad or surplus prefab is skipped with a line.
+void readPrefabFiles(const std::string& dir, std::vector<ModPrefabSrc>* out, const std::function<void(const std::string&)>& line) {
+    out->clear();
+    std::vector<std::string> files = eden_fs_list(dir + "/prefabs");
+    std::sort(files.begin(), files.end());
+    size_t total = 0;
+    for (const std::string& f : files) {
+        if (f[0] == '.' || f.size() < 7 || f.compare(f.size() - 6, 6, ".epfab") != 0) continue;
+        const std::string name = f.substr(0, f.size() - 6), what = "prefab \"" + name + "\": ";
+        std::string bytes;
+        if (!localOk(name)) line(what + "the name must match [a-z0-9_]{1,24}");
+        else if (out->size() >= PREFABS_MAX) line(what + "a pack has at most 32 prefabs (skipped)");
+        else if (!readCapped(dir + "/prefabs/" + f, PREFAB_MAX_BYTES, &bytes)) line(what + "cannot read it");
+        else if (bytes.size() > PREFAB_MAX_BYTES) line(what + "larger than 256 KiB");
+        else if (total + bytes.size() > PREFABS_MAX_BYTES) line(what + "the prefabs add up to more than 1 MiB (skipped)");
+        else {
+            total += bytes.size();
+            out->push_back(ModPrefabSrc{name, std::move(bytes)});
+        }
+    }
+}
+
 const char* const kModTopKeys[] = {"format", "id", "name", "version", "requires", "conflicts", "tiles", "blocks", "scripts", "settings", "icons"};
 const char* const kModTileKeys[] = {"png", "unpainted"};
 const char* const kModBlockKeys[] = {"id", "kind", "traits", "faces", "color", "sounds", "fallback", "fallback_paint", "picker"};
@@ -1032,10 +1055,11 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
     pk->scripts.clear();
     pk->settings.clear();
     pk->icons.clear();
+    pk->prefabs.clear();
     pk->blocksInFile = 0;
     pk->refused = true;
     // The content hash: pack.json's bytes, then in file order each readable tile PNG, each script, each readable
-    // icon PNG (path + NUL + bytes). A refused pack's covers what was read.
+    // icon PNG, then each prefab by name (path + NUL + bytes). A refused pack's covers what was read.
     emod::Sha256 sha;
     sha.update(data, len);
     struct HashOut {
@@ -1064,6 +1088,12 @@ bool compileMod(const char* data, size_t len, const std::string& dir, const std:
         sha.update(sc.source.data(), sc.source.size());
     }
     c.readIcons();
+    if (!pk->scripts.empty()) readPrefabFiles(dir, &pk->prefabs, [&](const std::string& s) { err(root.offset, "%s", s.c_str()); });
+    for (const ModPrefabSrc& p : pk->prefabs) {
+        const std::string path = "prefabs/" + p.name + ".epfab";
+        sha.update(path.data(), path.size() + 1);
+        sha.update(p.bytes.data(), p.bytes.size());
+    }
     c.readBlocks();
     c.readSettings();
     pk->refused = false;
@@ -1444,6 +1474,7 @@ bool rereadScripts(const std::string& id, std::vector<std::string>* lines) {
         }
         if (ok && total > SCRIPTS_MAX_BYTES) { lines->push_back("\"scripts\" add up to more than 1 MiB"); ok = false; }
         if (ok) pk.scripts.swap(fresh);   // else: the sources read at world entry stay
+        if (ok) readPrefabFiles(pk.dir, &pk.prefabs, [&](const std::string& s) { lines->push_back(s); });
         return ok;
     }
     return true;

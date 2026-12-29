@@ -176,8 +176,8 @@ int stock(Region::Clip* k) {
 std::vector<uint8_t> encode(const Region::Clip& k, const Origin& at) {
     const size_t n = k.cells();
     std::vector<uint8_t> v;
-    v.reserve(HEADER + 2 * n + 64 + k.hosts.size() * HOST_MAX);
-    for (char c : {'E', 'P', 'F', 'A', 'B', '\1'}) v.push_back((uint8_t)c);
+    v.reserve(HEADER + 2 * n + k.columns.size() / 8 + 64 + k.hosts.size() * HOST_MAX);
+    for (char c : {'E', 'P', 'F', 'A', 'B', k.columns.empty() ? '\1' : '\2'}) v.push_back((uint8_t)c);
     for (int s : {k.nx, k.nz, k.ny, at.y}) put32(v, (uint32_t)s);
     v.resize(HEADER + 2 * n);
     for (size_t i = 0; i < n; ++i) {
@@ -185,6 +185,13 @@ std::vector<uint8_t> encode(const Region::Clip& k, const Origin& at) {
         const size_t f = HEADER + (size_t)fileIndex(k, (int)i);
         v[f] = k.types[i];
         v[f + n] = k.paints[i];
+    }
+    if (!k.columns.empty()) {
+        v.push_back(1);
+        const size_t bits = v.size();
+        v.resize(bits + (k.columns.size() + 7) / 8);
+        for (int x = 0; x < k.nx; ++x)
+            for (int z = 0; z < k.nz; ++z) if (k.has(x, z)) v[bits + (z * k.nx + x) / 8] |= 1 << (z * k.nx + x) % 8;
     }
     putTag(v, "ORGN", 21);
     for (int s : {at.x, at.z, at.y}) put32(v, (uint32_t)s);
@@ -219,6 +226,14 @@ std::vector<uint8_t> pack(const std::vector<uint8_t>& raw) {
     out.resize(z.total_out);
     deflateEnd(&z);
     return ok ? out : raw;
+}
+
+bool measure(const uint8_t* data, size_t n, int* nx, int* nz, int* ny, std::string* why) {
+    Source s(data, n);
+    int size[3], version;
+    if (!header(s, size, &version, why)) return false;
+    *nx = size[0]; *nz = size[1]; *ny = size[2];
+    return true;
 }
 
 bool decode(const uint8_t* data, size_t n, Loaded* out, std::string* why) {
@@ -298,12 +313,8 @@ std::vector<Entry> list() {
         e.file = f;
         e.name = nameOf(f);
         std::vector<uint8_t> head;
-        int size[3], version;
         if (!readFile(f, 4096, &head)) e.why = "It can't be opened";
-        else {
-            Source s(head.data(), head.size());
-            if (header(s, size, &version, &e.why)) { e.nx = size[0]; e.nz = size[1]; e.ny = size[2]; }
-        }
+        else measure(head.data(), head.size(), &e.nx, &e.nz, &e.ny, &e.why);
         v.push_back(e);
     }
     std::sort(v.begin(), v.end(), [](const Entry& a, const Entry& b) {

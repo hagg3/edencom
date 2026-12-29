@@ -236,6 +236,10 @@ skips the whole pack. Every line goes to stderr as `[pack] ...` and to the conso
   wrong-size or surplus icon is skipped with a loader line and the rest of the pack loads. The icons of the loaded
   packs are packed into one 512×256 atlas texture built when a world is entered (first draw) and freed at the next
   entry; a multiplayer session has none. The PNG bytes join the pack's hash.
+- **Prefabs.** Every `prefabs/<name>.epfab` in a pack with scripts is there for `eden.prefab(name)`
+  ([scripting.md](scripting.md) "Clips"); nothing to list in `pack.json`. Save one with the building tools or VuencEdit. Names match
+  `[a-z0-9_]{1,24}`; at most 32 a pack, 256 KiB each and 1 MiB together as files. A bad or surplus one is skipped with a loader line. They are
+  read when a world is entered and by `scripts reload`, and their bytes join the pack's hash.
 - **Settings (K.7-2a).** `"settings"` declares the pack's settings page: an array of at most 32 objects (else the
   pack is refused, like a bad `scripts`). Types: `heading` (`label` only), `toggle` (`default` boolean), `slider`
   (`min < max`, `step > 0`, `(max - min) / step <= 1000`, `default` in range and on a step or equal to `max`;
@@ -267,8 +271,8 @@ world mods) and `Classes/PackInstall` (zip install, catalogue). Gate: `eden_nati
   needs "x" (not loaded)` / `(not installed)` / `needs "x" 1.2 or newer (found "1.0")` / `conflicts with "x"`,
   each ending `(skipped)`. A requirement does not change the order.  The fixture `port/tools/fixtures/content/mods-resolve/` covers `--packs=` folders.
   `emod` is a virtual pack that is always loaded and whose version is the scripting API version
-  (`ModScript::API_VERSION`, `eden.version`): `"requires": ["emod>=2"]` loads here, and `emod>=99` skips the pack
-  with `needs Emod scripting 99 or newer (this game has 2)` (a build before version 2 says `needs "emod" (not
+  (`ModScript::API_VERSION`, `eden.version`): `"requires": ["emod>=3"]` loads here, and `emod>=99` skips the pack
+  with `needs Emod scripting 99 or newer (this game has 3)` (a build before version 2 says `needs "emod" (not
   installed)`). Gate: `--mods-selftest` leg 10.
 - **The enable list** `Packs/mods.json`: `{"format": 1, "packs": [{"id": "stairs", "enabled": true}, ...]}`.
   Order = load order (tile slots, picker order, which of two conflicting packs wins). An installed pack that is

@@ -76,7 +76,7 @@ public:
     void buildButtonTap();  // a tap on the Build button: the picker, or back to building
     void fireButtonTap();   // a tap on the Fire button: burning, or an empty hand
     static const char* buildDivName(int div);   // "Whole blocks", "Half blocks", "Quarter blocks"
-    void cycleBuildDiv();   // the Build button's long-press and the buildSize key: 1 -> 1/2 -> 1/4 -> 1; refuses with a status line
+    void cycleBuildDiv();   // the size button and the buildSize key: 1 -> 1/2 -> 1/4 -> 1; refuses with a status line
     void setBuildDiv(int div);   // that size, with its status line; refuses as cycleBuildDiv does
 	float flash;
     float fade_out;
@@ -92,6 +92,9 @@ public:
     Button rcons;   // singleplayer developer-console button (same spot as rchat)
     Button rchat;   // MP.7: the touch chat button, right of the pause gear (a session only)
     Button rtools;  // the building tools: under the gear, while BuildTools::available()
+    Button rsize;   // the small-block size: under rtools, or in its place while there are no building tools
+    bool sizeButtonShown();
+    void placeSizeButton();
     Button ruse;    // the round Use button on what a touch player could use; zero-size while there is nothing
     
 	int leftymode;
@@ -149,6 +152,7 @@ public:
     // K.2-5: turn a pending mod selection into a real palette id before a build. TRUE when blocktype is
     // now a placeable type; FALSE when nothing may be placed this tap (confirm dialog up, refusal toasted).
     bool resolveModBlock();
+    int modBlockId(const std::string& name);   // its id here, taking one if it has none; -1 = a dialog is asking, or said why not
     bool confirmSmallBlocks();   // MB.8: false = the first-small-block dialog is up (or was just answered Cancel)
     // UX.8-3 (docs/ui.md "Hotbar"): the one way a hotbar slot reaches the hand. BLOCK sets blocktype +
     // block_paintcolor and MODE_BUILD, COLOUR sets paintColor and MODE_PAINT, and an open picker closes.
@@ -168,6 +172,9 @@ public:
     Button hotbarButton(int idx);                     // hit rect: 0-8 slot cells, 9/10 chevrons; zero-size when absent
     static void drawSlotIcon(const struct HotbarSlot& s,CGRect in);   // a slot's picture filling `in` (point space)
     void placeUseButton();                            // UseAction::update, once a frame
+    // MX.3a: what eden.hud's panels drew last frame (--lua-selftest, --fit-selftest); panels 0 = none.
+    struct ModHudDrawn { int panels=0, rows=0; long draws=0; CGRect rect[2]; };
+    ModHudDrawn modHud;
     const std::string& useHint() const { return m_useHint; }   // "E Use"; empty while none is drawn
     CGRect playRect();                                // the safe rect less the hotbar and its hints
     // D.2p: the type in picker cell `i` of `page` (-1 = no cell there).
@@ -183,7 +190,6 @@ public:
     bool update(float etime);
     // Hud::update's parts, one per touch owner (Input.h TouchOwner); update() orders them.
     void updateTimers(float& etime);
-    void touchBuildButton(itouch* touches,int i,float etime);   // TOUCH_HUD_BUILD
     void touchUseButton(itouch* touches,int i);                 // TOUCH_HUD_USE
     void touchTools(itouch* touches,int i);                     // TOUCH_HUD_TOOLS
     void touchHotbar(itouch* touches,int i,float etime);        // TOUCH_HOTBAR
@@ -207,8 +213,8 @@ private:
     void renderMenuScreen();
     void layoutPauseMenu();       // Stage 5.5: the six action rects + the panel, from SCREEN_*
     void renderBlockScreen();
-    void renderToolsButton();
     void renderPadHints();                   // PAD.8
+    void renderModHud();                     // MX.3a: eden.hud's panels
     bool useHintShown();                     // the hint under the crosshair
     void renderUse();                        // that hint, or the touch button
     std::string m_useHint;

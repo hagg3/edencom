@@ -158,6 +158,16 @@ launch ends when the creature is on the ground or in liquid with horizontal spee
 runs out; `endCycle` is then set so the AI decides at once. `setvel` also moves a walking/jumping creature to idle, so
 it does not fly in its walk animation. `CreatureKnocked(slot)` is for `--lua-selftest` leg 30.
 
+MX.3b adds the character state, all runtime only. `slotGone(i, why)` is the one way a live creature leaves a slot:
+it queues the script event `gone` (`ModScript::noteGone`) and then calls `slotChanged`, which clears the slot's walk,
+label and Use verb; a new transition must go through it. `CreatureWalkTo` sets `Entity::walking`: `UpdateModels` then
+runs `Move` even out of view and `walkCreature` in place of the decision block (heading straight at the target, hopping
+a Moof), `Move` scales the walk speed by the cosine of the heading error (at `ROTATE_SPEED` a creature otherwise
+circles a near point) and `turnCreature` turns three times as fast. It ends within `WALK_ARRIVE` (0.5 blocks), or
+after `WALK_GIVE_UP` (2 s) without `WALK_PROGRESS` (0.25) closer. Label and verb (`CreatureSetLabel`,
+`CreatureSetUsable`) remember their owner, so `CreatureForgetScript` can drop one pack's when its state closes.
+`CreatureBounds` is the box the pick and the touch *Use* button test.
+
 ## Interactions with other systems
 - Terrain: collision reads `getLandc`; spawning samples surface heights; explosions
   come from `Terrain::explode`/`blocktntexplode`.

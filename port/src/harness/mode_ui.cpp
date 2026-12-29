@@ -409,7 +409,7 @@ int mp_ui_checks(Menu* m) {
     const std::string txt = mp_read_servers_txt();
     check(!fm->isOpen() && eden_mp_servers_count() == 1 && txt.find("\t127.0.0.1\t1\t") != std::string::npos &&
           txt.compare(0, 15, "emod-servers 1\n") == 0, "Save writes servers.txt and lists the row", txt.c_str());
-    tick_until([sl] { EdenMpServerRow r; return eden_mp_servers_get(0, &r) && r.status == EDEN_MP_ST_NOT_RUNNING; }, 400,
+    tick_until([] { EdenMpServerRow r; return eden_mp_servers_get(0, &r) && r.status == EDEN_MP_ST_NOT_RUNNING; }, 400,
                "the probe of a closed port");
     EdenMpServerRow r0;
     eden_mp_servers_get(0, &r0);
@@ -465,6 +465,13 @@ int mp_ui_checks(Menu* m) {
         EdenMpJoinState js;
         eden_mp_join_state(&js);
         check(!sl->connecting() && js.stage == EDEN_MP_JOIN_IDLE && !MpWorld::link(), "Cancel closes the join", "");
+        // MPR.7: the list opens on the server last joined, so coming back from a session is one tap.
+        sl->close();
+        m->showservers = false;
+        m->openServers();
+        tick(2);
+        std::snprintf(detail, sizeof detail, "selected %d, want %d", sl->selected(), i);
+        check(sl->selected() == i, "MPR.7: the list opens on the server last joined", detail);
         eden_net::closeSock(ls);
         eden_mp_servers_remove(i);
         eden_mp_servers_save();
@@ -534,6 +541,18 @@ int mp_ui_checks(Menu* m) {
         std::snprintf(detail, sizeof detail, "tab %d count %d last '%s' locked %d", sl->tab(), n, last.label, last.locked);
         check(sl->tab() == ServerListMenu::TAB_CUSTOM && n == 8 && !std::strcmp(last.label, "Moonlit Builders") &&
               last.locked == 1 && sl->selected() == n - 1, "Save adds the listing to Custom and selects it", detail);
+        // MPR.7: a listed server you saved joins with your saved password, from any tab.
+        eden_mp_servers_update(n - 1, last.label, last.host, last.port, "pw");
+        sl->showTab(ServerListMenu::TAB_ALL);
+        sl->select(1);
+        tick(2);
+        ui_tap_rect(sl->controlRect("join"));
+        tick(2);
+        std::snprintf(detail, sizeof detail, "connecting %d, asked %d", sl->connecting(), GLDialog::active());
+        check(sl->connecting() && !GLDialog::active(), "MPR.7: a listed server that is saved uses the saved password", detail);
+        sl->back();
+        GLDialog::dismiss();
+        sl->showTab(ServerListMenu::TAB_CUSTOM);
         eden_mp_servers_remove(n - 1);   // back to the fixture's seven for the checks below
         sl->select(0);
         tick(2);
@@ -553,6 +572,14 @@ int mp_ui_checks(Menu* m) {
     std::snprintf(detail, sizeof detail, "text '%s' shown '%s'", pf ? pf->text().c_str() : "-", pf ? pf->shownText().c_str() : "-");
     check(pf && pf->secure() && pf->text() == "secret" && pf->shownText().find("secret") == std::string::npos,
           "the password prompt's raster never holds the password", detail);
+    // MPR.7: nothing typed is not a wrong password.
+    GLDialog::dismiss();
+    sl->debugPassword(false);
+    tick(2);
+    CGRect jb;
+    if (GLDialog::buttonRect(0, &jb)) ui_tap_rect(jb);
+    tick(3);
+    check(GLDialog::active() && !std::strcmp(GLDialog::bodyText(), "Type a password first."), "MPR.7: an empty password is asked for again, not called wrong", GLDialog::bodyText());
     GLDialog::dismiss();
     tick(2);
     // The keyboard never covers the focused field (the standing rule): the form with a faked keyboard.
@@ -1990,9 +2017,9 @@ int run_ui_selftest() {
         const float h0 = iH >= 0 ? eden_settings_get(iH) : 0.0f;
         const float p0 = iP >= 0 ? eden_settings_get(iP) : 0.0f,
                     d0 = iD >= 0 ? eden_settings_get(iD) : 0.0f, s0 = iS >= 0 ? eden_settings_get(iS) : 0.0f;
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
         const float highD = 6.0f;                              // radius 10 (P.4 decision 6)
-        const float lowS = 0.0f;                               // Low is 50% on iOS (FT.16)
+        const float lowS = 0.0f;                               // Low is 50% on a phone (FT.16)
         const float defD = 5.0f;                               // Default: radius 9
 #else
         const float highD = 8.0f;                              // radius 16 (kRenderRadius[8])
@@ -2474,6 +2501,69 @@ int run_ui_selftest() {
                 ui_tap_rect(cm->controlRect("collapse"));           // Menu, in the strip
                 tick(3);
                 check(!cm->collapsed(), "touch: the strip's Menu works after the full layout", "");
+
+                // MPR.2: with a phone keyboard up the bar's Menu has to lower it, or the panel it opens has no
+                // room and stays a bar. FT.5 above missed this: a desktop reports no keyboard unless faked.
+                const float phoneKb = SCREEN_HEIGHT * 0.62f;
+                auto fullPanel = [&]() { return !cm->collapsed() && !cm->autoStrip() && cm->railShown() && !cm->inputFocused(); };
+                auto barUp = [&]() {                                // the collapsed bar over the keyboard
+                    eden_native_debug_set_keyboard_top(0.0f);
+                    cm->setCollapsed(true);
+                    tick(3);
+                    ui_tap_rect(cm->controlRect("input"));
+                    eden_native_debug_set_keyboard_top(phoneKb);
+                    tick(3);
+                };
+                auto state = [&]() {
+                    std::snprintf(detail, sizeof(detail), "tab %d collapsed %d auto %d rail %d focus %d", cm->tab(),
+                                  cm->collapsed(), cm->autoStrip(), cm->railShown(), cm->inputFocused());
+                    return detail;
+                };
+                barUp();
+                const bool bar = cm->collapsed() && cm->inputFocused();
+                ui_tap_rect(cm->controlRect("collapse"));
+                tick(3);
+                check(bar && fullPanel(), "MPR.2: Menu on the bar over a keyboard opens the full panel", state());
+                for (int t : { ConsoleMenu::TAB_VARIABLES, ConsoleMenu::TAB_HELP, ConsoleMenu::TAB_CONSOLE }) {
+                    ui_tap_rect(cm->tabRect(t));
+                    tick(3);
+                    check(cm->tab() == t, "MPR.2: every tab is reachable from there", state());
+                }
+                // The Console tab raises the keyboard again: that bar needs a Menu too, the only way back to the tabs.
+                const bool autoBar = cm->autoStrip() && cm->inputFocused();
+                ui_tap_rect(cm->controlRect("collapse"));
+                tick(3);
+                check(autoBar && fullPanel(), "MPR.2: the bar the keyboard forces has a working Menu", state());
+
+                barUp();
+                ui_tap_rect(cm->controlRect("back"));
+                tick(3);
+                push_tap_key(SDL_SCANCODE_GRAVE);
+                tick(3);
+                ui_tap_rect(cm->controlRect("collapse"));
+                tick(3);
+                check(fullPanel(), "MPR.2: Menu works after close and reopen", state());
+
+                // A second finger resting on the screen, lifted while Menu is pressed.
+                ui_tap_rect(cm->tabRect(ConsoleMenu::TAB_CONSOLE));
+                barUp();
+                const CGRect mb = cm->controlRect("collapse");
+                const float mbx = mb.origin.x + mb.size.width * 0.5f, mby = mb.origin.y + mb.size.height * 0.5f;
+                eden_input_pointer_event(0, kUiPointer + 1, SCREEN_WIDTH * 0.5f, SCREEN_HEIGHT * 0.9f);
+                tick(2);
+                ui_pointer(0, mbx, mby);
+                tick(2);
+                eden_input_pointer_event(2, kUiPointer + 1, SCREEN_WIDTH * 0.5f, SCREEN_HEIGHT * 0.9f);
+                tick(2);
+                ui_pointer(2, mbx, mby);
+                tick(3);
+                check(fullPanel(), "MPR.2: Menu works with a second finger lifting mid-press", state());
+
+                eden_native_debug_set_keyboard_top(-2.0f);
+                cm->setCollapsed(false);
+                tick(3);
+                ui_tap_rect(cm->tabRect(ConsoleMenu::TAB_CONSOLE));
+                tick(3);
                 if (iIn >= 0) eden_settings_set(iIn, inPrev);
                 tick(3);
             }

@@ -635,12 +635,9 @@ Point3D findWorldCoords(int mx,int my,int mode,int reach){
                     point.x=vox[0];point.y=vox[1];point.z=vox[2];
                     fwc_cell.m=div;fwc_cell.cx=cell[0];fwc_cell.cy=cell[1];fwc_cell.cz=cell[2];
                     offsetdir=face;
-                }else if(mode==FC_PLACE){   // a whole block against a host: the voxel across the host voxel's own face
-                    float tv;
-                    int fv;
-                    if(!sp_rayBox(o,d,lo,hi,&tv,&fv))continue;
-                    point.x=tx+nx[fv];point.y=ty+ny[fv];point.z=tz+nz[fv];
-                    offsetdir=fv;
+                }else if(mode==FC_PLACE){   // MB.18: a whole block goes across the face of what was hit, a voxel over
+                    point.x=tx+nx[face];point.y=ty+ny[face];point.z=tz+nz[face];
+                    offsetdir=face;
                 }
                 break;
             }

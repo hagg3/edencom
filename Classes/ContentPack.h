@@ -86,6 +86,10 @@ struct ModRequire { std::string id, minVersion; };   // minVersion "" = any
 // compile time (a script never opens a file afterwards), run by Classes/ModScript in list order.
 struct ModScriptSrc { std::string path, source; };
 enum { SCRIPTS_MAX = 16, SCRIPT_MAX_BYTES = 256 * 1024, SCRIPTS_MAX_BYTES = 1024 * 1024 };
+// The pack's own prefabs, for eden.prefab(name): every `prefabs/<name>.epfab`, as packed, read at world entry like the
+// scripts. Not listed in pack.json, and looked for only in a pack with scripts.
+struct ModPrefabSrc { std::string name, bytes; };
+enum { PREFABS_MAX = 32, PREFAB_MAX_BYTES = 256 * 1024, PREFABS_MAX_BYTES = 1024 * 1024 };
 // K.7-2a (V14): `"settings": [...]`, the pack's settings page. Validated at compile time; the page and the values
 // are K.7-2b. `type`: heading | toggle | slider | choice | text. A heading has only a label (id empty).
 struct ModSetting {
@@ -103,7 +107,7 @@ struct ModPack {
     std::string folder, dir, id, name, version;
     std::vector<ModRequire> needs;       // "requires"
     std::vector<ModRequire> conflicts;     // ids only (minVersion always "")
-    std::string hash;                      // sha256 hex of pack.json + its tile PNGs (plan M5) + its scripts (K.4)
+    std::string hash;                      // sha256 hex of pack.json + its tile PNGs (plan M5), scripts (K.4), icons and prefabs
     PackState state = PACK_REFUSED;
     bool fromExtraDir = false;             // --packs=: always enabled, not in the enable list
     std::string why;                       // PACK_NEEDS / PACK_CONFLICT: the loader line's reason
@@ -112,6 +116,7 @@ struct ModPack {
     std::vector<ModBlockSrc> blocks;       // the valid ones, in file order
     std::vector<ModScriptSrc> scripts;     // K.4: every listed script (a bad entry refuses the pack)
     std::vector<ModIconSrc> icons;         // K.7-3c: the valid ones, in file order
+    std::vector<ModPrefabSrc> prefabs;     // by name
     std::vector<ModSetting> settings;      // K.7-2a: the valid ones, in file order
     std::vector<std::string> lines;        // every error and warning, in order
     bool refused = false;                  // a top-level error: nothing of the pack loads
@@ -166,7 +171,7 @@ const ModReport& modReport();
 int packIconByName(const std::string& name);
 // K.8-7 (`scripts reload`): re-reads the script files of the loaded pack `id` from disk with compileMod's caps and
 // refusals (unreadable, over 256 KiB, over 1 MiB together, precompiled). False + `lines`: refused, the sources
-// read at world entry stay. Not pack.json, tiles or blocks, and not the pack's hash (stale until the next world).
+// read at world entry stay. The prefabs are read again too. Not pack.json, tiles or blocks, and not the pack's hash (stale until the next world).
 bool rereadScripts(const std::string& id, std::vector<std::string>* lines);
 
 // ---- K.3: the manager's model (WORKING/mod-manager-plan-2026-11-01.md)

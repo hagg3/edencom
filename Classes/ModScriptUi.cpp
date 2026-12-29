@@ -1,6 +1,7 @@
 //
 //  ModScriptUi.cpp
-//  Emod -- what a mod script shows the player: eden.ask / eden.input dialogs, eden.menu, the pause menu's Mods page.
+//  Emod -- what a mod script shows the player: eden.ask / eden.input dialogs, eden.menu, eden.hud, the pause menu's
+//  Mods page.
 //
 #include "ModScriptInternal.h"
 #include "World.h"
@@ -9,8 +10,10 @@
 #include "GLDialog.h"
 #include "UIIcons.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 namespace ModScript {
@@ -630,17 +633,233 @@ void openMenuMeta(lua_State* L) {
 
 namespace {
 
+// ---- MX.3a: eden.hud{...} ----------------------------------------------------------------------------------
+// The spec is read into ModScript::HudPanel (no Lua value is held); Hud::renderModHud draws it. Same validation
+// style as eden.menu: an unknown key or a broken cap raises with its path.
+const char* const kHudMeta = "emod.hud";
+enum { HUD_LABEL_MAX = 16, HUD_VALUE_MAX = 24, HUD_TIMER_MAX = 359999 };   // 99:59:59
+const char* const kHudRowTypes[] = {"text", "bar", "timer"};
+struct HudUD { int serial; };
+struct TimerEv { Pack* p; std::string panel, row; };
+std::vector<TimerEv> g_timerEvents;
+int g_hudSerial = 0;
+
+bool hudValue(lua_State* L, int v, const std::string& kp, HudRow& r, std::string& err) {
+    if (r.type == HUD_TEXT) {
+        if (lua_type(L, v) != LUA_TNUMBER) return readStr(L, v, kp, HUD_VALUE_MAX, true, r.text, err);
+        char b[48];   // a score or a count, as print() writes it
+        if (lua_isinteger(L, v)) std::snprintf(b, sizeof b, "%lld", (long long)lua_tointeger(L, v));
+        else std::snprintf(b, sizeof b, "%.14g", (double)lua_tonumber(L, v));
+        if (std::strlen(b) > HUD_VALUE_MAX) { err = kp + " is longer than " + std::to_string((int)HUD_VALUE_MAX) + " bytes"; return false; }
+        r.text = b;
+        return true;
+    }
+    double n = 0;
+    if (!readNum(L, v, kp, n, err)) return false;
+    if (n < 0 || n > (r.type == HUD_BAR ? 1.0 : (double)HUD_TIMER_MAX)) {
+        err = kp + (r.type == HUD_BAR ? " must be 0..1" : " must be 0..359999 seconds");
+        return false;
+    }
+    r.num = n;
+    return true;
+}
+// One key of a row (or of hud:set's fields, which take no id or type).
+bool hudRowKey(lua_State* L, int v, const std::string& key, const std::string& kp, Pack* p, HudRow& r, std::string& err) {
+    if (key == "label") return readStr(L, v, kp, HUD_LABEL_MAX, true, r.label, err);
+    if (key == "value") return hudValue(L, v, kp, r, err);
+    if (key == "icon") return readIcon(L, v, kp, p, r.icon, err);
+    if (key == "run" && r.type == HUD_TIMER) {
+        int isnum = 0;
+        const lua_Integer n = lua_tointegerx(L, v, &isnum);
+        if (!isnum || n < -1 || n > 1) { err = kp + " must be 1 (up), -1 (down) or 0 (held)"; return false; }
+        r.run = (int)n;
+        return true;
+    }
+    err = kp + ": unknown key (type '" + std::string(kHudRowTypes[r.type]) + "')";
+    return false;
+}
+bool parseHudRow(lua_State* L, int idx, const std::string& path, Pack* p, HudRow& r, std::string& err) {
+    if (lua_type(L, idx) != LUA_TTABLE) { err = path + " must be a table"; return false; }
+    const int top = lua_gettop(L);
+    lua_pushliteral(L, "type");   // first: what `value` may be depends on it
+    lua_rawget(L, idx);
+    std::string type;
+    bool ok = readStr(L, lua_gettop(L), path + ".type", 16, false, type, err);
+    lua_settop(L, top);
+    if (!ok) return false;
+    r.type = -1;
+    for (int k = 0; k < 3; ++k) if (type == kHudRowTypes[k]) r.type = k;
+    if (r.type < 0) { err = path + ".type: unknown row type '" + type + "'"; return false; }
+    bool hasId = false, hasLabel = false;
+    lua_pushnil(L);
+    while (lua_next(L, idx)) {
+        const int v = lua_gettop(L);
+        if (lua_type(L, v - 1) != LUA_TSTRING) { lua_settop(L, top); err = path + ": a key must be a name"; return false; }
+        const std::string key = lua_tostring(L, v - 1), kp = path + "." + key;
+        if (key == "type") ok = true;
+        else if (key == "id") {
+            hasId = true;
+            ok = readStr(L, v, kp, 24, false, r.id, err);
+            if (ok && !menuIdOk(r.id)) { err = kp + ": an id matches [a-z0-9_]{1,24}"; ok = false; }
+        } else {
+            ok = hudRowKey(L, v, key, kp, p, r, err);
+            hasLabel |= key == "label";
+        }
+        if (!ok) { lua_settop(L, top); return false; }
+        lua_pop(L, 1);
+    }
+    if (!hasId) { err = path + ".id is required"; return false; }
+    if (!hasLabel) { err = path + ".label is required"; return false; }
+    return true;
+}
+bool parseHud(lua_State* L, int idx, Pack* p, HudPanel& s, std::string& err) {
+    const int top = lua_gettop(L);
+    bool hasRows = false;
+    lua_pushnil(L);
+    while (lua_next(L, idx)) {
+        const int v = lua_gettop(L);
+        if (lua_type(L, v - 1) != LUA_TSTRING) { lua_settop(L, top); err = "a key must be a name"; return false; }
+        const std::string key = lua_tostring(L, v - 1);
+        bool ok = true;
+        if (key == "id") {
+            ok = readStr(L, v, "id", 24, false, s.id, err);
+            if (ok && !menuIdOk(s.id)) { err = "id: an id matches [a-z0-9_]{1,24}"; ok = false; }
+        } else if (key == "rows") {
+            hasRows = true;
+            const lua_Integer n = lua_type(L, v) == LUA_TTABLE ? (lua_Integer)lua_rawlen(L, v) : 0;
+            if (n < 1 || n > HUD_ROWS_MAX) { err = "rows must be a table of 1 to 4 rows"; ok = false; }
+            for (lua_Integer i = 1; ok && i <= n; ++i) {
+                const std::string rp = "rows[" + std::to_string((long long)i) + "]";
+                lua_rawgeti(L, v, i);
+                HudRow r;
+                ok = parseHudRow(L, lua_gettop(L), rp, p, r, err);
+                lua_pop(L, 1);
+                if (ok)
+                    for (const HudRow& o : s.rows)
+                        if (o.id == r.id) { err = rp + ".id: '" + r.id + "' is used twice in this panel"; ok = false; }
+                if (ok) s.rows.push_back(r);
+            }
+        } else { err = key + ": unknown key"; ok = false; }
+        if (!ok) { lua_settop(L, top); return false; }
+        lua_pop(L, 1);
+    }
+    if (!hasRows) { err = "rows is required"; return false; }
+    return true;
+}
+// The handle's panel, or NULL: closed, or replaced by a later eden.hud.
+HudPanel* checkHud(lua_State* L) {
+    const HudUD* u = (const HudUD*)luaL_checkudata(L, 1, kHudMeta);
+    Pack* p = packOf(L);
+    return p->hud && p->hud->serial == u->serial ? p->hud.get() : NULL;
+}
+// hud:set(row, {label=, value=, run=, icon=}) -> true, or false when the panel is gone. All or nothing.
+int hudSet(lua_State* L) {
+    HudPanel* s = checkHud(L);
+    size_t n;
+    const std::string id(luaL_checklstring(L, 2, &n), n);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    lua_settop(L, 3);
+    if (!s) { lua_pushboolean(L, 0); return 1; }
+    HudRow* row = NULL;
+    for (HudRow& r : s->rows) if (r.id == id) row = &r;
+    if (!row) return luaL_argerror(L, 2, "this panel has no row with that id");
+    HudRow r = *row;
+    std::string err;
+    lua_pushnil(L);
+    while (lua_next(L, 3)) {
+        if (lua_type(L, -2) != LUA_TSTRING) return luaL_error(L, "hud:set: a key must be a name");
+        const std::string key = lua_tostring(L, -2);
+        if (!hudRowKey(L, lua_gettop(L), key, key, packOf(L), r, err)) return luaL_error(L, "hud:set: %s", err.c_str());
+        lua_pop(L, 1);
+    }
+    *row = r;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// hud:show([false]) -> true, or false when the panel is gone. A hidden panel's timers still count.
+int hudShow(lua_State* L) {
+    HudPanel* s = checkHud(L);
+    if (s) s->shown = lua_isnone(L, 2) || lua_toboolean(L, 2);
+    lua_pushboolean(L, s != NULL);
+    return 1;
+}
+// hud:close() -> true, or false when it was already gone.
+int hudClose(lua_State* L) {
+    const bool had = checkHud(L) != NULL;
+    if (had) packOf(L)->hud.reset();
+    lua_pushboolean(L, had);
+    return 1;
+}
+const luaL_Reg kHudMethods[] = {{"set", hudSet}, {"show", hudShow}, {"close", hudClose}, {NULL, NULL}};
+
+}  // namespace
+
+// eden.hud{...} -> a handle. One panel a pack: a second call replaces the first, whose handle goes dead.
+int apiHud(lua_State* L) {
+    Pack* p = packOf(L);
+    if (!worldOpen() || g_session) return luaL_error(L, "no world is open");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_settop(L, 1);
+    std::unique_ptr<HudPanel> s(new HudPanel());
+    std::string err;
+    if (!parseHud(L, 1, p, *s, err)) return luaL_error(L, "eden.hud: %s", err.c_str());
+    HudUD* u = (HudUD*)lua_newuserdatauv(L, sizeof(HudUD), 0);
+    u->serial = s->serial = ++g_hudSerial;
+    luaL_setmetatable(L, kHudMeta);
+    p->hud = std::move(s);
+    return 1;
+}
+void openHudMeta(lua_State* L) {
+    luaL_newmetatable(L, kHudMeta);
+    luaL_newlib(L, kHudMethods);
+    lua_setfield(L, -2, "__index");
+    lua_pushliteral(L, "emod.hud");
+    lua_setfield(L, -2, "__metatable");
+    lua_pop(L, 1);
+}
+void tickHudTimers(float etime) {
+    for (std::unique_ptr<Pack>& p : g_packs) {
+        if (p->stopped || !p->hud) continue;
+        for (HudRow& r : p->hud->rows) {
+            if (r.type != HUD_TIMER || !r.run) continue;
+            r.num = std::min(r.num + (double)r.run * etime, (double)HUD_TIMER_MAX);
+            // A countdown stepped in frame times lands a hair above zero on the frame that should end it.
+            if (r.run < 0 && r.num <= 1e-4) {
+                r.num = 0;
+                r.run = 0;
+                g_timerEvents.push_back(TimerEv{p.get(), p->hud->id, r.id});
+            }
+        }
+    }
+}
+void dispatchHudTimers() {
+    std::vector<TimerEv> evs;
+    evs.swap(g_timerEvents);
+    for (const TimerEv& e : evs) {
+        if (e.p->stopped || e.p->handlers[EV_TIMER].empty()) continue;
+        g_stats.events++;
+        dispatch(e.p, EV_TIMER, [&](lua_State* L) {
+            lua_pushlstring(L, e.panel.data(), e.panel.size());
+            lua_pushlstring(L, e.row.data(), e.row.size());
+            return 2;
+        });
+    }
+}
+int hudPanels(HudPanel* out[HUD_PANELS_SHOWN]) {
+    int n = 0;
+    for (std::unique_ptr<Pack>& p : g_packs)
+        if (!p->stopped && p->hud && p->hud->shown && n < HUD_PANELS_SHOWN) out[n++] = p->hud.get();
+    return n;
+}
+
+namespace {
+
 // ---- K.7-3b: the pause menu's Mods page (U2) ----------------------------------------------------------------
 struct PageTab { std::string pack; bool menu; };
 std::vector<PageTab> g_pageTabs;
 // A `setting` / `menu` event for one pack (not broadcast: the value belongs to that pack).
 struct PackEv { std::string pack; int ev; std::string id; ContentPack::SettingValue now, old; std::string type; };
 std::vector<PackEv> g_packEvents;
-const ContentPack::ModPack* loadedPack(const std::string& id) {
-    for (const ContentPack::ModPack& q : ContentPack::modReport().packs)
-        if (q.state == ContentPack::PACK_LOADED && !q.refused && q.id == id) return &q;
-    return NULL;
-}
 Pack* livePack(const std::string& id) {
     for (std::unique_ptr<Pack>& p : g_packs) if (p->id == id && !p->console) return p.get();
     return NULL;
@@ -759,6 +978,7 @@ void closeUi() {
     if (ModMenuScreen::isOpen()) ModMenuScreen::close();   // nor its menu (no on_close: the states are closing)
     g_menuEvents.clear();
     g_packEvents.clear();
+    g_timerEvents.clear();
     g_dlgQueue.clear();
     g_dlgResults.clear();
     g_dlgShownTicket = 0;

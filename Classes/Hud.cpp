@@ -20,6 +20,7 @@ extern bool pendingRespawnSound;
 
 #include "Alert.h"
 #include "GLDialog.h"
+#include "NameTags.h"
 #include "MpWorld.h"   // MP.3a: pause-menu gates
 #include "ChatFeed.h"   // MP.7: the feed and the chat button
 #include "Menu.h"
@@ -304,6 +305,8 @@ void Hud::layoutForScreen(){
     rcons=rchat;   // the singleplayer console button takes the chat button's place
     rtools=rmenu;   // under the gear
     rtools.origin.y-=50;
+    rsize=rtools;
+    placeSizeButton();
     // FM.3: the jump, crouch/down and fly-cycle buttons sit HUD_FLY_GAP points apart. inbox2/inbox3 add
     // 4pt of slop on every side, so a gap under 8 made neighbouring hit rects overlap (a thumb hit
     // both); 10 leaves 2pt of dead zone. Hit rects equal the render rects (jump's runs on to the
@@ -544,25 +547,28 @@ void Hud::worldLoaded(){
 // K.2-5 (D13): the palette id is taken at the first PLACEMENT, never at selection. In an unflagged world
 // that placement rewrites the file once (flag compaction), so the first one asks. Failures reuse the
 // console's wording (BlockRegistry::acquire's `why`: palette full, locked, session) as a status toast.
-static bool mod_acquire_now(Hud* h){
+static std::string s_modAsking;   // the mod block the dialog is about
+static int mod_acquire_now(Hud* h,const std::string& name){
     std::string why;
-    const int id=BlockRegistry::acquire(s_modSel,&why);
-    if(id<0){ h->sb->setStatus(why.empty()?"Could not use this mod block":why.c_str(),4); return false; }
-    h->blocktype=id;
-    return true;
+    const int id=BlockRegistry::acquire(name,&why);
+    if(id<0) h->sb->setStatus(why.empty()?"Could not use this mod block":why.c_str(),4);
+    return id;
 }
 static void mod_confirm_cb(int chosen){
     if(chosen!=0) return;
     s_modConfirmed=true;
-    mod_acquire_now(World::getWorld->hud);
+    Hud* h=World::getWorld->hud;
+    const int id=mod_acquire_now(h,s_modAsking);
+    if(id>=0&&hud_picker_is_mod(h->blocktype)&&Hud::modCellName(h->blocktype)==s_modAsking) h->blocktype=id;
 }
-// MB.8: a world without small blocks asks once before the first one; OK lets the next tap place it, Cancel places nothing.
+// MB.8: a world without small blocks asks once before a player's first edit that makes one (build, mine, paint, paste);
+// OK lets the next try do it, Cancel changes nothing.
 static void small_confirm_cb(int chosen){ if(chosen==0) s_smallConfirmed=true; }
 bool Hud::confirmSmallBlocks(){
     FileManager* f=World::getWorld->fm;
     if(s_smallConfirmed||MpWorld::active()||!f||f->smallBlocksFlagged()) return true;
     if(!GLDialog::active()){
-        static const char* const kBtn[]={"Place it","Cancel"};
+        static const char* const kBtn[]={"Continue","Cancel"};
         GLDialog::show("Use small blocks?",
                        "This world will need Emod 0.7+; older Emod builds refuse to open it.",
                        kBtn,2,small_confirm_cb);
@@ -574,19 +580,26 @@ bool Hud::resolveModBlock(){
     const std::string name=modCellName(blocktype);
     if(name.empty()){ blocktype=TYPE_BRICK; return false; }
     s_modSel=name;
+    const int id=modBlockId(name);
+    if(id<0) return false;
+    blocktype=id;
+    return true;
+}
+int Hud::modBlockId(const std::string& name){
     const int have=BlockRegistry::idOf(name);
-    if(have>=0){ blocktype=have; return true; }
-    if(MpWorld::active()){ sb->setStatus("Mod blocks are not available in a multiplayer world",4); return false; }
+    if(have>=0) return have;
+    if(MpWorld::active()){ sb->setStatus("Mod blocks are not available in a multiplayer world",4); return -1; }
     if(!s_modConfirmed&&World::getWorld->fm&&!World::getWorld->fm->paletteFlagged()){
         if(!GLDialog::active()){
             static const char* const kBtn[]={"Place it","Cancel"};
+            s_modAsking=name;
             GLDialog::show("Use a mod block?",
                            "Worlds with mod blocks can't be opened by Emod builds older than 0.4.",
                            kBtn,2,mod_confirm_cb);
         }
-        return false;
+        return -1;
     }
-    return mod_acquire_now(this);
+    return mod_acquire_now(this,name);
 }
 
 // UX.8-3: the hotbar's side of the hand (Classes/Hotbar.h).
@@ -645,9 +658,6 @@ void Hud::noteHand(){ Hotbar::get().noteHand(handSlot()); }
 
 static const int usage_id=TOUCH_HUD;
 static const int usage_id2=TOUCH_HUD2;
-static const int usage_bb=TOUCH_HUD_BUILD;   // MB.4: a touch that went down on the Build button while small blocks are on (tap = picker, hold = size)
-static float bbHeld[MAX_TOUCHES];
-static bool bbDone[MAX_TOUCHES];
 static const int usage_hb=TOUCH_HOTBAR;   // UX.8-5: a touch that went down on the hotbar strip
 static int delayedaction=0;
 static int delayedtimer=0;
@@ -715,6 +725,8 @@ void Hud::setBuildDiv(int div){
     buildDiv=div;
     sb->setStatus(buildDivName(buildDiv),1.5f);
 }
+bool Hud::sizeButtonShown(){ return SMALL_BLOCKS_ENABLED&&!MpWorld::active()&&!inmenu&&mode!=MODE_SELECT&&!BuildTools::picking(); }
+void Hud::placeSizeButton(){ rsize.origin.y=(BuildTools::available()?rtools.origin.y:rmenu.origin.y)-50; }   // no gap where the tools' button is not
 const char* Hud::buildDivName(int div){ return div==1?"Whole blocks":(div==2?"Half blocks":"Quarter blocks"); }
 void Hud::fireButtonTap(){
     if(++flamecount==25) flamecount=0;
@@ -738,6 +750,7 @@ void Hud::buildButtonTap(){
 // Per-frame timers and animation: fades, the FPS counter, the menu/picker slide factors.
 void Hud::updateTimers(float& etime){
     if(s_hbLabelT>0) s_hbLabelT-=etime;
+    placeSizeButton();   // Building tools can be switched on and off in a world
     if(s_hbChoosing&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR){   // UX.8-5: picker closed (commit or Escape)
         s_hbChoosing=false;
         Hotbar::get().setPickerTarget(-1);
@@ -826,22 +839,6 @@ void Hud::updateTimers(float& etime){
 	}
 }
 
-// A touch the Build button claimed (MB.4): a hold cycles the small-block size, a quick release is the tap.
-void Hud::touchBuildButton(itouch* touches,int i,float etime){
-            bbHeld[i]+=etime;
-            const bool rel=touches[i].down==M_RELEASE;
-            if(!bbDone[i]&&!rel&&bbHeld[i]>=0.5f){
-                bbDone[i]=true;
-                cycleBuildDiv();
-                Resources::getResources->playSound(S_MENU_BUTTON_RELEASE);
-            }
-            if(rel){
-                if(!bbDone[i]&&inbox2(touches[i].mx,touches[i].my,&rbuild))buildButtonTap();
-                touches[i].inuse=0;
-                touches[i].down=M_NONE;
-            }
-}
-
 // A touch the Use button claimed: it acts on release, if the finger is still on it.
 void Hud::touchUseButton(itouch* touches,int i){
     UseAction::hold();
@@ -908,7 +905,7 @@ void Hud::touchHotbar(itouch* touches,int i,float etime){
 
 // Release of a touch the menu buttons (usage_id2) claimed.
 void Hud::touchMenuRelease(itouch* touches,int i){
-            bool handled;
+            bool handled=false;
             Resources::getResources->playSound(S_MENU_BUTTON_RELEASE);
             if(inmenu){
                 if(handlePickMenu(touches[i].mx,touches[i].my)){
@@ -934,11 +931,16 @@ void Hud::touchMenuRelease(itouch* touches,int i){
                 rtools.pressed=false;
                 BuildTools::toggle();
             }
+            if(sizeButtonShown()&&inbox2(touches[i].mx,touches[i].my,&rsize)){
+                rsize.pressed=false;
+                cycleBuildDiv();
+            }
             if(inbox2(touches[i].mx,touches[i].my,&rmenu)){	
                 inmenu=!inmenu;
                 if(inmenu==true){
                     rcam.pressed=rhome.pressed=rsave.pressed=rexit.pressed=false;
                     rresume.pressed=rsettings.pressed=rmods.pressed=rdebug.pressed=rmap.pressed=false;
+                    if(BuildTools::picking()) closePicker();   // back to Select mode, under the pause menu
                     if(mode==MODE_PICK_BLOCK){
                         mode=MODE_BUILD;
                         
@@ -995,12 +997,6 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                 touches[i].down=M_NONE;
                 return 1;
             }
-            if(!inmenu&&mode!=MODE_SELECT&&!MpWorld::active()&&inbox2(touches[i].mx,touches[i].my,&rbuild)){   // MB.4: claimed, acted on at release
-                touches[i].inuse=usage_bb;
-                touches[i].down=M_NONE;
-                bbHeld[i]=0;bbDone[i]=false;
-                return 1;
-            }
             if(inmenu){
                 if(inbox3(touches[i].mx,touches[i].my,&rresume)||
                    inbox3(touches[i].mx,touches[i].my,&rsettings)||
@@ -1050,8 +1046,17 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                 touches[i].inuse=usage_id2;
                 touches[i].down=M_NONE;
             }
+            if(sizeButtonShown()&&inbox3(touches[i].mx,touches[i].my,&rsize)){   // claims the touch
+                touches[i].inuse=usage_id2;
+                touches[i].down=M_NONE;
+                Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
+            }
             if(mode==MODE_SELECT) return 0;   // the tool buttons are not there
 			bool handled=false;
+            if(BuildTools::picking()){   // for the tools: Build and Paint switch or close the picker; Mine and Burn are not there
+                const bool build=inbox2(touches[i].mx,touches[i].my,&rbuild),paint=inbox2(touches[i].mx,touches[i].my,&rpaint);
+                if(build||paint){ BuildTools::openPicker(paint); return 2; }
+            }else{
             if(inbox2(touches[i].mx,touches[i].my,&rburn)){	
                 fireButtonTap();
                 handled=true;
@@ -1078,7 +1083,8 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                 inmenu=false;
                 handled=true;
 			}
-            
+            }
+
 			if(mode==MODE_PICK_BLOCK){
 				if(handlePickBlock(touches[i].mx,touches[i].my)){
                     if(!pickSecondBlock){
@@ -1109,21 +1115,10 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
 
 // A moved touch the HUD owns while the colour picker is open.
 void Hud::touchPickDrag(itouch* touches){
-	for(int i=0;i<MAX_TOUCHES;i++){
-		if(touches[i].inuse==usage_id&&touches[i].moved){
-            if(mode==MODE_PICK_BLOCK){
-                    
-			}else if(mode==MODE_PICK_COLOR){
-				if(handlePickColor(touches[i].mx,touches[i].my)){
-                    touches[i].inuse=usage_id;
-                    touches[i].moved=false;
-									}				
-			}
-        }
+    if(mode!=MODE_PICK_COLOR) return;
+    for(int i=0;i<MAX_TOUCHES;i++){
+        if(touches[i].inuse==usage_id&&touches[i].moved&&handlePickColor(touches[i].mx,touches[i].my)) touches[i].moved=false;
     }
-    
-	/*
-     */
 }
 
 // The jump and crouch (fly up / down) slots, re-derived from touches every frame.
@@ -1186,7 +1181,10 @@ void Hud::touchPickRelease(itouch* touches){
 	for(int i=0;i<MAX_TOUCHES;i++){
 		
 		if(touches[i].inuse==usage_id&&touches[i].down==M_RELEASE){
-			if(blocktype_pressed!=-1){
+			if(blocktype_pressed!=-1&&BuildTools::picking()){
+                BuildTools::picked(mode==MODE_PICK_COLOR,blocktype_pressed);
+                blocktype_pressed=-1;
+            }else if(blocktype_pressed!=-1){
                 const int pickedIn=mode;
                 if(mode==MODE_PICK_BLOCK&&pickSecondBlock==false){
                     
@@ -1270,7 +1268,6 @@ bool Hud::update(float etime){
 	
 	
 	for(int i=0;i<MAX_TOUCHES;i++){
-        if(touches[i].inuse==usage_bb){touchBuildButton(touches,i,etime);continue;}
         if(touches[i].inuse==TOUCH_HUD_USE){touchUseButton(touches,i);continue;}
         if(touches[i].inuse==TOUCH_HUD_TOOLS){touchTools(touches,i);continue;}
         if(touches[i].inuse==usage_hb){touchHotbar(touches,i,etime);continue;}
@@ -1285,7 +1282,6 @@ bool Hud::update(float etime){
     touchJumpCrouch(touches);
 	if(use_joystick&&!eden_pad_in_use()&&mode!=MODE_PICK_BLOCK&&mode!=MODE_PICK_COLOR){   // UX.2 (B11): the picker window covers the pad; it must not take (or draw under) the touch
 		joystick->update((float)etime);
-	}else{
 	}
 	sb->update(etime);
 	touchPickRelease(touches);
@@ -1402,11 +1398,36 @@ bool Hud::closePicker(){
     return true;
 }
 
+namespace {
+// While the building tools pick, the pickers and the build and paint buttons show their block and colour, not the hand's,
+// for as long as this lives.
+struct ShowToolsBlock {
+    Hud* h;
+    const bool on;
+    int type=0,colour=0;
+    color8 paint=0;
+    std::string sel;
+    explicit ShowToolsBlock(Hud* hud):h(hud),on(BuildTools::picking()){
+        if(!on) return;
+        type=h->blocktype; colour=h->block_paintcolor; paint=h->paintColor; sel=s_modSel;
+        const BuildTools::Block b=BuildTools::block();
+        h->blocktype=b.type; h->block_paintcolor=b.paint; h->paintColor=b.paint;
+        if(hud_picker_is_mod(b.type)) s_modSel=Hud::modCellName(b.type);
+        else if(b.type>STOCK_BLOCK_MAX&&!hud_picker_is_tool(b.type)){ const char* n=BlockRegistry::nameOf(b.type); s_modSel=n?n:""; }
+    }
+    ~ShowToolsBlock(){
+        if(!on) return;
+        h->blocktype=type; h->block_paintcolor=colour; h->paintColor=paint; s_modSel=sel;
+    }
+};
+}
+
 void Hud::openPicker(bool colours,int back){
     pickerBack=back;
     if(colours) mode=MODE_PICK_COLOR;
     else{
         mode=MODE_PICK_BLOCK;
+        const ShowToolsBlock show(this);
         pickerPage=picker_page_of(blocktype);   // D.2p: open on the current block's page
         pickSecondBlock=false;
     }
@@ -1469,7 +1490,7 @@ bool Hud::pickerSideways(int key,const void* obj){
 }
 
 bool Hud::pickerAssignFocused(){
-    if(pickSecondBlock) return false;
+    if(pickSecondBlock||BuildTools::picking()) return false;
     const void* obj=GLW::Focus::focused();
     const CGRect* cell=NULL;
     if(mode==MODE_PICK_BLOCK){
@@ -1624,7 +1645,7 @@ void Hud::renderColorPickScreen(){
     Focus::screen(colorBounds,NULL,false,current>=0&&current<NUM_COLORS?&colorBounds[current]:NULL);
     Focus::hint(Focus::PAD_B,"Close");
     Focus::hint(Focus::PAD_LB,"Blocks");
-    Focus::hint(Focus::PAD_X,"Put in slot");
+    if(!BuildTools::picking()) Focus::hint(Focus::PAD_X,"Put in slot");
     Focus::hintsUnder(panel);
     for(int i=0;i<NUM_COLORS;i++){
         hudBevel(colorBounds[i],(blocktype_pressed==i||current==i)?BEVEL_PRESSED:BEVEL_RAISED);
@@ -1910,7 +1931,7 @@ void Hud::renderBlockScreen(){
     Focus::sideways(picker_sideways_cb);
     Focus::hint(Focus::PAD_B,"Close");
     Focus::hint(Focus::PAD_LB,"Colours");
-    if(!pickSecondBlock) Focus::hint(Focus::PAD_X,"Put in slot");   // LT / RT are on the page arrows
+    if(!pickSecondBlock&&!BuildTools::picking()) Focus::hint(Focus::PAD_X,"Put in slot");   // LT / RT are on the page arrows
     Focus::hintsUnder(panel);
 
     // Pass 1, chrome: the second-block ring, then the cell. TYPE_CUSTOM is a blank slot, as stock.
@@ -2042,7 +2063,7 @@ static float padHintRow(){ return GLW::padGlyphSize()+GLW::du(4); }   // the row
 
 bool Hud::hotbarLayout(HbLayout* L){
     using namespace GLW;
-    if(!eden_get_hotbar_shown()||inmenu||at1>0||mode==MODE_NONE||mode==MODE_SELECT||hideui) return false;
+    if(!eden_get_hotbar_shown()||inmenu||at1>0||mode==MODE_NONE||mode==MODE_SELECT||BuildTools::picking()||hideui) return false;
     const bool touch=eden_profile_touch_chrome()!=0;
     const CGRect safe=GLW::safeRect();
     const float s0x=safe.origin.x,s0y=safe.origin.y;
@@ -2342,6 +2363,139 @@ void Hud::renderHotbar(){
     Pen::color(1,1,1,1);
 }
 
+// MX.3a: eden.hud's panels (ModScript holds what they say; the place and the look are decided here). Side by side at
+// the top of the play area, so even the four-row limit stays clear of the crosshair, between the corner buttons and
+// the tool column. One fill batch, one word sheet, one icon batch.
+static GLW::WordSheet& modHudWords(){ static GLW::WordSheet w; return w; }
+static std::string modHudValue(const ModScript::HudRow& r){
+    if(r.type!=ModScript::HUD_TIMER) return r.type==ModScript::HUD_TEXT?r.text:std::string();
+    // a countdown shows 0:01 until it ends; a count-up shows the seconds gone by
+    const long s=(long)(r.run<0?ceil(r.num-1e-4):floor(r.num+1e-4));
+    char b[32];
+    if(s>=3600) std::snprintf(b,sizeof b,"%ld:%02ld:%02ld",s/3600,s/60%60,s%60);
+    else std::snprintf(b,sizeof b,"%ld:%02ld",s/60,s%60);
+    return b;
+}
+// `s` cut to `room`, ending "..".
+static std::string modHudFit(const std::string& s,float room){
+    if(s.empty()||modHudWords().width(s)<=room) return s;
+    std::string head=s;
+    while(!head.empty()){
+        while(!head.empty()&&((unsigned char)head.back()&0xC0)==0x80) head.pop_back();
+        if(!head.empty()) head.pop_back();
+        if(modHudWords().width(head+"..")<=room) break;
+    }
+    return head+"..";
+}
+struct ModHudBox { ModScript::HudPanel* panel; CGRect r; int rows; float iconW,labelW,valueW; };
+static_assert(ModScript::HUD_PANELS_SHOWN==2,"Hud::ModHudDrawn::rect");
+static int modHudLayout(Hud* h,ModHudBox out[ModScript::HUD_PANELS_SHOWN]){
+    using namespace GLW;
+    ModScript::HudPanel* panel[ModScript::HUD_PANELS_SHOWN];
+    const int have=ModScript::hudPanels(panel);
+    if(!have||!nothingOverPlay(h)||h->mode==MODE_SELECT||h->mode==MODE_CAMERA||ToolWheel::isOpen()) return 0;
+    const float pad=osPt(6),gap=osPt(6),sep=osPt(10),rowH=osPt(18),iconW=osPt(12)+osPt(4);
+    int n=0,used=0,most=0;
+    for(int i=0;i<have&&used<ModScript::HUD_ROWS_SHOWN;i++){
+        ModHudBox& b=out[n++];
+        b.panel=panel[i];
+        b.rows=std::min((int)panel[i]->rows.size(),ModScript::HUD_ROWS_SHOWN-used);
+        used+=b.rows;
+        most=std::max(most,b.rows);
+        b.iconW=b.labelW=b.valueW=0;
+        for(int k=0;k<b.rows;k++){
+            const ModScript::HudRow& r=panel[i]->rows[k];
+            if(r.icon>=0) b.iconW=iconW;
+            b.labelW=fmaxf(b.labelW,modHudWords().width(r.label));
+            b.valueW=fmaxf(b.valueW,r.type==ModScript::HUD_BAR?osPt(56):modHudWords().width(modHudValue(r)));
+        }
+    }
+    const CGRect safe=safeRect(),area=h->playRect();
+    const float top=floorf(area.origin.y+area.size.height-du(4)),low=top-(most*rowH+2*osPt(4));
+    float lo=safe.origin.x+gap,hi=safe.origin.x+safe.size.width-gap;
+    const auto beside=[&](const ::Button& b){ return b.size.width>0&&b.origin.y<top&&b.origin.y+b.size.height>low; };
+    float corner=safe.origin.x;   // the gear, and the console button by it
+    for(const ::Button* b:{&h->rmenu,&h->rcons}){
+        if(b==&h->rcons&&!consoleBtnShown()) continue;
+        corner=fmaxf(corner,b->origin.x+b->size.width);
+    }
+    const bool tagRow=top>safe.origin.y+safe.size.height-du(24);   // the version tag, right of those buttons
+    lo=fmaxf(lo,corner+gap+(tagRow?du(6)+osPt(72):0.0f));
+    for(const ::Button* b:{&h->rmine,&h->rburn,&h->rbuild,&h->rpaint})
+        if(beside(*b)) hi=fminf(hi,b->origin.x-gap);
+    float want[ModScript::HUD_PANELS_SHOWN],all=0;
+    for(int i=0;i<n;i++){
+        ModHudBox& b=out[i];
+        want[i]=fmaxf(fmaxf(2*pad+b.iconW+b.labelW+sep+b.valueW,osPt(130)),b.panel->widthPt*osPt(1));
+        b.panel->widthPt=want[i]/osPt(1);
+        all+=want[i];
+    }
+    const float space=hi-lo-gap*(n-1);
+    float total=gap*(n-1);
+    for(int i=0;i<n;i++){
+        ModHudBox& b=out[i];
+        // an equal share, or more when the other panel leaves it
+        const float w=floorf(fminf(want[i],fmaxf(space/n,space-(all-want[i])))),inner=w-2*pad-b.iconW-sep;
+        if(b.labelW+b.valueW>inner) b.labelW=fminf(b.labelW,fmaxf(inner-b.valueW,inner*0.5f));
+        b.valueW=inner-b.labelW;
+        const float high=b.rows*rowH+2*osPt(4);
+        b.r=CGRectMake(0,top-high,w,high);
+        total+=w;
+    }
+    float x=floorf(fmaxf(lo,fminf(safe.origin.x+(safe.size.width-total)*0.5f,hi-total)));
+    for(int i=0;i<n;i++){ out[i].r.origin.x=x; x+=out[i].r.size.width+gap; }
+    return n;
+}
+void Hud::renderModHud(){
+    using namespace GLW;
+    ModHudBox box[ModScript::HUD_PANELS_SHOWN];
+    const int n=modHudLayout(this,box);
+    if(!n) return;
+    const auto draws=[](){ long t=0; for(long d:R::counts().draws) t+=d; return t; };
+    const long before=draws();
+    const float pad=osPt(6),sep=osPt(10),rowH=osPt(18),isz=osPt(12);
+    Pen::blend(true);
+    Pen::blendFunc(R::B_ALPHA);
+    FillBatch fills;
+    IconBatch icons;
+    for(int i=0;i<n;i++){
+        const ModHudBox& b=box[i];
+        fills.add(b.r,rgb(0x2c2b2b,0.8f));
+        fills.border(b.r,2*u(),rgb(0x646464));
+        for(int k=0;k<b.rows;k++){
+            const ModScript::HudRow& r=b.panel->rows[k];
+            const float mid=b.r.origin.y+b.r.size.height-osPt(4)-(k+0.5f)*rowH;
+            if(r.icon>=0) icons.add(r.icon,CGRectMake(b.r.origin.x+pad,mid-isz*0.5f,isz,isz),kWhite);
+            if(r.type==ModScript::HUD_BAR){
+                const float bx=b.r.origin.x+pad+b.iconW+b.labelW+sep,bh=osPt(8);
+                fills.add(bx,mid-bh*0.5f,b.valueW,bh,rgb(0x000000,0.6f));
+                if(r.num>0) fills.add(bx,mid-bh*0.5f,b.valueW*(float)r.num,bh,rgb(0x89c31f));
+            }
+        }
+        modHud.rect[i]=b.r;
+        modHud.rows+=b.rows;
+    }
+    fills.flush();
+    icons.flush();
+    WordSheet& words=modHudWords();
+    for(int i=0;i<n;i++){
+        const ModHudBox& b=box[i];
+        for(int k=0;k<b.rows;k++){
+            const ModScript::HudRow& r=b.panel->rows[k];
+            const float yTop=b.r.origin.y+b.r.size.height-osPt(4)-(k+0.5f)*rowH+words.height()*0.5f;
+            words.draw(modHudFit(r.label,b.labelW),b.r.origin.x+pad+b.iconW,yTop,rgb(0xc8c8c8));
+            if(r.type==ModScript::HUD_BAR) continue;
+            const std::string v=modHudFit(modHudValue(r),b.valueW);
+            if(!v.empty()) words.draw(v,b.r.origin.x+b.r.size.width-pad-words.width(v),yTop,kWhite);
+        }
+    }
+    words.flush();
+    modHud.panels=n;
+    modHud.draws=draws()-before;
+    Pen::textured(true);
+    Pen::color(1,1,1,1);
+}
+
 // PAD.8: LB and RB at the ends of the hotbar, and what the triggers and the pick button do now, by the strip
 // (above it at the bottom of the screen, below it at the top; with no strip, at the bottom). Pictures follow
 // the bindings; a button without one is named, an unbound action has no hint. With an empty hand, only the way back:
@@ -2387,6 +2541,14 @@ extern float eden_key_hints;                 // Settings.cpp
 static int useCode(){
     return eden_pad_in_use()?eden_padbind_get(eden_padbind_index("use")):eden_keybind_get(eden_keybind_index("use"));
 }
+// The verb as text: one label, re-set when it changes (a mod's creature names its own, so the hint cache would grow).
+static const GLW::Label& useLabel(){
+    static GLW::Label label;
+    static std::string was;
+    const char* verb=UseAction::verb();
+    if(label.empty()||was!=verb){ was=verb; label.set(verb,GLW::TXT_BTN,UITextAlignmentLeft); }
+    return label;
+}
 bool Hud::useHintShown(){
     if(!UseAction::target().kind||eden_touch_controls_shown()||!nothingOverPlay(this)) return false;
     return eden_pad_in_use()?eden_gamepad_hints!=0.0f&&useCode()>=0:eden_key_hints!=0.0f&&useCode()!=0;
@@ -2406,6 +2568,7 @@ void Hud::placeUseButton(){
     extern bool CROUCH_ENABLED;
     extern CGRect padbounds;   // Joystick.cpp
     const float side=45,apart=9;   // past the 4 points of slop each button's hit rect has (inbox2)
+    const float wide=fmaxf(side,ceilf(useLabel().width())+16);   // a mod's verb may be longer than "Close"
     std::vector<CGRect> taken;
     const auto add=[&](CGRect r){
         if(r.size.width>0) taken.push_back(CGRectMake(r.origin.x-apart,r.origin.y-apart,r.size.width+2*apart,r.size.height+2*apart));
@@ -2415,21 +2578,24 @@ void Hud::placeUseButton(){
     if(FLY_ALLOWED) add(RectFromButton(rflyhit));
     if(consoleBtnShown()) add(RectFromButton(rcons));
     if(BuildTools::available()) add(RectFromButton(rtools));
+    if(sizeButtonShown()) add(RectFromButton(rsize));
     if(use_joystick) add(padbounds);
     for(int i=0;i<=10;i++) add(RectFromButton(hotbarButton(i)));
+    ModHudBox panels[ModScript::HUD_PANELS_SHOWN];   // MX.3a: not over a mod's panel either
+    for(int i=0,n=modHudLayout(this,panels);i<n;i++) add(panels[i].r);
     const CGRect area=playRect();
-    const float x0=area.origin.x,x1=x0+area.size.width-side,y0=area.origin.y,y1=y0+area.size.height-side;
-    const float wx=fminf(fmaxf(t.sx-side/2,x0),x1),wy=fminf(fmaxf(t.sy-side/2,y0),y1);
+    const float x0=area.origin.x,x1=x0+area.size.width-wide,y0=area.origin.y,y1=y0+area.size.height-side;
+    const float wx=fminf(fmaxf(t.sx-wide/2,x0),x1),wy=fminf(fmaxf(t.sy-side/2,y0),y1);
     const auto free=[&](float x,float y){
         for(const CGRect& r:taken)
-            if(x<r.origin.x+r.size.width&&x+side>r.origin.x&&y<r.origin.y+r.size.height&&y+side>r.origin.y) return false;
+            if(x<r.origin.x+r.size.width&&x+wide>r.origin.x&&y<r.origin.y+r.size.height&&y+side>r.origin.y) return false;
         return true;
     };
     float bx=wx,by=wy;
     if(!free(wx,wy)){   // the nearest free spot lies against the side of something, or of two things
         std::vector<float> xs={wx},ys={wy};
         for(const CGRect& r:taken){
-            for(float x:{r.origin.x-side,r.origin.x+r.size.width}) if(x>=x0&&x<=x1) xs.push_back(x);
+            for(float x:{r.origin.x-wide,r.origin.x+r.size.width}) if(x>=x0&&x<=x1) xs.push_back(x);
             for(float y:{r.origin.y-side,r.origin.y+r.size.height}) if(y>=y0&&y<=y1) ys.push_back(y);
         }
         float best=1e9f;
@@ -2439,7 +2605,7 @@ void Hud::placeUseButton(){
         }
     }
     ruse.origin=CGPointMake(bx,by);
-    ruse.size=CGSizeMake(side,side);
+    ruse.size=CGSizeMake(wide,side);
 }
 
 void Hud::renderUse(){
@@ -2451,14 +2617,15 @@ void Hud::renderUse(){
     Pen::blend(true);
     Pen::blendFunc(R::B_ALPHA);
     const char* verb=UseAction::verb();
-    const Label& text=hintLabel(verb);
+    const Label& text=useLabel();
     if(button){
-        const float r=ruse.size.width*0.5f,cx=ruse.origin.x+r,cy=ruse.origin.y+r,step=u();
+        const float r=ruse.size.height*0.5f,cx=ruse.origin.x+ruse.size.width*0.5f,cy=ruse.origin.y+r,step=u();
+        const float mid2=ruse.size.width*0.5f-r;   // half the straight part: 0 = a circle
         FillBatch disc;
-        const auto rows=[&](float radius,Color c){   // a circle of one-line strips
+        const auto rows=[&](float radius,Color c){   // a circle, or a capsule, of one-line strips
             for(float y=-radius;y<radius;y+=step){
                 const float mid=y+step*0.5f,half=sqrtf(fmaxf(radius*radius-mid*mid,0));
-                disc.add(cx-half,cy+y,2*half,step,c);
+                disc.add(cx-mid2-half,cy+y,2*(mid2+half),step,c);
             }
         };
         rows(r,rgb(0xffffff,0.9f));
@@ -2537,22 +2704,23 @@ void Hud::renderPadHints(){
     Pen::color(1,1,1,1);
 }
 
-// The way into Select mode, and out: a cube on the dark plate, its key in the corner.
-void Hud::renderToolsButton(){
+// A button of the column under the gear: its picture, and with a keyboard its key in the corner.
+static void columnButton(::Button b,int art,const char* action){
     using namespace GLW;
-    const CGRect r=CGRectMake(rtools.origin.x+4,rtools.origin.y+4,rtools.size.width-8,rtools.size.height-8);
+    const int key=eden_touch_controls_shown()||eden_pad_in_use()||eden_key_hints==0.0f?0:eden_keybind_get(eden_keybind_index(action));
+    const float right=b.origin.x+b.size.width,bottom=b.origin.y;
+    if(art==ART_FLAG_ACTIVE){   // the halo's margin: a 128 px picture of a 90 px one
+        b.origin.x-=(128-90)/4.0f;
+        b.origin.y-=(128-90)/4.0f;
+    }
     Pen::blend(true);
     Pen::blendFunc(R::B_ALPHA);
-    fill(r,rgb(rtools.pressed?0x000000:0x2c2b2b,0.85f));
-    border(r,2*u(),rgb(mode==MODE_SELECT?0x89c31f:0x646464));   // lime: in use, as in the hotbar
-    const int key=eden_touch_controls_shown()||eden_pad_in_use()||eden_key_hints==0.0f?0:eden_keybind_get(eden_keybind_index("buildTools"));
-    const float side=key?20:24;
-    const float x=r.origin.x+(key?4:(r.size.width-side)*0.5f),y=r.origin.y+(key?r.size.height-side-4:(r.size.height-side)*0.5f);
     Pen::textured(true);
-    icon(UIICON_BOX,CGRectMake(x,y,side,side),kWhite);
-    if(key){
+    Pen::color(1,1,1,1);
+    Resources::getResources->getArtTex(art)->drawButton(b);
+    if(key>0){
         const Label& t=hintLabel(eden_keybind_code_label(key));
-        t.draw(r.origin.x+r.size.width-t.width()-4,r.origin.y+t.height()+1,kWhite);
+        t.drawShadowed(right-t.width()-2,bottom+t.height()+1,kWhite,rgb(0x000000));
     }
     Pen::textured(true);
     Pen::color(1,1,1,1);
@@ -2560,6 +2728,7 @@ void Hud::renderToolsButton(){
 
 void Hud::render(){
     m_padHints.clear();
+    modHud=ModHudDrawn();
     Graphics::beginHud();
    
 	if(mode==MODE_CAMERA){
@@ -2607,9 +2776,9 @@ void Hud::render(){
        
       return;  
     }
-	
-	
-	
+
+    MpWorld::renderPeerTags();   // MP.5: first, so a far player's tag never covers a control
+
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
 	Pen::blendFunc(R::B_ALPHA);
 	
@@ -2618,6 +2787,7 @@ void Hud::render(){
 	Texture2D* tmine=res->getTex(ICO_MINE);
 	Texture2D* tburn=res->getTex(ICO_BURN);
 	Texture2D* tjump=res->getTex(ICO_JUMP);
+    const ShowToolsBlock show(this);
     Texture2D* tpaint=res->getPaintTex(paintColor);
 	
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
@@ -2634,9 +2804,9 @@ void Hud::render(){
         glowbox=rmine;
     }
     
-    const bool tools=mode!=MODE_SELECT;   // the column of tools on the right; Select mode has its own there
+    const bool tools=mode!=MODE_SELECT&&!show.on;   // the column of tools on the right; Select mode has its own there
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
-    if(tools) renderBlockAndBorder(RectFromButton(rbuild));
+    if(tools||show.on) renderBlockAndBorder(RectFromButton(rbuild));
 	Pen::color(1.0, 1.0, 1.0, 1.0f);
     float offsetx;
     float offsety;
@@ -2650,8 +2820,6 @@ void Hud::render(){
         offsetx=(128-90)/2.0f/2.0f;
       offsety=(128-90)/2.0f/2.0f;
 
-    }
-       if(IS_IPAD&&!SUPPORTS_RETINA){
     }
 	if(mode==MODE_MINE){
         glowbox=rmine;
@@ -2677,7 +2845,7 @@ void Hud::render(){
         glowbox.origin.y-=offsety;
         res->getTex(ICO_PAINT_ACTIVE)->drawButton(glowbox);
         tpaint->drawButton( rpaint);
-    }else if(tools)
+    }else if(tools||show.on)
    	tpaint->drawButton( rpaint);
     
 	
@@ -2704,26 +2872,12 @@ void Hud::render(){
         }
     }
 
-    // FM.3: the fly-mode cycle button (only when Allow fly is on). Glyph = the mode as a label on
-    // the kit's dark plate, lime while flying; the labels are built once (a texture upload each).
+    // FM.3: the fly-mode cycle button (only when Allow fly is on), in jump's and crouch's style.
     if(FLY_ALLOWED&&!inmenu){
-        static GLW::Label flyLbl[3];
-        static const char* const kFlyText[3]={"OFF","FLY","NC"};
-        const int st=fly_get_state();
-        if(flyLbl[st].empty())flyLbl[st].set(kFlyText[st],14,UITextAlignmentCenter);
-        const CGRect r=CGRectMake(rflyrender.origin.x,rflyrender.origin.y,rflyrender.size.width,rflyrender.size.height);
-        // X.31: no GLW::begin2D/end2D here. The HUD (Graphics::beginHud) is already the 2D bracket in
-        // GLW's space, and a nested kitEnd() turned blending OFF and depth ON for the rest of the HUD:
-        // every toast, the version tag and the joystick nub then drew their texture rects opaque. Same
-        // set-up as renderMenuScreen instead.
-        Pen::blend(true);
-        Pen::blendFunc(R::B_ALPHA);
-        GLW::fill(r,GLW::rgb(0x000000,rflyrender.pressed?0.8f:0.55f));
-        flyLbl[st].drawCentered(r.origin.x+r.size.width/2,r.origin.y+r.size.height/2+flyLbl[st].height()/2,st?GLW::rgb(0xc6f175):GLW::kWhite);
-        Pen::color(1,1,1,1);
+        static const int kFlyArt[3]={ART_FLY_OFF,ART_FLY,ART_NOCLIP};
+        rflyrender.pressed=rflyhit.pressed;
+        res->getArtTex(kFlyArt[fly_get_state()])->drawButton(rflyrender);
     }
-
-
 
     if(tools&&buildDiv!=1&&SMALL_BLOCKS_ENABLED&&!MpWorld::active()&&!inmenu){   // MB.4: the size badge on Build, and on Mine and Paint, which it also applies to
         static GLW::Label lbl[2];
@@ -2761,20 +2915,23 @@ void Hud::render(){
 	
 	Pen::color(1.0, 1.0, 1.0, 1.0);
     
-	MpWorld::renderPeerTags();   // MP.5
-    if(consoleBtnShown()&&!inmenu){   // developer console button (singleplayer), where chat sits in a session
+    if(nothingOverPlay(this)) NameTags::renderCreatures();   // h:label
+    const bool consoleUp=World::getWorld->menu&&World::getWorld->menu->showconsole;   // its bar is translucent: nothing behind its text
+    if(consoleBtnShown()&&!inmenu&&!consoleUp){   // developer console button (singleplayer), where chat sits in a session
         Pen::textured(true);
         if(rcons.pressed) Pen::color(0.7f,0.7f,0.7f,1.0f); else Pen::color(1.0f,1.0f,1.0f,1.0f);
         Resources::getResources->getArtTex(ART_CONSOLE)->drawInRect(CGRectMake(rcons.origin.x,rcons.origin.y,rcons.size.width,rcons.size.height));
         Pen::color(1.0f,1.0f,1.0f,1.0f);
     }
-    if(BuildTools::available()&&!inmenu) renderToolsButton();
+    if(BuildTools::available()&&!inmenu) columnButton(rtools,BuildTools::inMode()?ART_FLAG_ACTIVE:ART_FLAG,"buildTools");
+    if(sizeButtonShown()) columnButton(rsize,buildDiv==1?ART_SIZE_WHOLE:ART_SIZE_SMALL,"buildSize");
     if(MpWorld::active()){   // MP.7: the chat feed (inert) and the touch button
-        ChatFeed::renderHud(World::getWorld->menu&&World::getWorld->menu->showconsole);
-        if(!inmenu) ChatFeed::renderButton(CGRectMake(rchat.origin.x,rchat.origin.y,rchat.size.width,rchat.size.height),rchat.pressed);
+        ChatFeed::renderHud(consoleUp);
+        if(!inmenu&&!consoleUp) ChatFeed::renderButton(CGRectMake(rchat.origin.x,rchat.origin.y,rchat.size.width,rchat.size.height),rchat.pressed);
     }
     renderHotbar();   // UX.8-4 (sets the toast lift before the toast draws)
     renderPadHints();
+    renderModHud();
     { PassScope ps(P_R_TOOLBAR); BuildTools::render(); }   // likewise
     ToolWheel::render();
     renderUse();
@@ -2833,7 +2990,7 @@ void Hud::render(){
   
     Pen::textured(true);
     // UX.3 (B2): right of the corner buttons (menu gear, then chat/console), not over the gear.
-    if(mode!=MODE_SELECT) GLW::drawVersionTag((consoleBtnShown()||MpWorld::active()?rchat.origin.x+rchat.size.width:rmenu.origin.x+rmenu.size.width)-rmenu.origin.x+6);
+    if(mode!=MODE_SELECT&&!(World::getWorld->menu&&World::getWorld->menu->showconsole)) GLW::drawVersionTag((consoleBtnShown()||MpWorld::active()?rchat.origin.x+rchat.size.width:rmenu.origin.x+rmenu.size.width)-rmenu.origin.x+6);
     
     Graphics::endHud();
     

@@ -8,7 +8,7 @@ eden = {}
 eden.pack = ""
 ---The scripting API version.
 ---@type integer
-eden.version = 2
+eden.version = 3
 eden.store = {}
 ---Returns the value saved under key (a copy), or nil.
 function eden.store.get(key) end
@@ -54,6 +54,12 @@ function eden.lightning(x, y, z) end
 function eden.run(x, y, z) end
 ---Runs any block-command line; returns cells, refused, why.
 function eden.cmd(line, ax, ay, az) end
+---Copies a box (no arguments: the player's selection) of at most 262144 cells; returns a clip, or false, why.
+function eden.copy(x1, y1, z1, x2, y2, z2) end
+---Returns this pack's prefabs/<name>.epfab as a clip, or false, why.
+function eden.prefab(name) end
+---Returns the two corners of the player's selection (x1, y1, z1, x2, y2, z2), or nothing; false, why with building tools off.
+function eden.selection() end
 ---Returns an array of creature handles within r (up to 64), nearest first.
 function eden.creatures(x, y, z, r) end
 ---Returns the block name and colour at a cell, or nothing if it is not loaded.
@@ -68,13 +74,15 @@ function eden.toast(text, seconds) end
 function eden.setting(id) end
 ---Opens a full-screen menu over the world; returns a menu handle, or nil, why.
 function eden.menu(spec) end
+---Shows a panel of rows (text, bar, timer) over play; returns a handle with set, show and close.
+function eden.hud(spec) end
 ---Raises a dialog and waits; returns the button index 1..n, or nil, why.
 function eden.ask(title, body, buttons) end
 ---Raises a text dialog and waits; returns the text, or nil, why.
 function eden.input(title, body, default) end
 ---Returns the byte this world uses for a block name, or nothing.
 function eden.blockid(name) end
----Returns {x, y, z, yaw, pitch, health, dead, gold, cell_y, block?, colour, mode}.
+---Returns {x, y, z, yaw, pitch, health, dead, gold, cell_y, block?, colour, mode, input}.
 function eden.player() end
 ---Returns x, y, z, face, block of the cell under the crosshair, or nothing.
 function eden.look() end
@@ -86,7 +94,7 @@ function eden.weatherlock(on) end
 function eden.clock() end
 ---Pauses this handler for game seconds (0 = next frame).
 function eden.wait(seconds) end
----Registers a handler for an event (load, tick, build, mine, paint, burn, weather, use, sign, leave, setting, menu).
+---Registers a handler for an event (load, tick, build, mine, paint, burn, weather, use, sign, leave, setting, menu, timer, interact, arrived, gone).
 function eden.on(event, fn) end
 ---Registers a console command run as `mod NAME ARGS...`.
 function eden.command(name, help, fn) end

@@ -1,6 +1,6 @@
 // NetFramer.h — MP.1: the `\n` line framer. Lines arrive coalesced or split arbitrarily; the
 // server drops a connection past 8192 bytes without a newline, and `SNAPZ:` lines (one base64
-// frame) are exempt up to 64 MB here. A `\r` is NOT stripped (protocol: part of the last field).
+// frame) are exempt up to 4 MB here. A `\r` is NOT stripped (protocol: part of the last field).
 #pragma once
 #include <cstddef>
 #include <cstring>
@@ -9,7 +9,7 @@
 namespace eden_net {
 
 constexpr size_t kMaxLine = 8192;
-constexpr size_t kMaxSnapzLine = size_t(64) << 20;
+constexpr size_t kMaxSnapzLine = size_t(4) << 20;   // kSnapzMaxRecords incompressible records, in base64
 constexpr size_t kShrinkAbove = size_t(1) << 20;   // Q.6: buffers past this are freed once empty
 
 class LineFramer {

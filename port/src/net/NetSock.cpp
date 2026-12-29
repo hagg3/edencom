@@ -1,12 +1,16 @@
 // NetSock.cpp — see NetSock.h.
 #include "NetSock.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <mutex>
 #include <string>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX   // std::min/max below
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef SOCKET sock_t;
@@ -81,6 +85,8 @@ static bool pollOne(sock_t s, short events, int ms) {
     return r > 0;   // POLLERR/POLLHUP also wake: the following recv/send reports it
 }
 
+const char* g_testConnectFirst = nullptr;
+
 ConnErr tcpConnect(const char* host, int port, int timeoutMs, Sock& out, int* connectMs) {
     startup();
     out = Sock();
@@ -92,9 +98,20 @@ ConnErr tcpConnect(const char* host, int port, int timeoutMs, Sock& out, int* co
     addrinfo* res = nullptr;
     const std::string portStr = std::to_string(port);
     if (getaddrinfo(host, portStr.c_str(), &hints, &res) != 0 || !res) return CONN_DNS;
+    if (g_testConnectFirst) {
+        addrinfo* first = nullptr;
+        if (getaddrinfo(g_testConnectFirst, portStr.c_str(), &hints, &first) == 0 && first) {
+            addrinfo* last = first;
+            while (last->ai_next) last = last->ai_next;
+            last->ai_next = res;
+            res = first;
+        }
+    }
+    int untried = 0;
+    for (addrinfo* ai = res; ai; ai = ai->ai_next) ++untried;
 
     ConnErr last = CONN_OTHER;
-    for (addrinfo* ai = res; ai; ai = ai->ai_next) {
+    for (addrinfo* ai = res; ai; ai = ai->ai_next, --untried) {
         const int64_t left = timeoutMs - (nowMs() - t0);
         if (left <= 0) { last = CONN_TIMEOUT; break; }
         sock_t s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -103,7 +120,8 @@ ConnErr tcpConnect(const char* host, int port, int timeoutMs, Sock& out, int* co
         int r = connect(s, ai->ai_addr, (int)ai->ai_addrlen);
         int err = r == 0 ? 0 : EN_ERRNO;
         if (r != 0 && EN_INPROGRESS(err)) {
-            if (!pollOne(s, POLLOUT, (int)left)) {
+            // Each address gets its share: a dead IPv6 one must leave time for the IPv4 one behind it.
+            if (!pollOne(s, POLLOUT, (int)std::min(left, std::max<int64_t>(1000, left / untried)))) {
                 last = CONN_TIMEOUT;
                 EN_CLOSE(s);
                 continue;

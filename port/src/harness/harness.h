@@ -270,6 +270,7 @@ struct Options {
     std::string shot;                    // --shot=PREFIX: file prefix for --shot's captures
     std::string netServer;               // --server=host:port: --net-selftest / --mp-selftest live leg
     std::string mpReplay, mpMutate;      // --mp-replay=FILE, --mp-mutate=noevictcommit|nolandhook (MP.3a)
+    std::string mpLegs;                  // --mp-legs=join: --mp-replay runs legs 11 and 12 only; bench: timings only
     std::string renderMutate;            // --render-mutate=u16cap | clipleak | depthleak: --render-selftest's big-chunk leg (FIX.2), its clip and depth-range invariants
     int mpOverlayMb = 0;                 // --mp-overlay-mb=N (0 = MpWorld's default, 48)
     std::string mpJoin, mpName, mpPassword;   // --mp-join=HOST[:PORT], --mp-name=, --mp-password= (MP.3b)

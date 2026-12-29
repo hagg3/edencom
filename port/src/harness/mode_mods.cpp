@@ -427,8 +427,8 @@ int run_mods_selftest() {
         const ContentPack::ModPack* nw = byId(v, "toonew");
         std::snprintf(d, sizeof d, "order %s why %s lines %s", order(v).c_str(), nw ? nw->why.c_str() : "-", l10.c_str());
         check(order(v).find("m_new ") != std::string::npos && order(v).find("n_toonew(needs)") != std::string::npos && nw &&
-                  nw->why == "needs Emod scripting 99 or newer (this game has 2)" &&
-                  l10.find("n_toonew: needs Emod scripting 99 or newer (this game has 2) (skipped)") != std::string::npos &&
+                  nw->why == "needs Emod scripting 99 or newer (this game has 3)" &&
+                  l10.find("n_toonew: needs Emod scripting 99 or newer (this game has 3) (skipped)") != std::string::npos &&
                   l10.find("not installed") == std::string::npos,
               "requires emod>=2 loads; emod>=99 skips the pack with the scripting-version line, not \"not installed\"", d);
         ContentPack::removePackFolder(docs, "m_new");

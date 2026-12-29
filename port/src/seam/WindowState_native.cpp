@@ -1,6 +1,6 @@
 // WindowState_native.cpp -- UX.5 (WORKING/ui-audit-2026-11-11 B8, U3, I8): the desktop window's
 // basics. A minimum size, fullscreen (Settings > Video > Fullscreen, F11) and the window's
-// size/position remembered across launches. iOS has no window manager: every call here is a no-op
+// size/position remembered across launches. A phone has no window manager: every call here is a no-op
 // there (and `eden_host_can_quit()` is 0), so the shared callers need no #if.
 //
 // Prefs keys are `window.x/y/w/h`; fullscreen is the ordinary `fullscreen` setting row, so it
@@ -24,7 +24,7 @@ SDL_Window* eden_native_gl_window(void);
 enum { kMinW = 568, kMinH = 320 };
 static const float kMinAspect = 1.2f;
 
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
 static const bool kDesktop = false;
 #else
 static const bool kDesktop = true;

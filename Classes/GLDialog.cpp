@@ -32,6 +32,8 @@ GLDialog::GLDialog() {
     m_footerTop = 0.0f;
     m_layoutU = m_layoutY = 0.0f;
     m_panel = CGRectMake(0, 0, 0, 0);
+    m_maxBytes = 0;
+    m_counted = -1;
 }
 
 bool GLDialog::testNoClamp = false;
@@ -67,6 +69,33 @@ void GLDialog::reset() {
     m_linkText.clear();
     m_bodyShown.clear();
     m_pad.clear();
+    m_counted = -1;
+    m_counterText.clear();
+    m_counter.clear();
+}
+
+void GLDialog::updateCounter() {
+    const int n = (int)m_field.text().size();
+    if (n == m_counted) return;
+    m_counted = n;
+    m_counterText = std::to_string(n) + "/" + std::to_string(m_maxBytes);
+    m_counter.set(m_counterText.c_str(), GLW::TXT_BODY, UITextAlignmentLeft);
+}
+
+void GLDialog::setCounter() {
+    GLDialog* d = getDialog();
+    if (!d->m_active || !d->m_hasField) return;
+    d->m_counted = -2;
+    d->updateCounter();
+}
+
+const char* GLDialog::bodyText() { return getDialog()->m_bodyText.c_str(); }
+
+const char* GLDialog::counterText() {
+    GLDialog* d = getDialog();
+    if (!d->m_active || d->m_counted < 0) return "";
+    d->updateCounter();
+    return d->m_counterText.c_str();
 }
 
 // K.7-1b: a dialog that ends without one of its buttons tells its owner (the owner's record, never script code).
@@ -170,7 +199,8 @@ void GLDialog::prompt(const char* title, const char* body, const char* initialTe
     GLDialog* d = getDialog();
     d->m_hasField = true;
     d->m_promptCb = cb;
-    d->m_field.setMaxBytes(maxBytes > 0 ? maxBytes : 49);
+    d->m_maxBytes = maxBytes > 0 ? maxBytes : 49;
+    d->m_field.setMaxBytes(d->m_maxBytes);
     d->m_field.setLines(lines);
     // Display face, like .eden-field; a multi-line field a size down so a line holds more.
     d->m_field.setText(initialText);
@@ -384,6 +414,10 @@ void GLDialog::render() {
     const float tx = m_panel.origin.x + GLW::osPt(9);
     m_title.drawShadowed(tx, m_titleTop, GLW::kText, GLW::kWhite);
     if (!m_body.empty()) m_body.drawShadowed(tx, m_bodyTop, GLW::kText, GLW::kWhite);
+    if (m_counted >= 0) {
+        updateCounter();
+        m_counter.draw(m_panel.origin.x + m_panel.size.width - GLW::osPt(9) - m_counter.width(), m_titleTop, GLW::kTextSecondary);
+    }
 
     const int padRows = ((int)m_pad.size() + 1) / 2;
     for (int k = 0; k < (int)m_pad.size(); k++) {

@@ -24,7 +24,7 @@ An unknown section is skipped, and one cut short ends the reading; the blocks be
   (`sh_index`). The block arrays hold air there. A damaged or cut `SMLB` refuses the file: a building with holes is worse than none.
 - **`RECS`**, signs and command blocks: Emod doesn't read it, and says that they stay behind.
 
-Emod writes version 1 with `ORGN`, and `SMLB` if there are small blocks. Since old readers stop at `ORGN`, it comes first.
+Emod writes version 1, or 2 for a box with a shape (its blocks outside the shape are air), with `ORGN`, and `SMLB` if there are small blocks. Since old readers stop at `ORGN`, it comes first.
 
 ## What Emod does with a file from outside
 - The sizes are checked before anything is allocated: over `Region::maxCells()` (64³ on phones and tablets with little memory, 128³ elsewhere), or with a side over 512 (`T_SIZE_MAX`, the largest loaded area), it is refused. No more
@@ -34,5 +34,5 @@ Emod writes version 1 with `ORGN`, and `SMLB` if there are small blocks. Since o
 - Saving turns a mod block into the stand-in its definition names ([content-packs.md](content-packs.md)).
 - A file that can't be used stays in the list with its reason.
 
-**Gate:** `--region-selftest` holds VuencEdit's two golden files byte for byte and a 3 × 2 × 2 one with a shape, half and quarter blocks;
+**Gate:** `--region-selftest` holds VuencEdit's two golden files byte for byte, read and written, and a 3 × 2 × 2 one with a shape, half and quarter blocks;
 `--region-mutate=prefabaxes` must fail it.

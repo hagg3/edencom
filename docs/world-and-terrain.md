@@ -387,15 +387,17 @@ n³ cells (n = 2 for ½ blocks, 4 for ¼) are in its chunk's `TerrainChunk::host
 (`Classes/SmallHost.h`: `idx` = CC index, `n`, `cells` = n³ types then n³ paints, index `(cx·n + cz)·n + cy`)
 sorted by `idx`, empty in almost every chunk (24 B per chunk + 132 B per host, ≤ 256 hosts per chunk). Stock
 had only commented-out scaffolding (a dense `SmallBlock*` array that never shipped); it is gone.
-- **First use asks once** (player placement only, `Hud::confirmSmallBlocks` from `Player::smallEdit`): a world without FileHeader bit 1 shows "This world will need Emod 0.7+"; OK lets the next tap place (and `prepareSmallBlocks` sets the bit), Cancel places nothing. `Terrain::setCell` itself never asks.
+- **First use asks once** (`Hud::confirmSmallBlocks`; every player path that can set the bit: building, mining and painting at ½/¼ in `Player::smallEdit`, and placing a copy or prefab that holds small blocks in Select mode): a world without FileHeader bit 1 shows "This world will need Emod 0.7+"; OK lets the next try do it (and `prepareSmallBlocks` sets the bit), Cancel changes nothing. `Terrain::setCell` and `Region::write` never ask, so scripts don't.
 - **Badges:** `FileManager::getName(name,&badges)` and `WorldProps::badges` read bit 1 (EXP) and the palette bit (MOD) from the header-only open; the My Worlds row draws them as chips (`ListRow::setBadges`), World Properties as two value rows.
 - **One API** on `Terrain`: `hostAt`, `setCell(x,z,y, m, cx,cz,cy, type, paint, &why)` (a 1/m cell; a plain voxel
   of an allowed type becomes a host of itself first, a ¼ cell upgrades a ½ host losslessly, and the result is
   stored canonical: uniform → that block or air, a ¼ host that fits ½ → ½) and `clearHost`. It refuses in a
   session, for a cell type `trait_smallCellAllowed` rejects (plain cubes and grasses, stock list
   `emod::small_cell_type_ok`, plus every palette id), splitting a block that is not allowed, a non-resident
-  column, the 257th host in a chunk, and a file that cannot be flagged (`FileManager::prepareSmallBlocks`). Edits
-  go through `updateChunks`, so the chunk is `modified` and re-meshed.
+  column, the 257th host in a chunk, splitting a block with a sign or command block on it, and a file that cannot be
+  flagged (`FileManager::prepareSmallBlocks`). Edits go through `updateChunks`, so the chunk is `modified` and
+  re-meshed; an edit that leaves the host as it was returns before that. `paintCell` is the same call for paint
+  alone: types and air stay.
 - **The choke point:** `Terrain::setLand` erases the host entry whenever anything but 80 is written over an 80,
   so mining, TNT, fire, a console `set` or a remote edit can never leave stale cells. `setBounds` and
   `resetForReuse` empty the vector, so a column landing in a slot never inherits the old occupant's hosts.
@@ -407,18 +409,23 @@ had only commented-out scaffolding (a dense `SmallBlock*` array that never shipp
   reader. Gate: `--smallblocks-selftest`.
 - **Rules (MB.6):** a host is solid to liquids (water spreads around it, never into it), never burns, and a mine or
   an explosion removes it whole; creatures see a full voxel. A sign (`SignTool::use`/`set`, `eden.setsign`) can't
-  hang on one; the command-block tool only ever places into an empty cell, so a host is never its anchor. Type 80
+  hang on one; the command-block tool only ever places into an empty cell, and a block with a sign or command block is
+  never split by mining or painting, so those edits never make a host of an anchor. Type 80
   stays unplaceable by `set`/`fill`/`eden.set` (`CmdScript.cpp` `placeable`); `set … air` over a host removes it
   through the `setLand` choke point. Gate: `--smallblocks-selftest` section 7.
 - **Editing (MB.4):** `Terrain::smallCellFree`, `paintHost` (a size-1 paint: every cell takes the colour, the voxel's
-  own paint byte stays 0) and `destroyBlock` on a host (clears it; the break or blast debris is the host's most common cell type). The pick, the Build size and the
+  own paint byte stays 0; a repaint changes nothing and sends mods no
+  `paint` event, a change sends one with the painted colour) and `destroyBlock` on a host (clears it; the break or blast debris is the host's most common cell type). The pick, the Build size and the
   badge: player-input-camera.md "Block picking".
 
 ### Boxes of blocks (`Classes/Region`)
-Reads a box of the world as data (a `Clip`), turns or flips it, writes it back anywhere in the loaded area. It is the only bulk
+Reads a box of the world as data (a `Clip`), turns or flips it, writes it back anywhere in the loaded area. The building tools and mod scripts ([scripting.md](scripting.md) "Clips") use it. It is the only bulk
 writer of voxels, has no UI, and is single-player only. Main thread, before the frame's mesh pass.
 - **A clip** holds types and paints (`(x·nz + z)·ny + y`, y fastest), the cells of each small-block voxel, and the name and stand-in of
   each mod block. Signs and command blocks are counted, not carried.
+- **A clip can have a shape,** seen from above: `Clip::columns`, a byte a column, empty = the whole box. `read` takes one and neither reads nor counts what is
+  outside it; `write` leaves those columns to the world, whatever its flags and mask; `turn`, `flip`, `fill` and `repeat` carry it along. Sizes and limits are
+  those of the box round it. `footprint(points)` makes one from an outline: the columns inside by the even-odd rule, and every one the outline crosses.
 - **Two kinds of read.** A copy (`flags` 0) is made fit to place elsewhere: half a door or portal at the edge becomes air, air is
   unpainted, mod blocks get their names. `EXACT` keeps the bytes as they are, for undo in the same world; give `write` the same flag. It also lifts the size cap,
   since such a box can be a row taller than the edit.
@@ -447,7 +454,7 @@ writer of voxels, has no UI, and is single-player only. Main thread, before the 
 
 - **Mod blocks** pasted into another world take that world's number for the name. Where the name has no definition they become the stand-in its
   palette recorded; in a small block, stone if the stand-in cannot be a small cell.
-- **Gate:** `--region-selftest`; its mutant `--region-mutate=norelight`.
+- **Gate:** `--region-selftest`; its mutants `--region-mutate=norelight` and `=wholebox` (a write ignores the shape).
 
 ### Undo for boxes (`Classes/RegionUndo`)
 A building tool writes through `RegionUndo::edit`, never `Region::write`. `step(redo)` undoes or redoes one edit; `press(redo)` is that for a button or
@@ -781,10 +788,6 @@ useless, and `Terrain::renderTree` just iterates the chunk table.
   streaming save window can be lost.
 - `blockarray` holds **types only**. Any new per-voxel attribute needs either the
   chunk arrays (persisted) or a parallel toroidal array (transient, like light).
-- The `TYPE_CUSTOM` / `SmallBlock` half-resolution sub-block system is dead code
-  (commented out everywhere) — don't resurrect it casually; the save format never
-  supported it. A type-80 byte can still arrive from a world file; since FIX.1 it meshes as
-  nothing (rendering.md, "The count/fill guard"), and multiplayer drops an 80 from the wire.
 
 ## Safe vs. risky to modify
 - **Safe:** stock block properties in `media/packs/eden/pack.json` (K.2-3; never renumber a `stock_id`

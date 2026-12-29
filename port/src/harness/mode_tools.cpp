@@ -88,6 +88,20 @@ struct Stage {
         GLDialog::buttonRect(button, &r);
         return CGPointMake(r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2);
     }
+    // Where the open picker shows a block.
+    CGPoint pickerCell(int type) {
+        for (int i = 0; i < Hud::pickerCellCount(hud->pickerPage); ++i)
+            if (Hud::pickerCell(hud->pickerPage, i) == type) {
+                const CGRect& r = hud->blockBounds[i];
+                return CGPointMake(r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2);
+            }
+        return CGPointMake(-1, -1);
+    }
+    CGPoint pickerColour(int i) const {
+        const CGRect& r = hud->colorBounds[i];
+        return CGPointMake(r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2);
+    }
+    bool toolsBlock(int type, int paint) const { return BuildTools::block().type == type && BuildTools::block().paint == paint; }
     static bool listOpen() { return ModMenuScreen::serial() == PrefabMenu::SERIAL; }
     // Out or In is down: it steps at once, and again while it is held.
     bool grows(int to) {
@@ -189,8 +203,10 @@ void keys_checks() {
     check(placed && gone && again && unlocked && byUse && !pasting() && active() && s.blocks() == 13,
           "Enter and E lock and place, Z undoes, 5 unlocks, 6 goes back to the box", s.state());
 
+    key(SDL_SCANCODE_G);
     s.hud->blocktype = TYPE_GLASS;
     s.hud->block_paintcolor = 0;
+    key(SDL_SCANCODE_G);
     s.aim(s.X - 2, s.Y);
     tool(REPLACE);
     const bool asked = replacing();
@@ -231,10 +247,43 @@ void keys_checks() {
     check(list && held && row > 0 && asks && first && !Stage::listOpen() && active() && !eden_hud_in_menu() && s.whole() && s.blocks() == 13,
           "Prefabs opens the list, the tools' keys wait, a name is typed, Escape goes back a step at a time", s.d);
 
-    const int slot = Hotbar::get().selected();
-    for (SDL_Scancode sc : {SDL_SCANCODE_Q, SDL_SCANCODE_C, SDL_SCANCODE_F, SDL_SCANCODE_7}) { key(sc); tick(6); }
+    const int slot = Hotbar::get().selected(), hand = s.hud->blocktype, paint = s.hud->block_paintcolor, colour = s.hud->paintColor;
+    s.aim(s.X - 2, s.Y);
     click(SDL_BUTTON_MIDDLE, 2);
+    const bool stone = s.toolsBlock(TYPE_STONE, 0);
+    s.aim(s.X + 2, s.Y + 2);
+    click(SDL_BUTTON_MIDDLE, 2);
+    check(stone && s.toolsBlock(TYPE_BRICK, 0) && s.whole() && s.hud->blocktype == hand && active(),
+          "a middle click makes the block looked at the tools' own, and nothing else", s.state());
+
+    key(SDL_SCANCODE_Q); tick(6);
+    const bool blocks = picking() && s.hud->mode == MODE_PICK_BLOCK;
+    key(SDL_SCANCODE_7);   // no hotbar there
+    CGPoint cell = s.pickerCell(TYPE_WOOD);
+    ui_tap(cell.x, cell.y); tick(6);
+    const bool took = active() && s.toolsBlock(TYPE_WOOD, 0);
+    key(SDL_SCANCODE_C); tick(6);
+    const bool colours = picking() && s.hud->mode == MODE_PICK_COLOR;
+    key(SDL_SCANCODE_Q); tick(6);
+    const bool switched = s.hud->mode == MODE_PICK_BLOCK;
+    key(SDL_SCANCODE_Q); tick(6);
+    const bool closed = active() && s.toolsBlock(TYPE_WOOD, 0);
+    key(SDL_SCANCODE_C); tick(6);
+    cell = s.pickerColour(11);
+    ui_tap(cell.x, cell.y); tick(6);
+    std::snprintf(s.d, sizeof s.d, "blocks %d, took %d, colours %d, switched %d, closed %d, block %d/%d, mode %d", blocks, took, colours, switched, closed,
+                  BuildTools::block().type, BuildTools::block().paint, s.hud->mode);
+    check(blocks && took && colours && switched && closed && active() && s.toolsBlock(TYPE_WOOD, 12) && s.whole(),
+          "Q and C open the pickers for the tools; a click or the same key comes back to the box", s.d);
+    key(SDL_SCANCODE_Q); tick(6);
+    key(SDL_SCANCODE_ESCAPE); tick(20);
+    const bool over = eden_hud_in_menu() && s.hud->mode == MODE_SELECT;
+    key(SDL_SCANCODE_ESCAPE); tick(20);
+    check(over && !eden_hud_in_menu() && active() && s.whole(), "Escape over the picker pauses, with Select mode under it", s.state());
+
+    for (SDL_Scancode sc : {SDL_SCANCODE_F, SDL_SCANCODE_7}) { key(sc); tick(6); }
     eden_hotbar_scroll(1);
+    check(s.hud->blocktype == hand && s.hud->block_paintcolor == paint && s.hud->paintColor == colour, "the hand is as it was", s.state());
     check(active() && Hotbar::get().selected() == slot && s.whole(), "the keys of the tools and the hotbar do nothing in it", s.state());
 
     key(SDL_SCANCODE_ESCAPE);
@@ -251,6 +300,24 @@ void keys_checks() {
     const Region::Box b = box();
     check(corners() == 1 && b.x == (int)s.pl->pos.x && b.z == (int)s.pl->pos.z && std::fabs(b.y - (s.pl->pos.y - s.pl->boxheight / 2)) < 1.05f,
           "E starts a new box in the cell the player stands in", s.state());
+    key(SDL_SCANCODE_P);
+    const bool polygon = outlining();
+    s.aim(s.X - 2, s.Y);
+    click(SDL_BUTTON_LEFT, 4);
+    s.aim(s.X + 2, s.Y + 2);
+    click(SDL_BUTTON_LEFT, 4);
+    key(SDL_SCANCODE_E);
+    const bool three = points() == 3;
+    key(SDL_SCANCODE_Z);
+    const bool two = points() == 2;
+    key(SDL_SCANCODE_Y);
+    key(SDL_SCANCODE_RETURN);
+    const Region::Box shape = box();
+    check(polygon && three && two && !outlining() && corners() == 2 && shape.nx == 5 && shape.nz > 1 && s.blocks() == 13,
+          "P, two clicks and E make points, Z and Y take one back and return it, Enter closes the polygon", s.state());
+    key(SDL_SCANCODE_P);
+    key(SDL_SCANCODE_1);
+    check(!outlining() && active() && corners() == 2, "1 cancels it", s.state());
     key(SDL_SCANCODE_G);
     const bool back = s.hud->mode == MODE_BUILD;
     key(SDL_SCANCODE_1);
@@ -267,9 +334,23 @@ void touch_checks(const std::function<void(Uint32 type, float x, float yUp)>& fi
     const auto tap = [&](int action) { tapAt(middle(buttonRect(action))); };
     const CGPoint centre = CGPointMake(SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
     const CGRect way = RectFromButton(s.hud->rtools);
+    char d[200];
+
+    set_setting_by_key("small_blocks", 1);
+    s.hud->placeSizeButton();
+    const CGPoint size = middle(RectFromButton(s.hud->rsize));
+    int seen[3];
+    for (int& n : seen) { tapAt(size); n = s.hud->buildDiv; }
+    std::snprintf(d, sizeof d, "%d %d %d, 50 under the flag: %d", seen[0], seen[1], seen[2], s.hud->rsize.origin.y == s.hud->rtools.origin.y - 50);
+    check(seen[0] == 2 && seen[1] == 4 && seen[2] == 1 && s.hud->rsize.origin.y == s.hud->rtools.origin.y - 50,
+          "the size button under the flag goes 1/2, 1/4, whole", d);
+    const int before = s.hud->mode;
+    set_setting_by_key("small_blocks", 0);
+    tapAt(size);
+    check(s.hud->buildDiv == 1 && !s.hud->sizeButtonShown() && s.hud->mode == before, "with Small blocks off it is not there", s.state());
 
     tapAt(middle(way));
-    check(active(), "the cube under the gear opens Select mode", s.state());
+    check(active(), "the flag under the gear opens Select mode", s.state());
     s.aim(s.X - 2, s.Y);
     tapAt(centre);
     const bool one = corners() == 1;
@@ -352,6 +433,35 @@ void touch_checks(const std::function<void(Uint32 type, float x, float yUp)>& fi
         tap(action);
     };
     s.aim(s.X, s.Y + 1);
+    const int hand = s.hud->blocktype, paint = s.hud->block_paintcolor, colour = s.hud->paintColor;
+    tap(BLOCK);
+    const bool opens = picking() && s.hud->mode == MODE_PICK_BLOCK;
+    tapAt(s.pickerCell(TYPE_WOOD));
+    const bool took = active() && s.toolsBlock(TYPE_WOOD, 0) && s.whole();
+    tap(BLOCK);
+    tapAt(middle(RectFromButton(s.hud->rpaint)));
+    const bool colours = picking() && s.hud->mode == MODE_PICK_COLOR;
+    tapAt(s.pickerColour(11));
+    const bool coloured = active() && s.toolsBlock(TYPE_WOOD, 12);
+    tap(BLOCK);
+    tap(BLOCK);
+    const bool shuts = active();
+    tap(BLOCK);
+    tapAt(middle(RectFromButton(s.hud->rbuild)));
+    const bool build = active();
+    bool stayed = true;
+    tap(BLOCK);
+    for (const ::Button* b : {&s.hud->rburn, &s.hud->rmine}) { tapAt(middle(RectFromButton(*b))); stayed = stayed && picking(); }
+    tapAt(middle(RectFromButton(s.hud->rmenu))); tick(20);
+    const bool pause = eden_hud_in_menu() && s.hud->mode == MODE_SELECT;
+    tapAt(middle(RectFromButton(s.hud->rmenu))); tick(20);
+    tap(BLOCK);
+    s.pl->dead = true; tick(1);
+    const bool dead = !picking();
+    s.pl->dead = false; tick(3);
+    std::snprintf(s.d, sizeof s.d, "opens %d, took %d, colours %d %d, shuts %d %d, stayed %d, pause %d, dead %d", opens, took, colours, coloured, shuts, build, stayed, pause, dead);
+    check(opens && took && colours && coloured && shuts && build && stayed && pause && dead && active() && s.whole() && s.blocks() == 13,
+          "the block under the flag: pick a block and a colour, close it again; pause and death shut it", s.d);
     tool(STACK);
     places("the stack");
     const bool stacked = stacking() && !locked();
@@ -361,9 +471,12 @@ void touch_checks(const std::function<void(Uint32 type, float x, float yUp)>& fi
     places("Replace");
     const bool replace = replacing();
     tap(DONE);
-    s.hud->blocktype = TYPE_GLASS;
-    s.hud->block_paintcolor = 0;
+    check(s.hud->blocktype == hand && s.hud->block_paintcolor == paint && s.hud->paintColor == colour, "the hand is as it was", s.state());
+    tap(BLOCK);
+    tapAt(s.pickerCell(TYPE_GLASS));
     tool(FILL);
+    places("the Fill step");
+    tap(PLACE);
     const bool filled = s.ter->getLand(s.X + 1, s.Z, s.Y) == TYPE_GLASS;
     tap(UNDO);
     check(stacked && replace && filled && s.whole() && s.blocks() == 13 && active(), "Stack and Replace open and close, Fill and Undo", s.state());
@@ -387,6 +500,34 @@ void touch_checks(const std::function<void(Uint32 type, float x, float yUp)>& fi
         places("More");
         tap(MORE);
     }
+
+    tap(POLYGON);
+    const bool polygon = outlining();
+    places("the polygon");
+    s.aim(s.X - 2, s.Y);
+    tapAt(centre);
+    s.aim(s.X + 2, s.Y + 2);
+    tapAt(centre);
+    tap(HERE);
+    const int three = points();
+    tap(UNDO);
+    const int two = points();
+    tap(REDO);
+    places("three points");
+    s.aim(s.X - 2, s.Y);
+    tapAt(centre);
+    const Region::Box shape = box();
+    std::snprintf(s.d, sizeof s.d, "opens %d, %d points, %d, %d after closing, box %dx%dx%d", polygon, three, two, points(), shape.nx, shape.nz, shape.ny);
+    check(polygon && three == 3 && two == 2 && !outlining() && corners() == 2 && shape.nx == 5 && shape.nz > 1 && s.blocks() == 13,
+          "Polygon: taps and Point here, Undo and Redo, a tap on the first point closes it", s.d);
+    tap(POLYGON);
+    tap(DONE);
+    const bool cancelled = !outlining() && active();
+    s.aim(s.X - 2, s.Y);
+    tapAt(centre);
+    s.aim(s.X + 2, s.Y + 2);
+    tapAt(centre);
+    check(cancelled && s.whole(), "Cancel goes back, and two taps are a box again", s.state());
 
     bool stays = true;
     for (const ::Button* b : {&s.hud->rburn, &s.hud->rmine, &s.hud->rbuild, &s.hud->rpaint}) { tapAt(middle(RectFromButton(*b))); stays = stays && active(); }
@@ -459,7 +600,7 @@ void pad_checks(SDL_Joystick* vj) {
     check(all && !wholeBox(), "D-pad Up is Move box, not the camera", s.state());
 
     const auto walk = [&](int action) {   // the highlight to it, turning to the toolbar's other page if it is there
-        if (action != UNDO && action != REDO && numberOf(action) < 0) {
+        if (action != UNDO && action != REDO && action != BLOCK && action != POLYGON && numberOf(action) < 0) {
             for (int i = 0; i < 16 && focused() != MORE; ++i) press(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
             press(SDL_GAMEPAD_BUTTON_NORTH);
         }
@@ -468,16 +609,16 @@ void pad_checks(SDL_Joystick* vj) {
     std::vector<int> bar;
     for (int a = 0; a < ACTIONS; ++a) if (numberOf(a) >= 0) bar.push_back(a);
     std::sort(bar.begin(), bar.end(), [](int a, int b) { return numberOf(a) < numberOf(b); });
-    bar.push_back(UNDO); bar.push_back(REDO);
+    bar.push_back(UNDO); bar.push_back(REDO); bar.push_back(BLOCK); bar.push_back(POLYGON);
     std::string stops;
     for (size_t i = 0; i < bar.size(); ++i) { stops += std::to_string(focused()) + " "; press(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER); }
     const bool round = focused() == COPY;
     press(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
-    const bool left = focused() == REDO;
+    const bool left = focused() == POLYGON;
     press(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
     std::string want;
     for (int a : bar) want += std::to_string(a) + " ";
-    check(stops == want && round && left, "LB and RB go round the toolbar, Undo and Redo", stops.c_str());
+    check(stops == want && round && left, "LB and RB go round the toolbar, Undo, Redo, the block and Polygon", stops.c_str());
     press(SDL_GAMEPAD_BUTTON_NORTH);
     const bool copied = pasting() && !locked() && focused() == TURN;
     s.aim(s.X, s.Y + 1);
@@ -523,8 +664,44 @@ void pad_checks(SDL_Joystick* vj) {
     std::snprintf(s.d, sizeof s.d, "list %d, first %d, asks %d, step %d, open %d", list, first, asks, step, Stage::listOpen());
     check(list && asks && step && !Stage::listOpen() && active() && s.whole() && s.blocks() == 13, "Y on Prefabs opens the list; A presses in it, B goes back a step at a time", s.d);
 
+    const int hand = s.hud->blocktype;
+    walk(BLOCK);
+    press(SDL_GAMEPAD_BUTTON_NORTH);
+    const bool opens = picking() && s.hud->mode == MODE_PICK_BLOCK;
+    press(SDL_GAMEPAD_BUTTON_EAST);
+    const bool shuts = active() && s.whole();
+    press(SDL_GAMEPAD_BUTTON_NORTH);
+    press(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    const bool colours = picking() && s.hud->mode == MODE_PICK_COLOR;
+    press(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    press(SDL_GAMEPAD_BUTTON_WEST);   // no "Put in slot" for the tools
+    const Block was = BuildTools::block();
+    press(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    press(SDL_GAMEPAD_BUTTON_SOUTH);
+    const Block now = BuildTools::block();
+    std::snprintf(s.d, sizeof s.d, "opens %d, shuts %d, colours %d, block %d then %d, hand %d then %d, mode %d", opens, shuts, colours, was.type, now.type, hand,
+                  s.hud->blocktype, s.hud->mode);
+    check(opens && shuts && colours && active() && now.type != was.type && s.hud->blocktype == hand && s.whole(),
+          "Y on the block opens its picker; B closes it, RB turns to colours, A picks", s.d);
     press(SDL_GAMEPAD_BUTTON_WEST);
     check(corners() == 1 && box().x == (int)s.pl->pos.x && box().z == (int)s.pl->pos.z, "X is Corner here", s.state());
+    walk(POLYGON);
+    press(SDL_GAMEPAD_BUTTON_NORTH);
+    const bool polygon = outlining() && focused() == PLACE;
+    s.aim(s.X - 2, s.Y);
+    pull(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    s.aim(s.X + 2, s.Y + 2);
+    pull(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    press(SDL_GAMEPAD_BUTTON_WEST);
+    press(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+    const int two = points();
+    press(SDL_GAMEPAD_BUTTON_WEST);
+    const int three = points();
+    press(SDL_GAMEPAD_BUTTON_NORTH);
+    const Region::Box shape = box();
+    std::snprintf(s.d, sizeof s.d, "opens %d, %d then %d points, box %dx%dx%d", polygon, two, three, shape.nx, shape.nz, shape.ny);
+    check(polygon && two == 2 && three == 3 && !outlining() && corners() == 2 && shape.nx == 5 && shape.nz > 1,
+          "Y on Polygon, a trigger or X for a point, R3 takes one back, Y closes it", s.d);
     walk(DONE);
     const bool onDone = focused() == DONE;
     press(SDL_GAMEPAD_BUTTON_NORTH);

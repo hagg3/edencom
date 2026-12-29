@@ -51,6 +51,13 @@
 // K.6-4b leg 30: h:setpos refuses a solid or unloaded cell (false, why) and raises for a non-finite coordinate; into open air
 // it is exact and at rest; h:setvel raises for a NaN/inf (--lua-mutate=nonfinite must FAIL), clamps to 16 blocks/s, moves
 // the creature a bounded distance over 30 frames with the AI held off, and the AI resumes once it settles.
+// MX.3a leg 31: eden.hud: each cap raises with its path; a timer row counts game time by itself and a countdown fires `timer`
+// once; hud:set is all or nothing; two panels and six rows are drawn, in pack order, in at most 3 draws, hidden under a
+// picker, Select mode, a hidden HUD and the pause menu; a replaced or closed handle answers false.
+// MX.3b leg 32: h:label / h:usable / h:colour and their caps; h:walkto arrives, steps up a block, gives up at a wall, h:stop
+// is silent; `gone` says why with a handle still good as a table key; what a state hung on a creature goes with it;
+// eden.player().input. (The Use button and key on a creature: --gamepad-selftest.)
+// MX.2 leg 33: clips (eden.copy / prefab / selection, clip:*); --lua-mutate=clipmem (their bytes are free) must FAIL it.
 // --lua-mutate=hook (count hook off: leg 7's paused loop must FAIL; the endless legs are skipped) and
 // --lua-mutate=sandbox (base escapes left in: leg 2 must FAIL; leg 12's __gc cases are skipped, they would hang).
 #include <algorithm>
@@ -59,6 +66,9 @@
 #include "harness.h"
 #include "eden_fs.h"
 #include "../../../Classes/BlockRegistry.h"
+#include "../../../Classes/BuildTools.h"
+#include "../../../Classes/Prefab.h"
+#include "../../../Classes/RegionUndo.h"
 #include "../../../Classes/Console.h"
 #include "../../../Classes/ContentPack.h"
 #include "../../../Classes/EdenWorldStore.h"
@@ -72,6 +82,7 @@
 #include "../../../Classes/Menu.h"
 #include "../../../Classes/ModsMenu.h"
 #include "../../../Classes/Model.h"
+#include "../seam/ActiveInput.h"
 #include "../../../Classes/Globals.h"
 
 extern "C" int eden_ui_focus_key(int key);
@@ -489,12 +500,23 @@ std::string verPack(const char* v) { return std::string("eden.command(\"ver\", \
 
 }  // namespace
 
+// Leg 33's prefab: 2 wide, 2 deep, 3 high, brick painted `paint`, its lowest corner a ramp.
+std::string prefabFile(int paint) {
+    Region::Clip k;
+    k.size(2, 2, 3);
+    std::fill(k.types.begin(), k.types.end(), (uint8_t)TYPE_BRICK);
+    std::fill(k.paints.begin(), k.paints.end(), (uint8_t)paint);
+    k.types[0] = TYPE_STONE_RAMP1;
+    const std::vector<uint8_t> v = Prefab::pack(Prefab::encode(k, Prefab::Origin()));
+    return std::string(v.begin(), v.end());
+}
+
 int run_lua_selftest() {
     g_selftestTag = "eden-lua";
     char d[2048];
     const std::string docs = eden_platform_documents_root();
     const std::string packs = docs + "/Packs";
-    if (!mutation_known("eden-lua", "--lua-mutate", g_opt.luaMutate, {"hook", "sandbox", "loadearly", "caperror", "usefilter", "signnocache", "storenotdirty", "leaveaftersave", "toastflood", "dialognoqueue", "dialognoclamp", "nogen", "nonfinite", "lookbuild", "noreport"})) return 2;
+    if (!mutation_known("eden-lua", "--lua-mutate", g_opt.luaMutate, {"hook", "sandbox", "loadearly", "caperror", "usefilter", "signnocache", "storenotdirty", "leaveaftersave", "toastflood", "dialognoqueue", "dialognoclamp", "nogen", "nonfinite", "lookbuild", "noreport", "clipmem"})) return 2;
     const bool mutHook = g_opt.luaMutate == "hook", mutSandbox = g_opt.luaMutate == "sandbox";
     ModScript::testLoadEarly = g_opt.luaMutate == "loadearly";
     ModScript::testCapError = g_opt.luaMutate == "caperror";
@@ -507,6 +529,7 @@ int run_lua_selftest() {
     ModScript::testNonFinite = g_opt.luaMutate == "nonfinite";
     ModScript::testLookBuild = g_opt.luaMutate == "lookbuild";
     ModScript::testNoReport = g_opt.luaMutate == "noreport";
+    ModScript::testClipMem = g_opt.luaMutate == "clipmem";
     GLDialog::testNoClamp = g_opt.luaMutate == "dialognoclamp";
     ModScript::testNoHook = mutHook;
     SignTool::testNoCache = g_opt.luaMutate == "signnocache";
@@ -574,6 +597,13 @@ int run_lua_selftest() {
                            "{\"id\": \"t1\", \"type\": \"slider\", \"label\": \"Top 1\", \"min\": 0, \"max\": 1, \"step\": 0.4, \"default\": 0},"
                            "{\"id\": \"t3\", \"type\": \"slider\", \"label\": \"Top 3\", \"min\": 0, \"max\": 1, \"step\": 0.3, \"default\": 0}]}\n") &&
                  writeFile(packs + "/aw_set/a.lua", kSet) &&
+                 writeFile(packs + "/az_clip/pack.json", "{\"format\": 1, \"id\": \"az_clip\", \"scripts\": [\"a.lua\"]}\n") &&
+                 writeFile(packs + "/az_clip/a.lua", "eden.command('clip', '', function(s) print(load(s)()) end)\n") &&
+                 writeFile(packs + "/az_clip/prefabs/tower.epfab", prefabFile(3)) &&
+                 writeFile(packs + "/az_clip/prefabs/broken.epfab", prefabFile(3).substr(0, 40)) &&
+                 writeFile(packs + "/az_clip/prefabs/Bad Name.epfab", prefabFile(3)) &&
+                 writeFile(packs + "/az_clip/prefabs/huge.epfab", std::string(300 * 1024, 'x')) &&
+                 writeFile(packs + "/az_clip/prefabs/notes.txt", "not a prefab") &&
                  eden_fs_make_dirs(packs + "/.settings") &&
                  writeFile(packs + "/.settings/aw_set.json",
                            "{\"format\": 1, \"values\": {\"speed\": 2, \"glow\": false, \"mode\": \"Full\", \"sign\": \"far too long\", \"broken\": 2.5, \"gone\": 1}}\n");
@@ -672,9 +702,9 @@ return table.concat(r, ","))");
         lua("return eden.cmd(\"time 0.5\")");
         const float script = clock;
         CmdScript::timeHook = hook;
-        const std::string snd = lua("return pcall(eden.sound, 80)"), col = lua("return pcall(eden.paint, " + n3(x, Y, z) + ", 55)");
-        std::snprintf(d, sizeof(d), "eden.time %.2f, eden.cmd %.2f; sound 80 %s; colour 55 %s", own, script, snd.c_str(), col.c_str());
-        check(own == 0.5f && script == 0.75f && snd == "false\tNo such sound: 80" && col == "false\tColour must be 0-54: 55",
+        const std::string snd = lua("return pcall(eden.sound, 81)"), col = lua("return pcall(eden.paint, " + n3(x, Y, z) + ", 55)");
+        std::snprintf(d, sizeof(d), "eden.time %.2f, eden.cmd %.2f; sound 81 %s; colour 55 %s", own, script, snd.c_str(), col.c_str());
+        check(own == 0.5f && script == 0.75f && snd == "false\tNo such sound: 81" && col == "false\tColour must be 0-54: 55",
               "eden.time and eden.sound use Emod's own numbers, eden.cmd a script's", d);
         // CS2.2: `$` is an expression in eden.cmd and plain text in a wrapper.
         const std::string ca = lua("return eden.cmd(\"let c 2+3; say costs $c\")");
@@ -722,6 +752,22 @@ return table.concat(r, ","))");
         std::snprintf(d, sizeof(d), "got  %s\nwant %s", got.c_str(), want.c_str());
         check(got == want, "the player's build/paint/mine/burn reach the handlers once each, in order; script edits do not", d);
 
+        // MB.16: a size-1 paint of small blocks is a paint event with the colour painted; the repaint is none
+        {
+            std::string why;
+            World::getWorld->terrain->setCell(x, z, Y + 2, 2, 0, 0, 0, TYPE_STONE, 0, &why);
+            mod("probe", {"log"});
+            MpWorld::intentPaint(x, z, Y + 2, 7);
+            MpWorld::intentPaint(x, z, Y + 2, 7);
+            tick(2);
+            const std::string small = mod("probe", {"log"});
+            const std::string head = "log paint " + std::to_string(x) + " " + std::to_string(Y + 2) + " " + std::to_string(z) + " 7 ";
+            std::snprintf(d, sizeof(d), "got %s (%s)", small.c_str(), why.c_str());
+            check(small.compare(0, head.size(), head) == 0 && small.find('|') == std::string::npos,
+                  "a size-1 paint of small blocks reaches the paint handlers once", d);
+            World::getWorld->terrain->updateChunks(x, z, Y + 2, TYPE_NONE);
+        }
+
         // K.6-1a: a fire tap fires `use` (how = "fire") on any non-air block; `burn` still only on a flammable one, after `use`
         mod("probe", {"log"});
         hud->blocktype = TYPE_STONE;
@@ -765,7 +811,7 @@ return table.concat(r, ","))");
                   "Use on a usable mod block fires `use` once with how=\"tap\" and changes no cell; stone has no such trait", d);
         }
         const std::string ver = lua("return eden.version");
-        check(ver == "2", "eden.version == 2 (K.6-6)", ver.c_str());
+        check(ver == "3", "eden.version == 3 (MX.3a)", ver.c_str());
     }
 
     // ---- 5. eden.wait
@@ -2075,6 +2121,405 @@ return table.concat(r, ","))");
         tick(3);
     }
 
+    // ---- 31. MX.3a: eden.hud
+    {
+        Hud* hud = World::getWorld->hud;
+        const int keepMode = hud->mode;
+        hud->mode = MODE_BUILD;
+        auto panels = [](ModScript::HudPanel** out) { ModScript::HudPanel* p[2]; const int n = ModScript::hudPanels(p); if (out) *out = n ? p[0] : NULL; return n; };
+        auto bad = [](const std::string& spec, const char* why) {
+            const std::string r = lua("return pcall(eden.hud, " + spec + ")");
+            return r.find(why) != std::string::npos ? std::string() : "[" + spec.substr(0, 40) + " -> " + r + "]";
+        };
+        const std::string row = "{type='text', id='a', label='A'}";
+        std::string wrong;
+        wrong += bad("{}", "eden.hud: rows is required");
+        wrong += bad("{rows={}}", "1 to 4 rows");
+        wrong += bad("{rows={" + row + "," + row + "," + row + "," + row + "," + row + "}}", "1 to 4 rows");
+        wrong += bad("{rows={" + row + "," + row + "}}", "rows[2].id: 'a' is used twice");
+        wrong += bad("{rows={{type='text', id='a', label=string.rep('x', 17)}}}", "rows[1].label is longer than 16 bytes");
+        wrong += bad("{rows={{type='text', id='a', label='A', value=string.rep('x', 25)}}}", "rows[1].value is longer than 24 bytes");
+        wrong += bad("{rows={{type='bar', id='a', label='A', value=1.5}}}", "rows[1].value must be 0..1");
+        wrong += bad("{rows={{type='timer', id='a', label='A', value=-1}}}", "0..359999 seconds");
+        wrong += bad("{rows={{type='timer', id='a', label='A', run=2}}}", "rows[1].run must be 1");
+        wrong += bad("{rows={{type='text', id='a', label='A', run=1}}}", "rows[1].run: unknown key (type 'text')");
+        wrong += bad("{rows={{type='dial', id='a', label='A'}}}", "unknown row type 'dial'");
+        wrong += bad("{rows={{type='text', label='A'}}}", "rows[1].id is required");
+        wrong += bad("{x=1, rows={" + row + "}}", "x: unknown key");
+        std::snprintf(d, sizeof(d), "%s", wrong.c_str());
+        check(wrong.empty() && panels(NULL) == 0, "eden.hud: each cap and unknown key raises with its path, and no panel is made", d);
+        tick(2);
+        const long none = hud->modHud.draws;
+
+        lua("T = ''; eden.on('timer', function(id, row) T = T .. id .. ':' .. row .. ';' end)");
+        lua("H = eden.hud{id='race', rows={"
+            "{type='text', id='lap', label='Lap', value='1/3', icon='flag'},"
+            "{type='bar', id='boost', label='Boost', value=0.6},"
+            "{type='timer', id='up', label='Time', run=1},"
+            "{type='timer', id='down', label='Left', value=0.5, run=-1, icon='clock'}}}");
+        tick(15);
+        ModScript::HudPanel* s = NULL;
+        const int n1 = panels(&s);
+        const double upEarly = s ? s->rows[2].num : -1, downEarly = s ? s->rows[3].num : -1;
+        const std::string early = lua("return T");
+        tick(30);
+        const int n2 = panels(&s);
+        const std::string late = lua("return T");
+        const double up = s ? s->rows[2].num : -1, down = s ? s->rows[3].num : -1;
+        const int downRun = s ? s->rows[3].run : 9;
+        std::snprintf(d, sizeof(d), "panels %d/%d; up %.3f then %.3f; down %.3f then %.3f run %d; events '%s' then '%s'",
+                      n1, n2, upEarly, up, downEarly, down, downRun, early.c_str(), late.c_str());
+        check(n1 == 1 && n2 == 1 && upEarly > 0.2 && upEarly < 0.3 && up > 0.7 && up < 0.8 && downEarly > 0.2 && downEarly < 0.3 &&
+                  down == 0 && downRun == 0 && early.empty() && late == "race:down;",
+              "a timer row counts game time by itself; a countdown that reaches 0 stops and fires `timer` once", d);
+        std::snprintf(d, sizeof(d), "panels %d rows %d draws %ld (no panel %ld)", hud->modHud.panels, hud->modHud.rows, hud->modHud.draws, none);
+        check(hud->modHud.panels == 1 && hud->modHud.rows == 4 && hud->modHud.draws >= 2 && hud->modHud.draws <= 3 && none == 0,
+              "the panel draws in at most 3 draws; with no panel there are none", d);
+
+        const std::string set = lua("return H:set('lap', {value=2, label='Laps'}), H:set('boost', {value=1})");
+        const std::string half = lua("return pcall(H.set, H, 'boost', {value=0, icon='flag', nope=1})");
+        const std::string noRow = lua("return pcall(H.set, H, 'nobody', {value='x'})");
+        panels(&s);
+        std::snprintf(d, sizeof(d), "%s; %s; %s; lap '%s' '%s' boost %.2f", set.c_str(), half.c_str(), noRow.c_str(),
+                      s ? s->rows[0].label.c_str() : "", s ? s->rows[0].text.c_str() : "", s ? s->rows[1].num : -1);
+        check(set == "true\ttrue" && half.find("nope: unknown key") != std::string::npos && noRow.find("no row with that id") != std::string::npos &&
+                  s && s->rows[0].text == "2" && s->rows[0].label == "Laps" && s->rows[1].num == 1.0,
+              "hud:set changes a row, all of it or none", d);
+
+        // pack order, at most 2 panels and 6 rows
+        const std::string four = "eden.hud{rows={{type='text',id='a',label='A'},{type='text',id='b',label='B'},"
+                                 "{type='text',id='c',label='C'},{type='text',id='d',label='D'}}}";
+        const bool made = ModScript::testRunAs("hud_two", "H2 = " + four) && ModScript::testRunAs("hud_three", four);
+        tick(2);
+        ModScript::HudPanel* two[2] = {NULL, NULL};
+        const int shown = ModScript::hudPanels(two);
+        std::snprintf(d, sizeof(d), "made %d, shown %d; drawn %d panels %d rows; first '%s'", made, shown, hud->modHud.panels,
+                      hud->modHud.rows, shown ? two[0]->id.c_str() : "");
+        check(made && shown == 2 && two[0]->id == "race" && hud->modHud.panels == 2 && hud->modHud.rows == 6 &&
+                  hud->modHud.rect[0].origin.x + hud->modHud.rect[0].size.width <= hud->modHud.rect[1].origin.x,
+              "three packs' panels: two are drawn, side by side in pack order, six rows in all", d);
+
+        std::string where;
+        auto hidden = [&](const char* what) { tick(2); if (hud->modHud.panels) where += std::string(what) + " "; };
+        hud->mode = MODE_PICK_BLOCK; hidden("picker");
+        hud->mode = MODE_SELECT; hidden("select");
+        hud->mode = MODE_BUILD;
+        hud->hideui = true; hidden("hideui"); hud->hideui = false;
+        hud->inmenu = true; hidden("pause"); hud->inmenu = false;
+        tick(30);   // the pause panel fades out first
+        const std::string hide = lua("return H:show(false)");
+        tick(2);
+        const int afterHide = hud->modHud.rows;
+        const std::string show = lua("return H:show()");
+        tick(2);
+        std::snprintf(d, sizeof(d), "drawn under: %s; hide %s -> %d rows; show %s -> %d rows", where.c_str(), hide.c_str(), afterHide, show.c_str(), hud->modHud.rows);
+        check(where.empty() && hide == "true" && afterHide == 6 && show == "true" && hud->modHud.rows == 6 && hud->modHud.panels == 2,
+              "no panel under a picker, Select mode, a hidden HUD or the pause menu; show(false) drops one, show() brings it back", d);
+
+        const std::string replaced = lua("local old = H; H = eden.hud{rows={{type='text',id='z',label='Z'}}}; return old:set('lap', {value='x'}), old:show(), old:close()");
+        const std::string closed = lua("return H:close(), H:close()");
+        tick(2);
+        panels(&s);
+        const int left = panels(NULL);
+        ModScript::testRunAs("hud_two", "H = 1");   // (a second state of that name; its panel stays the first's)
+        std::snprintf(d, sizeof(d), "replaced %s; closed %s; %d left", replaced.c_str(), closed.c_str(), left);
+        check(replaced == "false\tfalse\tfalse" && closed == "true\tfalse" && left == 2 && s && s->rows.size() == 4,
+              "a second eden.hud replaces the pack's panel; a closed or replaced handle answers false", d);
+        hud->mode = keepMode;
+    }
+
+    // ---- 32. MX.3b: creatures as characters
+    {
+        char dd[1600];
+        const bool keepCreatures = CREATURES_ON;
+        CREATURES_ON = true;
+        const PlayerState here = player_state();
+        const int X = (int)here.x + 3, Y = (int)here.y + 12, Z = (int)here.z + 3;   // a floor of its own, in the air
+        auto at = [](float x, float y, float z) { char b[96]; std::snprintf(b, sizeof b, "%.2f, %.2f, %.2f", x, y, z); return std::string(b); };
+        lua("eden.fill(" + n3(X - 1, Y, Z - 2) + ", " + n3(X + 10, Y, Z + 2) + ", 'stone') "
+            "eden.fill(" + n3(X - 1, Y + 1, Z - 2) + ", " + n3(X + 10, Y + 4, Z + 2) + ", 'air')");
+        const std::string home = at(X + 0.5f, Y + 1.6f, Z + 0.5f);
+        lua("seen, why, done = {}, {}, {} "
+            "eden.on('gone', function(h, w) if seen[h] then why[#why + 1] = seen[h] .. ' ' .. w .. ' ' .. tostring(h:valid()) end end) "
+            "eden.on('arrived', function(h, ok) done[#done + 1] = tostring(h == C) .. ' ' .. tostring(ok) end)");
+        auto slotOf = [](const std::string& t) { const size_t h = t.rfind('#'); return h == std::string::npos ? -1 : std::atoi(t.c_str() + h + 1); };
+        const std::string c0 = lua("C = eden.spawn('green', " + n3(X, Y + 1, Z) + "); return tostring(C)");
+        const int S = slotOf(c0);
+        tick(60);   // let it land
+
+        // a. label, usable, colour: the caps raise, the values are what was set, nil removes
+        const std::string a = lua(
+            "local r = {tostring(C:label(string.rep('a', 24))), tostring(pcall(C.label, C, string.rep('a', 25))), tostring(C:label('Bob')), "
+            "tostring(C:usable('Talk')), tostring(pcall(C.usable, C, 'thirteenbytes')), tostring(C:colour()), tostring(C:colour(7)), "
+            "tostring(C:colour()), tostring(pcall(C.colour, C, 55)), tostring(pcall(C.colour, C, -1))} return table.concat(r, ' ')");
+        const char* lb = CreatureLabel(S);
+        const char* vb = CreatureUseVerb(S);
+        std::snprintf(dd, sizeof dd, "'%s' '%s' label '%s' verb '%s' count %d", c0.c_str(), a.c_str(), lb ? lb : "", vb ? vb : "", CreatureLabelCount());
+        check(a == "true false true true false 0 true 7 false false" && lb && std::string(lb) == "Bob" && vb && std::string(vb) == "Talk" &&
+                  CreatureLabelCount() == 1,
+              "h:label (24 bytes), h:usable (12 bytes) and h:colour set what they say; anything longer or a colour outside 0..54 raises", dd);
+        lua("C:label(nil) C:usable()");
+        check(!CreatureLabel(S) && !CreatureUseVerb(S) && CreatureLabelCount() == 0, "h:label(nil) and h:usable() remove them", "");
+
+        // b. walkto on open floor arrives (the AI held off); h:stop ends a walk with no event
+        const std::string to = at(X + 6.5f, Y + 1.6f, Z + 0.5f);
+        const std::string b0 = lua("done = {} C:setpos(" + home + ") return tostring(C:walkto(" + to + "))");
+        const bool walked = tick_until([S] { return !CreatureWalking(S); }, 900, "the walk ends");
+        tick(2);
+        Vector p = MakeVector(0, 0, 0);
+        CreatureRead(S, NULL, &p);
+        const std::string b = lua("return table.concat(done, '|')");
+        std::snprintf(dd, sizeof dd, "%s ended %d at %.2f,%.2f,%.2f (to %s): '%s'", b0.c_str(), walked, p.x, p.y, p.z, to.c_str(), b.c_str());
+        check(b0 == "true" && walked && std::fabs(p.x - (X + 6.5f)) < 0.7f && std::fabs(p.z - (Z + 0.5f)) < 0.7f && b == "true true",
+              "h:walkto walks there on open floor and `arrived` fires once with the same handle and true", dd);
+        const std::string s = lua("done = {} C:walkto(" + home + ") eden.wait(0.5) local r = C:stop() local x0 = C:pos() return tostring(r)");
+        tick(90);
+        const bool stopped = !CreatureWalking(S);
+        const std::string s2 = lua("return tostring(#done)");
+        std::snprintf(dd, sizeof dd, "'%s' walking %d events %s", s.c_str(), !stopped, s2.c_str());
+        check(stopped && s2 == "0", "h:stop() ends a walk and fires no `arrived`", dd);
+
+        // c. a wall in the way: it gives up after 2 s without progress; a one-block step it climbs
+        lua("eden.fill(" + n3(X + 4, Y + 1, Z - 2) + ", " + n3(X + 4, Y + 3, Z + 2) + ", 'stone') done = {} C:setpos(" + home + ") C:walkto(" + to + ")");
+        const bool gave = tick_until([S] { return !CreatureWalking(S); }, 900, "the blocked walk ends");
+        tick(2);
+        CreatureRead(S, NULL, &p);
+        const std::string c = lua("return table.concat(done, '|')");
+        std::snprintf(dd, sizeof dd, "ended %d at x %.2f (wall %d): '%s'", gave, p.x, X + 4, c.c_str());
+        check(gave && p.x < X + 4 && c == "true false", "a blocked walk ends with `arrived` ok = false, on its own side of the wall", dd);
+        lua("eden.fill(" + n3(X + 4, Y + 1, Z - 2) + ", " + n3(X + 10, Y + 3, Z + 2) + ", 'air') "
+            "eden.fill(" + n3(X + 4, Y + 1, Z - 2) + ", " + n3(X + 10, Y + 1, Z + 2) + ", 'stone') done = {} C:setpos(" + home + ") "
+            "C:walkto(" + at(X + 6.5f, Y + 2.6f, Z + 0.5f) + ")");
+        tick_until([S] { return !CreatureWalking(S); }, 900, "the step walk ends");
+        tick(2);
+        CreatureRead(S, NULL, &p);
+        const std::string c2 = lua("return table.concat(done, '|')");
+        std::snprintf(dd, sizeof dd, "at %.2f,%.2f: '%s'", p.x, p.y, c2.c_str());
+        check(c2 == "true true" && p.y > Y + 1.5f, "a walk steps up one block", dd);
+
+        // d. gone: why, with a handle that still works as a table key (also when the slot was taken again at once)
+        lua("seen[C] = 'a' C:remove() D = eden.spawn('green', " + n3(X, Y + 2, Z) + ") seen[D] = 'b'");
+        const int DS = slotOf(lua("return tostring(D)"));
+        tick(3);
+        killCreature(DS);
+        lua("E = eden.spawn('moof', " + n3(X + 1, Y + 2, Z) + ") seen[E] = 'c'");
+        const int ES = slotOf(lua("return tostring(E)"));
+        tick(3);
+        Hud* hud = World::getWorld->hud;
+        const int keepBlock = hud->blocktype;
+        PickupModel(ES);
+        hud->holding_creature = 0;
+        hud->blocktype = keepBlock;
+        lua("F = eden.spawn('moof', " + n3(X + 2, Y + 2, Z) + ") seen[F] = 'd'");
+        const int FS = slotOf(lua("return tostring(F)"));
+        tick(3);
+        eden_console_teleport(here.x + 1200, here.y + 40, here.z);
+        tick_until([FS] { return !CreatureRead(FS, NULL, NULL); }, 3000, "the creature's cell out of the window");
+        tick(3);
+        eden_console_teleport(here.x, here.y + 40, here.z);
+        tick_until([X, Y, Z] { return CmdScript::residentCell(X, Y, Z); }, 3000, "the floor loaded again");
+        eden_console_teleport(here.x, here.y, here.z);
+        tick(5);
+        const std::string g = lua("return table.concat(why, '|')");
+        std::snprintf(dd, sizeof dd, "slot %d reused as %d: '%s'", S, DS, g.c_str());
+        check(DS == S && g == "a removed false|b died false|c picked_up false|d unloaded false",
+              "`gone` fires once with why (removed, died, picked_up, unloaded) and a handle that is the script's own table key, no longer valid", dd);
+        const std::string stale = lua("return table.concat({tostring((C:label('x'))), tostring((C:usable('x'))), tostring((C:walkto(0, 0, 0))), "
+                                      "tostring((C:stop())), tostring((C:colour())), tostring((C:colour(3)))}, ' ')");
+        check(stale == "nil nil nil nil nil nil", "a gone handle answers nil from the new methods too", stale.c_str());
+
+        // e. what a pack hung on a creature goes when its state closes
+        lua("C = eden.spawn('green', " + n3(X, Y + 2, Z) + ") C:label('Bob') C:usable('Talk')");
+        const int RS = slotOf(lua("return tostring(C)"));
+        const bool had = CreatureLabel(RS) && CreatureUseVerb(RS);
+        ModScript::restart();
+        tick(5);
+        check(had && !CreatureLabel(RS) && !CreatureUseVerb(RS) && CreatureLabelCount() == 0 && CreatureRead(RS, NULL, NULL),
+              "`scripts reload` takes the states' labels and Use verbs with them; the creature stays", had ? "had both" : "had none");
+
+        // f. eden.player().input
+        const std::string k = lua("return eden.player().input");
+        eden_debug_set_active_input(EDEN_INPUT_PAD);
+        const std::string pad = lua("return eden.player().input");
+        eden_debug_set_active_input(EDEN_INPUT_TOUCH);
+        const std::string touch = lua("return eden.player().input");
+        eden_debug_set_active_input(EDEN_INPUT_KEYS);
+        std::snprintf(dd, sizeof dd, "%s %s %s", k.c_str(), pad.c_str(), touch.c_str());
+        check(pad == "controller" && touch == "touch" && lua("return eden.player().input") == "keyboard",
+              "eden.player().input is the input in use", dd);
+        for (int i = 0; i < CreatureSlots(); ++i) RemoveCreature(i);
+        CREATURES_ON = keepCreatures;
+    }
+
+    // ---- 33. MX.2: clips
+    {
+        World* w = World::getWorld;
+        Hud* hud = w->hud;
+        const int keepMode = hud->mode;
+        const PlayerState at = player_state();
+        const int X = (int)at.x + 8, Z = (int)at.z + 8, Y = g_opt.height - 24;
+        const auto type = [](int x, int y, int z) { return eden_console_getblock(x, z, y); };
+        const auto paint = [w](int x, int y, int z) { return (int)w->terrain->getColor(x, z, y); };
+        const auto clear = [&] { lua("eden.fill(" + n3(X - 2, Y - 2, Z - 2) + ", " + n3(X + 9, Y + 9, Z + 9) + ", 'air')"); tick(2); };
+        char dd[900];
+        hud->mode = MODE_BUILD;
+        BuildTools::setEnabled(false);
+        clear();
+
+        // a. copy, look, turn, paste: 3 long in x, 1 deep, 2 high, with a ramp, paint and a mod block
+        lua("eden.set(" + n3(X, Y, Z) + ", 'stone', 5) eden.set(" + n3(X + 1, Y, Z) + ", " + std::to_string(TYPE_STONE_RAMP1) + ") eden.set(" +
+            n3(X + 2, Y + 1, Z) + ", 'aa_test:lever', 7)");
+        const std::string made = lua("K = eden.copy(" + n3(X + 2, Y + 1, Z) + ", " + n3(X, Y, Z) + ") return K, K:size()");
+        const std::string cells = lua("local r = {} for _, c in ipairs{{0,0,0},{2,1,0},{1,1,0},{3,0,0},{-1,0,0}} do local b, p = K:get(table.unpack(c)) r[#r+1] = tostring(b) .. ':' .. tostring(p) end return table.concat(r, ' ')");
+        const std::string turned = lua("return K:turn() == K, K:size()");
+        tick(1);
+        const std::string put = lua("return K:paste(" + n3(X + 4, Y, Z) + ")");
+        const int lever = BlockRegistry::idOf("aa_test:lever");
+        std::snprintf(dd, sizeof dd, "%s; %s; %s; paste %s -> %d:%d %d %d:%d", made.c_str(), cells.c_str(), turned.c_str(), put.c_str(), type(X + 4, Y, Z + 2), paint(X + 4, Y, Z + 2),
+                      type(X + 4, Y, Z + 1), type(X + 4, Y + 1, Z), paint(X + 4, Y + 1, Z));
+        check(made == "(a userdata)\t3\t2\t1" && cells == std::string(BlockRegistry::stockName(TYPE_STONE)) + ":5 aa_test:lever:7 " + BlockRegistry::stockName(TYPE_NONE) + ":0 nil:nil nil:nil" &&
+                  turned == "true\t1\t2\t3" && put == "3" && type(X + 4, Y, Z + 2) == TYPE_STONE && paint(X + 4, Y, Z + 2) == 5 &&
+                  type(X + 4, Y, Z + 1) == Region::turnType(TYPE_STONE_RAMP1) && lever > 0 && type(X + 4, Y + 1, Z) == lever && paint(X + 4, Y + 1, Z) == 7,
+              "eden.copy takes a box from either corner; clip:get, size, turn and paste agree with the world, mod blocks and ramps too", dd);
+
+        // b. clip:set and what it refuses; air = false leaves the world's blocks
+        tick(1);
+        const std::string set = lua("K = eden.copy(" + n3(X + 4, Y, Z) + ", " + n3(X + 4, Y + 1, Z + 2) + ") return K:set(0, 0, 2, 'glass', 9), K:set(0, 0, 1, 'aa_test:lever'), K:set(0, 1, 0, 'air')");
+        const std::string refused = lua("return (K:set(5, 0, 0, 'stone')), (K:set(0, 0, 0, " + std::to_string(TYPE_BEDROCK) + ")), (K:set(0, 0, 0, " + std::to_string(TYPE_DOOR1) + ")), (K:set(0, 0, 0, " + std::to_string(TYPE_CUSTOM) + "))");
+        const std::string raised = lua("return pcall(K.set, K, 0, 0, 0, 'glas')") + "|" + lua("return pcall(K.set, K, 0, 0, 0, 'stone', 55)") + "|" + lua("return pcall(K.paste, K, 0, 0, 0, {airr = true})");
+        tick(1);
+        const std::string over = lua("return K:paste(" + n3(X + 4, Y, Z) + ", {air = false})");
+        std::snprintf(dd, sizeof dd, "set %s refused %s raised %s paste %s", set.c_str(), refused.c_str(), raised.c_str(), over.c_str());
+        check(set == "true\ttrue\ttrue" && refused == "false\tfalse\tfalse\tfalse" && raised.find("Unknown block: glas") != std::string::npos && raised.find("0 to 54") != std::string::npos &&
+                  raised.find("airr: unknown key") != std::string::npos && over == "2" && type(X + 4, Y, Z + 2) == TYPE_GLASS && paint(X + 4, Y, Z + 2) == 9 && type(X + 4, Y, Z + 1) == lever &&
+                  type(X + 4, Y + 1, Z) == lever,
+              "clip:set writes a cell and refuses bedrock, doors, small blocks and cells outside; {air = false} keeps the world's block", dd);
+
+        // c. one paste a frame, and it spends the frame's world-edit budget
+        tick(1);
+        lua("K:paste(" + n3(X, Y + 4, Z) + ") K:paste(" + n3(X + 2, Y + 4, Z) + ") eden.set(" + n3(X + 4, Y + 4, Z) + ", 'stone')");
+        const bool one = type(X, Y + 4, Z + 2) == TYPE_GLASS && type(X + 2, Y + 4, Z + 2) != TYPE_GLASS;
+        tick(1);
+        const bool two = type(X + 2, Y + 4, Z + 2) == TYPE_GLASS && type(X + 4, Y + 4, Z) != TYPE_STONE;
+        tick(1);
+        std::snprintf(dd, sizeof dd, "first alone %d, second a frame later %d, the set after it %d", one, two, type(X + 4, Y + 4, Z));
+        check(one && two && type(X + 4, Y + 4, Z) == TYPE_STONE, "a second paste waits a frame, and so does an edit after it", dd);
+
+        // d. refusals change nothing
+        const std::string no = lua("return eden.copy(0, 1, 0, 64, 64, 64)") + "|" + lua("return eden.copy(0, 1, 0, 1, 1, 1)");
+        tick(1);
+        const std::string noPaste = lua("return K:paste(0, 1, 0)");
+        tick(1);
+        const std::string high = lua("return K:paste(" + n3(X, g_opt.height, Z) + ")");
+        std::snprintf(dd, sizeof dd, "%s | %s | %s", no.c_str(), noPaste.c_str(), high.c_str());
+        check(no == "false\tToo big: at most 262144 blocks in a clip|false\tThat part of the world isn't loaded" && noPaste.find("false\t") == 0 && high == "false\tOutside the world",
+              "too big, not loaded and outside the world are false, why", dd);
+
+        // e. a player it buries is lifted
+        const int px33 = (int)std::floor(at.x), pz33 = (int)std::floor(at.z), feet = (int)std::floor(at.y - w->player->boxheight / 2 + 0.05f);
+        tick(1);
+        lua("Old = eden.copy(" + n3(px33 - 1, feet, pz33 - 1) + ", " + n3(px33 + 1, feet + 3, pz33 + 1) + ") B = eden.copy(" + n3(px33 - 1, feet, pz33 - 1) + ", " + n3(px33 + 1, feet + 3, pz33 + 1) +
+            ") for x = 0, 2 do for y = 0, 3 do for z = 0, 2 do B:set(x, y, z, 'stone') end end end");
+        const float before = w->player->pos.y;
+        const std::string buried = lua("return B:paste(" + n3(px33 - 1, feet, pz33 - 1) + ")");
+        const float after = w->player->pos.y;
+        std::snprintf(dd, sizeof dd, "%s, y %.2f -> %.2f", buried.c_str(), before, after);
+        check(buried != "0" && buried.find("false") == std::string::npos && after >= before + 3, "a paste over the player lifts them on top of it", dd);
+        tick(1);
+        lua("Old:paste(" + n3(px33 - 1, feet, pz33 - 1) + ")");
+        tick(1);
+
+        // f. with building tools off
+        const std::string off = lua("return eden.selection()") + "|" + lua("return K:offer('Tower')") + "|" + lua("return K:paste(" + n3(X, Y, Z) + ", {undo = true})") + "|" + lua("return eden.copy()");
+        check(off == "false\tbuilding tools are off|false\tbuilding tools are off|false\tbuilding tools are off|false\tbuilding tools are off", "selection, offer, undo and copy() need Building tools on", off.c_str());
+
+        // g. undo: the player's own history, one a second
+        BuildTools::setEnabled(true);
+        clear();
+        const std::string none = lua("return eden.selection()");
+        lua("t0 = eden.clock() t1 = nil K:paste(" + n3(X, Y, Z) + ", {undo = true}) K:paste(" + n3(X + 4, Y, Z) + ", {undo = true}) t1 = eden.clock()");
+        const bool first = type(X, Y, Z + 2) == TYPE_GLASS && RegionUndo::can(false);
+        tick(50);
+        const bool held = type(X + 4, Y, Z + 2) == TYPE_NONE;
+        tick(15);
+        const bool second = type(X + 4, Y, Z + 2) == TYPE_GLASS;
+        std::string why;
+        const bool back = RegionUndo::step(false, NULL, &why) == RegionUndo::DONE && RegionUndo::step(false, NULL, &why) == RegionUndo::DONE &&
+                          type(X, Y, Z + 2) == TYPE_NONE && type(X + 4, Y, Z + 2) == TYPE_NONE && !RegionUndo::can(false);
+        std::snprintf(dd, sizeof dd, "selection '%s', first %d, held %d, second %d, undone %d", none.c_str(), first, held, second, back);
+        check(none.empty() && first && held && second && back, "{undo = true} goes in the player's undo history, at most once a second", dd);
+
+        // h. the player's selection, and its shape
+        tick(1);
+        lua("eden.fill(" + n3(X, Y, Z) + ", " + n3(X + 1, Y + 1, Z + 1) + ", 'stone')");
+        BuildTools::select({X, Z, Y, 2, 2, 2}, {1, 1, 1, 0});
+        const std::string sel = lua("return eden.selection()"), shaped = lua("S = eden.copy() return S:size(), (S:get(0, 0, 0)), (S:get(1, 0, 1)), (S:set(1, 0, 1, 'stone'))");
+        tick(1);
+        const std::string shapedPut = lua("return S:paste(" + n3(X + 4, Y, Z) + ")");
+        std::snprintf(dd, sizeof dd, "%s; %s; %s", sel.c_str(), shaped.c_str(), shapedPut.c_str());
+        char want[200];
+        std::snprintf(want, sizeof want, "%d\t%d\t%d\t%d\t%d\t%d", X, Y, Z, X + 1, Y + 1, Z + 1);
+        check(sel == want && shaped == "2\t" + std::string(BlockRegistry::stockName(TYPE_STONE)) + "\tnil\tfalse" && shapedPut == "6" && type(X + 5, Y, Z + 1) == TYPE_NONE,
+              "eden.selection() is the player's box; eden.copy() copies it in its shape", dd);
+
+        // i. offer: into the paste step with that clip, not over a step of the player's
+        const std::string offered = lua("return K:offer('Tower')");
+        const bool pasting = BuildTools::active() && BuildTools::pasting() && BuildTools::clipboard().nz == 3 && BuildTools::clipboard().ny == 2;
+        const std::string says = hud->sb->current() ? *hud->sb->current() : "";
+        const std::string soon = lua("return K:offer('Tower')");
+        tick(70);
+        const std::string busy = lua("return K:offer('Tower')");
+        BuildTools::press(BuildTools::DONE);
+        const std::string again33 = lua("return K:offer('Tower')");
+        const bool pasting2 = BuildTools::pasting();
+        BuildTools::press(BuildTools::DONE);
+        BuildTools::leave();
+        std::snprintf(dd, sizeof dd, "%s pasting %d says '%s'; %s; %s; %s %d", offered.c_str(), pasting, says.c_str(), soon.c_str(), busy.c_str(), again33.c_str(), pasting2);
+        check(offered == "true" && pasting && says == "Tower" && soon.find("less than 1 s ago") != std::string::npos && busy == "false\tthe player is using the building tools" &&
+                  again33 == "true" && pasting2,
+              "clip:offer opens the paste step with the clip; it is refused within 1 s and while the player is in a step", dd);
+
+        // j. a pack's prefabs
+        const auto pack = [&](const std::string& code) { return mod("clip", {code}); };
+        const std::string tower = pack("P = eden.prefab('tower') local b, p = P:get(1, 2, 1) return P:size(), b, p, (P:get(0, 0, 0))");
+        const std::string badOnes = pack("return eden.prefab('broken')") + "|" + pack("return eden.prefab('huge')") + "|" + pack("return eden.prefab('../az_clip/prefabs/tower')") + "|" + lua("return eden.prefab('tower')");
+        const ContentPack::ModPack* mp = NULL;
+        for (const ContentPack::ModPack& q : ContentPack::modReport().packs) if (q.id == "az_clip") mp = &q;
+        std::string lines;
+        if (mp) for (const std::string& l : mp->lines) lines += l + ";";
+        std::snprintf(dd, sizeof dd, "%s | %s | %s", tower.c_str(), badOnes.c_str(), lines.c_str());
+        check(tower == "2\t" + std::string(BlockRegistry::stockName(TYPE_BRICK)) + "\t3\t" + BlockRegistry::stockName(TYPE_STONE_RAMP1) &&
+                  badOnes == "false\tThis file is damaged|false\tthis pack has no prefabs/huge.epfab|false\tthis pack has no prefabs/../az_clip/prefabs/tower.epfab|false\tthis pack has no prefabs/tower.epfab" &&
+                  mp && mp->prefabs.size() == 2 && mp->lines.size() == 2 && lines.find("prefab \"Bad Name\": the name must match") != std::string::npos && lines.find("prefab \"huge\": larger than 256 KiB") != std::string::npos,
+              "eden.prefab reads the pack's own prefabs/ only; a bad file is skipped with a line, the pack still loads", dd);
+        const std::string hash0 = mp ? mp->hash : "";
+        writeFile(packs + "/az_clip/prefabs/tower.epfab", prefabFile(4));
+        std::string hash1;
+        std::vector<std::string> scanLines;
+        for (const ContentPack::ModPack& q : ContentPack::scanPacks(docs, &scanLines)) if (q.id == "az_clip") hash1 = q.hash;
+        ModScript::restart();
+        tick(5);
+        const std::string fresh = pack("local b, p = eden.prefab('tower'):get(1, 2, 1) return p");
+        check(!hash0.empty() && !hash1.empty() && hash0 != hash1 && fresh == "4", "a prefab is in its pack's hash, and `scripts reload` reads it again", (hash0 + " " + hash1 + " " + fresh).c_str());
+
+        // k. the memory cap counts clips (2 MiB here; one of 64x32x64 is 256 KiB), and clips nobody holds make room
+        const int bx = X & ~63, bz = Z & ~63;
+        const std::string box = n3(bx, 1, bz) + ", " + n3(bx + 63, 32, bz + 63);
+        const std::string many = lua("L = {} for i = 1, 12 do local c, why = eden.copy(" + box + ") if not c then return #L, why end L[i] = c end return #L");
+        tick(20);
+        const std::string kept = lua("return #L");
+        const std::string churn = lua("L = nil for i = 1, 20 do local c, why = eden.copy(" + box + ") if not c then R = why return end end R = 'ok'");
+        tick(30);
+        const std::string churned = lua("return R");
+        std::snprintf(dd, sizeof dd, "'%s' kept %s; churn '%s' '%s'; %zu bytes", many.c_str(), kept.c_str(), churn.c_str(), churned.c_str(), ModScript::totalMem());
+        check((many.empty() ? kept : many).size() && std::atoi(kept.c_str()) >= 4 && std::atoi(kept.c_str()) <= 7 && churned == "ok",
+              "clips count against the pack's memory (--lua-mutate=clipmem must FAIL), and dropped ones are freed for the next", dd);
+
+        clear();
+        BuildTools::setEnabled(false);
+        hud->mode = keepMode;
+    }
+
     // ---- 11. session, close, reopen
     {
         ModScript::worldEntered(true);
@@ -2088,7 +2533,8 @@ return table.concat(r, ","))");
         save_world();
         const bool quit = quit_to_menu();
         tick(10);
-        const bool closed = ModScript::info().empty();
+        ModScript::HudPanel* panel[2];
+        const bool closed = ModScript::info().empty() && ModScript::hudPanels(panel) == 0 && ModScript::totalMem() == 0;   // MX.3a: the panels go too
         // K.8-6: the world is gone, but the Mods pane still shows what its scripts did (ab_bomb was stopped by its own errors just above)
         {
             Menu* mn = World::getWorld->menu;
@@ -2122,7 +2568,7 @@ return table.concat(r, ","))");
     g_app->setFixedEtime(0.0f);
     eden_fs_remove_tree(packs);   // the next selftest in the same Documents (the iOS simulator leg) loads no test pack
     ModScript::restoreLimits();
-    ModScript::testNoHook = ModScript::testNoSandbox = ModScript::testLoadEarly = ModScript::testCapError = ModScript::testStoreNotDirty = ModScript::testLeaveAfterSave = ModScript::testToastFlood = ModScript::testNoGen = ModScript::testNonFinite = ModScript::testLookBuild = ModScript::testNoReport = false;
+    ModScript::testNoHook = ModScript::testNoSandbox = ModScript::testLoadEarly = ModScript::testCapError = ModScript::testStoreNotDirty = ModScript::testLeaveAfterSave = ModScript::testToastFlood = ModScript::testNoGen = ModScript::testNonFinite = ModScript::testLookBuild = ModScript::testNoReport = ModScript::testClipMem = false;
     SignTool::testNoCache = false;
     std::printf("[eden-lua] %s (%d failure(s))\n", g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);
     return g_selftestFailures ? 1 : 0;

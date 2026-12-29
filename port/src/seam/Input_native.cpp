@@ -196,7 +196,7 @@ int  g_contAction[kMaxModelActions];   // model row -> Action, or -1
 int  g_miHotbar[9];
 int  g_miConsole = -1, g_miChat = -1, g_miChatCmd = -1;   // MP.7
 int  g_miMenu = -1, g_miBlockPicker = -1, g_miColorPicker = -1, g_miFireTool = -1;
-int  g_miMap = -1, g_miTools = -1, g_miToolsUndo = -1, g_miToolsRedo = -1, g_miToolsMove = -1, g_miToolsOut = -1, g_miToolsIn = -1,
+int  g_miMap = -1, g_miTools = -1, g_miToolsUndo = -1, g_miToolsRedo = -1, g_miToolsMove = -1, g_miToolsPolygon = -1, g_miToolsOut = -1, g_miToolsIn = -1,
      g_miToolsTurn = -1, g_miToolsFlip = -1, g_miToolsPlace = -1;
 int  g_miUse = -1, g_miFlyToggle = -1, g_miBlockPreview = -1, g_miHideHud = -1, g_miScreenshot = -1, g_miCameraView = -1, g_miFullscreen = -1, g_miBuildSize = -1;
 bool g_modelResolved = false;
@@ -231,6 +231,7 @@ void resolve_model(void) {
     g_miToolsUndo    = eden_keybind_index("toolsUndo");
     g_miToolsRedo    = eden_keybind_index("toolsRedo");
     g_miToolsMove    = eden_keybind_index("toolsMove");
+    g_miToolsPolygon = eden_keybind_index("toolsPolygon");
     g_miToolsOut     = eden_keybind_index("toolsOut");
     g_miToolsIn      = eden_keybind_index("toolsIn");
     g_miToolsTurn    = eden_keybind_index("toolsTurn");
@@ -1380,6 +1381,7 @@ void eden_native_input_handle_event(const SDL_Event& e) {
                 else if (mi == g_miToolsUndo)    BuildTools::press(BuildTools::UNDO);
                 else if (mi == g_miToolsRedo)    BuildTools::press(BuildTools::REDO);
                 else if (mi == g_miToolsMove)    BuildTools::press(BuildTools::MOVE);
+                else if (mi == g_miToolsPolygon) BuildTools::press(BuildTools::POLYGON);
                 else if (mi == g_miToolsTurn)    BuildTools::press(BuildTools::TURN);
                 else if (mi == g_miToolsFlip)    BuildTools::press(BuildTools::FLIP);
                 else if (mi == g_miToolsPlace)   BuildTools::press(BuildTools::PLACE);
@@ -1447,7 +1449,11 @@ void eden_native_input_handle_event(const SDL_Event& e) {
                 return;
             }
             // Playing: left mines, right builds, middle picks the block under the crosshair.
-            if (e.button.button == SDL_BUTTON_MIDDLE) { eden_pick_block_at_crosshair(); return; }
+            if (e.button.button == SDL_BUTTON_MIDDLE) {
+                if (BuildTools::active()) BuildTools::pickFromView();
+                else eden_pick_block_at_crosshair();
+                return;
+            }
             if (g_hold.active) return;               // a second button while one is held: ignore
             g_hold = HoldAction{};
             g_hold.active = true;
@@ -1629,9 +1635,6 @@ void eden_native_input_tick() {
 // ---------------------------------------------------------------------------------------------
 #include <mutex>
 #include <string>
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#endif
 namespace {
 std::mutex g_pickMu;
 std::string g_pickPath;
@@ -1643,7 +1646,7 @@ void SDLCALL pick_cb(void*, const char* const* list, int) {
 }
 }  // namespace
 extern "C" int eden_pick_zip_available(void) {
-#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+#if defined(EDEN_PLATFORM_MOBILE)
     return 0;
 #else
     return g_window != nullptr;

@@ -45,9 +45,9 @@
 #include <cstdio>
 
 // One string, so the boot line names what was actually created rather than always saying
-// "desktop GL" — on iOS it is an ES 3.0 context and a log that says otherwise is the kind of
+// "desktop GL" — on a phone it is an ES 3.0 context and a log that says otherwise is the kind of
 // small lie that costs an hour when a shader fails to compile.
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_GL_ES_DIALECT)
 #define EDEN_GL_CONTEXT_KIND "GLES 3.0"
 #else
 #define EDEN_GL_CONTEXT_KIND "desktop GL"
@@ -124,10 +124,14 @@ void eden_native_gl_present(void) {
                              (int)rb, (int)g_view_rb);
             glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)g_view_rb);
         }
+    }
+#endif
+#if defined(EDEN_GL_ES_DIALECT)
+    if (g_window && g_present_enabled) {
         // P.11: stock EAGLView discarded depth before presentRenderbuffer; SDL's swap does not, so
         // a tile GPU stores the whole depth buffer every frame (≈ 12.6 MB at 2048x1536 on an Air 2)
-        // for nobody to read. The bound framebuffer is SDL's view FBO (never 0 on UIKit), but name
-        // the default-framebuffer token too in case that ever changes.
+        // for nobody to read. The bound framebuffer is SDL's view FBO on UIKit (never 0) and the
+        // default framebuffer on Android, which names its depth differently.
         GLint fb = 0;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb);
         const GLenum depth = fb ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
@@ -179,8 +183,8 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
         return 0;
     }
 
-#if defined(EDEN_PLATFORM_IOS)
-    // iOS (Phase N Stage 4.1): OpenGL ES 3.0, which is the SAME context version the web build
+#if defined(EDEN_GL_ES_DIALECT)
+    // iOS (Phase N Stage 4.1) and Android: OpenGL ES 3.0, which is the SAME context version the web build
     // gets from WebGL 2 — so this is the one platform whose GL surface the old ES 1.1 shim had
     // years of hours on. ES 3.0 is the stage's device floor: it is the version the GROUP 8
     // matrix-palette skinning shaders need (`#version 300 es`), and every A7 and later device —
@@ -208,14 +212,14 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
     const int w = drawable_width  > 0 ? drawable_width  : 1136;
     const int h = drawable_height > 0 ? drawable_height : 640;
 
-    // iOS has no window manager: the window IS the screen, and asking for anything else gets a
+    // A phone has no window manager: the window IS the screen, and asking for anything else gets a
     // letterboxed one. SDL_WINDOW_FULLSCREEN with a zero-ish size lets UIKit hand back the real
     // device bounds, and HIGH_PIXEL_DENSITY is what makes that a RETINA drawable rather than a
     // point-sized one — the same distinction EAGLView.mm's contentScaleFactor made in 2010 and
     // the same one IS_IPAD encodes (always true on the port). RESIZABLE is meaningless there.
     const SDL_WindowFlags kFlags = SDL_WINDOW_OPENGL |
                                    (g_drawable_1x ? (SDL_WindowFlags)0 : SDL_WINDOW_HIGH_PIXEL_DENSITY) |
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
                                    SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS;
 #else
                                    SDL_WINDOW_RESIZABLE;
@@ -226,7 +230,7 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
         std::fprintf(stderr, "[eden-gl] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return 0;
     }
-#if !defined(EDEN_PLATFORM_IOS)
+#if !defined(EDEN_PLATFORM_MOBILE)
     // X.20: EDEN_WINDOW_DISPLAY=N opens the window centred on the Nth display (0-based), so a
     // --shot can be taken on a 1x and a 2x monitor from the same terminal. Diagnostic only.
     if (const char* d = SDL_getenv("EDEN_WINDOW_DISPLAY")) {
@@ -244,7 +248,7 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
 
     eden_mem_trace("gl:window");
     g_gl = SDL_GL_CreateContext(g_window);
-#if !defined(EDEN_PLATFORM_IOS) && !defined(__APPLE__)
+#if !defined(EDEN_GL_ES_DIALECT) && !defined(__APPLE__)
     // G.1(e): 4.1 -> 3.3 core. The shaders are `#version 330 core` (gl_programs.cpp), so a 3.2 context
     // could be created but never draw (X.29): the ladder stops at 3.3 and refuses below that.
     static const int kFallback[][2] = {{3, 3}};
@@ -257,7 +261,7 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
     }
 #endif
     if (!g_gl) {
-#if !defined(EDEN_PLATFORM_IOS) && !defined(__APPLE__)
+#if !defined(EDEN_GL_ES_DIALECT) && !defined(__APPLE__)
         std::fprintf(stderr, "[eden-gl] OpenGL 3.3 core is required (the shaders are GLSL 330); this driver "
                              "offers less. Update the graphics driver.\n");
 #endif
@@ -277,7 +281,7 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
     // It MUST run here — after MakeCurrent, before the first GL call — because
     // wglGetProcAddress returns NULL without a current context, and the very next line is a real
     // GL call. macOS compiles this to nothing: it links <OpenGL/gl3.h>'s symbols statically.
-#if !defined(__APPLE__)
+#if !defined(EDEN_GL_ES_DIALECT) && !defined(__APPLE__)
     if (eden_native_gl_load_entry_points() != 0) {
         std::fprintf(stderr, "[eden-gl] entry-point load failed; refusing to run with a partial "
                              "GL surface (see the names above).\n");
@@ -289,8 +293,8 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
     }
 #endif
 
-#if defined(EDEN_PLATFORM_IOS)
-    // NEITHER (2) NOR (3) ON iOS, and both omissions are the ES spec rather than a shortcut:
+#if defined(EDEN_GL_ES_DIALECT)
+    // NEITHER (2) NOR (3) ON ES, and both omissions are the ES spec rather than a shortcut:
     // vertex array object 0 is a legal binding in ES 3.0 (only desktop CORE profile forbids it),
     // and gl_PointSize is always enabled in ES — GL_PROGRAM_POINT_SIZE does not exist there, so
     // enabling it would be a GL_INVALID_ENUM on every boot. This is exactly what the WebGL 2 path
@@ -539,7 +543,7 @@ void eden_scene_pass_end(void) {
     if (!g_scene_active) return;
     g_scene_active = false;
     g_point_px_scale = 1.0f;
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_GL_ES_DIALECT)
     {   // P.11: the scaled scene's depth is dead once drawn; don't let the tiler store it.
         const GLenum depth = GL_DEPTH_ATTACHMENT;
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);

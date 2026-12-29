@@ -14,6 +14,7 @@
 #include "Weather.h"
 #include "SignTool.h"
 #include "Model.h"
+#include "ActiveInput.h"
 #include "Util.h"
 
 #include <algorithm>
@@ -31,7 +32,7 @@ const char* const kEditMeta = "emod.edit";
 // ---- the API (S8): world edits are command-block statements -----------------------------------------------
 enum { K_SET = 0, K_COUNT, K_NONE, K_SPAWN };
 struct CreatureUD { int slot; uint32_t gen; };   // K.6-4a
-enum { CREATURES_RADIUS_MAX = 64, CREATURES_RESULTS_MAX = 64 };
+enum { CREATURES_RADIUS_MAX = 64, CREATURES_RESULTS_MAX = 64, LABEL_MAX = 24, VERB_MAX = 12, PAINT_MAX = 54 };
 struct EditJob {
     std::shared_ptr<const CmdScript::Program> prog;
     CmdScript::Cursor at;
@@ -40,7 +41,6 @@ struct EditJob {
     uint32_t spawnGen = 0;
     std::string firstRefusal;
 };
-void pushCreature(lua_State* L, int slot, uint32_t gen);
 struct CaptureSink : CmdScript::Sink {
     std::string* first;
     explicit CaptureSink(std::string* f) : first(f) {}
@@ -121,6 +121,7 @@ int edit(lua_State* L, const std::string& line, int ax, int ay, int az, bool sin
     return editStep(L, LUA_OK, lua_gettop(L));
 }
 
+}  // namespace
 int coordArg(lua_State* L, int i) {
     const lua_Integer v = luaL_checkinteger(L, i);
     if (v < -1000000000 || v > 1000000000) luaL_argerror(L, i, "coordinate out of range");
@@ -136,6 +137,7 @@ std::string wordArg(lua_State* L, int i) {
         if (std::isspace((unsigned char)s[k]) || s[k] == ';' || (unsigned char)s[k] < 0x20) luaL_argerror(L, i, "a name has no spaces or ';'");
     return std::string(s, n);
 }
+namespace {
 std::string numArg(lua_State* L, int i) {
     char b[48];
     std::snprintf(b, sizeof b, "%.9g", (double)luaL_checknumber(L, i));
@@ -191,8 +193,10 @@ int apiVerb(lua_State* L) {
 // A handle is (slot, generation): Model.cpp moves a slot's generation whenever it stops holding the same live
 // creature (death, pick-up, removal, reuse, its cell leaving the loaded area), so a stale handle reads as gone instead
 // of reading whatever took the slot. One userdata per (slot, generation) per state, kept in a weak registry table, so
-// the same creature is the same value (== and table keys work). No __gc: nothing to free.
+// the same creature is the same value (== and table keys work), also for `gone` after the slot was taken again. No __gc:
+// nothing to free.
 const char kCreatureCache = 0;   // its address keys the registry table
+}  // namespace
 void pushCreature(lua_State* L, int slot, uint32_t gen) {
     luaL_checkstack(L, 4, "creature handle");
     if (lua_rawgetp(L, LUA_REGISTRYINDEX, &kCreatureCache) != LUA_TTABLE) {
@@ -205,19 +209,19 @@ void pushCreature(lua_State* L, int slot, uint32_t gen) {
         lua_pushvalue(L, -1);
         lua_rawsetp(L, LUA_REGISTRYINDEX, &kCreatureCache);
     }
-    if (lua_rawgeti(L, -1, slot) == LUA_TUSERDATA) {
-        const CreatureUD* u = (const CreatureUD*)lua_touserdata(L, -1);
-        if (u->gen == gen) { lua_remove(L, -2); return; }
+    const lua_Integer key = (lua_Integer)gen << 16 | slot;
+    if (lua_rawgeti(L, -1, key) != LUA_TUSERDATA) {
+        lua_pop(L, 1);
+        CreatureUD* u = (CreatureUD*)lua_newuserdatauv(L, sizeof(CreatureUD), 0);
+        u->slot = slot;
+        u->gen = gen;
+        luaL_setmetatable(L, kCreatureMeta);
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, -3, key);
     }
-    lua_pop(L, 1);
-    CreatureUD* u = (CreatureUD*)lua_newuserdatauv(L, sizeof(CreatureUD), 0);
-    u->slot = slot;
-    u->gen = gen;
-    luaL_setmetatable(L, kCreatureMeta);
-    lua_pushvalue(L, -1);
-    lua_rawseti(L, -3, slot);
     lua_remove(L, -2);
 }
+namespace {
 // The slot, or -1 when the handle is gone (or no world is open).
 int creatureSlot(lua_State* L) {
     const CreatureUD* u = (const CreatureUD*)luaL_checkudata(L, 1, kCreatureMeta);
@@ -314,6 +318,74 @@ int creatureSetVel(lua_State* L) {
     lua_pushboolean(L, 1);
     return 1;
 }
+// ---- MX.3b: creatures as characters -------------------------------------------------------------------------
+// An optional short line for h:label / h:usable: nil or nothing = "" (remove); control characters become spaces.
+}  // namespace
+std::string shortText(lua_State* L, int i, size_t most) {
+    if (lua_isnoneornil(L, i)) return std::string();
+    size_t n;
+    const char* s = luaL_checklstring(L, i, &n);
+    if (n > most) luaL_argerror(L, i, lua_pushfstring(L, "the text is longer than %d bytes", (int)most));
+    std::string t(s, n);
+    for (char& ch : t) if ((unsigned char)ch < 0x20) ch = ' ';
+    return t;
+}
+namespace {
+// h:label(text) / h:usable(verb) -> true, or nil when gone
+int creatureLabel(lua_State* L) {
+    const std::string text = shortText(L, 2, LABEL_MAX);
+    const int s = creatureSlot(L);
+    if (s < 0) return 0;
+    CreatureSetLabel(s, text, packOf(L));
+    lua_pushboolean(L, 1);
+    return 1;
+}
+int creatureUsable(lua_State* L) {
+    const std::string verb = shortText(L, 2, VERB_MAX);
+    const int s = creatureSlot(L);
+    if (s < 0) return 0;
+    CreatureSetUsable(s, verb, packOf(L));
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// h:walkto(x, y, z) -> true, or false, why; nil when gone. h:stop() -> true, or nil when gone.
+int creatureWalkTo(lua_State* L) {
+    const Vector p = vec3Arg(L, 2, true);
+    const int s = creatureSlot(L);
+    if (s < 0) return 0;
+    if (!CREATURES_ON) {
+        lua_pushboolean(L, 0);
+        lua_pushliteral(L, "creatures are off");
+        return 2;
+    }
+    if (!CreatureWalkTo(s, p)) return 0;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+int creatureStop(lua_State* L) {
+    const int s = creatureSlot(L);
+    if (s < 0 || !CreatureStop(s)) return 0;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// h:colour() -> its paint colour (0 = none); h:colour(n) paints it as the paint tool does -> true. nil when gone.
+int creatureColour(lua_State* L) {
+    lua_Integer c = 0;
+    const bool set = !lua_isnoneornil(L, 2);
+    if (set) {
+        c = luaL_checkinteger(L, 2);
+        if (c < 0 || c > PAINT_MAX) return luaL_argerror(L, 2, "a colour from 0 to 54");
+    }
+    const int s = creatureSlot(L);
+    if (s < 0) return 0;
+    if (set) {
+        ColorModel(s, (int)c);
+        lua_pushboolean(L, 1);
+    } else {
+        lua_pushinteger(L, CreatureColour(s));
+    }
+    return 1;
+}
 int creatureToString(lua_State* L) {
     int type;
     const int s = creatureSlot(L);
@@ -322,7 +394,9 @@ int creatureToString(lua_State* L) {
     return 1;
 }
 const luaL_Reg kCreatureMethods[] = {{"valid", creatureValid}, {"pos", creaturePos}, {"kind", creatureKindApi}, {"remove", creatureRemove},
-                                     {"vel", creatureVel}, {"setpos", creatureSetPos}, {"setvel", creatureSetVel}, {NULL, NULL}};
+                                     {"vel", creatureVel}, {"setpos", creatureSetPos}, {"setvel", creatureSetVel},
+                                     {"label", creatureLabel}, {"usable", creatureUsable}, {"walkto", creatureWalkTo}, {"stop", creatureStop},
+                                     {"colour", creatureColour}, {NULL, NULL}};
 
 // eden.creatures(x, y, z, r) -> an array of handles, nearest first: the live creatures within r (0 < r <= 64) of the
 // point, at most 64. Empty when no world is open.
@@ -469,7 +543,9 @@ int apiPlayer(lua_State* L) {
     if (!worldOpen()) return 0;
     World* w = World::getWorld;
     const Player* p = w->player;
-    lua_createtable(L, 0, 9);
+    lua_createtable(L, 0, 13);
+    static const char* const kInput[] = {"keyboard", "touch", "controller"};   // ActiveInput.h's order
+    lua_pushstring(L, kInput[eden_active_input()]); lua_setfield(L, -2, "input");
     lua_pushnumber(L, p->pos.x); lua_setfield(L, -2, "x");
     lua_pushnumber(L, p->pos.y - p->boxheight / 2); lua_setfield(L, -2, "y");   // the feet
     lua_pushnumber(L, p->pos.z); lua_setfield(L, -2, "z");
@@ -534,6 +610,12 @@ int apiOn(lua_State* L) {
 
 }  // namespace
 
+const ContentPack::ModPack* loadedPack(const std::string& id) {
+    for (const ContentPack::ModPack& q : ContentPack::modReport().packs)
+        if (q.state == ContentPack::PACK_LOADED && !q.refused && q.id == id) return &q;
+    return NULL;
+}
+
 bool cmdNameOk(const char* s, size_t n) {
     if (n == 0 || n > 24) return false;
     for (size_t i = 0; i < n; ++i)
@@ -578,9 +660,7 @@ int apiSetting(lua_State* L) {
     Pack* p = packOf(L);
     size_t n;
     const std::string id(luaL_checklstring(L, 1, &n), n);
-    const ContentPack::ModPack* mp = NULL;
-    for (const ContentPack::ModPack& q : ContentPack::modReport().packs)
-        if (q.state == ContentPack::PACK_LOADED && !q.refused && q.id == p->id) { mp = &q; break; }
+    const ContentPack::ModPack* mp = loadedPack(p->id);
     if (!mp) return luaL_argerror(L, 1, "this pack declares no settings");
     if (!p->settingsRead) {
         p->settingVals = ContentPack::settingValues(World::getWorld->fm->documents, *mp);
@@ -600,7 +680,7 @@ int apiSetting(lua_State* L) {
 
 // The eden.* functions that are not a verb's wrapper (those come from CmdScript's rows with luaArgs: apiVerb).
 const luaL_Reg kApi[] = {
-    {"cmd", apiCmd}, {"creatures", apiCreatures}, {"get", apiGet}, {"sign", apiSign}, {"setsign", apiSetSign}, {"toast", apiToast}, {"setting", apiSetting}, {"menu", apiMenu}, {"ask", apiAsk}, {"input", apiInput}, {"blockid", apiBlockId}, {"player", apiPlayer}, {"look", apiLook},
+    {"cmd", apiCmd}, {"copy", apiCopy}, {"prefab", apiPrefab}, {"selection", apiSelection}, {"creatures", apiCreatures}, {"get", apiGet}, {"sign", apiSign}, {"setsign", apiSetSign}, {"toast", apiToast}, {"setting", apiSetting}, {"menu", apiMenu}, {"hud", apiHud}, {"ask", apiAsk}, {"input", apiInput}, {"blockid", apiBlockId}, {"player", apiPlayer}, {"look", apiLook},
     {"weather", apiWeather}, {"weatherlock", apiWeatherlock}, {"clock", apiClock}, {"wait", apiWait}, {"on", apiOn}, {"command", apiCommand}, {NULL, NULL}};
 
 // K.8-8: one line of help per eden.* function: what `--lua-api-dump` writes as docs/eden-api.lua (LuaLS stubs). Every kApi
@@ -609,6 +689,9 @@ const luaL_Reg kApi[] = {
 struct ApiDoc { const char* name; const char* args; const char* doc; };
 const ApiDoc kApiDocs[] = {
     {"cmd", "line, ax?, ay?, az?", "Runs any block-command line; returns cells, refused, why."},
+    {"copy", "x1?, y1?, z1?, x2?, y2?, z2?", "Copies a box (no arguments: the player's selection) of at most 262144 cells; returns a clip, or false, why."},
+    {"prefab", "name", "Returns this pack's prefabs/<name>.epfab as a clip, or false, why."},
+    {"selection", "", "Returns the two corners of the player's selection (x1, y1, z1, x2, y2, z2), or nothing; false, why with building tools off."},
     {"creatures", "x, y, z, r", "Returns an array of creature handles within r (up to 64), nearest first."},
     {"get", "x, y, z", "Returns the block name and colour at a cell, or nothing if it is not loaded."},
     {"sign", "x, y, z, face?", "Returns text, colour, face of a sign, or nothing."},
@@ -616,16 +699,17 @@ const ApiDoc kApiDocs[] = {
     {"toast", "text, seconds?", "Shows a line in the HUD status bar; false if this pack toasted less than 1 s ago."},
     {"setting", "id", "Returns the player's value of one of this pack's settings."},
     {"menu", "spec", "Opens a full-screen menu over the world; returns a menu handle, or nil, why."},
+    {"hud", "spec", "Shows a panel of rows (text, bar, timer) over play; returns a handle with set, show and close."},
     {"ask", "title, body, buttons", "Raises a dialog and waits; returns the button index 1..n, or nil, why."},
     {"input", "title, body, default?", "Raises a text dialog and waits; returns the text, or nil, why."},
     {"blockid", "name", "Returns the byte this world uses for a block name, or nothing."},
-    {"player", "", "Returns {x, y, z, yaw, pitch, health, dead, gold, cell_y, block?, colour, mode}."},
+    {"player", "", "Returns {x, y, z, yaw, pitch, health, dead, gold, cell_y, block?, colour, mode, input}."},
     {"look", "", "Returns x, y, z, face, block of the cell under the crosshair, or nothing."},
     {"weather", "kind?, secs?", "Starts a weather spell; returns kind, intensity, locked, precip."},
     {"weatherlock", "on", "Locks the current weather spell so it never ends."},
     {"clock", "", "Returns seconds of game time since the scripts started."},
     {"wait", "seconds", "Pauses this handler for game seconds (0 = next frame)."},
-    {"on", "event, fn", "Registers a handler for an event (load, tick, build, mine, paint, burn, weather, use, sign, leave, setting, menu)."},
+    {"on", "event, fn", "Registers a handler for an event (load, tick, build, mine, paint, burn, weather, use, sign, leave, setting, menu, timer, interact, arrived, gone)."},
     {"command", "name, help, fn", "Registers a console command run as `mod NAME ARGS...`."},
 };
 
@@ -635,7 +719,7 @@ std::string apiStubs() {
     std::string o = "---@meta\n-- Generated by `eden_native --lua-api-dump` from Classes/ModScriptApi.cpp (kApiDocs). Do not edit.\n"
                     "---Emod mod-script API (beta). docs/scripting.md has the full description of every call.\n---@class eden\n"
                     "eden = {}\n---The id of the pack this script belongs to.\n---@type string\neden.pack = \"\"\n"
-                    "---The scripting API version.\n---@type integer\neden.version = 2\n"
+                    "---The scripting API version.\n---@type integer\neden.version = 3\n"
                     "eden.store = {}\n---Returns the value saved under key (a copy), or nil.\nfunction eden.store.get(key) end\n"
                     "---Saves a value (nil deletes); returns true, or false, why.\nfunction eden.store.set(key, value) end\n"
                     "---Returns an array of this pack's keys.\nfunction eden.store.keys() end\n";
@@ -682,6 +766,8 @@ void openApi(lua_State* L) {
     lua_setfield(L, -2, "__gc");
     lua_pop(L, 1);
     openMenuMeta(L);
+    openHudMeta(L);
+    openClipMeta(L);
     luaL_newmetatable(L, kCreatureMeta);   // K.6-4a: the creature handle
     luaL_newlib(L, kCreatureMethods);
     lua_setfield(L, -2, "__index");

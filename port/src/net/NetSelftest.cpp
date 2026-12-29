@@ -2,6 +2,7 @@
 // `--mp-selftest` (the protocol session). Both run fully offline against an in-process mock
 // server on loopback, so every CI leg runs them; with `--server=host:port` (a local
 // `edenserver`, see port/tools/mp-live-gate.sh) they add a live leg. No engine, no window.
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -14,10 +15,12 @@
 #include <vector>
 
 #include "MpSession.h"
+#include "MpExtras.h"
 #include "NetFramer.h"
 #include "NetSock.h"
 #include "ServerList.h"
 #include "Snapz.h"
+#include "WireText.h"
 
 using namespace eden_net;
 
@@ -144,7 +147,7 @@ void legFramer() {
         }
     }
     check(true, "framer reassembles at every split point");
-    CHECK(kMaxLine == 8192 && kMaxSnapzLine == (size_t(64) << 20));
+    CHECK(kMaxLine == 8192 && kMaxSnapzLine >= kSnapzMaxRecords * kSnapzRecBytes / 3 * 4 + 64);   // the largest frame the codec takes
 
     LineFramer f(16, 64);   // tiny caps, same logic as 8 KB / 64 MB
     std::string l;
@@ -513,6 +516,20 @@ void legErrors() {
     o = runScript([](Sock& c) { drain(c); putLine(c, "[Server] Welcome, Sam! (Character Type: 3)"); });
     CHECK(o.errored && o.err == MpError::Lost && o.g.count(MpSideEvent::Error) == 1 && o.g.has(MpSideEvent::Welcome));
 
+    // MPR.7: a refusal whose socket is held open and silent (a ban) is told at once; any other last line at the timeout.
+    o = runScript([](Sock& c) { drain(c); putLine(c, "[Server] You are banned from this server."); std::this_thread::sleep_for(std::chrono::milliseconds(1500)); },
+                  [](MpConfig& c) { c.welcomeTimeoutMs = 400; });
+    CHECK(o.errored && o.err == MpError::ServerClosed && o.text == "You are banned from this server.");
+    o = runScript([](Sock& c) { drain(c); putLine(c, "[Server] Not today."); std::this_thread::sleep_for(std::chrono::milliseconds(1500)); },
+                  [](MpConfig& c) { c.welcomeTimeoutMs = 400; });
+    CHECK(o.errored && o.err == MpError::NoWelcome && o.text == "Not today.");
+    // MPR.7: a kick's reason comes with the error; a line that has nothing to do with it does not.
+    const std::string hi = "[Server] Welcome, Sam! (Character Type: 3)";
+    o = runScript([&](Sock& c) { drain(c); putLine(c, hi); putLine(c, "[Server] You were kicked by the operator."); });
+    CHECK(o.errored && o.err == MpError::Lost && o.g.error()->name == "You were kicked by the operator.");
+    o = runScript([&](Sock& c) { drain(c); putLine(c, hi); putLine(c, "[Server] Eve has left."); });
+    CHECK(o.errored && o.err == MpError::Lost && o.g.error()->name.empty());
+
     // PONG silence past the limit is Lost too (the mock stays up and says nothing).
     o = runScript([](Sock& c) {
         drain(c);
@@ -560,6 +577,18 @@ void legErrors() {
         Got g2;
         pump(s2, g2, 8000, closedStage);
         CHECK(g2.error() && g2.error()->err == MpError::Dns);
+    }
+    // MPR.7: a name whose first address never answers (192.0.2.1, reserved for examples) still connects to its second.
+    {
+        Mock m;
+        m.start([](Sock& c) { drain(c); });
+        g_testConnectFirst = "192.0.2.1";
+        Sock s;
+        const ConnErr e = tcpConnect("127.0.0.1", m.port, 2500, s);
+        g_testConnectFirst = nullptr;
+        CHECK(e == CONN_OK);
+        closeSock(s);
+        if (e != CONN_OK && tcpConnect("127.0.0.1", m.port, 1000, s) == CONN_OK) closeSock(s);   // lets the mock end
     }
     // Bad input never reaches the network.
     {
@@ -648,6 +677,24 @@ void legRobustness() {
         if (hold) check(tooMuch, "held bytes count against the cap across drains");
         else check(!tooMuch && held == 2 * one, "without held bytes two drained frames fit");
     }
+    // MPR.6: ... and with nothing more arriving: applied, a hostile frame can take more room than it did queued.
+    {
+        Mock m;
+        m.start([](Sock& c) {
+            drain(c);
+            putLine(c, "[Server] Welcome, Sam! (Character Type: 3)");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        });
+        MpSession s;
+        MpConfig cfg = cfgFor(m.port);
+        cfg.worldQueueCapBytes = 1000;
+        s.start(cfg);
+        Got g;
+        pump(s, g, 1000, [](const Got& x) { return x.count(MpSideEvent::Welcome) > 0; });
+        s.setHeldBytes(1001);
+        pump(s, g, 1000, closedStage);
+        check(g.error() && g.error()->err == MpError::TooMuchData, "held bytes past the cap end the session with no new data");
+    }
     // QA.8 (A3-08): a chat flood while the consumer is paused (an unfocused window that stopped
     // pumping, a long stall) ends the session at the side cap instead of growing without bound; the
     // same flood drained as it arrives fits.
@@ -704,6 +751,75 @@ void legRobustness() {
         s.start(cfgFor(deadPort));
         s.detach();
         CHECK(s.stage() == MpStage::Closed);
+    }
+}
+
+// MPR.4: the network thread stands still (a suspended app, a closed lid) while the server doesn't.
+void legSuspend() {
+    // Longer than the PONG limit, and the server still there: the session goes on.
+    {
+        Mock m;
+        std::atomic<bool> stalled{false};
+        m.start([&](Sock& c) {
+            LineFramer fr;
+            std::string l;
+            readLine(c, fr, l, 2000);
+            putLine(c, "[Server] Welcome, Sam! (Character Type: 3)");
+            const int64_t t0 = nowMs();
+            while (nowMs() - t0 < 3500)
+                if (readLine(c, fr, l, 50) && l == "PING" && !stalled) putLine(c, "PONG");
+        });
+        MpSession s;
+        MpConfig cfg = cfgFor(m.port);
+        cfg.pingIntervalMs = 100;
+        cfg.pongSilenceMs = 800;
+        cfg.suspendGapMs = 500;
+        s.start(cfg);
+        Got g;
+        pump(s, g, 2000, [](const Got& k) { return k.has(MpSideEvent::Pong); });
+        stalled = true;   // what it asks now is answered only by the pause's end
+        s.testStallMs = 1200;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        stalled = false;
+        const int pongs = g.count(MpSideEvent::Pong);
+        pump(s, g, 1200, [&](const Got& k) { return k.error() || k.count(MpSideEvent::Pong) >= pongs + 3; });
+        check(!g.error() && g.count(MpSideEvent::Pong) >= pongs + 3, "a pause longer than the PONG limit doesn't end a live session");
+        s.stop();
+    }
+    // The link was reset meanwhile, and the first thing this end does is send: the loss still has a reason to show.
+    {
+        Mock m;
+        m.start([](Sock& c) {
+            LineFramer fr;
+            std::string l;
+            readLine(c, fr, l, 2000);
+            putLine(c, "[Server] Welcome, Sam! (Character Type: 3)");
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        });   // closed with unread PINGs: a reset
+        MpSession s;
+        MpConfig cfg = cfgFor(m.port);
+        cfg.pingIntervalMs = 50;
+        s.start(cfg);
+        Got g;
+        pump(s, g, 2000, [](const Got& k) { return k.has(MpSideEvent::Welcome); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        s.testStallMs = 700;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        m.finish();
+        s.sendSignQ();
+        pump(s, g, 3000, closedStage);
+        check(g.error() && g.error()->err == MpError::Lost && !g.error()->text.empty(), "a send that finds the link reset says why the session ended");
+    }
+    // Playing after the link is gone is not a stage.
+    {
+        int deadPort = 0;
+        { Sock t; tcpListen(0, t, &deadPort); closeSock(t); }
+        MpSession s;
+        s.start(cfgFor(deadPort));
+        Got g;
+        pump(s, g, 3000, closedStage);
+        s.setPlaying();
+        check(s.stage() == MpStage::Closed, "a closed session stays closed");
     }
 }
 
@@ -880,6 +996,242 @@ void legLiveMp(const std::string& server) {
 }
 
 
+// ---- MPR.5: a server, a matchmaker or another player that means harm ----------------------------
+
+// Sends `unit` over and over, as fast as the client takes it, until it hangs up or `ms` pass; the bytes sent.
+size_t flood(Sock& c, const std::string& unit, int ms) {
+    std::string block;
+    while (block.size() < (size_t(256) << 10)) block += unit;
+    size_t sent = 0;
+    const int64_t t0 = nowMs();
+    while (nowMs() - t0 < ms) {
+        const int r = sendSome(c, block.data(), block.size());
+        if (r == IO_ERROR) break;
+        if (r > 0) sent += (size_t)r;
+        else std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return sent;
+}
+
+bool plainText(const std::string& s, size_t cap) {   // what a screen or a terminal may be handed
+    if (s.size() > cap) return false;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) return false;
+        const size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+        if (!len || i + len > s.size()) return false;
+        for (size_t k = 1; k < len; ++k) if (((unsigned char)s[i + k] & 0xC0) != 0x80) return false;
+        i += len;
+    }
+    return true;
+}
+
+void legHostile() {
+    const std::string welcome = "[Server] Welcome, Sam! (Character Type: 3)";
+    // A server that never stops sending: the welcome still times out, ...
+    {
+        const int64_t t0 = nowMs();
+        Outcome o = runScript([](Sock& c) { drain(c); flood(c, "x\n", 3000); }, [](MpConfig& c) { c.welcomeTimeoutMs = 400; });
+        check(o.errored && o.err == MpError::NoWelcome && nowMs() - t0 < 2000, "a flood before the welcome doesn't hold off its timeout");
+    }
+    // ... our own lines still go out, and stop() (Cancel, Exit) still ends the thread.
+    {
+        Mock m;
+        std::atomic<bool> pinged{false}, on{true};
+        m.start([&](Sock& c) {
+            drain(c);
+            putLine(c, welcome);
+            std::string in, block;
+            while (block.size() < (size_t(256) << 10)) block += "x\n";
+            char b[4096];
+            const int64_t t0 = nowMs();
+            while (on && nowMs() - t0 < 4000) {
+                if (sendSome(c, block.data(), block.size()) == IO_ERROR) break;
+                const int r = recvSome(c, b, sizeof b);
+                if (r > 0) in.append(b, (size_t)r);
+                if (in.find("PING\n") != std::string::npos) pinged = true;
+            }
+        });
+        MpSession s;
+        MpConfig cfg = cfgFor(m.port);
+        cfg.pingIntervalMs = 100;
+        s.start(cfg);
+        Got g;
+        pump(s, g, 1500, [&](const Got&) { return pinged.load(); });
+        check(pinged, "a flood doesn't keep our own lines from going out");
+        const int64_t t0 = nowMs();
+        s.stop();
+        check(nowMs() - t0 < 500, "a flood doesn't keep a stopped session's thread running");
+        on = false;
+    }
+    // Text: names and lines come out clean, whole characters only, and bounded.
+    {
+        MpSession s;
+        s.feedLine(welcome);
+        s.feedLine("[Bob (T3) (T12)] hi");   // a legal name that looks like the end of one
+        s.feedLine("[Eve (T1)] a\x1b[2Jb\rc\x7f d\xc3\xa9 \xff\xc3(\xe2\x82");
+        s.feedLine("[Server] \x1b]0;x\x07owned");
+        s.feedLine("[Eve (T1)] " + std::string(8000, 'x'));
+        s.feedLine("[" + std::string(4000, 'N') + " (T1)] hi");
+        s.feedLine("POSVEL:" + std::string(3000, 'N') + "\x1b:1:1:2:3:0:0:0");
+        s.feedLine("[no close");
+        std::vector<MpSideEvent> ev;
+        s.drainSide(ev);
+        bool bob = false, eve = false, clean = true;
+        for (const auto& e : ev) {
+            bob = bob || (e.kind == MpSideEvent::Chat && e.name == "Bob (T3)" && e.type == 12 && e.text == "hi");
+            eve = eve || (e.kind == MpSideEvent::Chat && e.name == "Eve" && e.text == "a[2Jbc d\xc3\xa9 (");
+            clean = clean && plainText(e.text, kMaxText) && plainText(e.name, kMaxName);
+        }
+        check(bob, "a name with \"(T3)\" in it is not cut to somebody else's");
+        check(eve, "control bytes and broken UTF-8 are dropped from chat, the rest kept");
+        check(clean, "every name and line is bounded and printable");
+    }
+    // Numbers: a place no world has is no place.
+    {
+        MpSession s;
+        for (const char* v : {"1e300", "-1e300", "3e38", "nan", "inf", "99999999"}) {
+            s.feedLine(std::string("SPAWN:") + v + ":34:65536");
+            s.feedLine(std::string("POS:Eve:1:65536:") + v + ":65536");
+            s.feedLine(std::string("VEL:Eve:1:0:0:") + v);
+        }
+        std::vector<MpSideEvent> ev;
+        s.drainSide(ev);
+        check(ev.empty(), "positions and speeds out of any world's range are dropped");
+        s.feedLine("SPAWN:16777215:272:0");
+        s.feedLine("POSVEL:Eve:1:16777215:272:0:-4096:4096:0");
+        s.drainSide(ev);
+        check(ev.size() == 2, "... and the edges of the server's own range are not");
+    }
+    // A snapshot that inflates a thousandfold: no real frame holds more than 3000 records.
+    {
+        const std::vector<SnapzRec> zeros(size_t(4) << 20);
+        const std::string bomb = encodeSnapzLine(zeros.data(), zeros.size(), 9);
+        std::vector<SnapzRec> out;
+        const char* why = nullptr;
+        check(!parseSnapzLine(bomb, out, &why), "an 84 MB snapshot in a 100 KB line is refused");
+        const auto real = sampleRecs(12000, 4);
+        check(parseSnapzLine(encodeSnapzLine(real.data(), real.size()), out, &why) && sameRecs(real, out), "... four times a real frame is not");
+    }
+    // The server list's probe and a matchmaker's list never expect a SNAPZ line, so none may grow in their buffer.
+    for (int match = 0; match < 2; ++match) {
+        size_t took = 0;
+        Mock f;
+        f.start([&](Sock& c) {
+            drain(c);
+            const std::string head = "SNAPZ:";
+            sendAll(c, head.data(), head.size(), 1000);
+            took = flood(c, "A", 4000);
+        });
+        if (match) fetchMatchList("127.0.0.1", f.port);
+        else probeServer("127.0.0.1", f.port);
+        f.finish();
+        check(took < (size_t(24) << 20), match ? "a matchmaker can't fill memory with one line" : "a probed server can't fill memory with one line");
+    }
+    {
+        ServerInfo i;
+        MatchRow r;
+        CHECK(parseInfoLine("INFO:players=2000000000:max=9999999999:motd=x", i) && i.players <= 9999 && i.max <= 9999);
+        CHECK(parseMatchLine("SERVER:a:1.2.3.4:27015:0:2000000000", r) && r.players <= 9999);
+        CHECK(!parseMatchLine("SERVER:a:1.2.3.4:99999999999999999999:0:1", r));
+    }
+}
+
+// The EMOD handshake: when INFO is asked for, whom we say hello to, and what we take for an answer. That no EMOD byte
+// reaches a server without the flag is --mp-replay leg 11f, through the real join.
+void legExtras() {
+    ProbeResult yes, no, silent, full, shut;
+    yes.status = no.status = ProbeStatus::Online;
+    yes.hasInfo = no.hasInfo = true;
+    CHECK(parseInfoLine("INFO:rev=1:name=a:players=1:max=64:locked=0:flags=zx:motd=hi", yes.info));
+    CHECK(parseInfoLine("INFO:rev=1:name=flags=x:players=1:max=64:locked=0:flags=tfzp:motd=:flags=x:use=x", no.info));
+    silent.status = ProbeStatus::OnlineBasic;
+    full.status = ProbeStatus::Full;
+    shut.status = ProbeStatus::NotRunning;
+    {
+        ExtrasAsk a;
+        CHECK(!a.due(5));   // nothing before the welcome
+        a.start(100);
+        CHECK(a.due(100) && !a.due(101) && !a.due(1000000));
+        CHECK(a.answered(200, yes));
+    }
+    for (const ProbeResult* r : {&no, &silent}) {   // it took the question: never asked twice
+        ExtrasAsk a;
+        a.start(0);
+        CHECK(a.due(0) && !a.answered(10, *r) && !a.due(1000000));
+    }
+    {
+        ExtrasAsk a;
+        a.start(0);
+        CHECK(a.due(0) && !a.answered(100, full));
+        CHECK(!a.due(10099) && a.due(10100) && !a.answered(10200, shut));
+        CHECK(!a.due(70199) && a.due(70200) && !a.answered(70300, full));
+        CHECK(!a.due(100000000));
+    }
+    auto extras = [](MpSession& s) {
+        std::vector<MpSideEvent> ev;
+        s.drainSide(ev);
+        std::vector<std::string> out;
+        for (const auto& e : ev) if (e.kind == MpSideEvent::Extras) out.push_back(e.text);
+        return out;
+    };
+    const std::string answer = "EMOD:hello:rev=1:use=nostrips";
+    {
+        MpSession s;
+        s.feedLine(answer);
+        CHECK(extras(s).empty());   // we said nothing: neither did it
+        s.sendHello("0.11");
+        for (const std::string& bad : {std::string("EMOD:hello:use=nostrips"), std::string("EMOD:hello:rev=x:use=a"), std::string("EMOD:hello:rev=0:use=a"),
+                                       std::string("EMOD:menu:rev=1"), std::string("EMOD:"), std::string("EMOD"), answer + ":z=" + std::string(600, 'a')})
+            s.feedLine(bad);
+        CHECK(extras(s).empty());
+        s.feedLine("EMOD:hello:zz=1::use=nostrips,\x1bmenu:rev=7");
+        const auto got = extras(s);
+        CHECK(got.size() == 1 && got[0] == "nostrips,menu");
+        s.feedLine(answer);
+        CHECK(extras(s).empty());   // one answer a session
+    }
+    // `kinds`: the tag is read only once agreed, and only ever as chat.
+    auto chats = [](MpSession& s) {
+        std::vector<MpSideEvent> ev;
+        s.drainSide(ev);
+        std::vector<std::pair<MpSay, std::string>> out;
+        for (const auto& e : ev) if (e.kind == MpSideEvent::Chat) out.push_back({e.say, e.text});
+        return out;
+    };
+    {
+        MpSession s;
+        s.sendHello("0.11");
+        s.feedLine("EMOD:say:bot:[Robo (T1)] beep");
+        s.feedLine("EMOD:hello:rev=1:use=nostrips");
+        s.feedLine("EMOD:say:bot:[Robo (T1)] beep");
+        CHECK(chats(s).empty());   // never agreed
+    }
+    {
+        MpSession s;
+        s.sendHello("0.11");
+        s.feedLine("EMOD:hello:rev=1:use=nostrips,kinds");
+        s.feedLine("EMOD:say:bot:[Robo (T1)] beep");
+        s.feedLine("EMOD:say:whisper:[Kim whispers] see (T1] this");
+        s.feedLine("EMOD:say:told:[you tell Kim] ok");
+        s.feedLine("EMOD:say:reply:[Server] Returned to spawn.");
+        s.feedLine("EMOD:say:staff:[Alert] burn");
+        s.feedLine("EMOD:say:later:[Server] new");
+        s.feedLine("[Server] plain");
+        const auto got = chats(s);
+        const std::vector<std::pair<MpSay, std::string>> want = {
+            {MpSay::Bot, "beep"}, {MpSay::Whisper, "[Kim whispers] see (T1] this"}, {MpSay::Told, "[you tell Kim] ok"},
+            {MpSay::Reply, "Returned to spawn."}, {MpSay::Staff, "[Alert] burn"}, {MpSay::Plain, "new"}, {MpSay::Plain, "plain"}};
+        CHECK(got == want);
+        for (const char* bad : {"EMOD:say:bot", "EMOD:say:bot:", "EMOD:say:bot:PONG", "EMOD:say:bot:ACTION:x:1:1:1:1:0",
+                                "EMOD:say:bot:EMOD:say:bot:[Server] twice"})
+            s.feedLine(bad);
+        std::vector<MpSideEvent> none;
+        s.drainSide(none);
+        CHECK(none.empty());
+    }
+}
+
 }  // namespace
 
 extern "C" int eden_net_selftest_run(const char* server) {
@@ -903,6 +1255,9 @@ extern "C" int eden_mp_selftest_run(const char* server) {
     legJoin();
     legErrors();
     legRobustness();   // Q.6
+    legSuspend();      // MPR.4
+    legHostile();      // MPR.5
+    legExtras();       // MPR.8
     legServerList();   // MP.6
     legProbe();
     if (server && *server) legLiveMp(server);

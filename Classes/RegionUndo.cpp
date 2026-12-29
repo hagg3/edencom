@@ -121,7 +121,7 @@ bool remembers(const Clip& before, const Box& wide, const Box& b, const Clip& k,
     std::vector<uint8_t> ours(before.cells(), 0);
     for (int x = 0; x < k.nx; ++x)
         for (int z = 0; z < k.nz; ++z)
-            for (int y = 0; y < k.ny; ++y) {
+            for (int y = 0; k.has(x, z) && y < k.ny; ++y) {
                 const int s = k.at(x, z, y), d = after.at(x + b.x - wide.x, z + b.z - wide.z, y + b.y - wide.y);
                 const int t = k.types[s];
                 if ((mask && !mask[s]) || t == TYPE_BEDROCK || before.types[d] == TYPE_BEDROCK || ((flags & Region::SKIP_AIR) && !t)) continue;
@@ -135,8 +135,6 @@ bool remembers(const Clip& before, const Box& wide, const Box& b, const Clip& k,
     pack(before, after, &e);
     return records + e.packed.size() <= limit();
 }
-
-void liftPlayer() { if (!NOCLIP_MODE) World::getWorld->player->unstick(); }
 
 // Was this liquid carried here rather than placed? Running down, it is a full block under its own kind.
 bool ran(int type, int above) {
@@ -173,6 +171,8 @@ void grow(Box& b, int x, int z, int y) {
 }
 
 }  // namespace
+
+void liftPlayer() { if (!NOCLIP_MODE) World::getWorld->player->unstick(); }
 
 size_t limit() { return testLimit ? testLimit : eden_device_class() == EDEN_DEVICE_MOBILE_LOW ? 2u << 20 : 8u << 20; }
 size_t bytes() {

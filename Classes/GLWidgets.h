@@ -110,6 +110,14 @@ void arrowTile(CGRect r, bool pressed, bool muted = false, const void* focus = 0
 // atlas is loaded on first use; an out-of-range id draws UIICON_FALLBACK.
 void icon(int id, CGRect r, Color c, bool mirrored = false);   // mirrored: left to right
 void picture(unsigned tex, CGRect r);   // a whole texture (0 = nothing), its first row at the top
+// Many icons in one draw for the built-in atlas and one for the packs': add() queues, flush() draws, with icon()'s pixels.
+struct IconBatch {
+    void add(int id, CGRect r, Color c);
+    void flush();
+private:
+    struct V { float x, y, z, r, g, b, a, s, t; };
+    std::vector<V> v_[2];   // [1]: the pack atlas
+};
 // K.7-3c: pack icons. Ids UIICON_PACK_BASE.. are cells of a per-world atlas (8 x 4 cells of 64 px, RGBA, white on
 // transparent, tinted like the built-ins) that ContentPack::loadMods fills at world entry. setPackIcons replaces the
 // list (empty = none), copies the pixels (64x64x4 each) and frees the old atlas; the texture is made on first draw.
@@ -144,6 +152,9 @@ enum Txt {
     TXT_BODY,         // BODY 12: hints, details, values, status lines, text fields
     TXT_DIALOG,       // BODY 16: a dialog's sentence
 };
+
+// Label::set's keepLastLines for text that isn't ours: words too long for a line are cut into lines, none dropped.
+enum { BREAK_WORDS = 1000 };
 
 // One label = one or more rasterised lines. Word-wrapped at construction (the raster seam is
 // single-line), so building one is a texture upload per line: build on show()/resize, never in a

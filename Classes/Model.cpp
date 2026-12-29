@@ -14,6 +14,7 @@
 #include "Renderer.h"
 
 #include "Model.h"
+#include "ModScript.h"
 #include "Util.h"
 #include "Graphics.h"
 #include "Terrain.h"
@@ -220,6 +221,10 @@ typedef struct _entity{
    
     Polyhedra box;
     float knock;   // K.6-4b: seconds left of a script launch (h:setvel); >0 = the AI neither walks nor decides (runtime only)
+    // h:walkto, a script's walk; while `walking` the AI is held off (runtime only)
+    bool walking;
+    Vec3f walkTo;
+    float walkBest,walkStall;   // the closest it has been (horizontal), and for how long it has got no closer
     
 }Entity;
 #define nguys 300
@@ -239,10 +244,41 @@ static Entity guys[nguys+2+MAX_REMOTE_BODIES];
 static uint32_t slotGen[nguys];
 static uint32_t spawnCount=0;
 static int lastSpawnSlot=-1;
-static inline void slotChanged(int i){ if(i>=0&&i<nguys)slotGen[i]++; }
+// What scripts hang on a creature (h:label, h:usable); it goes with the slot's generation, or with the pack that set it.
+struct CreatureScript {
+    std::string label,verb;
+    const void* labelOwner;
+    const void* useOwner;
+};
+static CreatureScript creatureScript[nguys];
+static int creatureLabels=0;   // slots with a label: 0 = nothing to draw
+static void setLabel(int i,const std::string& text,const void* owner){
+    creatureLabels+=(int)!text.empty()-(int)!creatureScript[i].label.empty();
+    creatureScript[i].label=text;
+    creatureScript[i].labelOwner=owner;
+}
+static inline void slotChanged(int i){
+    if(i<0||i>=nguys)return;
+    slotGen[i]++;
+    setLabel(i,std::string(),NULL);
+    creatureScript[i].verb.clear();
+    guys[i].walking=false;
+}
+// The live creature in slot i is going: tell the scripts, then retire its handles.
+static void slotGone(int i,int why){
+    if(i<0||i>=nguys)return;
+    ModScript::noteGone(i,slotGen[i],why);
+    slotChanged(i);
+}
 // K.6-4b: a script launch (h:setvel) lasts until the creature is down and slower than KNOCK_SETTLED blocks/s, or KNOCK_MAX s.
 #define KNOCK_MAX 3.0f
 #define KNOCK_SETTLED 0.5f
+// h:walkto: it has arrived within WALK_ARRIVE (horizontal; and WALK_HEIGHT vertically, else it failed), and gives up
+// after WALK_GIVE_UP s in which it got no WALK_PROGRESS closer.
+#define WALK_ARRIVE 0.5f
+#define WALK_HEIGHT 2.0f
+#define WALK_PROGRESS 0.25f
+#define WALK_GIVE_UP 2.0f
 static Vector min[NUM_CREATURES];
 static Vector max[NUM_CREATURES];
 
@@ -412,8 +448,10 @@ void SaveModels(){
     
 }
 
+static bool slotLive(int i);
 void ResetModel(int i){
-    slotChanged(i);
+    if(slotLive(i))slotGone(i,ModScript::GONE_UNLOADED);   // LoadModels2 again in a world that is open
+    else slotChanged(i);
     guys[i].model_type=-1;
     guys[i].angle=0;
     guys[i].pos=Vec3f(0,0,0);    
@@ -441,6 +479,7 @@ void ResetModel(int i){
     guys[i].onground=guys[i].onIce=0;
     guys[i].onfire=false;
     guys[i].knock=0;
+    guys[i].walking=false;
 }
 // EFF.13: the one test for a slot a new creature may take. A dead slot is always free; a live one only if nothing has
 // marked it (touched) and it is outside the window.
@@ -511,7 +550,7 @@ bool CreatureMotionRead(int slot,CreatureMotion* m){
 bool RemoveCreature(int slot){
     if(!slotLive(slot))return false;
     guys[slot].alive=false;   // as killCreature, without its sound and puff; not saved (SaveModels skips the dead)
-    slotChanged(slot);
+    slotGone(slot,ModScript::GONE_REMOVED);
     return true;
 }
 void setState(int idx,int state);
@@ -533,6 +572,7 @@ int CreatureSetPos(int slot,Vector pos){
     e.onground=e.onIce=false;
     e.knock=0;
     e.gotoDest=0;
+    e.walking=false;
     return 0;
 }
 // K.6-4b: a script launch, the way HitModel knocks a creature back: the velocity is set once and then gravity, friction,
@@ -547,10 +587,94 @@ bool CreatureSetVel(int slot,Vector vel){
     e.onground=false;   // Move runs this frame even out of view
     e.knock=KNOCK_MAX;
     e.gotoDest=0;
+    e.walking=false;
     if(e.state==DEFAULT_WALK||e.state==DEFAULT_JUMP)setState(slot,DEFAULT_IDLE_START);
     return true;
 }
 bool CreatureKnocked(int slot){ return slotLive(slot)&&guys[slot].knock>0; }
+// A scripted walk ends: on the spot, idle, and the AI decides again when that has played.
+static void endWalk(int i){
+    Entity& e=guys[i];
+    e.walking=false;
+    e.vel.x=e.vel.z=0;
+    e.targetangle=e.angle;
+    e.timer=1;
+    if(e.state!=DEFAULT_DAMAGE)setState(i,DEFAULT_IDLE_START);
+}
+bool CreatureWalkTo(int slot,Vector to){
+    if(!slotLive(slot))return false;
+    Entity& e=guys[slot];
+    e.walking=true;
+    e.walkTo=Vec3f(to.x,to.y,to.z);
+    e.walkBest=hypotf(to.x-e.pos.x,to.z-e.pos.z);
+    e.walkStall=0;
+    e.knock=0;
+    e.gotoDest=0;
+    e.justhit=false;
+    e.runaway=e.ragetimer=0;
+    return true;
+}
+bool CreatureStop(int slot){
+    if(!slotLive(slot))return false;
+    if(guys[slot].walking)endWalk(slot);
+    return true;
+}
+bool CreatureWalking(int slot){ return slotLive(slot)&&guys[slot].walking; }
+// One tick of h:walkto, after the animation: head straight for the point (Move walks, and hops a step, as for the AI).
+static void walkCreature(int i,float etime,bool endCycle){
+    Entity& e=guys[i];
+    e.justhit=false;
+    e.runaway=e.ragetimer=0;
+    e.gotoDest=0;
+    if(e.state==DEFAULT_DAMAGE&&!endCycle)return;   // a hit's flinch plays out first
+    const float dx=e.pos.x-e.walkTo.x,dz=e.pos.z-e.walkTo.z,d=hypotf(dx,dz);
+    bool ok=false;
+    if(d<=WALK_ARRIVE){
+        ok=fabsf(e.pos.y-e.walkTo.y)<=WALK_HEIGHT;
+    }else{
+        if(d<e.walkBest-WALK_PROGRESS){ e.walkBest=d; e.walkStall=0; }
+        else e.walkStall+=etime;
+        if(e.walkStall<WALK_GIVE_UP){
+            e.targetangle=atan2(dz,dx)+M_PI_2;
+            if(e.state!=DEFAULT_JUMP||endCycle)setState(i,DEFAULT_WALK);
+            if(e.model_type==M_MOOF&&e.onground&&endCycle)e.vel.y=6.0f;
+            return;
+        }
+    }
+    endWalk(i);
+    ModScript::noteArrived(i,slotGen[i],ok);
+}
+int CreatureColour(int slot){ return slotLive(slot)?guys[slot].color:0; }
+void CreatureSetLabel(int slot,const std::string& text,const void* owner){
+    if(slotLive(slot))setLabel(slot,text,owner);
+}
+void CreatureSetUsable(int slot,const std::string& verb,const void* owner){
+    if(!slotLive(slot))return;
+    creatureScript[slot].verb=verb;
+    creatureScript[slot].useOwner=owner;
+}
+const char* CreatureUseVerb(int slot){
+    return slotLive(slot)&&!creatureScript[slot].verb.empty()?creatureScript[slot].verb.c_str():NULL;
+}
+const char* CreatureLabel(int slot){
+    return slotLive(slot)&&!creatureScript[slot].label.empty()?creatureScript[slot].label.c_str():NULL;
+}
+int CreatureLabelCount(){ return creatureLabels; }
+void CreatureForgetScript(const void* owner){
+    for(int i=0;i<nguys;i++){
+        CreatureScript& s=creatureScript[i];
+        if(s.labelOwner==owner)setLabel(i,std::string(),NULL);
+        if(s.useOwner==owner)s.verb.clear();
+    }
+}
+bool CreatureBounds(int slot,Vector* lo,Vector* hi){
+    if(!slotLive(slot))return false;
+    const Entity& e=guys[slot];
+    const float r=mradius[e.model_type];
+    if(lo)*lo=MakeVector(e.pos.x-r,e.pos.y+dmin[e.model_type].y,e.pos.z-r);
+    if(hi)*hi=MakeVector(e.pos.x+r,e.pos.y+dmax[e.model_type].y,e.pos.z+r);
+    return true;
+}
 uint32_t CreatureSpawns(int* lastSlot){
     if(lastSlot)*lastSlot=lastSpawnSlot;
     return spawnCount;
@@ -1067,6 +1191,7 @@ void Move(Entity* e,float etime){
         float sinYaw=sin(e->angle+C_PI/2.0f);
         if(e->runaway>0||e->ragetimer>0)move_speed*=2.0f;
         if(e->inLiquid)move_speed/=3.0f;
+        if(e->walking)move_speed*=fmaxf(0.0f,cosf(e->targetangle-e->angle));   // turn first, or it circles a near point
         e->vel.x=cosYaw*move_speed;
         e->vel.z=sinYaw*move_speed;
         
@@ -1216,10 +1341,13 @@ static void turnCreature(int i,float etime){
                 dir=-1;
             }
             int before=sign(guys[i].angle-guys[i].targetangle);
-            if(guys[i].runaway>0||guys[i].ragetimer>0){
-               guys[i].angle+=dir*ROTATE_SPEED*etime*2.0f;
+            // Three expressions on purpose: folding the rate in changes the multiply-add's rounding (--move-dump).
+            if(guys[i].walking){
+                guys[i].angle+=dir*ROTATE_SPEED*etime*3.0f;
+            }else if(guys[i].runaway>0||guys[i].ragetimer>0){
+                guys[i].angle+=dir*ROTATE_SPEED*etime*2.0f;
             }else{
-            guys[i].angle+=dir*ROTATE_SPEED*etime;
+                guys[i].angle+=dir*ROTATE_SPEED*etime;
             }
             int after=sign(guys[i].angle-guys[i].targetangle);
             if(before!=after){
@@ -1326,13 +1454,13 @@ void UpdateModels(float etime){
         float adjz=guys[i].pos.z-World::getWorld->fm->chunkOffsetZ*CHUNK_SIZE;
         if(!(adjx>0&&adjx<T_SIZE&&adjz>0&&adjz<T_SIZE)){
             guys[i].update=false;
-            slotChanged(i);
+            slotGone(i,ModScript::GONE_UNLOADED);
             continue;
         }
         nestmove=0;
-        if(guys[i].insideView||(!guys[i].onground||guys[i].onIce||guys[i].ragetimer>0||guys[i].onfire||guys[i].knock>0))
+        if(guys[i].insideView||(!guys[i].onground||guys[i].onIce||guys[i].ragetimer>0||guys[i].onfire||guys[i].knock>0||guys[i].walking))
         Move(&guys[i],etime);
-        if(guys[i].model_type<0||guys[i].model_type>NUM_CREATURES){guys[i].alive=false;slotChanged(i);}
+        if(guys[i].model_type<0||guys[i].model_type>NUM_CREATURES){guys[i].alive=false;slotGone(i,ModScript::GONE_REMOVED);}
     }
     for(int i=0;i<nguys;i++){
         if(!guys[i].alive||!guys[i].update)continue;
@@ -1354,6 +1482,10 @@ void UpdateModels(float etime){
                 guys[i].knock=0;
                 endCycle=true;
             }else continue;
+        }
+        if(guys[i].walking){
+            walkCreature(i,etime,endCycle);
+            continue;
         }
         decideCreature(i,endCycle);
     }
@@ -1568,8 +1700,9 @@ void BurnModel(int idx){
     }
 }
 void killCreature(int idx){
+    const bool was=guys[idx].alive;
     guys[idx].alive=false;
-    slotChanged(idx);
+    if(was)slotGone(idx,ModScript::GONE_DIED);
     Resources::getResources->playSound(S_CREATURE_VANISH);
     Vec3f upos=guys[idx].pos;
     World::getWorld->effects->addCreatureVanish(upos.x,upos.z,guys[idx].pos.y,guys[idx].color,guys[idx].model_type);
@@ -1620,7 +1753,7 @@ void ColorModel(int idx,int color){
 void PickupModel(int idx){
     if(idx>=0&&idx<nguys){
         guys[idx].alive=false;
-        slotChanged(idx);
+        slotGone(idx,ModScript::GONE_PICKED_UP);
         World::getWorld->hud->blocktype=TYPE_CLOUD;
         World::getWorld->hud->creature_color=guys[idx].color;
         World::getWorld->hud->holding_creature=idx+1;

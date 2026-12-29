@@ -243,7 +243,7 @@ void WorldTrailer::touch(int kind) {
 
 bool WorldTrailer::fits() const {
     const size_t n = payloadSize();
-    return n == 0 || (n + tail_.size() + ROW_PAYLOAD - 1) / ROW_PAYLOAD * ROW <= MAX_BYTES;
+    return n == 0 || (n + tail_.size() + ROW_PAYLOAD - 1) / ROW_PAYLOAD * ROW <= maxBytes_;
 }
 
 WorldTrailer::Result WorldTrailer::addSign(const TrailerPos& anchor, int face, int colour, int facing, const char* text,

@@ -42,9 +42,10 @@ against the same edit made with `setCellState`; the light against a fresh sweep,
 under random masked writes; bedrock, fire, water, signs, command blocks, small blocks and the 256 a chunk, mod blocks and stand-ins; undo with a mask;
 `RegionUndo`: a chain of edits undone and redone with its trailer, cells changed since, running water, the memory limit, an area that is not loaded, the lifted player;
 Select mode: the side looked at, nudging and its limits, Clear with undo, a box too big, ended by another tool or a photo, no tools while dead, the setting off;
-prefabs: VuencEdit's files byte for byte, damaged and hostile files, the list with its dialogs and folder, one with a shape;
+prefabs: VuencEdit's files byte for byte, damaged and hostile files, the list with its dialogs and folder, one with a shape; the columns of an outline, and every tool on an L;
 refusals that change nothing; save and reopen. It prints the times of a 128³ write and of 64³ and 128³ edits with their undo, without a limit. Its lamp checks run at night, since a day mesh
-shows no lamp light. `--region-mutate=norelight`, `=clobber` (an undo writes over what was changed since) and `=prefabaxes` (prefab files in the wrong order) must fail it.
+shows no lamp light. `--region-mutate=norelight`, `=clobber` (an undo writes over what was changed since), `=prefabaxes` (prefab files in the wrong order) and `=wholebox`
+(a write ignores the clip's shape) must fail it.
 
 `--fly-selftest` (headless, FM.2) checks noclip at a fixed 1/60 s: it prints Fly's measured cruise, then
 noclip's cruise (= `NOCLIP_SPEED`) and crisp stop, pitch steering, a wall Fly stops at and noclip passes,
@@ -86,7 +87,8 @@ chrome at token size; `docs/ui.md`), on every screen. A modal `GLDialog` forgets
 `port/tools/ui-device-shots.sh [preset…]` writes every `--shot` page to `TESTERS/iphone-ui/<preset>/` (+ `log.txt`);
 the preset `desktop` runs without `--device`. MP.6's pages are `mp-list`, `mp-list-empty`, (MP.8) `mp-list-matchmakers`, `mp-form-add`, `mp-form-edit`,
 `mp-form-keyboard`, `mp-profile`, `mp-password`, `mp-connecting`, `mp-error-refused`, `mp-error-name` (over a canned
-fixture; `--mp-mock` gives the interactive app the same 7-row list, no sockets, nothing written).
+fixture; `--mp-mock` gives the interactive app the same 7-row list, no sockets, nothing written). `session-*` (HUD, chat bar, Chat, Players, pause, Disconnected)
+are an offline session with canned lines and peers.
 `--pad-in-use` shows any page as a controller player sees it (no touch stick or jump button, crosshair and hotbar on), adds `tool-wheel`, `tool-wheel-small` and `no-tool`, and draws the controller's highlight on the picker pages and adds the page `pad-lost`.
 The pages `use` and `use-aside` are a command block 2.5 blocks away: the hint under the crosshair, or with `--touch-profile` the round button.
 `--touch-profile` now also forces Input mode to Touch in-process, so a saved Keyboard+Mouse no longer undoes it.
@@ -124,6 +126,21 @@ names this port stubs are registered as `Eden_*` because real UIKit is in the pr
                                                                   # MP.3b: leg 3 (step 5c, reconcile, the REGION pacer;
                                                                   # noreconcile must FAIL) and leg 4 (600k-record join +
                                                                   # 2,000-cell relay storm: mp.join / mp.storm lines)
+                                                                  # MPR.1: leg 9 (stalled, late and pushed SNAPZ bursts,
+                                                                  # signs that return with their block; quietend,
+                                                                  # stripanswer, signslost must FAIL)
+                                                                  # MPR.4: leg 10 (an edit newer than the reply, /tp,
+                                                                  # a VEL-only peer, 20,000 signs; staleedit must FAIL)
+                                                                  # and leg 11 (the real join against a scripted loopback
+                                                                  # server: taken name, late CAPS, SPAWN in the load,
+                                                                  # server lost / Cancel / Reconnect at every stage)
+                                                                  # MPR.8: 11f, the EMOD handshake; blindhello must FAIL.
+                                                                  # MPR.5: leg 12 (a hostile server through the same join:
+                                                                  # impossible places, screen-breaking text, 12,000 seeded
+                                                                  # lines; rawwire must FAIL). --mp-legs=join runs legs 11
+                                                                  # and 12 only, as the sanitize and tsan jobs do;
+                                                                  # --mp-legs=bench times peers, signs, chat and a dense
+                                                                  # reply (mp.bench lines) and checks nothing
                                                                   # MP.4: leg 6 (the intent sites' ACTION/SIGNP lines,
                                                                   # E10 burns, a peer's edits through the engine, no
                                                                   # echo; mp.edits line; --mp-mutate=echo must FAIL)
@@ -229,7 +246,7 @@ names this port stubs are registered as `Eden_*` because real UIKit is in the pr
                                                         # in DIR/Packs; load order, the sandbox, eden.* == the block verbs,
                                                         # player-edit events, eden.wait, the shared work budget, CPU
                                                         # pauses/stops, the memory cap, maxErrors, the pack hash, session
-                                                        # and close. --lua-mutate=hook|sandbox|loadearly|caperror|usefilter|signnocache|storenotdirty|leaveaftersave|toastflood|dialognoqueue|dialognoclamp|nogen must FAIL it (CI, every leg); leg 22 (K.6-5): eden.store saved in MOD_DATA; leg 23 (K.6-2): `leave` before the exit save;
+                                                        # and close. --lua-mutate=hook|sandbox|loadearly|caperror|usefilter|signnocache|storenotdirty|leaveaftersave|toastflood|dialognoqueue|dialognoclamp|nogen|clipmem must FAIL it (CI, every leg); leg 33: clips (eden.copy / prefab / selection, clip:*); leg 22 (K.6-5): eden.store saved in MOD_DATA; leg 23 (K.6-2): `leave` before the exit save;
                                                         # K.8: leg 13 `load` once after a paused/starved top level, leg 14 the 64-coroutine cap skips, never errors;
                                                         # K.8-B: leg 15 a clashing short command name (`mod pack:name`), leg 16 the total memory cap,
                                                         # leg 17 `scripts reload` re-reads the script files; K.6-4a: leg 29 creature handles (slot, generation)

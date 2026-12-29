@@ -288,6 +288,8 @@ pmutant "region-norelight" all "light and mesh are a fresh sweep's" $B --region-
 pmutant "region-clobber" all "an undo keeps the four cells changed by hand since" $B --region-selftest --region-mutate=clobber --docs=@DOCS@
 # Prefabs whose blocks run in another order than VuencEdit's must FAIL its fixtures (a round trip would not notice).
 pmutant "region-prefabaxes" all "every block, small block and column of a prefab is where VuencEdit puts it" $B --region-selftest --region-mutate=prefabaxes --docs=@DOCS@
+# A write that ignores the shape of what it writes must FAIL: Cut would empty the box round an L.
+pmutant "region-wholebox" all "Cut of an L leaves the notch as it was" $B --region-selftest --region-mutate=wholebox --docs=@DOCS@
 pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
 pgate "recolor selftest"  all     $B --recolor-selftest --docs=@DOCS@
 pgate "display selftest"  all     $B --display-selftest --docs=@DOCS@
@@ -339,6 +341,7 @@ pmutant "lua-storenotdirty" all 'save, reopen: every stored value is back exactl
 pmutant "lua-dialognoqueue" all 'two packs asking in one frame' $B --lua-selftest --lua-mutate=dialognoqueue --docs=@DOCS@
 pmutant "lua-dialognoclamp" all 'a 6000-byte dialog body' $B --lua-selftest --lua-mutate=dialognoclamp --docs=@DOCS@
 pmutant "lua-nogen"       all  'a stale handle to a reused slot'                  $B --lua-selftest --lua-mutate=nogen --docs=@DOCS@
+pmutant "lua-clipmem"     all  'clips count against the pack.s memory'          $B --lua-selftest --lua-mutate=clipmem --docs=@DOCS@
 pmutant "lua-nonfinite"  all  'h:setvel raises for a NaN'                        $B --lua-selftest --lua-mutate=nonfinite --docs=@DOCS@
 pmutant "lua-toastflood" all 'a second toast within 1 s returns false' $B --lua-selftest --lua-mutate=toastflood --docs=@DOCS@
 pmutant "lua-leaveaftersave" all 'a `leave` handler.s block and eden.store key are in the exit save' $B --lua-selftest --lua-mutate=leaveaftersave --docs=@DOCS@
@@ -354,6 +357,12 @@ pmutant "evict-noceiling" all  'ceiling layer: blocks at y = H-1'               
 pmutant "mp-noevictcommit" all 'leg 2: walking out and back'                      $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=noevictcommit --docs=@DOCS@
 pmutant "mp-nolandhook"   all  'leg 1: the window equals'                         $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nolandhook --docs=@DOCS@
 pmutant "mp-noreconcile"  all  'leg 3: a refused edit'                            $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=noreconcile --docs=@DOCS@
+pmutant "mp-quietend"     all  'leg 9b: a reply that stalls half way erases'        $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=quietend --docs=@DOCS@
+pmutant "mp-stripanswer"  all  'leg 9c: a pushed strip is not the answer'           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=stripanswer --docs=@DOCS@
+pmutant "mp-signslost"    all  'leg 9e: a sign comes back with the block'           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=signslost --docs=@DOCS@
+pmutant "mp-staleedit"    all  'leg 10a: a reply on its way'                       $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=staleedit --docs=@DOCS@
+pmutant "mp-rawwire"      all  'leg 12b: hostile chat stays readable'              $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=rawwire --docs=@DOCS@
+pmutant "mp-blindhello"   all  'leg 11f: only a server that says'                 $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=blindhello --docs=@DOCS@
 pmutant "mp-echo"         all  'leg 6: applying a peer'                           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=echo --docs=@DOCS@
 pmutant "mp-allow80"      all  'leg 6h: a peer.s or server.s type 80'             $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=allow80 --docs=@DOCS@
 pmutant "mp-nopair"       all  'leg 6h: a server mine of a portal bottom'          $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nopair --docs=@DOCS@
@@ -400,8 +409,8 @@ mutant "save-fail-reopen" linux,macos 'Warp Home with the file unreadable plays 
 # ROADMAP 5.9: Get Worlds end to end over OFFLINE fixtures it writes itself.
 gate "browser selftest"   all     $B --browser-selftest --docs=@DOCS@
 gate "folders crash loop" all bash ../port/tools/folders-crash-gate.sh $B @DOCS@
-gate "net selftest"       all     $B --net-selftest
-gate "mp selftest"        all     $B --mp-selftest
+gate "net selftest"       every   $B --net-selftest
+gate "mp selftest"        every   $B --mp-selftest
 gate "bundled map"        all,sanitize $B --bundled-map-selftest --bundled-emod=../Eden.emod
 gate "evict selftest"     all,sanitize $B --evict-selftest --docs=@DOCS@
 gate "ring light selftest" all    $B --ring-light-selftest --docs=@DOCS@
@@ -430,6 +439,8 @@ mutant "console-slice"    all  'budget: a script that never waits'              
 mutant "console-noflag"   all  'QA\.20 every edit verb is refused'                 $B --console-selftest --console-mutate=noflag --docs=@DOCS@
 # C.5 gate 6: --live-cmds drives legacy verbs and `/` console lines; output pinned.
 gate "live-cmds gate"     all     ../port/tools/live-cmds-gate.sh $B @DOCS@
+# MPR.5: a session load, then a hostile server, through real sockets and both threads.
+gate "sanitize mp join"   sanitize $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --docs=@DOCS@
 # QA.2: worlds whose header spawn/home/yaw or a creature hold NaN/1e30/inf must load (the sanitize job
 # creates ./hostile-venv first: emod.py needs zstandard).
 gate "hostile worlds"     sanitize sh ../port/tools/hostile-world-gate.sh "$PWD/$B" @DOCS@ "$PWD/hostile-venv/bin/python3"
@@ -453,6 +464,8 @@ gate "tsan browser selftest" tsan $B --browser-selftest --docs=@DOCS@
 gate "tsan mods selftest" tsan    $B --mods-selftest --docs=@DOCS@
 gate "tsan net selftest"  tsan    $B --net-selftest
 gate "tsan mp selftest"   tsan    $B --mp-selftest
+# The real join, load and leave with both threads, then a hostile server (MPR.5). The whole --mp-replay takes 11 min here.
+gate "tsan mp join"       tsan    $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --docs=@DOCS@
 
 flush
 if [ "$LIST" = 1 ]; then exit 0; fi

@@ -131,7 +131,7 @@ void askName(const std::string& name) {
 void saveBox() {
     const Region::Box b = BuildTools::box();
     std::string why;
-    if (!Region::read(b, &g_clip, 0, &why)) { tell("Not saved", why); return; }
+    if (!BuildTools::readBox(&g_clip, 0, &why)) { tell("Not saved", why); return; }
     bool any = false;
     for (uint8_t t : g_clip.types) any |= t != 0;
     if (!any) { tell("Not saved", "There is only air in the box."); return; }
@@ -218,7 +218,6 @@ void close() {
     while (!g_pictures.empty()) dropPicture(std::string(g_pictures.begin()->first));
     std::vector<Prefab::Entry>().swap(g_list);
     g_clip = Region::Clip();
-    BuildGhost::drop();   // the colours the pictures were made with
 }
 
 void update() {

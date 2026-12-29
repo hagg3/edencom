@@ -1,9 +1,12 @@
 # native/CMakeLists.txt — Eden native (SDL3 + desktop GL / GL ES 3) build.
 #
 # Phase N Stages 1-3 (WORKING/native-migration-plan-2026-09-04.md,
-# WORKING/phase-n-stage3plus-plan-2026-09-05.md). Four platforms: macOS, Linux, Windows, iOS.
+# WORKING/phase-n-stage3plus-plan-2026-09-05.md). Five platforms: macOS, Linux, Windows, iOS, Android.
 # iOS is the `if(APPLE)` arm plus an `if(IOS)` overlay for what genuinely differs: the GL flavour
 # (OpenGL ES 3.0, not desktop GL), the app BUNDLE and SDL3 as a static library.
+# Android is the non-Apple arm plus `if(ANDROID)`: a shared library (libmain.so, which SDL's Java activity
+# loads), OpenGL ES 3.0 linked directly, no HTTP backend yet. Configure it with the NDK's toolchain file
+# (.github/workflows/android.yml); port/docs/android.md lists each platform difference.
 #
 # THE ENGINE AND EVERY SHARED SEAM ARE PLAIN C++ ON EVERY TARGET (Stage G: G.2b took the engine and
 # the seams off Objective-C, G.3 deleted the port's own GNU-ABI ObjC runtime, its Foundation/UIKit
@@ -239,10 +242,10 @@ list(APPEND EDEN_NATIVE_SOURCES ${EDEN_PORT_DIR}/src/seam/AutoreleasePool_native
 # Audio on every platform (AUD.2): dr_mp3/dr_wav plus a hand-written IMA4-CAF and AIFF decoder behind the plain-C
 # wall PortableAudio_native.h; the mixer, voice pool, channel model and façade above it are SimpleAudioEngine_native.cpp.
 list(APPEND EDEN_NATIVE_SOURCES ${EDEN_PORT_DIR}/src/seam/PortableAudio_native.cpp)
-if(NOT APPLE)
+if(NOT APPLE AND NOT ANDROID)
   list(APPEND EDEN_NATIVE_SOURCES
     # The GL entry-point table. Mandatory on Windows (opengl32.dll is GL 1.1 and nothing more) and
-    # used on Linux too, deliberately, so the two non-Apple legs differ in nothing but the object
+    # used on Linux too, deliberately, so the two desktop legs differ in nothing but the object
     # format. See src/render/gl/gl_loader_native.h.
     ${EDEN_PORT_DIR}/src/render/gl/gl_loader_native.cpp
   )
@@ -312,7 +315,7 @@ else()
   set(EDEN_EXE_KIND "")
 endif()
 
-add_executable(eden_native ${EDEN_EXE_KIND}
+set(EDEN_TARGET_SOURCES
   ${EDEN_ENGINE_SOURCES}
   ${EDEN_SHARED_FOUNDATION}
   ${EDEN_SHARED_SEAM}
@@ -320,6 +323,16 @@ add_executable(eden_native ${EDEN_EXE_KIND}
   ${EDEN_NATIVE_SOURCES}
   ${EDEN_AUDIO_OBJECTS}
 )
+if(ANDROID)
+  # SDLActivity dlopens libSDL3.so and libmain.so, then calls SDL_main (main(), renamed by SDL_main.h).
+  add_library(eden_native SHARED ${EDEN_TARGET_SOURCES})
+  set_target_properties(eden_native PROPERTIES OUTPUT_NAME main)
+  # The same library run from a shell, for the headless modes: no APK and no Java VM.
+  add_executable(eden_headless "${CMAKE_CURRENT_SOURCE_DIR}/android/headless_main.cpp")
+  target_link_libraries(eden_headless PRIVATE eden_native)
+else()
+  add_executable(eden_native ${EDEN_EXE_KIND} ${EDEN_TARGET_SOURCES})
+endif()
 if(EDEN_HAVE_LIT_ORACLE)
   # gl_selftest.cpp links the real eden_lit_oracle_legacy instead of its "unavailable" stub.
   set_source_files_properties("${EDEN_PORT_DIR}/src/render/gl/gl_selftest.cpp" PROPERTIES
@@ -468,7 +481,11 @@ if(IOS)
   #                        compiler.
   #   EDEN_BUILD_HAS_THREADS is NOT set here — it comes from platform_shims.h, which already gets
   #                        it right for any target with real pthreads (Stage 3.2).
-  target_compile_definitions(eden_native PRIVATE EDEN_PLATFORM_IOS=1 EDEN_GL_ES_DIALECT=1)
+  #   EDEN_PLATFORM_MOBILE what iOS and Android answer alike (touch, full-screen window, no desktop
+  #                        dialogs). Where only one of them differs, its own macro.
+  target_compile_definitions(eden_native PRIVATE EDEN_PLATFORM_IOS=1 EDEN_PLATFORM_MOBILE=1 EDEN_GL_ES_DIALECT=1)
+elseif(ANDROID)
+  target_compile_definitions(eden_native PRIVATE EDEN_PLATFORM_ANDROID=1 EDEN_PLATFORM_MOBILE=1 EDEN_GL_ES_DIALECT=1)
 endif()
 
 if(WIN32)
@@ -522,6 +539,8 @@ target_compile_options(eden_native PRIVATE
   # the same call web-port-final:web/CMakeLists.txt makes for its Release build, made unconditionally here
   # because native has no -O0 tree that would hide it.
   -fno-strict-aliasing
+  # Plain `char` is unsigned on arm64 Android and arm64 Linux, signed on every other target; the engine relies on signed.
+  -fsigned-char
 )
 
 # ---------------------------------------------------------------------------------------------
@@ -574,6 +593,8 @@ elseif(APPLE)
   # (Metal, or an ANGLE/MoltenGL layer), not something to paper over here.
   find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
   target_link_libraries(eden_native PRIVATE ${OPENGL_FRAMEWORK})
+elseif(ANDROID)
+  target_link_libraries(eden_native PRIVATE GLESv3)   # the window, EGL and audio are SDL's
 else()
   # Linux: libGL. Windows: opengl32, which exports GL 1.1 only — everything above it arrives
   # through src/render/gl/gl_loader_native.cpp, so this link line is smaller than it looks.
@@ -608,6 +629,7 @@ endif()
 # ---------------------------------------------------------------------------------------------
 # Apple: NSURLSession, already in eden_apple_net above (Foundation is linked anyway).
 # Windows: WinHTTP, part of the OS — no DLL joins the release zip.
+# Android: none yet (NetNone_native.cpp: the world browser is not offered).
 # Linux: libcurl when its headers are present (CI installs libcurl4-openssl-dev); without them
 # the build still succeeds and the browser is simply not offered (NetNone_native.cpp).
 if(APPLE)
@@ -615,6 +637,8 @@ if(APPLE)
 elseif(WIN32)
   target_sources(eden_native PRIVATE ${EDEN_PORT_DIR}/src/seam/NetWinHttp_native.cpp)
   target_link_libraries(eden_native PRIVATE winhttp)
+elseif(ANDROID)
+  target_sources(eden_native PRIVATE ${EDEN_PORT_DIR}/src/seam/NetNone_native.cpp)
 else()
   find_package(CURL)
   if(CURL_FOUND)
@@ -647,15 +671,16 @@ endif()
 # FLATTENS the whole media/ tree, which is why Classes/World.cpp's LoadModels() can prefix the bundle
 # root and have CreatureModel fopen `<that>/Moof.edm` (docs/resources-and-audio.md).
 #
-# Symlinks, not copies: the assets are ~7 MB of art the repo already has, and a copy would go
-# stale the moment anyone edits one. The set mirrors web-port-final:web/CMakeLists.txt's --preload-file rules
-# exactly — the same six media/ subdirectories (plus horizon/, RD.7a), the same loose PNGs, report_flag.png from the repo
-# ROOT (it is not under media/ and was missing from the web build for months for that reason), the
-# seven creature models (.edm since LG.7; the .pod art they are converted from does not ship), and Eden.emod. The .psd/.DS_Store/AtlasTool exclusions web applies are
-# unnecessary here: a symlink to an unread file costs nothing, where on web it was download weight.
+# Symlinks, not copies: a copy would go stale the moment anyone edits one. Every file these globs match ships in
+# every package, so art and sounds nothing loads live in media/legacy/, which no glob reaches.
+# The creature models ship as .edm (LG.7), not the .pod art they are converted from.
 set(EDEN_BUNDLE_DIR "$<TARGET_FILE_DIR:eden_native>")
+if(ANDROID)
+  set(EDEN_BUNDLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/bundle")   # apart from the .so files: this tree becomes the APK's assets
+  file(MAKE_DIRECTORY "${EDEN_BUNDLE_DIR}")
+endif()
 set(EDEN_ASSET_GLOBS "")
-foreach(sub textures menu menu_text ui ipad_menu horizon)
+foreach(sub textures menu_text ui ipad_menu horizon)
   file(GLOB _f "${EDEN_PARENT_DIR}/media/${sub}/*.png")
   list(APPEND EDEN_ASSET_GLOBS ${_f})
 endforeach()
@@ -664,8 +689,7 @@ file(GLOB _f "${EDEN_PARENT_DIR}/media/models/*.png" "${EDEN_PARENT_DIR}/media/m
 list(APPEND EDEN_ASSET_GLOBS ${_f})
 # Audio (Stage 2). Flat, like everything else, because the engine passes BARE FILENAMES to
 # SimpleAudioEngine ("explosion.caf", "Eden_title.mp3") — the iOS bundle was flat and that is what
-# those call sites assume. ~560 more symlinks; a link to an unread file costs nothing here, where
-# on web the same set needed a manifest and HTTP because it is ~45 MB of download.
+# those call sites assume.
 file(GLOB _f "${EDEN_PARENT_DIR}/media/sound/*.caf" "${EDEN_PARENT_DIR}/media/sound/*.wav"
              "${EDEN_PARENT_DIR}/media/sound/*.aif"
              "${EDEN_PARENT_DIR}/media/sound/creatures/*.caf"
@@ -673,7 +697,7 @@ file(GLOB _f "${EDEN_PARENT_DIR}/media/sound/*.caf" "${EDEN_PARENT_DIR}/media/so
              "${EDEN_PARENT_DIR}/media/sound/ambientloops/*.wav"
              "${EDEN_PARENT_DIR}/media/new_sound/*.mp3"
              "${EDEN_PARENT_DIR}/media/music/*.mp3")
-list(APPEND EDEN_ASSET_GLOBS ${_f} "${EDEN_PARENT_DIR}/report_flag.png")
+list(APPEND EDEN_ASSET_GLOBS ${_f})
 # The UI's three faces (SIL OFL; OFL.txt and OFL-Rubik.txt beside them): Jersey 10 for titles, Rubik
 # Regular for body text, Rubik SemiBold for controls. All static: stb_truetype cannot read a variable font.
 foreach(_f Jersey10-Regular Rubik-Regular Rubik-SemiBold)
@@ -697,7 +721,7 @@ list(LENGTH EDEN_ASSET_GLOBS EDEN_ASSET_COUNT)
 # instead, which costs one 12 MB Eden.emod and ~7 MB of art ONCE — the `if(NOT EXISTS)` guard means
 # a rebuild does nothing. On macOS and Linux nothing changes and the links stay links, which is
 # what keeps an edited texture live without a rebuild.
-# ON iOS THE ASSETS ARE COPIED, NOT LINKED, and that is not the Windows fallback's reason.
+# ON iOS (and Android, whose bundle is packaged into the APK) THE ASSETS ARE COPIED, NOT LINKED, and that is not the Windows fallback's reason.
 # A symlink inside an .app points at a path in the BUILD MACHINE's filesystem; the bundle is then
 # installed on a device or a simulator where that path does not exist, so every texture, model and
 # Eden.eden would be a dangling link and the app would boot to a black screen with a missing-asset
@@ -707,7 +731,7 @@ set(EDEN_LINK_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/link-assets.cmake")
 file(WRITE "${EDEN_LINK_SCRIPT}" "# generated by native/CMakeLists.txt — do not edit\n")
 foreach(asset IN LISTS EDEN_ASSET_GLOBS)
   get_filename_component(base "${asset}" NAME)
-  if(IOS)
+  if(IOS OR ANDROID)
     file(APPEND "${EDEN_LINK_SCRIPT}"
          "if(NOT EXISTS \"\${DEST}/${base}\")\n  file(COPY_FILE \"${asset}\" \"\${DEST}/${base}\")\nendif()\n")
   else()
@@ -727,7 +751,7 @@ foreach(rel IN LISTS EDEN_PACK_FILES)
   get_filename_component(reldir "${rel}" DIRECTORY)
   set(src "${EDEN_PARENT_DIR}/media/packs/${rel}")
   file(APPEND "${EDEN_LINK_SCRIPT}" "file(MAKE_DIRECTORY \"\${DEST}/packs/${reldir}\")\n")
-  if(IOS)
+  if(IOS OR ANDROID)
     file(APPEND "${EDEN_LINK_SCRIPT}"
          "if(NOT EXISTS \"\${DEST}/packs/${rel}\")\n  file(COPY_FILE \"${src}\" \"\${DEST}/packs/${rel}\")\nendif()\n")
   else()

@@ -26,21 +26,25 @@ enum class MpStage { Idle, Connecting, Joining, Receiving, Playing, Closed };
 enum class MpError {
     None, BadInput, Dns, Refused, Timeout, ConnectFailed,
     ServerFull, WrongPassword, InvalidName,   // text = the reason for InvalidName
-    NoWelcome,                                // 10 s with no welcome after JOIN
+    NoWelcome,                                // 10 s with no welcome after JOIN; text = last [Server] line, if any
     ServerClosed,                             // closed during Joining; text = last [Server] line, no prefix
     Lost,                                     // closed or PONG silence after the welcome
     Protocol,                                 // oversize line, corrupt SNAPZ
     TooMuchData,                              // world queue past its cap
 };
 
+// `EMOD:say:<kind>:<line>` (the `kinds` extra); Plain for every other line, and for a kind we don't know.
+enum class MpSay { Plain, Bot, Whisper, Told, Reply, Staff };
+
 struct MpSideEvent {
-    enum Kind { Stage, Welcome, Renamed, Chat, Spawn, Caps, Peer, Pong, Error } kind = Stage;
+    enum Kind { Stage, Welcome, Renamed, Chat, Spawn, Caps, Peer, Pong, Extras, Error } kind = Stage;
     MpStage stage = MpStage::Idle;
     MpError err = MpError::None;
-    std::string text;       // chat text, welcome line, error text, new name (Renamed)
-    std::string name;       // chat sender / peer name / own name (Welcome)
+    std::string text;       // chat text, welcome line, error text, new name (Renamed), the features both ends have (Extras)
+    std::string name;       // chat sender / peer name / own name (Welcome) / what the server said just before it closed (Error, Lost)
     int type = 0;           // characterType (Welcome, Chat, Peer)
     bool fromServer = false;   // Chat: a `[Server] ...` line (prefix stripped)
+    MpSay say = MpSay::Plain;  // Chat: what the server says the line is
     int peerVerb = 0;       // Peer: 0 POS, 1 VEL, 2 POSVEL
     double v[6] = {0, 0, 0, 0, 0, 0};   // Spawn: v[0..2]; Peer: position then velocity
     int rttMs = 0;          // Pong
@@ -66,9 +70,11 @@ struct MpConfig {
     int welcomeTimeoutMs = 10000;
     int pingIntervalMs = 10000;
     int pongSilenceMs = 30000;
+    int suspendGapMs = 5000;    // MPR.4: this thread stood still that long (a suspended app, a closed lid): the silence was ours,
+    int resumeGraceMs = 10000;  // so the server gets this long to answer a fresh PING
     bool joinBurst = true;      // send SIGNQ + REGION right behind JOIN, as retail does
     int regionX = 65536, regionZ = 65536;
-    size_t worldQueueCapBytes = size_t(256) << 20;   // Q.6: this queue + setHeldBytes, across drains
+    size_t worldQueueCapBytes = size_t(256) << 20;   // Q.6: this queue + setHeldBytes, across drains; the held bytes alone each round
     size_t sideQueueCapBytes = size_t(4) << 20;      // QA.8 (A3-08): chat/peer/pong not yet drained
 };
 
@@ -85,7 +91,7 @@ public:
     void stop();                       // closes the socket, joins the thread; no event
     void detach();                     // Q.6: signal and let go; no join (shared_ptr-owned only, else stop())
     MpStage stage() const { return stage_.load(); }
-    void setPlaying() { setStage(MpStage::Playing); }   // MP.3b: after the join burst is applied
+    void setPlaying();                 // MP.3b: after the join burst is applied; nothing once the link is gone
 
     bool drainSide(std::vector<MpSideEvent>& out);
     bool drainWorld(std::vector<MpWorldEvent>& out);
@@ -104,6 +110,8 @@ public:
     void sendSignQ();
     void sendPosVel(double px, double py, double pz, double vx, double vy, double vz);
     void sendAction(int x, int y, int z, int mode, int extra = -1);
+    // `EMOD:hello`, only to a server whose INFO says it understands (MpExtras.h). Until it is sent, an EMOD line that arrives is ignored.
+    void sendHello(const std::string& version);
 
     static size_t eventBytes(const MpWorldEvent& w);   // Q.6: what one event counts against the cap
     static size_t eventBytes(const MpSideEvent& e);    // QA.8: the side queue's cap
@@ -111,13 +119,15 @@ public:
     size_t snapzRecords() const { return snapzRecs_.load(); }
     int connectMs() const { return connectMs_.load(); }
     const std::string& ownName() const { return cfg_.username; }
+    std::atomic<int> testStallMs{0};   // --mp-selftest: the network thread stands still this long, once (a suspended app)
 
 private:
     void run();
     void setStage(MpStage s);
+    void pushStage(MpStage s);
     void pushSide(MpSideEvent&& e);
     void pushWorld(MpWorldEvent&& w);
-    void fail(MpError e, const std::string& text);
+    void fail(MpError e, const std::string& text, const std::string& lastWords = std::string());
     void handleLine(const std::string& line);
     bool flushOut();
 
@@ -127,6 +137,7 @@ private:
     std::atomic<MpStage> stage_{MpStage::Idle};
     std::atomic<size_t> rxBytes_{0}, snapzRecs_{0}, worldBytes_{0}, heldBytes_{0};
     std::atomic<int> connectMs_{0};
+    std::atomic<bool> helloSent_{false};
 
     std::mutex mu_;                          // guards sideQ_, worldQ_, outQ_
     std::deque<MpSideEvent> sideQ_;
@@ -137,9 +148,12 @@ private:
     // net thread only
     Sock sock_;
     std::string pendingOut_;   // taken from outQ_, not yet accepted by the socket
-    bool joined_ = false, terminal_ = false;
-    std::string lastServerLine_;
-    int64_t joinSentMs_ = 0, lastPingMs_ = 0, lastPongMs_ = 0, pingSentMs_ = 0;
+    bool joined_ = false, terminal_ = false, extras_ = false;   // extras_: the server answered our hello
+    bool kinds_ = false;       // ... and agreed to `kinds`
+    MpSay say_ = MpSay::Plain;   // the kind of the line being handled
+    std::string lastServerLine_;   // the last [Server] line that isn't somebody joining or leaving
+    static constexpr int64_t kLastWordsMs = 3000;   // said this shortly before a close, it is taken for the reason
+    int64_t lastServerMs_ = 0, joinSentMs_ = 0, lastPingMs_ = 0, lastPongMs_ = 0, pingSentMs_ = 0;
 };
 
 }  // namespace eden_net

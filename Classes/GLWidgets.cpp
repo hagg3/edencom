@@ -441,25 +441,36 @@ void picture(unsigned tex, CGRect r) {
     Pen::strip(v, uv, 0, 4);
 }
 
-void icon(int id, CGRect r, Color c, bool mirrored) {
-    if (r.size.width <= 0.0f || r.size.height <= 0.0f) return;
+// The atlas an id is a cell of (NULL: not loaded) and the cell's texture rect; true: the packs' atlas.
+static bool iconCell(int id, Texture2D** tex, float* s0, float* t0, float* s1, float* t1) {
     int cols = UIICON_GRID, rows = UIICON_GRID, col, row;
     Texture2D* t;
+    bool pack = false;
     if (id >= UIICON_PACK_BASE && id - UIICON_PACK_BASE < packIconCount()) {
         const int i = id - UIICON_PACK_BASE;
         cols = UIICON_PACK_GRID_W; rows = 4; col = i % cols; row = i / cols;
         t = packAtlas();
+        pack = true;
     } else {
         if (id < 0 || id >= UIICON_COUNT) id = UIICON_FALLBACK;
         col = UIIconCol(id); row = UIIconRow(id);
         t = iconAtlas();
     }
-    if (!t || !t->name) return;
+    *tex = t;
     // t = 0 is the PNG's TOP row (Texture2D::drawInRect's convention), and y is up here, so the
     // quad's top edge takes the cell's t0.
-    float s0 = col / (float)cols, s1 = (col + 1) / (float)cols;
+    *s0 = col / (float)cols; *s1 = (col + 1) / (float)cols;
+    *t0 = row / (float)rows; *t1 = (row + 1) / (float)rows;
+    return pack;
+}
+
+void icon(int id, CGRect r, Color c, bool mirrored) {
+    if (r.size.width <= 0.0f || r.size.height <= 0.0f) return;
+    Texture2D* t;
+    float s0, t0, s1, t1;
+    iconCell(id, &t, &s0, &t0, &s1, &t1);
+    if (!t || !t->name) return;
     if (mirrored) std::swap(s0, s1);
-    const float t0 = row / (float)rows, t1 = (row + 1) / (float)rows;
     const float k = uiScale();
     const float x0 = r.origin.x * k, y0 = r.origin.y * k;
     const float x1 = (r.origin.x + r.size.width) * k, y1 = (r.origin.y + r.size.height) * k;
@@ -469,6 +480,34 @@ void icon(int id, CGRect r, Color c, bool mirrored) {
     Pen::texture(t->name);
     Pen::strip(v, uv, 0, 4);
     Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+void IconBatch::add(int id, CGRect r, Color c) {
+    if (r.size.width <= 0.0f || r.size.height <= 0.0f) return;
+    Texture2D* t;
+    float s0, t0, s1, t1;
+    std::vector<V>& out = v_[iconCell(id, &t, &s0, &t0, &s1, &t1) ? 1 : 0];
+    const float k = uiScale();
+    const float x0 = r.origin.x * k, y0 = r.origin.y * k;
+    const float x1 = (r.origin.x + r.size.width) * k, y1 = (r.origin.y + r.size.height) * k;
+    const V a = {x0, y0, 0, c.r, c.g, c.b, c.a, s0, t1}, b = {x1, y0, 0, c.r, c.g, c.b, c.a, s1, t1},
+            e = {x0, y1, 0, c.r, c.g, c.b, c.a, s0, t0}, f = {x1, y1, 0, c.r, c.g, c.b, c.a, s1, t0};
+    out.insert(out.end(), {a, b, e, b, f, e});
+}
+
+void IconBatch::flush() {
+    static const R::VertexFormat fmt = {sizeof(V), {R::A_F32, 3, 0}, {R::A_F32, 4, 12}, {R::A_F32, 2, 28}, {}, {}, {}, {}};
+    for (int i = 0; i < 2; ++i) {
+        if (v_[i].empty()) continue;
+        Texture2D* t = i ? packAtlas() : iconAtlas();
+        if (t && t->name) {
+            R::setState(R::State{R::B_ALPHA, false, false, false, 0.0f, 0.0f});
+            R::Geometry g = {};
+            g.fmt = &fmt; g.vmem = v_[i].data(); g.itype = R::I_NONE; g.first = 0; g.count = (int)v_[i].size(); g.prim = R::TRIANGLES;
+            R::draw2D(g, t->name, R::Rgba{1, 1, 1, 1});
+        }
+        v_[i].clear();
+    }
 }
 
 // --- controller button pictures -------------------------------------------------------------

@@ -1298,6 +1298,11 @@ int CmdScript::press(const TrailerPos& block) {
 }
 
 void CmdScript::freshWork() { g_work = 0; }
+bool CmdScript::takeWork() {
+    if (g_work >= WORK_PER_FRAME) return false;
+    g_work = WORK_PER_FRAME;
+    return true;
+}
 
 void CmdScript::update(float etime) {
     World* w = World::getWorld;

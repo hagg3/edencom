@@ -11,6 +11,15 @@ extern "C" void gluPerspective(double, double, double, double);
 extern "C" int gluProject(double, double, double, const double*, const double*, const int*, double*, double*, double*);
 extern float eden_fov_degrees;
 
+#include "../../../Classes/SignRenderer.h"
+#include "../../../Classes/MpServers.h"   // leg 11: the join's stage
+#include "../net/NetFramer.h"   // leg 11's scripted server
+#include "../net/MpExtras.h"
+#include "../net/WireText.h"
+#include "../shim/foundation/eden_prefs.h"
+#include "../net/NetSock.h"
+extern "C" int eden_mp_join(const char* host, int port, const char* name, int characterType, const char* password);
+
 using namespace harness;
 
 namespace harness {
@@ -98,6 +107,7 @@ struct ReplayLink : MpWorld::Link {
     std::function<void(int, int)> onAsk;   // the leg's hook, right after a REGION line goes out
     bool joinFlow = false;                 // open the session once joinReady(), as MpLink_native's does
     bool released = false;
+    size_t heldPeak = 0;
     void pump() override {
         g_mpFakeMs += 17;
         for (const auto& p : pending) {
@@ -106,6 +116,7 @@ struct ReplayLink : MpWorld::Link {
             for (const auto& f : it->second) MpWorld::enqueueSnapz(reinterpret_cast<const MpRec*>(f.data()), f.size());
         }
         pending.clear();
+        heldPeak = std::max(heldPeak, MpWorld::heldBytes());   // as the session's cap sees it, before this frame's drain
         if (joinFlow && MpWorld::joinReady() && MpWorld::openSession()) joinFlow = false;
     }
     void sendLine(const char* l) override {
@@ -140,15 +151,721 @@ std::set<std::string> mp_docs_listing() {
     }
     return names;
 }
+// ---- leg 10 (MPR.4): the session against its own timing ---------------------------------------------
+// A session whose server is the leg, as leg 9's: an edit made while a reply is on its way, a teleport into land
+// that isn't here yet, a peer known only by a VEL line, more signs than a world file holds.
+bool mp_leg10(const MpReplayData& rep) {
+    const auto bursts = mp_bursts(rep);
+    if (bursts.empty() || bursts[0].size() < 2 || !mp_replay_open(rep, rep.spawn)) return false;
+    char d[320];
+    auto settle = [] { for (int i = 0; i < 1200 && MpWorld::windowState().missing; ++i) tick(1); };
+    settle();
+    Terrain* t = World::getWorld->terrain;
+    Player* pl = World::getWorld->player;
+    const auto& R0 = bursts[0];
+    const int px = mp_lattice(rep.spawn[0]), pz = mp_lattice(rep.spawn[2]);
+    int64_t (*clock0)() = MpWorld::clockMs;
+    MpWorld::clockMs = mp_fake_clock;
+    g_mpFakeMs = 5000000;
+    ReplayLink* L = new ReplayLink;
+    MpWorld::setLink(L);
+    MpWorld::startRegions(true);
+    auto give = [](const std::vector<std::vector<eden_net::SnapzRec> >& b) {
+        for (const auto& f : b) MpWorld::enqueueSnapz(reinterpret_cast<const MpRec*>(f.data()), f.size());
+    };
+    auto line = [](int x, int z) { char l[48]; std::snprintf(l, sizeof l, "REGION:%d:%d", x, z); return std::string(l); };
+    auto asked = [&](int x, int z, int n) {
+        for (int i = 0; i < 400 && L->count(line(x, z)) < n; ++i) tick(1);
+        return L->count(line(x, z)) >= n;
+    };
+    asked(px, pz, 1);
+    give(R0);
+    tick(60);
+
+    // 10a: mined and painted after the REGION went out, before its reply came. The reply names both as they were.
+    {
+        std::vector<eden_net::SnapzRec> pick;   // two plain blocks near the player, columns apart
+        for (const auto& f : R0)
+            for (const auto& r : f)
+                if (pick.size() < 2 && r.flag == 0 && !(blockinfo[r.type] & (IS_DOOR | IS_PORTAL | IS_LIQUID)) &&
+                    std::abs(r.x - (int)rep.spawn[0]) < 100 && std::abs(r.z - (int)rep.spawn[2]) < 100 &&
+                    t->getLand(r.x, r.z, r.y) == r.type && (pick.empty() || std::abs(pick[0].x - r.x) > 2)) pick.push_back(r);
+        check(pick.size() == 2, "leg 10a: the reply names two blocks to edit", "");
+        if (pick.size() == 2) {
+            const auto& m = pick[0];
+            const auto& p = pick[1];
+            const int n = L->count(line(px, pz));
+            MpWorld::reaskRegion();
+            asked(px, pz, n + 1);
+            MpWorld::intentMine(m.x, m.z, m.y);
+            MpWorld::intentPaint(p.x, p.z, p.y, 33);
+            give(R0);
+            tick(60);
+            std::snprintf(d, sizeof d, "mined cell %d (want 0), painted cell colour %d (want 33)", t->getLand(m.x, m.z, m.y), t->getColor(p.x, p.z, p.y));
+            check(t->getLand(m.x, m.z, m.y) == TYPE_NONE && t->getColor(p.x, p.z, p.y) == 33,
+                  "leg 10a: a reply on its way doesn't undo an edit made since it was asked for", d);
+            MpWorld::reaskRegion();
+            asked(px, pz, n + 2);
+            give(R0);
+            tick(60);
+            std::snprintf(d, sizeof d, "mined cell %d (want %d), painted cell colour %d", t->getLand(m.x, m.z, m.y), m.type, t->getColor(p.x, p.z, p.y));
+            check(t->getLand(m.x, m.z, m.y) == m.type && t->getColor(p.x, p.z, p.y) != 33,
+                  "leg 10a: ... and the next reply says what the server made of it", d);
+        }
+    }
+
+    // 10b: SPAWN in play (/tp, /home): onto a platform at y 79 over a hill, land this client has never been sent.
+    {
+        const int tx = px + 2048 + 37, tz = pz + 21, qx = mp_lattice((float)tx), qz = mp_lattice((float)tz);
+        const float bh = pl->boxheight, wantY = 80.0f + bh / 2;
+        std::vector<std::vector<eden_net::SnapzRec> > land(1);
+        for (int cy = 2; cy < 5; ++cy)
+            for (int x = tx - 6; x <= tx + 6; ++x)
+                for (int z = tz - 6; z <= tz + 6; ++z)
+                    for (int y = cy * 16; y < cy * 16 + 16; ++y)
+                        if ((y > 32 && y <= 45) || y == 79) land[0].push_back({x, y, z, 0, TYPE_STONE});
+        std::stable_sort(land[0].begin(), land[0].end(), [](const eden_net::SnapzRec& a, const eden_net::SnapzRec& b) {
+            return a.x >> 4 != b.x >> 4 ? a.x >> 4 < b.x >> 4 : a.z >> 4 < b.z >> 4; });
+        MpWorld::serverSpawn((float)tx + 0.5f, wantY, (float)tz + 0.5f);
+        asked(qx, qz, 1);
+        float low = 1e9f;
+        for (int i = 0; i < 60; ++i) { tick(1); low = std::min(low, pl->pos.y); }
+        give(land);
+        tick(60);
+        std::snprintf(d, sizeof d, "sent to (%.2f, %.2f, %.2f); at (%.2f, %.2f, %.2f), lowest %.2f before the land came; in solid %d",
+                      tx + 0.5f, wantY, tz + 0.5f, pl->pos.x, pl->pos.y, pl->pos.z, low, (int)pl->boxBlocked(-0.05f, -0.05f, false));
+        check(std::fabs(pl->pos.x - (tx + 0.5f)) < 0.05f && std::fabs(pl->pos.z - (tz + 0.5f)) < 0.05f && std::fabs(pl->pos.y - wantY) < 0.2f,
+              "leg 10b: a teleport lands where the server said, on land that arrives after it", d);
+        MpWorld::serverSpawn((float)tx + 600.5f, 60.0f, (float)tz + 0.5f);   // nobody answers this one
+        tick(60);
+        const float held = pl->pos.y;
+        tick(900);
+        std::snprintf(d, sizeof d, "y %.2f after 1 s, %.2f after 16 s", held, pl->pos.y);
+        check(std::fabs(held - 60.0f) < 0.2f && pl->pos.y < 40.0f, "leg 10b: ... and an unanswered one lets go", d);
+    }
+
+    // 10c: VEL alone says nothing about where a player is.
+    {
+        const double v[6] = {0, 0, 0, 2.0, 0, 0};
+        const int n = MpWorld::peerCount();
+        MpWorld::peerSeen("Vel", 1, 1, v);
+        std::snprintf(d, sizeof d, "%d peers before, %d after", n, MpWorld::peerCount());
+        check(MpWorld::peerCount() == n, "leg 10c: a peer appears with its first position, not its first velocity", d);
+    }
+
+    // 10d: a server keeps up to 20,000 signs.
+    {
+        for (int i = 0; i < 20000; ++i) MpWorld::applySign(px + i % 200, 50 + i / 40000, pz + i / 200, i % 6, 1, 0, "A sign");
+        const size_t n = World::getWorld->fm->trailer()->signCount();
+        std::snprintf(d, sizeof d, "%zu signs kept", n);
+        check(n >= 20000, "leg 10d: every sign a server may hold fits a session", d);
+    }
+    const bool left = quit_to_menu();
+    delete L;
+    MpWorld::clockMs = clock0;
+    return left;
+}
+
+// ---- leg 11 (MPR.4): the join flow (MpLink_native.cpp) against a scripted server on loopback -------------
+struct JoinMock {
+    eden_net::Sock ls;
+    int port = 0;
+    std::thread th;
+    std::atomic<bool> stop{false}, cue{false}, hang{false};   // hang: drop this client, take the next
+    bool mute = false;   // answers no REGION
+    int accepts = 1;
+    std::atomic<int> joins{0}, regions{0}, infos{0};
+    std::string infoReply;   // "" = says nothing to INFO, as the official server
+    std::mutex saidMu;
+    std::string said;        // everything every client sent, INFO connections too
+    std::function<void(JoinMock&, eden_net::Sock&)> hello;        // after JOIN
+    std::function<void(JoinMock&, eden_net::Sock&, const std::string&)> onLine;
+    static void put(eden_net::Sock& c, const std::string& l) { const std::string s = l + "\n"; eden_net::sendAll(c, s.data(), s.size(), 3000); }
+    bool start() {
+        if (!eden_net::tcpListen(0, ls, &port)) return false;
+        th = std::thread([this] { while (accepts > 0 && !stop) if (serve()) --accepts; });
+        return true;
+    }
+    void heard(const std::string& l) { std::lock_guard<std::mutex> g(saidMu); said += l + "\n"; }
+    std::string sofar() { std::lock_guard<std::mutex> g(saidMu); return said; }
+    void info(eden_net::Sock& c) {
+        infos++;
+        if (!infoReply.empty()) put(c, infoReply);
+    }
+    void probe() {   // the second connection, beside the session
+        eden_net::Sock c;
+        if (!eden_net::tcpAccept(ls, 0, c)) return;
+        eden_net::LineFramer fr;
+        char buf[256];
+        std::string l;
+        for (int i = 0; i < 100 && !stop; ++i) {
+            if (!eden_net::waitReadable(c, 10)) continue;
+            const int r = eden_net::recvSome(c, buf, sizeof buf);
+            if (r == 0 || r == eden_net::IO_ERROR) break;
+            if (r > 0) fr.feed(buf, (size_t)r);
+            if (!fr.next(l)) continue;
+            heard(l);
+            if (l == "INFO") info(c);
+            break;
+        }
+        eden_net::closeSock(c);
+    }
+    bool serve() {   // FALSE: that was only an INFO, left over from the session before
+        eden_net::Sock c;
+        for (int i = 0; !eden_net::tcpAccept(ls, 50, c); ++i) if (stop || i > 400) return true;
+        bool game = false;
+        eden_net::LineFramer fr;
+        char buf[4096];
+        std::string l;
+        while (!stop && !hang.exchange(false)) {
+            if (cue.exchange(false) && onLine) onLine(*this, c, "(cue)");
+            if (game) probe();
+            if (!eden_net::waitReadable(c, 5)) continue;
+            const int r = eden_net::recvSome(c, buf, sizeof buf);
+            if (r == 0 || r == eden_net::IO_ERROR) break;
+            if (r > 0) fr.feed(buf, (size_t)r);
+            while (fr.next(l)) {
+                heard(l);
+                if (l == "INFO") info(c);
+                if (l.compare(0, 5, "JOIN:") == 0) { game = true; joins++; hello(*this, c); }
+                if (l.compare(0, 7, "REGION:") == 0 && !mute) { put(c, eden_net::encodeSnapzLine(nullptr, 0)); regions++; }
+                if (l == "PING") put(c, "PONG");
+                if (onLine) onLine(*this, c, l);
+            }
+        }
+        eden_net::closeSock(c);
+        return game;
+    }
+    ~JoinMock() { stop = true; if (th.joinable()) th.join(); eden_net::closeSock(ls); }
+};
+
+bool mp_leg11() {
+    char d[256];
+    const std::string welcome = "[Server] Welcome, Sam! (Character Type: 3)", spawn = "SPAWN:65536.50:34.00:65536.50";
+    auto joined = [] { return game_mode() == 1 && MpWorld::active() && World::getWorld->doneLoading == 0; };
+    auto wait = [](int ms, const std::function<bool()>& ok) {
+        const Uint64 t0 = SDL_GetTicks();
+        while (!ok() && SDL_GetTicks() - t0 < (Uint64)ms) tick(1);
+        return ok();
+    };
+
+    // 11a: our name was taken, so the server calls us Sam-2 -- and the Sam who has it is somebody else.
+    {
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) {
+            JoinMock::put(c, "[Server] Welcome, Sam-2! (Character Type: 3)");
+            JoinMock::put(c, "[Server] The name Sam is already in use; you are Sam-2.");
+            JoinMock::put(c, "CAPS:region");
+            JoinMock::put(c, spawn);
+        };
+        int cues = 0;
+        m.onLine = [&cues](JoinMock&, eden_net::Sock& c, const std::string& l) {
+            if (l == "(cue)") {
+                if (cues++ == 0) { JoinMock::put(c, "[Server] Welcome to the world."); JoinMock::put(c, "[Sam-2 (T3)] mine"); }
+                else { JoinMock::put(c, "[Sam (T3)] one"); JoinMock::put(c, "[Sam (T3)] two"); }
+            }
+            if (l.compare(0, 7, "POSVEL:") != 0) return;
+            JoinMock::put(c, "POSVEL:Sam:3:65540.50:34.00:65540.50:0.00:0.00:0.00");
+            JoinMock::put(c, "POSVEL:Sam-2:3:65536.50:34.00:65536.50:0.00:0.00:0.00");   // an echo, should a server send one
+        };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        wait(3000, [] { return MpWorld::peerCount() > 0; });
+        tick(60);
+        MpWorld::PeerView v;
+        const bool have = MpWorld::peerView(0, &v);
+        std::snprintf(d, sizeof d, "joined %d, %d peers, first %s", (int)ok, MpWorld::peerCount(), have ? v.name : "-");
+        check(ok && MpWorld::peerCount() == 1 && have && std::string(v.name) == "Sam", "leg 11a: renamed to Sam-2, we still see the player called Sam", d);
+        ConsoleMenu* con = World::getWorld->menu->console;   // MPR.7
+        eden_chat_open(0);
+        con->setCollapsed(false);
+        con->showTab(ConsoleMenu::TAB_PLAYERS);
+        tick(1);
+        check(con->playerRow(0) == "Sam-2 (you)", "leg 11a (MPR.7): Players calls us what the server does", con->playerRow(0).c_str());
+        con->close();
+        // MPR.3: the blip. Not for the welcome, the MOTD or other `[Server]` lines, nor our own; one a second.
+        ChatFeed::reset();
+        ChatFeed::clockMs = mp_chat_clock;
+        const size_t before = ChatFeed::lines().size();
+        m.cue = true;
+        wait(3000, [before] { return ChatFeed::lines().size() >= before + 2; });
+        const int quiet = ChatFeed::chirps();
+        m.cue = true;
+        wait(3000, [before] { return ChatFeed::lines().size() >= before + 4; });
+        std::snprintf(d, sizeof d, "%d after server and own lines, %d after two from Sam", quiet, ChatFeed::chirps());
+        check(quiet == 0 && ChatFeed::chirps() == 1, "leg 11a (MPR.3): the chat blip is for others' lines, at most one a second", d);
+        ChatFeed::clockMs = nullptr;
+        if (!quit_to_menu()) return false;
+    }
+    // 11e (MPR.7): the server goes away while the player types in the chat: the dialog has the screen, the keyboard goes,
+    // and Exit leaves no chat behind.
+    {
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, spawn); };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        const bool typing = eden_chat_open(0) == 1 && World::getWorld->menu->console->inputFocused();
+        m.stop = true;
+        const bool said = wait(5000, [] { return GLDialog::active(); });
+        tick(2);
+        const bool keys = World::getWorld->menu->console->inputFocused();
+        CGRect r;
+        if (GLDialog::buttonRect(1, &r)) ui_tap_rect(r);
+        const bool out = wait(5000, [] { return game_mode() == 0; });
+        tick(5);
+        std::snprintf(d, sizeof d, "joined %d, typing %d, dialog %d, field focused under it %d, left %d, chat open after %d", (int)ok, (int)typing, (int)said,
+                      (int)keys, (int)out, (int)World::getWorld->menu->showconsole);
+        check(ok && typing && said && !keys && out && !World::getWorld->menu->showconsole, "leg 11e: lost while typing, the dialog takes over from the chat", d);
+        if (!out) return false;
+    }
+    // 11f (MPR.8): the EMOD handshake. A server whose INFO lacks the flag, or that answers nothing, never hears the word and
+    // is asked once; one that has it gets one hello, after the welcome. Either way the game goes on.
+    struct { const char* info; int hellos; } const servers[] = {
+        {"", 0}, {"INFO:rev=1:name=x:players=1:max=64:locked=0:flags=tfzp:motd=flags=x", 0},
+        {"INFO:rev=1:name=a:players=1:max=64:locked=0:flags=zx:motd=hi", 1}};
+    for (const auto& sv : servers) {
+        JoinMock m;
+        m.infoReply = sv.info;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, spawn); };
+        m.onLine = [](JoinMock&, eden_net::Sock& c, const std::string& l) {
+            if (l.compare(0, 11, "EMOD:hello:") == 0) { JoinMock::put(c, "EMOD:hello:rev=1:use=nostrips"); JoinMock::put(c, "[Eve (T1)] heard you"); }
+        };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        const auto count = [&m](const char* what) {
+            const std::string s = m.sofar();
+            int n = 0;
+            for (size_t p = s.find(what); p != std::string::npos; p = s.find(what, p + 1)) ++n;
+            return n;
+        };
+        wait(4000, [&] { return m.infos > 0 && (!sv.hellos || count("EMOD") > 0); });
+        wait(2500, [] { return false; });   // a silent server is given up on after 1.5 s; then nothing more may follow
+        const std::string s = m.sofar();
+        const size_t join = s.find("JOIN:"), info = s.find("INFO\n"), at = s.find("EMOD:hello:rev=1:app=");
+        const int emods = count("EMOD"), infos = m.infos;
+        const bool still = joined() && !GLDialog::active();
+        std::snprintf(d, sizeof d, "INFO \"%.60s\": joined %d, asked %d time(s), %d EMOD line(s), still in play %d", sv.info, (int)ok, infos, emods, (int)still);
+        check(ok && still && infos == 1 && join < info && emods == sv.hellos && (!emods || (at != std::string::npos && at > info)),
+              "leg 11f: only a server that says it understands EMOD hears it", d);
+        if (!quit_to_menu()) return false;
+    }
+    // 11b: CAPS:region a second and a half after the welcome (one lost packet).
+    {
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) {
+            JoinMock::put(c, welcome);
+            SDL_Delay(1500);
+            JoinMock::put(c, "CAPS:region");
+            JoinMock::put(c, spawn);
+        };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(15000, joined);
+        wait(3000, [&] { return m.regions > 0; });
+        std::snprintf(d, sizeof d, "joined %d, %d REGIONs", (int)ok, m.regions.load());
+        check(ok && m.regions > 0, "leg 11b: a late CAPS:region still gets the world asked for", d);
+        if (!quit_to_menu()) return false;
+    }
+    // 11c: a SPAWN that arrives while the world loads.
+    {
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, spawn); };
+        m.onLine = [](JoinMock&, eden_net::Sock& c, const std::string& l) {
+            if (l == "(cue)") JoinMock::put(c, "SPAWN:66036.50:34.00:65536.50");
+        };
+        bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "");
+        const bool loading = wait(10000, [] { return World::getWorld->doneLoading == 1; });
+        m.cue = true;
+        SDL_Delay(100);   // the line is in our queue before the next frame looks
+        ok = ok && wait(10000, joined);
+        tick(30);
+        const Vector p = World::getWorld->player->pos;
+        std::snprintf(d, sizeof d, "caught the load %d, joined %d, at (%.2f, %.2f, %.2f)", (int)loading, (int)ok, p.x, p.y, p.z);
+        check(loading && ok && std::fabs(p.x - 66036.5f) < 0.1f, "leg 11c: a SPAWN during the load is obeyed after it", d);
+        if (!quit_to_menu()) return false;
+    }
+    // 11d: the server goes away while the first reply is awaited, while the world loads, and in play; Reconnect, Exit
+    // and Cancel each leave nothing behind.
+    auto press = [](int j) {
+        CGRect r;
+        if (!GLDialog::active() || !GLDialog::buttonRect(j, &r)) return false;
+        ui_tap_rect(r);
+        tick(3);
+        return !GLDialog::active();
+    };
+    auto nothingLeft = [&] {
+        tick(5);
+        return !MpWorld::active() && !MpWorld::link() && !GLDialog::active() && game_mode() == 0 && MpWorld::heldBytes() == 0 &&
+               MpWorld::overlayCells() == 0 && MpWorld::peerCount() == 0;
+    };
+    const auto hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, spawn); };
+    EdenMpJoinState js;
+    auto stage = [&] { return eden_mp_join_state(&js); };
+    {
+        JoinMock m;
+        m.hello = hello;
+        m.mute = true;   // no REGION is answered
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, [&] { return MpWorld::active(); });
+        m.stop = true;
+        const bool said = wait(5000, [] { return GLDialog::active(); });   // the server list's: Retry, Back
+        stage();
+        std::snprintf(d, sizeof d, "syncing %d, dialog %d: %s", (int)ok, (int)said, js.text);
+        check(ok && said && js.err == EDEN_MP_ERR_LOST && press(1) && nothingLeft(), "leg 11d: a server lost while syncing ends the join cleanly", d);
+    }
+    {
+        JoinMock m;
+        m.hello = hello;
+        m.mute = true;
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, [&] { return MpWorld::active(); });
+        eden_mp_join_cancel();
+        check(ok && stage() == EDEN_MP_JOIN_IDLE && nothingLeft(), "leg 11d: Cancel while syncing leaves nothing behind", "");
+    }
+    {
+        bool ok, dialog, rejoined;
+        {
+            JoinMock m;
+            m.hello = hello;
+            ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, [] { return World::getWorld->doneLoading == 1; });
+            m.stop = true;
+            SDL_Delay(150);   // lost in the middle of the load
+            dialog = wait(10000, [] { return GLDialog::active(); }) && game_mode() == 1;
+        }
+        check(ok && dialog && press(1) && wait(5000, nothingLeft), "leg 11d: lost during the load, it says so once in, and Exit leaves", "");
+        JoinMock m;
+        m.accepts = 2;
+        m.hello = hello;
+        ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        MpWorld::enqueueAction("server", 65540, 50, 65540, 0, TYPE_BRICK);
+        MpWorld::enqueueAction("server", 65544, 50, 65540, 0, TYPE_BRICK);
+        tick(5);
+        m.hang = true;
+        dialog = wait(5000, [] { return GLDialog::active(); });
+        const bool pressed = press(0);
+        rejoined = wait(10000, [&] { return m.joins == 2 && joined(); });
+        const int left = World::getWorld->terrain->getLand(65540, 65540, 50);
+        std::snprintf(d, sizeof d, "joined %d, dialog %d, Reconnect %d, back in play %d; a block only the first session had: %d", (int)ok, (int)dialog,
+                      (int)pressed, (int)rejoined, left);
+        check(ok && dialog && pressed && rejoined && left == TYPE_NONE, "leg 11d: lost in play, Reconnect starts a fresh session", d);   // the first one's world is gone
+        if (!quit_to_menu()) return false;
+        check(nothingLeft(), "leg 11d: ... and leaving that one leaves nothing behind", "");
+    }
+    return true;
+}
+// ---- leg 12 (MPR.5): a server that means harm, through the real join ------------------------------------
+// One line of the protocol with hostile fields. Mostly well-formed: junk is dropped by the parser and tests little.
+std::string mp_hostile_line(uint32_t& seed) {
+    auto rnd = [&seed](int n) { seed = seed * 1664525u + 1013904223u; return (int)((seed >> 8) % (uint32_t)n); };
+    auto pick = [&](std::initializer_list<const char*> v) { return std::string(*(v.begin() + rnd((int)v.size()))); };
+    auto xz = [&] { return rnd(40) ? std::to_string(65536 - 40 + rnd(80)) : pick({"-1", "16777215", "2147483647", "-2147483647", "524287", "524288"}); };
+    auto y = [&] { return rnd(40) ? std::to_string(20 + rnd(40)) : pick({"-1", "0", "255", "256", "2147483647"}); };
+    auto num = [&] { return rnd(8) ? std::to_string(65500 + rnd(80)) : pick({"1e300", "-3e38", "nan", "1e7", "-1e7", "0", "x", ""}); };
+    const std::string who = pick({"server", "Eve", "Sam", "Bob (T3)", "", "a\x1b[2J", "\xff\xfe"});
+    std::string l;
+    switch (rnd(9)) {
+        case 0: case 1: case 2:
+            l = "ACTION:" + who + ":" + std::to_string(rnd(300) - 20) + ":" + xz() + ":" + y() + ":" + xz() + ":" + std::to_string(rnd(5));
+            return rnd(12) ? l + ":" + std::to_string(rnd(135) - 3) : l;
+        case 3:
+            l = "SIGNP:server:" + xz() + ":" + y() + ":" + xz();
+            for (int k = 0; k < 3; ++k) l += ":" + (rnd(6) ? std::to_string(rnd(7)) : pick({"-2147483647", "2147483647", "99"}));
+            return l + ":" + (rnd(5) ? std::string((size_t)rnd(300), (char)(33 + rnd(200))) : "");
+        case 4: {
+            std::vector<eden_net::SnapzRec> r((size_t)rnd(60));
+            for (auto& c : r) c = {std::atoi(xz().c_str()), std::atoi(y().c_str()), std::atoi(xz().c_str()), rnd(5) - 1, rnd(140) - 5};
+            return eden_net::encodeSnapzLine(r.data(), r.size());
+        }
+        case 5:
+            l = pick({"POS", "VEL", "POSVEL"});
+            l += ":" + who + std::to_string(rnd(90)) + ":" + std::to_string(rnd(400) - 100);
+            for (int k = l.compare(0, 6, "POSVEL") ? 3 : 6; k-- > 0;) l += ":" + num();
+            return l;
+        case 6: return "[" + who + " (T" + std::to_string(rnd(400)) + ")] " + std::string((size_t)rnd(rnd(20) ? 80 : 8000), (char)(1 + rnd(254)));
+        case 7: return "[Server] " + pick({"Eve has left.", " has left.", "The name Sam is already in use; you are .", "\x1b]0;x\x07", "Welcome, x! (Character Type: "});
+        default:
+            if (rnd(60)) return pick({"PONG", "CAPS:region", "CAPS:", ":", "ACTION:::::::::", "SIGNP:", "POS:", "PVPMODE:1", "[", "[Server]", "INFO:x", "EMOD:hello:rev=1:use=x", "EMOD:", "EMOD:menu:x"});
+            return "SPAWN:" + num() + ":" + num() + ":" + num();
+    }
+}
+
+bool mp_leg12() {
+    char d[256];
+    auto joined = [] { return game_mode() == 1 && MpWorld::active() && World::getWorld->doneLoading == 0; };
+    auto wait = [](int ms, const std::function<bool()>& ok) {
+        const Uint64 t0 = SDL_GetTicks();
+        while (!ok() && SDL_GetTicks() - t0 < (Uint64)ms) tick(1);
+        return ok();
+    };
+    auto sane = [](const Vector& p) { return std::fabs(p.x) < 3e7f && std::fabs(p.y) < 3e7f && std::fabs(p.z) < 3e7f; };   // false for NaN
+    const std::string welcome = "[Server] Welcome, Sam! (Character Type: 3)";
+
+    // 12a: a spawn nowhere, then peers nowhere.
+    {
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, "SPAWN:1e300:-1e300:1e39"); };
+        m.onLine = [](JoinMock&, eden_net::Sock& c, const std::string& l) {
+            if (l != "(cue)") return;
+            JoinMock::put(c, "SPAWN:3e38:34:65536");
+            for (const char* v : {"1e300", "-1e39", "3e38"}) JoinMock::put(c, std::string("POSVEL:E") + v + ":1:" + v + ":40:65536:" + v + ":0:0");
+            JoinMock::put(c, "POSVEL:Eve:1:65540:34:65540:0:0:0");
+            JoinMock::put(c, "VEL:Eve:1:1e300:1e300:-1e300");
+        };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        const Vector p0 = World::getWorld->player->pos;
+        m.cue = true;
+        wait(3000, [] { return MpWorld::peerCount() > 0; });
+        tick(60);
+        bool peers = MpWorld::peerCount() > 0;
+        MpWorld::PeerView v;
+        for (int i = 0; MpWorld::peerView(i, &v); ++i) peers = peers && sane(MakeVector(v.x, v.y, v.z)) && sane(MakeVector(v.tx, v.ty, v.tz));
+        const Vector p1 = World::getWorld->player->pos;
+        std::snprintf(d, sizeof d, "joined %d at (%g, %g, %g), now (%g, %g, %g), %d peers sane %d", (int)ok, p0.x, p0.y, p0.z, p1.x, p1.y, p1.z,
+                      MpWorld::peerCount(), (int)peers);
+        check(ok && sane(p0) && sane(p1) && std::fabs(p1.x - 65536.5f) < 64.0f && peers, "leg 12a: a place out of any world moves nobody there", d);
+        if (!quit_to_menu()) return false;
+    }
+    // 12b: lines made to break the screen: the feed stays in its box, the scrollback holds clean text.
+    {
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, "SPAWN:65536.50:34.00:65536.50"); };
+        m.onLine = [](JoinMock&, eden_net::Sock& c, const std::string& l) {
+            if (l != "(cue)") return;
+            JoinMock::put(c, "[Eve (T1)] " + std::string(7000, 'W'));
+            std::string words;
+            while (words.size() < 7000) words += "word ";
+            JoinMock::put(c, "[Server] " + words);
+            JoinMock::put(c, "[Eve (T1)] \x1b[31mred\r\xff\xc3");
+        };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        ChatFeed::reset();
+        m.cue = true;
+        wait(3000, [] { return ChatFeed::lines().size() >= 3; });
+        tick(3);
+        bool clean = ChatFeed::lines().size() == 3;
+        size_t longest = 0;
+        for (const auto& l : ChatFeed::lines()) {
+            longest = std::max(longest, l.text.size());
+            for (unsigned char c : l.text) clean = clean && c >= 0x20 && c < 0x7f;
+        }
+        const CGRect r = ChatFeed::feedRect();
+        std::snprintf(d, sizeof d, "joined %d, longest line %zu, clean %d, feed %.0f x %.0f from y %.0f on a %.0f x %.0f screen", (int)ok, longest, (int)clean,
+                      r.size.width, r.size.height, r.origin.y, SCREEN_WIDTH, SCREEN_HEIGHT);
+        check(ok && clean && longest < 2200 && r.size.height > 0 && r.origin.y >= SCREEN_HEIGHT * 0.25f, "leg 12b: hostile chat stays readable and in the feed's corner", d);
+        if (!quit_to_menu()) return false;
+    }
+    // 12c: edits far away, each in a column of its own: the overlay's cap holds without a snapshot to enforce it.
+    {
+        const size_t cap0 = MpWorld::overlayCapBytes;
+        MpWorld::overlayCapBytes = size_t(1) << 20;
+        MpWorld::beginSession("hostile", 1, "hostile");
+        for (int i = 0; i < 60000; ++i) MpWorld::applyAction("server", 100000 + (i % 300) * 16, 40, 100000 + (i / 300) * 16, 0, TYPE_BRICK);
+        const size_t b = MpWorld::overlayBytes();
+        std::snprintf(d, sizeof d, "%zu bytes, cap %zu", b, MpWorld::overlayCapBytes);
+        check(b < (size_t(2) << 20), "leg 12c: far edits can't outgrow the overlay's cap", d);
+        MpWorld::endSession();
+        MpWorld::overlayCapBytes = cap0;
+    }
+    // 12d: everything at once, seeded, for the sanitizers (gates.sh runs this leg under ASan, UBSan and TSan).
+    {
+        const int kLines = 12000;
+        JoinMock m;
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, "SPAWN:65536.50:34.00:65536.50"); };
+        m.onLine = [&](JoinMock& me, eden_net::Sock& c, const std::string& l) {
+            if (l != "(cue)") return;
+            uint32_t seed = 20271227;
+            for (int i = 0; i < kLines && !me.stop; ++i) {
+                JoinMock::put(c, mp_hostile_line(seed));
+                if (i % 40 == 39) SDL_Delay(5);
+            }
+            JoinMock::put(c, "[Eve (T1)] the end");
+        };
+        const bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(20000, joined);
+        m.cue = true;
+        const bool end = wait(120000, [] { return !ChatFeed::lines().empty() && ChatFeed::lines().back().text == "Eve: the end"; });
+        tick(240);   // fires and fuses burn out
+        EdenMpJoinState js;
+        eden_mp_join_state(&js);
+        const bool still = joined() && js.stage == EDEN_MP_JOIN_PLAYING;   // a lost link leaves the world up behind a dialog
+        const Vector p = World::getWorld->player->pos;
+        const MpWorld::WindowState w = MpWorld::windowState();
+        std::snprintf(d, sizeof d, "joined %d, reached the end %d, still in play %d at (%g, %g, %g), %d peers, %d dropped, gblock mismatch %d", (int)ok, (int)end,
+                      (int)still, p.x, p.y, p.z, MpWorld::peerCount(), MpWorld::droppedRecords(), w.gblockMismatch);
+        check(ok && end && still && sane(p) && w.gblockMismatch == 0 && MpWorld::peerCount() <= MpWorld::MAX_PEERS, "leg 12d: 12,000 hostile lines leave a session standing", d);
+        if (!quit_to_menu()) return false;
+    }
+    return true;
+}
+// ---- --mp-legs=bench (MPR.6): what a session costs, timed, nothing asserted ------------------------------
+struct BenchTimes {
+    std::vector<double> ms;
+    void add(double v) { ms.push_back(v); }
+    std::string str() {
+        std::sort(ms.begin(), ms.end());
+        double sum = 0;
+        for (double v : ms) sum += v;
+        const size_t n = ms.size();
+        char b[128];
+        std::snprintf(b, sizeof b, "mean=%.3f p95=%.3f max=%.3f ms n=%zu", n ? sum / n : 0.0, n ? ms[n * 95 / 100] : 0.0, n ? ms[n - 1] : 0.0, n);
+        return b;
+    }
+};
+double bench_ms() { return (double)SDL_GetPerformanceCounter() * 1000.0 / (double)SDL_GetPerformanceFrequency(); }
+template <class F> double bench_time(F f) { const double t = bench_ms(); f(); return bench_ms() - t; }
+double bench_heap() { double v = 0; const char* p = std::strstr(eden_debug_heap(), "\"heapSize\":"); if (p) v = std::atof(p + 11); return v / 1048576.0; }
+
+int mp_bench(const MpReplayData& rep) {
+    if (!mp_replay_open(rep, rep.spawn)) return 1;
+    tick(120);
+    auto say = [](const char* what, const std::string& v) { std::printf("[eden-mp-replay] mp.bench %-34s %s\n", what, v.c_str()); std::fflush(stdout); };
+    auto frames = [](int n) { BenchTimes b; for (int i = 0; i < n; ++i) b.add(bench_time([] { tick(1); })); return b.str(); };
+    int64_t (*clock0)() = MpWorld::clockMs;
+    MpWorld::clockMs = mp_fake_clock;
+    g_mpFakeMs = 9000000;
+    ReplayLink* L = new ReplayLink;
+    MpWorld::setLink(L);
+    MpWorld::startRegions(true);
+    tick(1200);   // three unanswered asks, then quiet
+    Player* pl = World::getWorld->player;
+    WorldTrailer* tr = World::getWorld->fm->trailer();
+    say("frame idle", frames(600));
+
+    // Peers walking in circles in front of the camera, 4 reports a second each.
+    for (int n : {16, 64}) {
+        Vector eye, at;
+        World::getWorld->cam->viewPoints(&eye, &at);
+        const float yaw = std::atan2(at.z - eye.z, at.x - eye.x);
+        BenchTimes upd, tags;
+        for (int f = 0; f < 600; ++f) {
+            for (int i = f % 15; i < n; i += 15) {
+                const float dist = 20.0f + 4.0f * i, a = yaw + ((i * 7) % 11 - 5) * 0.06f, ph = f / 60.0f + i;
+                const double v[6] = {pl->pos.x + dist * std::cos(a) + 5 * std::cos(ph), pl->pos.y, pl->pos.z + dist * std::sin(a) + 5 * std::sin(ph),
+                                     -5 * std::sin(ph), 0, 5 * std::cos(ph)};
+                MpWorld::peerSeen(("Player" + std::to_string(i)).c_str(), i % 11, 2, v);
+            }
+            g_mpFakeMs += 17;
+            upd.add(bench_time([] { MpWorld::peersUpdate(1.0f / 60.0f); }));
+            tags.add(bench_time([] { MpWorld::renderPeerTags(); }));
+        }
+        say((std::to_string(n) + " peers: update").c_str(), upd.str());
+        say((std::to_string(n) + " peers: tags").c_str(), tags.str());
+        MpWorld::peersClear();
+    }
+
+    // Signs: a town of them round the player, the rest far away, as a big server's.
+    for (int n : {1000, 20000}) {
+        const int bx = (int)pl->pos.x + 2000, bz = (int)pl->pos.z;
+        const double add = bench_time([&] {
+            for (int i = 0; i < n; ++i) MpWorld::applySign(bx + i % 200, 33 + i / 40000, bz + i / 200, i % 6, 1, 0, "A sign");
+        });
+        BenchTimes r, same, gone;
+        for (int f = 0; f < 300; ++f) r.add(bench_time([] { SignRenderer::render(); }));
+        for (int i = 0; i < 50; ++i) same.add(bench_time([&] { MpWorld::applySign(bx + i, 33, bz, i % 6, 1, 0, "Another"); }));
+        for (int i = 0; i < 50; ++i) gone.add(bench_time([&] { MpWorld::applySign(bx + i, 33, bz, i % 6, 1, 0, ""); }));
+        char b[96];
+        std::snprintf(b, sizeof b, "%.1f ms for %zu", add, tr->signCount());
+        say((std::to_string(n) + " signs: arrive").c_str(), b);
+        say((std::to_string(n) + " signs: render").c_str(), r.str());
+        say((std::to_string(n) + " signs: one edited").c_str(), same.str());
+        say((std::to_string(n) + " signs: one removed").c_str(), gone.str());
+        tr->clear();
+    }
+
+    // The same, all in sight: standing signs on the grass, each with a text of its own (the cache holds 256).
+    for (int n : {200, 1000}) {
+        const int side = (int)std::sqrt((double)n), bx = (int)pl->pos.x - side / 2, bz = (int)pl->pos.z - side / 2;
+        for (int i = 0; i < n; ++i) MpWorld::applySign(bx + i % side, 32, bz + i / side, 3, 1, 0, ("Sign number " + std::to_string(i)).c_str());
+        BenchTimes build, r;
+        for (int f = 0; f < 80; ++f) build.add(bench_time([] { SignRenderer::render(); }));
+        for (int f = 0; f < 200; ++f) r.add(bench_time([] { SignRenderer::render(); }));
+        const SignRenderer::Stats st = SignRenderer::stats();
+        char b[96];
+        std::snprintf(b, sizeof b, " drawn=%d with text=%d", st.drawn, st.withText);
+        say((std::to_string(n) + " signs in sight: first 80 frames").c_str(), build.str());
+        say((std::to_string(n) + " signs in sight: then").c_str(), r.str() + b);
+        tr->clear();
+        SignRenderer::releaseTextures();
+    }
+
+    // Chat: a full scrollback, a line a frame in the feed, then the open panel.
+    {
+        BenchTimes feed, panel, panelBusy;
+        for (int i = 0; i < 200; ++i) ChatFeed::addWire(false, "Player" + std::to_string(i % 9), "a line of chat that is long enough to wrap once on a phone, number " + std::to_string(i));
+        for (int i = 0; i < 60; ++i) {
+            ChatFeed::addWire(false, "Eve", "busy line " + std::to_string(i));
+            feed.add(bench_time([] { ChatFeed::renderHud(false); }));
+        }
+        say("chat: feed, a new line a frame", feed.str());
+        eden_chat_open(0);
+        tick(30);
+        for (int i = 0; i < 120; ++i) panel.add(bench_time([] { tick(1); }));
+        for (int i = 0; i < 120; ++i) { if (i % 6 == 0) ChatFeed::addWire(false, "Eve", "panel line " + std::to_string(i)); panelBusy.add(bench_time([] { tick(1); })); }
+        say("chat: frame, panel open", panel.str());
+        say("chat: frame, panel, 10 lines/s", panelBusy.str());
+        World::getWorld->menu->console->close();
+        tick(10);
+    }
+    MpWorld::dropLink();
+    delete L;
+    if (!quit_to_menu()) return 1;
+
+    // A dense place: 614,400 records, asked for at the join and again when the player comes back to the point.
+    {
+        const int P = 65536, H = 80;
+        std::vector<std::vector<eden_net::SnapzRec> > reply(1);
+        for (int cx = (P - H) >> 4; cx < (P + H) >> 4; ++cx)
+            for (int cz = (P - H) >> 4; cz < (P + H) >> 4; ++cz)
+                for (int x = cx * 16; x < cx * 16 + 16; ++x)
+                    for (int z = cz * 16; z < cz * 16 + 16; ++z)
+                        for (int y = 33; y < 45; ++y)
+                            for (int k = 0; k < 2; ++k) {
+                                if (reply.back().size() == 3000) reply.emplace_back();
+                                reply.back().push_back(k ? eden_net::SnapzRec{x, y, z, 3, (x * 7 + z * 3 + y) % 54 + 1}
+                                                         : eden_net::SnapzRec{x, y, z, 0, (x + z + y) % 3 ? TYPE_BRICK : TYPE_STONE});
+                            }
+        L = new ReplayLink;
+        L->answers[std::make_pair(P, P)] = reply;
+        L->joinFlow = true;
+        const double h0 = bench_heap();
+        double peak = h0;
+        MpWorld::beginSession("replay", 0, "Bench");
+        MpWorld::setSpawn(P + 0.5f, 60.0f, P + 0.5f);
+        MpWorld::setLink(L);
+        MpWorld::startRegions(true);
+        BenchTimes join, again;
+        for (int i = 0; i < 20000 && L->joinFlow; ++i) { join.add(bench_time([] { tick(1); })); peak = std::max(peak, bench_heap()); }
+        char b[128];
+        std::snprintf(b, sizeof b, " heap +%.1f MB at the peak", peak - h0);
+        say("dense: join sync frames", join.str() + b);
+        tick_until([] { return game_mode() == 1; }, 60000, "the dense world");
+        tick(300);
+        for (int round = 0; round < 3; ++round) {
+            const double h1 = bench_heap();
+            again = BenchTimes();
+            peak = h1;
+            MpWorld::resetStats();
+            MpWorld::reaskRegion();
+            for (int i = 0; i < 20000 && !MpWorld::stats().reconciles; ++i) { again.add(bench_time([] { tick(1); })); peak = std::max(peak, bench_heap()); }
+            const MpWorld::Stats s = MpWorld::stats();
+            std::snprintf(b, sizeof b, " heap +%.1f MB, %d cells written, worst apply %.2f ms", peak - h1, s.residentWrites, s.worstFrameMs);
+            say("dense: the same reply again", again.str() + b);
+            tick(120);
+        }
+        if (!quit_to_menu()) return 1;
+        delete L;
+    }
+    MpWorld::clockMs = clock0;
+    return 0;
+}
 }  // namespace
 
 int run_mp_replay() {
     g_selftestTag = "eden-mp-replay";
-    if (!mutation_known("eden-mp-replay", "--mp-mutate", g_opt.mpMutate, {"noevictcommit", "nolandhook", "noreconcile", "echo", "allow80", "nopair", "count80", "loneportal"})) return 2;
+    if (!mutation_known("eden-mp-replay", "--mp-mutate", g_opt.mpMutate, {"noevictcommit", "nolandhook", "noreconcile", "echo", "allow80", "nopair", "count80", "loneportal",
+                         "quietend", "stripanswer", "signslost", "staleedit", "rawwire", "blindhello"})) return 2;
     MpWorld::testNoEvictCommit = g_opt.mpMutate == "noevictcommit";
     MpWorld::testNoLandHook = g_opt.mpMutate == "nolandhook";
     MpWorld::testNoReconcile = g_opt.mpMutate == "noreconcile";
     MpWorld::testEcho = g_opt.mpMutate == "echo";   // MP.4: fails leg 6
+    MpWorld::testQuietEnds = g_opt.mpMutate == "quietend";       // MPR.1: these three fail leg 9
+    MpWorld::testAnyAnswer = g_opt.mpMutate == "stripanswer";
+    MpWorld::testNoPark = g_opt.mpMutate == "signslost";
+    MpWorld::testStaleEdit = g_opt.mpMutate == "staleedit";      // MPR.4: fails leg 10a
+    eden_net::g_testRawWire = g_opt.mpMutate == "rawwire";       // MPR.5: fails leg 12
+    eden_net::g_testBlindHello = g_opt.mpMutate == "blindhello"; // MPR.8: fails leg 11f
     MpWorld::testAllow80 = g_opt.mpMutate == "allow80";   // FIX.1: fails leg 6h
     ::g_test_no_cell_pair = g_opt.mpMutate == "nopair";      // FIX.1: fails leg 6h
     ::g_test_count80 = g_opt.mpMutate == "count80";          // FIX.1: fails leg 6h (the fill guard keeps the heap)
@@ -193,6 +910,13 @@ int run_mp_replay() {
         tick(g_opt.frames);
     };
     const std::set<std::string> docs0 = mp_docs_listing();
+    if (g_opt.mpLegs == "join") {   // legs 11 and 12 alone: a socket, both threads and the load, for the sanitizer jobs
+        const bool ok = mp_leg11() && mp_leg12();
+        std::printf("[eden-mp-replay] %s (%d failure(s)) [legs 11, 12]\n", ok && !g_selftestFailures ? "ALL PASS" : "FAILURES", g_selftestFailures);
+        return ok && !g_selftestFailures ? 0 : 1;
+    }
+
+    if (g_opt.mpLegs == "bench") return mp_bench(rep);
 
     // ---- leg 1: the join burst lands as flat + overlay -----------------------------------------
     if (!mp_replay_open(rep, rep.spawn)) return 1;
@@ -470,6 +1194,8 @@ int run_mp_replay() {
         // 6f: a sign on the brick: SIGNP with the wire's y = height.
         n0 = L->sent.size();
         const int su = SignTool::use(bx, bz, by, 0, 1, 0, 0.0f);
+        const std::string counter = GLDialog::counterText();
+        check(counter == "0/95", "leg 6 (MPR.3): the sign editor counts in a session", counter.c_str());
         SignTool::answer(0, "Hello: MP.4");
         if (GLDialog::active()) GLDialog::dismiss();
         tick(2);
@@ -867,7 +1593,41 @@ int run_mp_replay() {
             ChatFeed::send("/login 1234");
             check(L->sent.back() == "MSG:/login 1234" && cl.back().text == "> /login ****" && ChatFeed::historyCount() == hist0,
                   "leg 8: /login is masked in the scrollback and never kept in history", cl.back().text.c_str());
+            // MPR.5: a PIN mistyped, or typed on the Console tab, whose history is a file.
+            ChatFeed::send("/Login 5678");
+            const bool chatHid = cl.back().text == "> /login ****" && ChatFeed::historyCount() == hist0;
+            const size_t con0 = Console::historyCount();
+            Console::run("/login 5678");
+            Console::run("login 5678");
+            const char* saved = eden_prefs_get_str("console.history");
+            check(chatHid && Console::historyCount() == con0 && !(saved && std::strstr(saved, "5678")) && !ChatFeed::holdsPin("/logins 5678") && !ChatFeed::holdsPin("/login"),
+                  "leg 8 (MPR.5): a PIN is kept out of both histories however it is typed", cl.back().text.c_str());
             check(ChatFeed::send("   ") == ChatFeed::EMPTY, "leg 8: an empty line is not sent", "");
+            // MPR.7: the slash forgotten, everybody would read the PIN.
+            g_mpFakeMs += 10000;
+            const size_t sSlip = L->sent.size();
+            ChatFeed::send("login 12345678");
+            const bool kept = L->sent.size() == sSlip;
+            ChatFeed::send("login works again");
+            check(kept && L->sent.back() == "MSG:login works again", "leg 8 (MPR.7): a PIN typed without the slash is not said to everyone", L->sent.back().c_str());
+            // MPR.7: the button's dot is for what other players said and we haven't opened.
+            ChatFeed::markSeen();
+            ChatFeed::send("mine");
+            ChatFeed::addWire(true, "", "Eve (Type 1) has joined.");
+            const bool own = ChatFeed::unseen();
+            ChatFeed::addWire(false, "Alex", "hi");
+            const bool theirs = ChatFeed::unseen();
+            ChatFeed::markSeen();
+            check(!own && theirs && !ChatFeed::unseen(), "leg 8 (MPR.7): the unread dot is for other players' lines, not our own or the server's", "");
+            ChatFeed::addWire(true, "", "Returned to spawn.", ChatFeed::K_REPLY);
+            ChatFeed::addWire(false, "", "[you tell Alex] psst", ChatFeed::K_WHISPER, true);
+            const bool quietOwn = !ChatFeed::unseen();
+            ChatFeed::addWire(false, "Robo", "beep", ChatFeed::K_BOT);
+            const size_t n = cl.size();
+            check(quietOwn && ChatFeed::unseen() && cl[n - 3].text == "-> Returned to spawn." && cl[n - 3].kind == ChatFeed::K_REPLY &&
+                      cl[n - 2].kind == ChatFeed::K_WHISPER && cl[n - 1].text == "Robo (bot): beep" && cl[n - 1].kind == ChatFeed::K_BOT,
+                  "leg 8 (MPR.9): each kind of line has its own words; a reply and our own whisper's copy aren't unread", "");
+            ChatFeed::markSeen();
             // The panel: the Console screen on its Chat tile, with the session tiles in front.
             ConsoleMenu* con = World::getWorld->menu->console;
             check(eden_chat_open(0) == 1 && con->isOpen() && con->chatTab() && con->railTabs() == 5,
@@ -906,6 +1666,40 @@ int run_mp_replay() {
         tick(1);
         std::snprintf(d, sizeof d, "peers %d, bodies shown %d", MpWorld::peerCount(), RemoteBodiesShown());
         check(MpWorld::peerCount() == 1 && RemoteBodiesShown() == 1, "leg 7: a peer that left is gone with its body", d);
+        // MPR.3: every player is kept (16 wear bodies), a freed body goes to one without, and tags reach any distance.
+        {
+            MpWorld::peersClear();
+            Camera* cam = World::getWorld->cam;
+            Vector eye, at;
+            cam->viewPoints(&eye, &at);
+            float f[3] = {at.x - eye.x, at.y - eye.y, at.z - eye.z};
+            const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+            const double q[6] = {eye.x + 200 * f[0] / fl, eye.y + 200 * f[1] / fl - pl->boxheight * 0.5 - 1.0,
+                                 eye.z + 200 * f[2] / fl, 0, 0, 0};
+            MpWorld::peerSeen("Far", 0, 0, q);
+            for (int i = 0; i < 19; ++i) MpWorld::peerSeen(("P" + std::to_string(i)).c_str(), 0, 0, a);
+            tick(1);
+            std::snprintf(d, sizeof d, "peers %d, bodies shown %d", MpWorld::peerCount(), RemoteBodiesShown());
+            check(MpWorld::peerCount() == 20 && RemoteBodiesShown() == 16, "leg 7 (MPR.3): 20 players are all kept, 16 with bodies", d);
+            MpWorld::peerLeft("P0");
+            tick(1);
+            std::snprintf(d, sizeof d, "peers %d, bodies shown %d", MpWorld::peerCount(), RemoteBodiesShown());
+            check(MpWorld::peerCount() == 19 && RemoteBodiesShown() == 16, "leg 7 (MPR.3): a freed body goes to a player without one", d);
+            float nx = 0, ny = 0;
+            std::string text;
+            eden_settings_set(eden_settings_index_of("nameplates"), 2.0f);
+            const bool any = MpWorld::peerTagNdc(0, &nx, &ny, &text);
+            eden_settings_set(eden_settings_index_of("nameplates"), 1.0f);
+            const bool nearOnly = MpWorld::peerTagNdc(0, &nx, &ny);
+            eden_settings_set(eden_settings_index_of("nameplates"), 0.0f);
+            const bool off = MpWorld::peerTagNdc(0, &nx, &ny);
+            eden_settings_set(eden_settings_index_of("nameplates"), 2.0f);
+            std::snprintf(d, sizeof d, "any %d \"%s\", nearby %d, off %d", (int)any, text.c_str(), (int)nearOnly, (int)off);
+            check(any && !nearOnly && !off && text.compare(0, 4, "Far ") == 0 && std::atoi(text.c_str() + 4) >= 150,
+                  "leg 7 (MPR.3): a far player's tag carries the distance; Nearby and Off hide it", d);
+            MpWorld::peersClear();
+            MpWorld::peerSeen("Amy", 9, 0, a);
+        }
         MpWorld::dropLink();
         delete L;
         MpWorld::clockMs = clock0;
@@ -977,11 +1771,9 @@ int run_mp_replay() {
         MpWorld::beginSession("replay", 0, "Leg 4");
         MpWorld::setSpawn((float)P + 0.5f, 60.0f, (float)P + 0.5f);
         MpWorld::setLink(L);
-        size_t heldPeak = 0;   // Q.6: MpWorld::heldBytes(), what the session's byte cap sees
-        auto frameMs = [&heldPeak] {
+        auto frameMs = [] {
             const Uint64 a = SDL_GetPerformanceCounter();
             tick(1);
-            heldPeak = std::max(heldPeak, MpWorld::heldBytes());
             return (double)(SDL_GetPerformanceCounter() - a) * 1000.0 / (double)SDL_GetPerformanceFrequency();
         };
         const Uint64 tj0 = SDL_GetPerformanceCounter();
@@ -1007,8 +1799,8 @@ int run_mp_replay() {
               "leg 4: a 600k-record join lands whole through Syncing -> Loading -> Play", d);
         std::snprintf(d, sizeof d, "%d sync frames for %zu SNAPZ frames, worst %.2f ms", syncFrames, frames.size(), syncWorst);
         check(syncFrames >= 2, "leg 4: the join drain is spread over frames (8 ms budget)", d);
-        std::snprintf(d, sizeof d, "peak %zu B for %zu records, %zu B after", heldPeak, all.size(), MpWorld::heldBytes());
-        check(heldPeak >= all.size() * sizeof(eden_net::SnapzRec) && MpWorld::heldBytes() == 0,
+        std::snprintf(d, sizeof d, "peak %zu B for %zu records, %zu B after", L->heldPeak, all.size(), MpWorld::heldBytes());
+        check(L->heldPeak >= all.size() * sizeof(eden_net::SnapzRec) && MpWorld::heldBytes() == 0,
               "leg 4: held bytes count the queued burst, 0 once applied", d);
 
         // A 2,000-cell relay storm in play: peers building into air, all over the window.
@@ -1037,6 +1829,223 @@ int run_mp_replay() {
         MpWorld::clockMs = clock0;
     }
 
+    // ---- leg 9 (MPR.1): only a reply known to be whole erases; signs come back with their block ------
+    // A fresh session whose server is the leg: it answers each REGION by hand, late, in pieces, or with a
+    // strip nobody asked for in front. `lost` counts the named blocks missing from the window, every frame.
+    {
+        const auto bursts = mp_bursts(rep);
+        check(bursts.size() >= 2 && bursts[0].size() >= 3, "leg 9: the replay has a three-frame spawn reply and a far one", "");
+        if (bursts.size() < 2 || bursts[0].size() < 3 || !mp_replay_open(rep, rep.spawn)) return 1;
+        settle();
+        Terrain* t = World::getWorld->terrain;
+        WorldTrailer* tr = World::getWorld->fm->trailer();
+        const auto& R0 = bursts[0];
+        const auto& Rd = bursts[1];
+        const float X0 = rep.spawn[0], Z0 = rep.spawn[2], Y0 = 60.0f;
+        const int px = mp_lattice(X0), pz = mp_lattice(Z0);
+        eden_console_teleport(X0, Y0, Z0);
+        tick(2);
+        int64_t (*clock0)() = MpWorld::clockMs;
+        MpWorld::clockMs = mp_fake_clock;
+        g_mpFakeMs = 3000000;
+        MpWorld::resetStats();
+        ReplayLink* L = new ReplayLink;   // no answers: nothing is answered but by hand
+        MpWorld::setLink(L);
+        MpWorld::startRegions(true);
+
+        std::vector<eden_net::SnapzRec> watch;   // the blocks of the reply's second and third frames near the player
+        for (size_t f = 1; f < R0.size(); ++f)
+            for (const auto& r : R0[f])
+                if (r.flag == 0 && std::abs(r.x - (int)X0) < 120 && std::abs(r.z - (int)Z0) < 120) watch.push_back(r);
+        auto lostNow = [&] {
+            int n = 0;
+            for (const auto& r : watch) n += t->getLand(r.x, r.z, r.y) != r.type;
+            return n;
+        };
+        int lost = 0, syncing = 0;
+        auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) { tick(1); lost = std::max(lost, lostNow()); syncing += MpWorld::queuedEvents() > 0; }
+        };
+        auto give = [&](const std::vector<std::vector<eden_net::SnapzRec> >& b, size_t from, size_t to) {
+            for (size_t f = from; f < to && f < b.size(); ++f)
+                MpWorld::enqueueSnapz(reinterpret_cast<const MpRec*>(b[f].data()), b[f].size());
+        };
+        auto line = [](int x, int z) { char l[48]; std::snprintf(l, sizeof l, "REGION:%d:%d", x, z); return std::string(l); };
+        auto asked = [&](int x, int z, int n) {   // until the point has been asked n times
+            for (int i = 0; i < 400 && L->count(line(x, z)) < n; ++i) run(1);
+            return L->count(line(x, z)) >= n;
+        };
+        auto reask = [&] {
+            const int n = L->count(line(px, pz));
+            MpWorld::reaskRegion();
+            return asked(px, pz, n + 1);
+        };
+        const TrailerPos sp = TrailerPos::fromEngine((int)X0, 40, (int)Z0);   // the tower's top block, "Hello from MP.3a"
+        auto hasSign = [&] { return tr->signsOn(sp).size() == 1; };
+        auto hashIs = [&](const char* key) { return hex(MpWorld::windowState().hash) == want[key]; };
+        const int rx = (int)X0 + 12, rz = (int)Z0 - 9;   // a refused edit: mined here, never by the server
+        auto refuse = [&] { t->updateChunks(rx, rz, 32, TYPE_NONE); };
+        auto refusedGone = [&] { return t->getLand(rx, rz, 32) == TYPE_GRASS; };
+
+        // 9a: the first answer; everything the later parts expect to keep.
+        asked(px, pz, 1);
+        give(R0, 0, R0.size());
+        tick(60);
+        std::snprintf(d, sizeof d, "watching %zu blocks, %d lost; sign %d", watch.size(), lostNow(), (int)hasSign());
+        check(watch.size() > 1000 && lostNow() == 0 && hasSign() && hashIs("reconcile2.hash"), "leg 9a: the first answer makes the server's world", d);
+
+        // 9b: a reply that pauses 0.6 s, then 5 s, in the middle.
+        for (int stall : {36, 300}) {
+            lost = syncing = 0;
+            refuse();
+            reask();
+            give(R0, 0, 1);
+            run(stall);
+            const int inStall = lost;
+            const bool early = refusedGone();
+            give(R0, 1, R0.size());
+            run(90);
+            std::snprintf(d, sizeof d, "a %d ms pause: %d of %zu blocks vanished, sign %d, refused edit reverted early %d, at the end %d; "
+                          "the queue was busy %d frames", stall * 17, inStall, watch.size(), (int)hasSign(), (int)early, (int)refusedGone(), syncing);
+            check(lost == 0 && hasSign(), "leg 9b: a reply that stalls half way erases nothing", d);
+            check(!early && refusedGone() && hashIs("reconcile2.hash"), "leg 9b: ... and still reconciles once its tail is in", d);
+        }
+
+        // 9c: a pushed strip (one far column of the same world) lands while our REGION is in flight.
+        {
+            std::vector<std::vector<eden_net::SnapzRec> > strip(1);
+            const int far_ = ((int)X0 + 145) >> 4;
+            for (const auto& f : R0)
+                for (const auto& r : f) if (r.x >> 4 == far_) strip[0].push_back(r);
+            lost = syncing = 0;
+            refuse();
+            reask();
+            give(strip, 0, 1);
+            run(30);
+            const int byStrip = lost;
+            const bool early = refusedGone();
+            give(R0, 0, R0.size());
+            run(90);
+            std::snprintf(d, sizeof d, "a strip of %zu records: %d of %zu blocks vanished, sign %d; refused edit reverted early %d, by the reply %d; "
+                          "the queue was busy %d frames", strip[0].size(), byStrip, watch.size(), (int)hasSign(), (int)early, (int)refusedGone(), syncing);
+            check(lost == 0 && hasSign(), "leg 9c: a pushed strip is not the answer to a REGION in flight", d);
+            check(!early && refusedGone() && hashIs("reconcile2.hash"), "leg 9c: ... and the real answer behind it still reconciles", d);
+        }
+
+        // 9c2: a session whose first reply has no short frame (3000 * n records), then a strip: that isn't the first answer.
+        {
+            std::vector<std::vector<eden_net::SnapzRec> > strip(1);
+            for (const auto& r : R0[0]) if (r.x >> 4 == R0[0][0].x >> 4) strip[0].push_back(r);
+            const int n = L->count(line(px, pz));
+            MpWorld::startRegions(true);
+            asked(px, pz, n + 1);
+            lost = 0;
+            give(R0, 0, 1);
+            run(200);   // past the stall limit
+            give(strip, 0, 1);
+            run(30);
+            std::snprintf(d, sizeof d, "a strip of %zu records: %d of %zu blocks vanished", strip[0].size(), lost, watch.size());
+            check(!strip[0].empty() && lost == 0, "leg 9c: ... nor is one behind a first reply without a short frame", d);
+            reask();
+            give(R0, 0, R0.size());
+            run(60);
+            check(lost == 0 && hashIs("reconcile2.hash"), "leg 9c: ... and the next answer finds the world whole", d);
+        }
+
+        // 9d: an answer later than the 3 s limit, after the player has asked the next point.
+        {
+            const int qx = px + 128, ex = px + 250;   // ex: a block only the next point's box covers
+            auto far_ = [&] { int ty = 0; MpWorld::overlayCell(ex, 33, pz, &ty, nullptr); return ty == TYPE_BRICK; };
+            MpWorld::enqueueAction("server", ex, 33, pz, 0, TYPE_BRICK);
+            lost = 0;
+            reask();
+            run(200);   // past the limit
+            float wx = X0;
+            for (int k = 1; k <= 176; ++k) { eden_console_teleport(wx + 0.5f * (float)k, Y0, Z0); tick(1); }
+            const bool next = asked(qx, pz, 1);
+            give(R0, 0, R0.size());
+            tick(60);
+            std::snprintf(d, sizeof d, "asked the next point %d; its block kept %d", (int)next, (int)far_());
+            check(next && far_(), "leg 9d: a late answer is not taken for the next point's", d);
+            MpWorld::enqueueAction("server", ex, 33, pz, 1, -1);
+            for (int k = 176; k-- > 0;) { eden_console_teleport(wx + 0.5f * (float)k, Y0, Z0); tick(1); }
+            settle();
+        }
+
+        // 9e: signs. A block an answer takes away and the next brings back has its sign again; one a player
+        // or the server really removed has not.
+        {
+            const std::vector<std::vector<eden_net::SnapzRec> > none(1);
+            auto answer = [&](const std::vector<std::vector<eden_net::SnapzRec> >& b) { reask(); give(b, 0, b.size()); tick(90); };
+            const int sx = (int)X0, sz = (int)Z0;
+            answer(none);
+            const bool away = t->getLand(sx, sz, 40) == TYPE_NONE && !hasSign();
+            answer(R0);
+            std::snprintf(d, sizeof d, "away %d, back %d, sign %d", (int)away, lostNow() == 0, (int)hasSign());
+            check(away && lostNow() == 0 && hasSign(), "leg 9e: a sign comes back with the block an answer puts back", d);
+            t->updateChunks(sx, sz, 40, TYPE_NONE);   // a fire here that the server doesn't have
+            const bool burnt = !hasSign();
+            answer(R0);
+            check(burnt && hasSign(), "leg 9e: ... and after a fire only this client had", "");
+
+            // Really mined by a peer: the server's next answer has air there, then a peer builds anew.
+            auto R1 = R0;
+            for (auto& f : R1)
+                for (auto& r : f) if (r.x == sx && r.y == 40 && r.z == sz) { r.flag = 1; r.type = -1; }
+            MpWorld::enqueueAction("peer", sx, 40, sz, 1, -1);
+            tick(2);
+            const bool mined = t->getLand(sx, sz, 40) == TYPE_NONE && !hasSign();
+            answer(R1);
+            const bool still = t->getLand(sx, sz, 40) == TYPE_NONE && !hasSign();
+            MpWorld::enqueueAction("peer", sx, 40, sz, 0, TYPE_BRICK);
+            tick(2);
+            const bool rebuilt = t->getLand(sx, sz, 40) == TYPE_BRICK && !hasSign();
+            answer(R0);
+            std::snprintf(d, sizeof d, "mined %d, still gone after an answer %d, none on the new block %d, nor after the next answer %d",
+                          (int)mined, (int)still, (int)rebuilt, (int)!hasSign());
+            check(mined && still && rebuilt && !hasSign(), "leg 9e: a block really removed loses its sign for good", d);
+
+            // The server's own removal (an empty SIGNP) while the block is away.
+            MpWorld::enqueueSign(sx, 40, sz, 3, 2, 0, "Again");
+            tick(2);
+            const bool again = hasSign();
+            answer(none);
+            MpWorld::enqueueSign(sx, 40, sz, 3, 2, 0, "");
+            answer(R0);
+            check(again && lostNow() == 0 && !hasSign(), "leg 9e: a sign the server removed while its block was away stays gone", "");
+        }
+
+        // 9f: after a warp nothing proves an answer is one, so it must say the same twice before it erases.
+        {
+            const int dx = mp_lattice(dest[0]), dz = mp_lattice(dest[2]);
+            eden_console_teleport(dest[0], Y0, dest[2]);
+            asked(dx, dz, 1);
+            settle();
+            const int gx = (int)dest[0] + 7, gz = (int)dest[2] + 40;
+            t->updateChunks(gx, gz, 32, TYPE_NONE);
+            const int n0 = L->count(line(dx, dz));   // the landing may outlast the 3 s limit
+            give(Rd, 0, Rd.size());
+            tick(20);
+            const bool first = t->getLand(gx, gz, 32) == TYPE_NONE;
+            const bool twice = asked(dx, dz, n0 + 1);
+            give(Rd, 0, Rd.size());
+            tick(30);
+            const int after = L->count(line(dx, dz)) - n0;
+            tick(300);
+            std::snprintf(d, sizeof d, "kept by the first answer %d, asked again %d, reverted by the second %d; asked %d more, then %d",
+                          (int)first, (int)twice, t->getLand(gx, gz, 32) == TYPE_GRASS, after, L->count(line(dx, dz)) - n0);
+            check(first && twice && t->getLand(gx, gz, 32) == TYPE_GRASS && after == 1 && L->count(line(dx, dz)) == n0 + 1,
+                  "leg 9f: after a warp an answer erases only when a second one agrees", d);
+        }
+        std::snprintf(d, sizeof d, "%zu B, %zu queued", MpWorld::heldBytes(), MpWorld::queuedEvents());
+        check(MpWorld::queuedEvents() == 0, "leg 9: nothing is left queued", d);
+        if (!quit_to_menu()) return 1;
+        delete L;
+        MpWorld::clockMs = clock0;
+    }
+
+    if (!mp_leg10(rep) || !mp_leg11() || !mp_leg12()) return 1;
+
     // Nothing a session did reached the save directory (no world file, no thumbnail, no backup slot).
     {
         const std::set<std::string> docs1 = mp_docs_listing();
@@ -1053,7 +2062,6 @@ int run_mp_replay() {
 // --mp-join=HOST[:PORT]: the MP.3b join flow (port/src/seam/MpLink_native.cpp). Interactive: straight from
 // the main menu. Headless (run_mp_join): a live gate -- join, wait for play, print the window state, run
 // --frames, leave; exit 0 only if the session became playable and left cleanly.
-extern "C" int eden_mp_join(const char* host, int port, const char* name, int characterType, const char* password);
 int mp_join_from_args() {
     std::string host = g_opt.mpJoin;
     int port = 27015;
