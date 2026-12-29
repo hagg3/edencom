@@ -9,7 +9,7 @@ x86_64 is built too, for the emulator. Both come from `.github/workflows/android
   `libmain.so`; SDL's Java activity loads it after `libSDL3.so` and calls its exported `SDL_main` (`main()`, renamed by `SDL_main.h`).
 - That call comes on a thread SDL makes, not on Android's UI thread. It is the engine's main thread: GL and engine state stay on it.
 - `eden_headless` (`native/android/headless_main.cpp`) runs the same library from `adb shell`, with no APK and no Java VM. SDL's
-  storage call answers null there, so pass `--docs=` and `--bundle=`. `.github/scripts/android-headless.sh` runs `--stage1` that way.
+  storage call crashes there (`eden_android_files_dir()` guards it), so pass `--docs=` and `--bundle=`. `.github/scripts/android-headless.sh` runs `--stage1` that way.
 - Assets are copied into `<build>/bundle`, apart from the libraries. At run time they are read from `<internal storage>/bundle`.
 - OpenGL ES 3.0, linked directly (`libGLESv3`), with no entry-point loader. No HTTP backend: Get Worlds is not offered.
 

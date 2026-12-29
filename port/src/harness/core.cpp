@@ -378,7 +378,7 @@ std::string default_bundle(const char* argv0) {
 #elif defined(EDEN_PLATFORM_ANDROID)
     // The assets are extracted from the APK into the app's private storage: the engine opens files by path.
     (void)argv0;
-    const char* files = SDL_GetAndroidInternalStoragePath();   // null with no Java VM (native/android/headless_main.cpp)
+    const char* files = eden_android_files_dir();   // null with no Java VM (native/android/headless_main.cpp)
     return files ? std::string(files) + "/bundle" : ".";
 #else
     std::string p = argv0 ? argv0 : "";
@@ -425,7 +425,7 @@ std::string default_docs() {
     return "./emod-documents";
 #elif defined(EDEN_PLATFORM_ANDROID)
     // The app's private storage, not shared storage: atomic renames and fsync matter more than being browsable.
-    const char* files = SDL_GetAndroidInternalStoragePath();
+    const char* files = eden_android_files_dir();
     return files ? std::string(files) + "/Documents" : "./emod-documents";
 #else
     const char* home = getenv("HOME");

@@ -329,7 +329,7 @@ if(ANDROID)
   set_target_properties(eden_native PROPERTIES OUTPUT_NAME main)
   # The same library run from a shell, for the headless modes: no APK and no Java VM.
   add_executable(eden_headless "${CMAKE_CURRENT_SOURCE_DIR}/android/headless_main.cpp")
-  target_link_libraries(eden_headless PRIVATE eden_native)
+  target_link_libraries(eden_headless PRIVATE eden_native ${EDEN_SDL3_TARGET})
 else()
   add_executable(eden_native ${EDEN_EXE_KIND} ${EDEN_TARGET_SOURCES})
 endif()
