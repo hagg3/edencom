@@ -34,7 +34,7 @@ const std::string& platform_path() {
         if (!appdata || !*appdata) return std::string();
         dir = std::string(appdata) + "\\" EDEN_APP_DIR_NAME;
 #elif defined(EDEN_PLATFORM_ANDROID)
-        const char* files = eden_android_files_dir();   // null with no Java VM: memory only
+        const char* files = SDL_GetAndroidInternalStoragePath();
         if (!files) return std::string();
         dir = files;
 #else

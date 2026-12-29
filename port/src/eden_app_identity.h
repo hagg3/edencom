@@ -47,13 +47,4 @@
 #define EDEN_APP_DIR_NAME_LEGACY  "Eden"
 #define EDEN_APP_DIR_LOWER_LEGACY "eden"
 
-#if defined(EDEN_PLATFORM_ANDROID)
-#include <SDL3/SDL_system.h>
-// Android: the app's private storage, which holds `bundle`, `Documents` and `prefs`. Null when there is no Java VM
-// (native/android/headless_main.cpp): SDL's own call dereferences the missing one instead of failing.
-static inline const char* eden_android_files_dir(void) {
-    return SDL_GetAndroidJNIEnv() ? SDL_GetAndroidInternalStoragePath() : nullptr;
-}
-#endif
-
 #endif  // EDEN_APP_IDENTITY_H

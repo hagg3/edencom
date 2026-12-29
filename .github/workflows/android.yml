@@ -82,7 +82,7 @@ jobs:
           set -e
           RE="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-readelf)"
           mkdir -p stage
-          cp build/libmain.so build/eden_headless "$HOME/sdl3-android/lib/libSDL3.so" stage/
+          cp build/libmain.so "$HOME/sdl3-android/lib/libSDL3.so" stage/
           cp -r build/bundle stage/bundle
           case "${{ matrix.abi }}" in arm64-v8a) WANT=AArch64 ;; x86_64) WANT=X86-64 ;; esac
           for so in stage/libmain.so stage/libSDL3.so; do
@@ -106,29 +106,3 @@ jobs:
           name: android-${{ matrix.abi }}
           path: native/stage
           if-no-files-found: error
-
-  # Does the engine run headless from a shell, with no APK and no Java VM? If it does, the logic gates need no APK.
-  # A trial: its result does not decide the run.
-  headless-trial:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: android-x86_64
-          path: stage
-      - name: Let the emulator use KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: stage1 on the emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86_64
-          target: default
-          script: bash .github/scripts/android-headless.sh stage
