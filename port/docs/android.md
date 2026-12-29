@@ -17,6 +17,9 @@ x86_64 is built too, for the emulator. Both come from `.github/workflows/android
 the engine relies on that. `-fsigned-char` is on for every target, and `eden_prefix.h` has a `static_assert` for it. The x86_64
 emulator can't show this fault, because `char` is signed there anyway.
 
+**`far` is defined as itself.** The NDK's `zconf.h` otherwise defines it as nothing, and any variable called `far` after
+`<zlib.h>` stops compiling.
+
 ## Which macro
 | Macro | Meaning |
 |---|---|

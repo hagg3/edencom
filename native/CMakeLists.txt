@@ -486,6 +486,8 @@ if(IOS)
   target_compile_definitions(eden_native PRIVATE EDEN_PLATFORM_IOS=1 EDEN_PLATFORM_MOBILE=1 EDEN_GL_ES_DIALECT=1)
 elseif(ANDROID)
   target_compile_definitions(eden_native PRIVATE EDEN_PLATFORM_ANDROID=1 EDEN_PLATFORM_MOBILE=1 EDEN_GL_ES_DIALECT=1)
+  # The NDK's zconf.h does `#ifndef far` / `#define far`, which deletes every variable of that name. Itself is harmless.
+  target_compile_definitions(eden_native PRIVATE far=far)
 endif()
 
 if(WIN32)
