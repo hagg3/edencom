@@ -53,6 +53,15 @@ run() {   # run <name> <seconds> <options>: a test mode; its log lands in <outpu
 }
 
 adb shell settings put global hide_error_dialogs 1   # another app's "isn't responding" box would take the focus
+# A fresh emulator turns on its device profile's overlays some seconds after "boot completed", and Android makes every
+# open activity again when that happens, which ends the app. Wait until the list has not changed for 20 s.
+last=""; same=0
+for _ in $(seq 60); do
+  now="$(adb shell cmd overlay list)"
+  if [ "$now" = "$last" ]; then same=$((same + 1)); else same=0; last="$now"; fi
+  if [ $same -ge 10 ]; then break; fi
+  sleep 2
+done
 adb logcat -G 16M
 adb logcat -c || true
 adb install -r "$APK"
