@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Install the debug APK on the running emulator (or a phone on adb) and check that the app boots.
+#   android-emulator.sh <apk> <output dir>
+# The app's log is read out of its private storage with run-as, which only a debug build allows. Its exit code is the
+# log's last line, "[eden] exit rc=N": `am start` returns none.
+set -euo pipefail
+APK="$1"; OUT="$2"
+PKG=io.github.hagg3.emod.debug
+ACTIVITY="$PKG/io.github.hagg3.emod.EmodActivity"
+DOCS=files/Documents
+LOG="$DOCS/emod-last-run.log"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$OUT"
+
+app() { adb shell run-as "$PKG" "$@"; }
+
+fail() {
+  echo "::error::$1"
+  app cat "$LOG" > "$OUT/failed.log" 2>/dev/null || true
+  tail -40 "$OUT/failed.log" || true
+  adb logcat -d > "$OUT/logcat.txt" || true
+  adb logcat -d -b crash | tail -60 || true
+  adb exec-out screencap -p > "$OUT/failed.png" || true
+  exit 1
+}
+
+start() {   # start [options]: a fresh process; the options reach the engine as EDEN_ARGS
+  adb shell am force-stop "$PKG"
+  app rm -f "$LOG"
+  if [ $# -gt 0 ]; then adb shell "am start -W -n $ACTIVITY --es args '$*'"
+  else adb shell "am start -W -n $ACTIVITY"; fi
+}
+
+wait_for() {   # wait_for <seconds> <regex>: until the log has the line; fails early if the app dies
+  local end=$((SECONDS + $1)) gone=0
+  while [ $SECONDS -lt $end ]; do
+    app cat "$LOG" > "$OUT/current.log" 2>/dev/null || true   # to a file: under pipefail `cat | grep -q` fails on a match
+    if grep -qE "$2" "$OUT/current.log"; then rm "$OUT/current.log"; return 0; fi
+    if adb shell pidof "$PKG" > /dev/null; then gone=0; else gone=$((gone + 1)); fi
+    if [ $gone -ge 3 ]; then fail "the app died before it logged '$2'"; fi
+    sleep 2
+  done
+  fail "no '$2' in the log after $1 s"
+}
+
+run() {   # run <name> <seconds> <options>: a test mode; its log lands in <output dir>/<name>.log and it must exit 0
+  local name="$1" limit="$2"; shift 2
+  echo "== $name: $*"
+  start "$@"
+  wait_for "$limit" '^\[eden\] exit rc='
+  app cat "$LOG" | tr -d '\r' > "$OUT/$name.log"
+  grep -qx '\[eden\] exit rc=0' "$OUT/$name.log" || fail "$name: $(tail -1 "$OUT/$name.log")"
+}
+
+adb shell settings put global hide_error_dialogs 1   # another app's "isn't responding" box would take the focus
+adb logcat -G 16M
+adb logcat -c || true
+adb install -r "$APK"
+
+echo "== first launch, as a player starts it"
+start
+wait_for 120 'context live'
+sleep 20
+adb shell pidof "$PKG" > /dev/null || fail "the app did not stay up"
+adb exec-out screencap -p > "$OUT/first-launch.png"
+app cat "$LOG" | tr -d '\r' > "$OUT/first-launch.log"
+grep 'context live' "$OUT/first-launch.log" | grep 'OpenGL ES 3' || fail "not an OpenGL ES 3 context"
+adb logcat -d -s emod | tee "$OUT/bundle.txt"
+grep -q 'bundle: installed' "$OUT/bundle.txt" || fail "the first launch did not unpack the assets"
+
+# An emptied asset has to be replaced at the next launch: the engine refuses to start without this one.
+app truncate -s 0 files/bundle/packs/eden/pack.json
+run stage1-64 600 --headless --stage1 --shadows=off --world=and64
+run stage1-256 900 --headless --stage1 --shadows=off --height=256 --world=and256
+python3 "$HERE/check-stage1.py" "$OUT/stage1-64.log" "$OUT/stage1-256.log" || fail "stage1 checksums"
+adb logcat -d -s emod > "$OUT/bundle.txt"
+test "$(grep -c 'bundle: installed' "$OUT/bundle.txt")" = 2 || fail "expected two unpacks: the first launch and the repair"
+grep -q 'bundle: current' "$OUT/bundle.txt" || fail "an intact bundle was unpacked again"
+
+app mkdir -p "$DOCS/shots"
+run shot 1200 "--shot=/data/user/0/$PKG/$DOCS/shots/shot"
+adb exec-out run-as "$PKG" tar -C "$DOCS" -cf - shots | tar -xf - -C "$OUT"
+test -s "$OUT/shots/shot-home.bmp" || fail "--shot wrote no home screen"
+adb logcat -d > "$OUT/logcat.txt"
+echo "ALL PASS"

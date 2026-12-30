@@ -1,0 +1,46 @@
+// Packages the Android app. It compiles only the Java: native/CMakeLists.txt builds the engine, and the caller
+// (.github/workflows/android.yml) passes everything prebuilt in one folder, -PemodStage=<absolute dir>:
+//   jniLibs/<abi>/libmain.so, libSDL3.so
+//   assets/bundle/...          the asset bundle CMake writes
+//   sdl-java/org/libsdl/app/   SDL's Java half, from the checkout libSDL3.so was built from (SDL refuses a mismatch)
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def stage = providers.gradleProperty('emodStage').getOrNull()
+if (stage == null) throw new GradleException('pass -PemodStage=<dir> (see the top of build.gradle)')
+
+// 0.11 -> 1100, 0.11.2 -> 1102, 1.0 -> 10000: Android installs an update only over a lower or equal code.
+def version = file('../../VERSION.txt').text.trim()
+def parts = version.tokenize('.')*.toInteger()
+def code = parts[0] * 10000 + parts[1] * 100 + (parts.size() > 2 ? parts[2] : 0)
+
+android {
+    namespace 'io.github.hagg3.emod'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.hagg3.emod'   // never changes after the first release
+        minSdk 30
+        targetSdk 35
+        versionCode code
+        versionName version
+    }
+    signingConfigs {
+        debug {   // committed, so every debug build updates the last one in place; it signs only the .debug package
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }   // installs beside a release
+        release { ndk { abiFilters 'arm64-v8a' } }
+    }
+    sourceSets.main {
+        java.srcDirs = ['src/main/java', "$stage/sdl-java"]
+        jniLibs.srcDirs = ["$stage/jniLibs"]
+        assets.srcDirs = ["$stage/assets"]
+    }
+    androidResources { noCompress 'emod' }   // already zstd
+}

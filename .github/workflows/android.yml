@@ -17,7 +17,7 @@ env:
   ANDROID_API: "30"              # the floor: Android 11
 
 jobs:
-  build:
+  build:                         # the engine and SDL, per ABI
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/sdl3-android
-          key: sdl3-${{ env.SDL_VERSION }}-android-${{ matrix.abi }}-ndk${{ env.NDK_VERSION }}-api${{ env.ANDROID_API }}
+          key: sdl3-${{ env.SDL_VERSION }}-android-${{ matrix.abi }}-ndk${{ env.NDK_VERSION }}-api${{ env.ANDROID_API }}-java
 
       - name: Build SDL3
         if: steps.sdl-cache.outputs.cache-hit != 'true'
@@ -57,6 +57,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$HOME/sdl3-android"
           cmake --build /tmp/SDL/build --parallel
           cmake --install /tmp/SDL/build
+          cp -r /tmp/SDL/android-project/app/src/main/java "$HOME/sdl3-android/java"   # the matching Java half
 
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -84,6 +85,8 @@ jobs:
           mkdir -p stage
           cp build/libmain.so "$HOME/sdl3-android/lib/libSDL3.so" stage/
           cp -r build/bundle stage/bundle
+          cp -r "$HOME/sdl3-android/java" stage/sdl-java
+          test -s stage/sdl-java/org/libsdl/app/SDLActivity.java
           case "${{ matrix.abi }}" in arm64-v8a) WANT=AArch64 ;; x86_64) WANT=X86-64 ;; esac
           for so in stage/libmain.so stage/libSDL3.so; do
             "$RE" -h "$so" | grep "Machine:" | grep "$WANT"
@@ -106,3 +109,83 @@ jobs:
           name: android-${{ matrix.abi }}
           path: native/stage
           if-no-files-found: error
+
+  apk:                           # package both ABIs, then run the app on an emulator
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      APK: native/android/build/outputs/apk/debug/emod-debug.apk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: libs             # libs/android-<abi>/...
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"   # with the Android plugin 8.7.3 and JDK 17: what SDL's own project uses
+
+      - name: Package
+        run: |
+          set -e
+          mkdir -p stage/assets
+          for abi in arm64-v8a x86_64; do
+            mkdir -p "stage/jniLibs/$abi"
+            cp libs/android-$abi/lib*.so "stage/jniLibs/$abi/"
+          done
+          cp -r libs/android-arm64-v8a/bundle stage/assets/bundle
+          cp -r libs/android-arm64-v8a/sdl-java stage/sdl-java
+          (cd native/android && gradle --no-daemon assembleDebug -PemodStage="$GITHUB_WORKSPACE/stage")
+          ls -l "$APK"
+
+      - name: Gate, the APK says and holds what it should
+        run: |
+          set -e
+          TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/35.* | tail -1)"
+          VERSION="$(tr -d '[:space:]' < VERSION.txt)"
+          CODE="$(echo "$VERSION" | awk -F. '{print $1*10000 + $2*100 + $3}')"
+          "$TOOLS/aapt2" dump badging "$APK" | tee badging.txt
+          grep -F "package: name='io.github.hagg3.emod.debug' versionCode='$CODE' versionName='$VERSION'" badging.txt
+          grep -E "^(sdkVersion|minSdkVersion):'30'" badging.txt
+          grep -F "application-label:'Emod'" badging.txt
+          "$TOOLS/apksigner" verify --print-certs "$APK"
+          "$TOOLS/zipalign" -c -P 16 4 "$APK"     # 16 KB pages
+          # The packager drops asset names it dislikes without a word, so count them.
+          unzip -Z1 "$APK" > names.txt
+          test "$(grep -c '^assets/bundle/' names.txt)" = "$(find stage/assets/bundle -type f | wc -l)"
+          for abi in arm64-v8a x86_64; do grep -x "lib/$abi/libmain.so" names.txt; grep -x "lib/$abi/libSDL3.so" names.txt; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emod-debug-apk
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Gate, the app boots on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.ANDROID_API }}
+          arch: x86_64
+          profile: pixel_4
+          cores: 4
+          ram-size: 4096M
+          disk-size: 8G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/android-emulator.sh "$APK" emulator-out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-out
+          path: emulator-out
+          if-no-files-found: warn

@@ -514,7 +514,17 @@ static int arg_error_exit(int rc) {
 #endif
 }
 
+static int run_main(int argc, char** argv);
 int main(int argc, char** argv) {
+    const int rc = run_main(argc, argv);
+#if defined(EDEN_PLATFORM_ANDROID)
+    std::fprintf(stderr, "[eden] exit rc=%d\n", rc);   // Android hands an app's exit code to nobody: tests read this line
+    std::fflush(nullptr);
+#endif
+    return rc;
+}
+
+static int run_main(int argc, char** argv) {
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);   // FX-4: CURLOPT_NOSIGNAL stops libcurl ignoring it; a dropped HTTPS peer must not kill the process
 #endif

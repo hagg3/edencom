@@ -1,0 +1,175 @@
+package io.github.hagg3.emod;
+
+import android.app.AlertDialog;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.widget.RelativeLayout;
+import android.widget.TextView;
+
+import org.libsdl.app.SDLActivity;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/** SDL's activity, plus what the engine needs before main(): its assets as real files, and a debug build's arguments. */
+public class EmodActivity extends SDLActivity {
+    private static final String TAG = "emod";
+    private static final String ASSETS = "assets/bundle/";   // inside the APK
+    private static final String STAMP = "apk-stamp";         // inside the extracted bundle: the install it came from
+    private static final long MESSAGE_DELAY_MS = 1000;       // a copy faster than this shows nothing
+
+    private final Handler mUi = new Handler(Looper.getMainLooper());
+    private TextView mProgress;   // the UI thread's; null unless shown
+
+    /** Runs on SDL's thread, the engine's main thread, so the screen stays responsive while assets are copied. */
+    @Override
+    protected void main() {
+        try {
+            installBundle();
+        } catch (IOException | PackageManager.NameNotFoundException e) {
+            Log.e(TAG, "bundle install failed", e);
+            showErrorAndWait("Emod could not unpack its files. Free some storage space and try again.\n\n" + e.getMessage());
+            return;   // SDL finishes the activity
+        }
+        // Test options, parsed by the engine's main(). The activity is exported, so any app could send them:
+        // a release build must ignore them.
+        String args = getIntent().getStringExtra("args");
+        if (args != null && (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            nativeSetenv("EDEN_ARGS", args);
+        }
+        super.main();
+    }
+
+    /** The engine's globals can't be started twice. SDL leaves the finished process alive and kills it on the next launch. */
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (mSDLMainFinished) System.exit(0);
+    }
+
+    /**
+     * Copies the APK's assets to files/bundle, on the first launch and after every install. The copy is made beside it
+     * and renamed, so one that was cut short is never used.
+     */
+    private void installBundle() throws IOException, PackageManager.NameNotFoundException {
+        final long start = System.currentTimeMillis();
+        final File bundle = new File(getFilesDir(), "bundle");
+        final File partial = new File(getFilesDir(), "bundle.partial");
+        final String stamp = Long.toString(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
+        try (ZipFile apk = new ZipFile(getPackageCodePath())) {
+            List<ZipEntry> assets = new ArrayList<>();
+            long total = 0;
+            for (ZipEntry e : Collections.list(apk.entries())) {
+                if (!e.getName().startsWith(ASSETS) || e.isDirectory()) continue;
+                assets.add(e);
+                total += e.getSize();
+            }
+            if (assets.isEmpty()) throw new IOException("the app contains no assets");
+            if (isCurrent(bundle, stamp, assets)) {
+                Log.i(TAG, "bundle: current, " + assets.size() + " files");
+                return;
+            }
+
+            final Runnable show = this::showProgress;
+            mUi.postDelayed(show, MESSAGE_DELAY_MS);
+            try {
+                copyAssets(apk, assets, total, partial);
+            } finally {
+                mUi.removeCallbacks(show);
+                mUi.post(this::removeProgress);
+            }
+            Files.write(new File(partial, STAMP).toPath(), stamp.getBytes(StandardCharsets.UTF_8));
+            deleteTree(bundle);
+            if (!partial.renameTo(bundle)) throw new IOException("could not rename " + partial);
+            Log.i(TAG, "bundle: installed " + assets.size() + " files, " + total + " bytes in "
+                    + (System.currentTimeMillis() - start) + " ms");
+        }
+    }
+
+    private void copyAssets(ZipFile apk, List<ZipEntry> assets, long total, File dest) throws IOException {
+        deleteTree(dest);
+        byte[] buffer = new byte[1 << 16];
+        long done = 0;
+        int shownPercent = -1;
+        for (ZipEntry e : assets) {
+            File out = new File(dest, e.getName().substring(ASSETS.length()));
+            Files.createDirectories(out.getParentFile().toPath());
+            try (InputStream in = apk.getInputStream(e); OutputStream os = new FileOutputStream(out)) {
+                for (int n; (n = in.read(buffer)) > 0; ) {
+                    os.write(buffer, 0, n);
+                    done += n;
+                }
+            }
+            final int percent = (int) (done * 100 / total);
+            if (percent != shownPercent) {
+                shownPercent = percent;
+                mUi.post(() -> {
+                    if (mProgress != null) mProgress.setText("Preparing Emod: " + percent + "%");
+                });
+            }
+        }
+    }
+
+    private void showProgress() {
+        if (mLayout == null) return;
+        mProgress = new TextView(this);
+        mProgress.setTextColor(Color.WHITE);
+        mProgress.setTextSize(20);
+        RelativeLayout.LayoutParams p = new RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.addRule(RelativeLayout.CENTER_IN_PARENT);
+        mLayout.addView(mProgress, p);
+    }
+
+    private void removeProgress() {
+        if (mProgress != null && mLayout != null) mLayout.removeView(mProgress);
+        mProgress = null;
+    }
+
+    private void showErrorAndWait(String text) {
+        final CountDownLatch closed = new CountDownLatch(1);
+        mUi.post(() -> new AlertDialog.Builder(this)
+                .setTitle("Emod")
+                .setMessage(text)
+                .setPositiveButton("Close", null)
+                .setOnDismissListener(d -> closed.countDown())
+                .show());
+        try {
+            closed.await();
+        } catch (InterruptedException ignored) {
+            // the activity is closing anyway
+        }
+    }
+
+    /** Sizes too, not only the stamp: a power cut can leave a renamed file empty. */
+    private static boolean isCurrent(File bundle, String stamp, List<ZipEntry> assets) throws IOException {
+        File f = new File(bundle, STAMP);
+        if (!f.isFile() || !stamp.equals(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8))) return false;
+        for (ZipEntry e : assets) {
+            if (new File(bundle, e.getName().substring(ASSETS.length())).length() != e.getSize()) return false;
+        }
+        return true;
+    }
+
+    private static void deleteTree(File f) throws IOException {
+        File[] children = f.listFiles();
+        if (children != null) for (File c : children) deleteTree(c);
+        Files.deleteIfExists(f.toPath());
+    }
+}
