@@ -43,6 +43,7 @@ wait_for() {   # wait_for <seconds> <regex>: until the log has the line; fails e
 }
 
 adb shell settings put global hide_error_dialogs 1   # another app's "isn't responding" box would take the focus
+adb shell settings put secure immersive_mode_confirmations confirmed   # so would the first "Viewing full screen" hint
 # A fresh emulator turns on its device profile's overlays some seconds after "boot completed", and Android makes every
 # open activity again when that happens, which ends the app. Wait until the list has not changed for 20 s.
 last=""; same=0

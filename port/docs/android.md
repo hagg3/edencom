@@ -57,7 +57,7 @@ where every other save does (`eden_lifecycle_event_watch`), just after `onStop` 
 |---|---|
 | Home, another app, lock, a call | saves, then the engine's thread sleeps until the app is back. A multiplayer session's network thread keeps answering the server until Android freezes the app |
 | Android ends the process in the background | nothing to do: it was saved; the next launch starts at the menu |
-| Closed from Recents | saved on leaving and again at the end (a mod's `leave` runs); the process ends |
+| Closed from Recents | it was saved on leaving. Android usually kills the process at once; if not, it saves again (a mod's `leave` runs) and ends |
 | Low memory | saves and frees decoded sounds. The notice Android sends on every departure (`TRIM_MEMORY_UI_HIDDEN`) is ignored |
 | The activity must be made again (an overlay or theme change) | saves and ends, and `RestartActivity` opens the app again at the menu |
 | The GL context is gone on return | SDL makes an empty one and sends `SDL_EVENT_RENDER_DEVICE_RESET`; the engine stops drawing and `RestartActivity` opens the app again, with a message. `--lose-context` causes it |
