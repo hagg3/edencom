@@ -8,7 +8,7 @@
 
     <!-- No backup: Android's has a size cap that worlds exceed, and a partial restore is worse than none. -->
     <application
-        android:label="Emod"
+        android:label="Eden CE"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme"
         android:appCategory="game"
@@ -29,6 +29,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Opens the app again in a new process. Invisible, and behind nothing: the game's own orientation stays. -->
+        <activity
+            android:name=".RestartActivity"
+            android:process=":restart"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:screenOrientation="behind"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 
 </manifest>

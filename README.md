@@ -1,4 +1,4 @@
-# Eden: Community Edition (Emod)
+# Eden: Community Edition (Eden CE)
 This project is a community-maintained fork of Eden: World Builder. Eden is a voxel sandbox for iPhone and iPad, created by Ari Ronen (Kingly Games) and released in 2010 on the App Store. It was the first mainstream voxel sandbox of its kind for iOS, and predated Minecraft: Pocket Edition for about a year.
 
 **Website, downloads and docs: [hagg3.github.io/edencom](https://hagg3.github.io/edencom/)** · free and open source Eden World Builder for Mac, Windows, Linux and iPad.
@@ -127,7 +127,8 @@ being accepted yet; a contribution route will be announced here once it exists.
 ## Policy
 
 - Emod is a fan project, not affiliated with or endorsed by Kingly Games.
-- It carries no Eden trademark in its identity: the app, window and data directory are named Emod.
+- The app calls itself Eden CE (Community Edition). Its data folder and app identifier are still `Emod`, so it
+  never shares files with the official game.
 - It is free and non-commercial: no ads, sales, donations-for-access or other monetisation.
 - If the rights holder asks for any part of this project to be changed or removed, we will do so
   promptly. Open an issue on this repository or contact the repo owner on GitHub.

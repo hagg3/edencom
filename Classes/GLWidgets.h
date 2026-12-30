@@ -1098,7 +1098,7 @@ private:
     std::string m_keys;          // code mode: this frame's Tab / Up / Down bytes, oldest first
 };
 
-// The "Emod 0.1" tag in the top-left corner of the main menu and the in-game HUD (beta-Minecraft
+// The "Eden CE 0.1" tag in the top-left corner of the main menu and the in-game HUD (beta-Minecraft
 // style). The string is EMOD_VERSION_STRING from the repo-root VERSION.txt file (native/CMakeLists.txt).
 // Rasterises lazily on the first call and again when the UI scale changes; call it inside a
 // Graphics::prepareMenu()/beginHud() pass.

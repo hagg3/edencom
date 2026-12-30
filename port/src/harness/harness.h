@@ -111,6 +111,7 @@ int   eden_get_render_scale_pct(void);
 int   eden_sharp_ui_wanted(void);   // PW.4b (Settings.cpp)
 int   eden_power_exp(int bit);   // power.cpp (FT.15a): is this --power-exp switch on
 void  eden_native_gl_set_stream(int sub, int ringKB);   // --stream=map|sub, --stream-ring=KB
+void  eden_native_gl_lose_context(void);       // --lose-context
 void  eden_native_gl_set_diag_clear(int on);   // --diag-clear (FT.16a): magenta window clear in play
 SDL_Window* eden_native_gl_window(void);
 #define EDEN_PEXP_MENU30     16
@@ -299,7 +300,8 @@ struct Options {
     std::string emptyBitMutate;          // --empty-bit-mutate=noalloc: --empty-bit-selftest's OPT.F4 leg
     std::string signsMutate;             // --signs-mutate=bottom|nohook: --signs-selftest's mutation legs
     std::string audioMutate;             // --audio-mutate=shared-layer: --audio-selftest's mutation leg (AUD.3c)
-    std::string backgroundMutate;        // --background-mutate=audio: the lifecycle watch skips the audio suspend (AUD.1)
+    std::string backgroundMutate;        // --background-mutate=audio|reset: the lifecycle watch skips the audio suspend (AUD.1) / a lost GL context
+    bool loseContext = false;            // --lose-context: Android, destroy the GL context each time the app is left
     std::string cmdsMutate;              // --cmds-mutate=nodepth: --cmds-selftest's mutation leg
     std::string fitMutate;               // --fit-mutate=noreraster: --fit-selftest's UI.2 density leg
     std::string consoleMutate;           // --console-mutate=anchor|noreg|flipburst: --console-selftest's mutation legs (C.1, C.2, QA.9)
@@ -384,6 +386,7 @@ bool mutation_known(const char* tag, const char* flag, const std::string& value,
 extern bool g_running;
 void pump_events();
 bool interactive_iteration(double& nextFrameMs);   // QA.8: one pass of the interactive loop (core.cpp)
+extern double g_graphicsLostMs;                     // when the GL context was found lost, 0 = never (core.cpp)
 extern int g_idleIterations;                        // QA.8: idle-branch passes so far
 extern int g_idleMpPumps;                           // QA.8: ...that pumped an MP session
 int run_unfocused(double ms, double* wakeMs);       // QA.8: FOCUS_LOST, ms of the real loop, FOCUS_GAINED

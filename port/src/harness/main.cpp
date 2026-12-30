@@ -109,7 +109,8 @@
 //                        WATCH (not the poll loop -- see eden_lifecycle_event_watch) reaches
 //                        eden_app_will_background() and a real world file lands on disk. AUD.1: audio leaves
 //                        with the app (no voice, channel or device) and the bed comes back; music is silent
-//                        while "other audio" plays. --background-mutate=audio skips the suspend and must FAIL.
+//                        while "other audio" plays. --background-mutate=audio skips the suspend, =reset ignores a
+//                        lost GL context; both must FAIL.
 //   --save-roundtrip     criterion 4: create a world, edit a block, save, quit, reload, and print
 //                        the geometry checksum on both sides plus the saved file's path so the
 //                        bytes can be diffed against a web-written save.
@@ -463,6 +464,7 @@
 // its own harness::g_<group> namespace) and harness.h (the includes, externs and the declarations they share).
 
 #include "harness.h"
+#include "../eden_app_identity.h"
 #include "../seam/ActiveInput.h"
 #ifndef _WIN32
 #include <signal.h>
@@ -517,6 +519,8 @@ static int arg_error_exit(int rc) {
 
 static int run_main(int argc, char** argv);
 int main(int argc, char** argv) {
+    // Before any SDL subsystem: the name the desktop shows for the process, its audio stream and windows.
+    SDL_SetAppMetadata(EDEN_APP_NAME, EMOD_VERSION_STRING, EDEN_APP_ID);
     const int rc = run_main(argc, argv);
 #if defined(EDEN_PLATFORM_ANDROID)
     std::fprintf(stderr, "[eden] exit rc=%d\n", rc);   // Android hands an app's exit code to nobody: tests read this line
@@ -1006,6 +1010,7 @@ static int parse_one_arg(const char* a) {
         else if (!std::strcmp(a, "--stream=sub"))     eden_native_gl_set_stream(1, 0);
         else if (starts_with(a, "--stream-ring="))    eden_native_gl_set_stream(-1, atoi(a + 14));
         else if (!std::strcmp(a, "--diag-clear"))     eden_native_gl_set_diag_clear(1);
+        else if (!std::strcmp(a, "--lose-context"))   g_opt.loseContext = true;
         else if (!std::strcmp(a, "--scale-probe"))    g_opt.mode = "scale-probe";
         else if (!std::strcmp(a, "--preset-probe"))   g_opt.mode = "preset-probe";
         else if (!std::strcmp(a, "--mem-trace"))      g_eden_mem_trace = 1;
@@ -1113,7 +1118,7 @@ static int eden_main_after_args(int argc, char** argv) {
     {
         std::vector<std::string> errs;
         if (!ContentPack::loadStock(eden_platform_bundle_root(), &errs)) {
-            std::string msg = "Emod cannot start: its block data (packs/eden/pack.json) is missing or damaged.\n\n";
+            std::string msg = "Eden CE cannot start: its block data (packs/eden/pack.json) is missing or damaged.\n\n";
             std::fprintf(stderr, "[eden] FATAL: the stock content pack did not load: %s\n", ContentPack::stockPath().c_str());
             for (size_t i = 0; i < errs.size(); ++i) {
                 if (i < 40) std::fprintf(stderr, "[pack] %s\n", errs[i].c_str());

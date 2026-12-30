@@ -1,6 +1,7 @@
 # Beta 0.11
 
 ## New
+- **Eden CE:** the app is now called *Eden CE* (home screen, window, program and menus) and has a new icon on every platform: Moof, under the original icon's sunburst sky. On a Mac it is a normal app, *Eden CE.app*. Your worlds and settings stay where they were.
 - **Credits:** *About* now credits Kenney, the fonts, Lua and the other work Emod uses.
 - **Multiplayer, names at any distance:** you now see where other players are from far away, smaller and with the distance in blocks. *Settings > Interface > Player names* limits them to nearby players or turns them off. More than 16 players can have a name shown.
 - **Multiplayer, kinds of message:** on a server that says what each line is, the bot, whispers, answers to your commands and staff alerts each have their own colour and mark, so you can tell them apart. Other servers look as before.

@@ -161,7 +161,7 @@ void Menu::layoutKit(){
         k->quitBtn.setLabel("Quit",TXT_BTN_L);
         k->aboutBack.setLabel("Back");
         k->aboutBack.sizeToFit();
-        k->aboutTitle.set("About Emod",TXT_TITLE, UITextAlignmentCenter);
+        k->aboutTitle.set("About Eden CE",TXT_TITLE, UITextAlignmentCenter);
         k->myWorlds.setLabel("My Worlds",TXT_BTN_L);
         k->multiplayer.setLabel("Multiplayer",TXT_BTN_L);
         k->getWorlds.setLabel("Get Worlds",TXT_BTN_L);
@@ -744,7 +744,7 @@ void Menu::updateHome(float etime){
 
 // ---- About: the licence and credits notices, a form screen of paragraphs ----
 static const char* const kAboutText[MenuKit::ABOUT_PARAS]={
-    "Eden: Community Edition (Emod) is a fan project. It is not affiliated with or endorsed by Kingly Games or Ari Ronen.",
+    "Eden: Community Edition (CE) is a fan project. It is not affiliated with or endorsed by Kingly Games or Ari Ronen.",
     "Community Edition is built on Eden: World Builder, (c) Ari Ronen / Kingly Games, whose source code was released under the GNU General Public License v3 (GPLv3). Community Edition is a fork of that code and, as a whole, is distributed under the GPLv3. You may use, study, share and modify it under that licence, and you are entitled to its source code: github.com/hagg3/Edencom. It comes with NO WARRANTY. Full text: gnu.org/licenses/gpl-3.0 (the COPYING file).",
     "Music: \"Ether Vox\" by Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 4.0 (creativecommons.org/licenses/by/4.0).",
     "Additional art by maysunbo.",

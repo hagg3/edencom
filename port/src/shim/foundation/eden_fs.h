@@ -43,9 +43,11 @@ bool eden_fs_remove(const std::string& path);                       // file or e
 bool eden_fs_move(const std::string& from, const std::string& to);  // replaces an existing target
 // K.0w-1 (world-folders-plan §5.1). Moves a file or directory and NEVER replaces: false if `to` exists,
 // and no copy fallback (a world moves by one rename on one volume or not at all). Atomic no-replace on
-// every target (MoveFileExW without REPLACE_EXISTING, RENAME_EXCL, RENAME_NOREPLACE or link+unlink) and
+// every target (MoveFileExW without REPLACE_EXISTING, RENAME_EXCL, RENAME_NOREPLACE or link+unlink; Android's
+// fallback is check-then-rename in private storage) and
 // the parent directory is fsynced: the .emod store's first commit (FX-3) is this call.
 bool eden_fs_move_new(const std::string& from, const std::string& to);
+extern bool eden_fs_test_no_renameat2;                              // --base-selftest: take Linux's and Android's fallback
 bool eden_fs_make_dirs(const std::string& path);                    // mkdir -p; true if it now is a directory
 bool eden_fs_remove_tree(const std::string& path);                  // rm -rf (callers guard the path: FileManager::removeWorldDir)
 long long eden_fs_mtime(const std::string& path);                   // seconds since the epoch, -1 if missing

@@ -570,7 +570,7 @@ bool Hud::confirmSmallBlocks(){
     if(!GLDialog::active()){
         static const char* const kBtn[]={"Continue","Cancel"};
         GLDialog::show("Use small blocks?",
-                       "This world will need Emod 0.7+; older Emod builds refuse to open it.",
+                       "This world will need Eden CE 0.7+; older Eden CE builds refuse to open it.",
                        kBtn,2,small_confirm_cb);
     }
     return false;
@@ -594,7 +594,7 @@ int Hud::modBlockId(const std::string& name){
             static const char* const kBtn[]={"Place it","Cancel"};
             s_modAsking=name;
             GLDialog::show("Use a mod block?",
-                           "Worlds with mod blocks can't be opened by Emod builds older than 0.4.",
+                           "Worlds with mod blocks can't be opened by Eden CE builds older than 0.4.",
                            kBtn,2,mod_confirm_cb);
         }
         return -1;

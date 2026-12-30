@@ -21,6 +21,19 @@ std::string g_saveBenchList = "1,10,50,144";      // --save-bench=LIST
 
 eden_native::App* g_app = nullptr;
 
+// Android: the GL context was gone when the app came back, and SDL made a new, empty one. Every texture and buffer
+// is lost, and the world was saved on the way out, so the app starts again instead of rebuilding them: EmodActivity
+// takes the message, replaces the process and tells the player. Until then the loop draws nothing.
+double g_graphicsLostMs = 0.0;   // when, 0 = never
+static void graphics_lost() {
+    g_graphicsLostMs = eden_platform_now_ms();
+    std::fprintf(stderr, "[eden] the GL context was lost while the app was away; starting again\n");
+#if defined(EDEN_PLATFORM_ANDROID)
+    constexpr Uint32 kCommandGraphicsLost = 0x8001;   // EmodActivity.COMMAND_GRAPHICS_LOST
+    if (!g_opt.mode) SDL_SendAndroidMessage(kCommandGraphicsLost, eden_app_background_last_status() == EDEN_BG_FAILED);
+#endif
+}
+
 // Phase N Stage 4.2 — see the SDL_AddEventWatch() call in main() for why this is a watch and not a
 // case in the poll loop. A named SDLCALL function rather than a lambda because SDLCALL is a real
 // calling convention on the Windows toolchains Stage 3 ships, and a converted lambda's is whatever
@@ -32,14 +45,25 @@ bool SDLCALL eden_lifecycle_event_watch(void*, SDL_Event* ev) {
     const bool audioLifecycle = g_opt.backgroundMutate != "audio";
     switch (ev->type) {
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        case SDL_EVENT_TERMINATING:
+        case SDL_EVENT_TERMINATING: {
+            const double t0 = eden_platform_now_ms();
             g_app->onPageHide();          // save the open world, then stop the loop
+            std::fprintf(stderr, "[eden] leaving the app: save status %d, %.1f ms\n",
+                         eden_app_background_last_status(), eden_platform_now_ms() - t0);
             if (audioLifecycle) eden_native_audio_suspend(1);
+            break;
+        }
+        case SDL_EVENT_DID_ENTER_BACKGROUND:
+            if (g_opt.loseContext) eden_native_gl_lose_context();
+            break;
+        case SDL_EVENT_RENDER_DEVICE_RESET:
+            if (g_opt.backgroundMutate != "reset") graphics_lost();
             break;
         case SDL_EVENT_LOW_MEMORY:
             eden_app_low_memory();        // QA.18: save + drop caches, keep running
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
+            if (g_graphicsLostMs > 0.0) break;   // nothing left to draw with
             if (audioLifecycle) eden_native_audio_suspend(0);
             g_app->onVisibilityVisible(); // ...and start it again on the way back
             break;
@@ -401,6 +425,8 @@ std::string default_bundle(const char* argv0) {
         struct stat st;
         if (stat((dir + "/Eden.emod").c_str(), &st) == 0) return dir;
         if (stat((dir + "/data/Eden.emod").c_str(), &st) == 0) return dir + "/data";
+        // A macOS .app: the binary is in Contents/MacOS, the assets in Contents/Resources.
+        if (stat((dir + "/Resources/Eden.emod").c_str(), &st) == 0) return dir + "/Resources";
         dir += "/..";
     }
     return ".";
@@ -653,6 +679,10 @@ int g_idleMpPumps = 0;      // ...and --mp-join --mp-unfocus= these
 
 bool interactive_iteration(double& nextFrameMs) {
     if (!g_app) return false;
+    if (g_graphicsLostMs > 0.0) {   // the process is about to be replaced; if it isn't, end it
+        SDL_Delay(50);
+        return eden_platform_now_ms() - g_graphicsLostMs < 5000.0;
+    }
     if (!g_app->isAnimating()) {
         constexpr int kIdleWaitMs = 100;
         SDL_WaitEventTimeout(nullptr, kIdleWaitMs);   // returns at once on any event (focus back, quit)

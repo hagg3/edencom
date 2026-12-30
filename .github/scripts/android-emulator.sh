@@ -97,6 +97,8 @@ adb logcat -d -s emod > "$OUT/bundle.txt"
 test "$(grep -c 'bundle: installed' "$OUT/bundle.txt")" = 2 || fail "expected two unpacks: the first launch and the repair"
 grep -q 'bundle: current' "$OUT/bundle.txt" || fail "an intact bundle was unpacked again"
 
+"$HERE/android-lifecycle.sh" "$OUT" || fail "leaving the app and coming back: see above"
+
 app mkdir -p "$DOCS/shots"
 ANDROID_LIMIT=1200 "$HERE/android-run.sh" "--shot=/data/user/0/$PKG/$DOCS/shots/shot" > "$OUT/shot.log" || fail "--shot: $(tail -3 "$OUT/shot.log")"
 # Three of the tour's 120 screens: each is a 7 MB bitmap.

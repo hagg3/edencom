@@ -57,7 +57,7 @@ std::string errorText(const eden_net::MpSideEvent& e, const eden_net::MpConfig& 
         case MpError::InvalidName: return "The server refused the name " + c.username + ": " + e.text + ".";
         case MpError::NoWelcome: return e.text.empty() ? "No reply from the server." : "The server didn't let you in. It said: \"" + e.text + "\"";
         case MpError::ServerClosed: return e.text.empty() ? "The server closed the connection." : e.text;
-        case MpError::Protocol: return "The server sent something Emod can't read (" + e.text + ").";
+        case MpError::Protocol: return "The server sent something Eden CE can't read (" + e.text + ").";
         case MpError::Lost:
             if (!e.name.empty()) return "The server closed the connection. It said: \"" + e.name + "\"";
             return e.text.rfind("no reply", 0) == 0 ? "Connection lost (" + e.text + ")." : e.text + ".";

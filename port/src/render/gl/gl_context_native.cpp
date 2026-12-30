@@ -40,9 +40,14 @@
 
 #include <SDL3/SDL.h>
 
-#include "../../eden_app_identity.h"   // EDEN_APP_WINDOW_TITLE — Emod is not Eden
+#include "../../eden_app_identity.h"   // EDEN_APP_NAME
+#if !defined(EDEN_PLATFORM_MOBILE)
+#include "../../shim/foundation/eden_image.h"
+#include "../../shim/foundation/platform_shims.h"
+#endif
 
 #include <cstdio>
+#include <string>
 
 // One string, so the boot line names what was actually created rather than always saying
 // "desktop GL" — on a phone it is an ES 3.0 context and a log that says otherwise is the kind of
@@ -75,6 +80,25 @@ static int           g_vp_x = 0;
 static int           g_vp_y = 0;
 static bool          g_headless = false;
 
+
+// app_icon.png for the dock, taskbar and title bar. A macOS .app already has its .icns, and on Windows SDL
+// gives the window the exe's .ico, whose small sizes are drawn for the title bar: one big image would hide them.
+#if !defined(EDEN_PLATFORM_MOBILE) && !defined(_WIN32)
+void setWindowIcon(SDL_Window* window) {
+#if defined(__APPLE__)
+    const char* base = SDL_GetBasePath();
+    if (base && SDL_strstr(base, ".app/")) return;
+#endif
+    const std::string path = std::string(eden_platform_bundle_root()) + "/app_icon.png";
+    EdenImage* img = eden_image_load_file(path.c_str());
+    if (!img) return;
+    if (SDL_Surface* surface = SDL_CreateSurfaceFrom(img->width, img->height, SDL_PIXELFORMAT_RGBA32, img->rgba, img->width * 4)) {
+        SDL_SetWindowIcon(window, surface);   // copies the pixels
+        SDL_DestroySurface(surface);
+    }
+    eden_image_free(img);
+}
+#endif
 }  // namespace
 
 extern int g_pick_viewport[4];   // render_core.cpp: what R::pickViewport answers
@@ -225,12 +249,15 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
                                    SDL_WINDOW_RESIZABLE;
 #endif
     eden_mem_trace("gl:video-up");
-    g_window = SDL_CreateWindow(EDEN_APP_WINDOW_TITLE, w, h, kFlags);
+    g_window = SDL_CreateWindow(EDEN_APP_NAME, w, h, kFlags);
     if (!g_window) {
         std::fprintf(stderr, "[eden-gl] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return 0;
     }
 #if !defined(EDEN_PLATFORM_MOBILE)
+#if !defined(_WIN32)
+    setWindowIcon(g_window);
+#endif
     // X.20: EDEN_WINDOW_DISPLAY=N opens the window centred on the Nth display (0-based), so a
     // --shot can be taken on a 1x and a 2x monitor from the same terminal. Diagnostic only.
     if (const char* d = SDL_getenv("EDEN_WINDOW_DISPLAY")) {
@@ -325,6 +352,16 @@ int eden_gl_context_create(int drawable_width, int drawable_height) {
                  (const char*)glGetString(GL_VERSION),
                  (const char*)glGetString(GL_SHADING_LANGUAGE_VERSION));
     return 1;
+}
+
+// --lose-context: what Android does to an app it is short of graphics memory for. SDL keeps the dead context's handle,
+// so its own resume finds the loss, as it would a real one. The context is current here: EGL frees it when it isn't.
+void eden_native_gl_lose_context(void) {
+#if defined(EDEN_PLATFORM_ANDROID)
+    const auto destroy = reinterpret_cast<unsigned (*)(void*, void*)>(SDL_EGL_GetProcAddress("eglDestroyContext"));
+    const unsigned ok = destroy && g_gl ? destroy(SDL_EGL_GetCurrentDisplay(), g_gl) : 0;
+    std::fprintf(stderr, "[eden-gl] --lose-context: %s\n", ok ? "context destroyed" : "failed");
+#endif
 }
 
 static void eden_scene_fbo_release(void);   // N.4.11, below

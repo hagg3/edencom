@@ -145,7 +145,7 @@ void copy_start() {
     if (s.src.size() < 5 || s.src.compare(s.src.size() - 5, 5, ".emod") != 0) { finish("Export: this world is not an .emod", false); return; }
     if (emod::world_small_blocks(s.src) != 0) {
         static const char* const kS[] = {"Export", "Cancel"};
-        GLDialog::show("World copy", "This world has small blocks. Emod builds before 0.7 can't open this world.", kS, 2, small_cb);
+        GLDialog::show("World copy", "This world has small blocks. Eden CE builds before 0.7 can't open this world.", kS, 2, small_cb);
         return;
     }
     copy_mod_data();

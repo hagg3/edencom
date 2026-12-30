@@ -1163,7 +1163,7 @@ void resolveRequires(std::vector<ModPack>& v, std::vector<std::string>* lines) {
                 std::string why;
                 if (r.id == "emod") {   // K.6-6: the virtual pack, always loaded, whose version is the scripting API's
                     if (!r.minVersion.empty() && compareVersions(std::to_string((int)ModScript::API_VERSION), r.minVersion) < 0)
-                        why = "needs Emod scripting " + r.minVersion + " or newer (this game has " + std::to_string((int)ModScript::API_VERSION) + ")";
+                        why = "needs Eden CE scripting " + r.minVersion + " or newer (this game has " + std::to_string((int)ModScript::API_VERSION) + ")";
                 } else if (q < 0) {
                     bool there = false;
                     for (const ModPack& o : v) there |= o.id == r.id;

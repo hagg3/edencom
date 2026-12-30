@@ -29,8 +29,9 @@ emulator can't show this fault, because `char` is signed there anyway.
     A copy that takes over a second shows its progress.
   - **Arguments:** the intent extra `args` becomes `EDEN_ARGS`, **in debug builds only**. Any app can start an exported
     activity, so a release build ignores it. `adb shell "am start -n <package>/io.github.hagg3.emod.EmodActivity --es args '--headless --stage1'"`.
-- **`SDLActivity` leaves the process alive after `main()` returns**, and kills it when the app is next opened. The engine can't
-  start twice in one process, so `EmodActivity.onDestroy` ends it.
+- **The process ends with the activity.** The engine can't start twice in one process, and `SDLActivity` would leave the
+  finished one alive for the next launch to trip over, so `EmodActivity.onDestroy` ends it, after giving the engine up to 3 s to
+  save and stop. See "Leaving and coming back".
 - **The manifest alone sets the orientation** (landscape, either way up). `EmodActivity` drops SDL's own request, which copies the
   window's shape at creation and so locked the app in portrait when it started before the screen had turned.
 - Worlds, prefs, `Packs/` and `Documents/emod-last-run.log` are in internal storage. The log ends with `[eden] exit rc=N`, since
@@ -42,7 +43,27 @@ emulator can't show this fault, because `char` is signed there anyway.
   `gates.sh android`, then checks the repair of an emptied asset and `--shot`. The gates are the iOS simulator's set plus loading a
   world Linux wrote (the same geometry checksum, and no second world made). Each runs through `android-run.sh`, which takes the engine's options and returns
   its log and exit code, and also works against a phone on `adb`. A new emulator applies its overlays some seconds after boot, which makes Android
-  restart every activity and so ends the app: the script waits for that first.
+  make every activity again and so restarts the app: the script waits for that first.
+- `.github/scripts/android-lifecycle.sh` (run by the script above, or by hand against a phone) opens a world, places a block, and
+  leaves in each of the ways below; the block has to be there at the next launch. One case ends the app with no warning and expects
+  the block to be missing, so the check is known to be able to fail.
+
+## Leaving and coming back
+SDL sends pause and resume from `onStop` and `onStart`, and handles them on the engine's thread, in its event pump. So the save runs
+where every other save does (`eden_lifecycle_event_watch`), just after `onStop` has returned. The log has a
+`[eden] leaving the app: save status N, T ms` line for each time (0 = saved, 1 = no world open).
+
+| What happens | What the app does |
+|---|---|
+| Home, another app, lock, a call | saves, then the engine's thread sleeps until the app is back. A multiplayer session's network thread keeps answering the server until Android freezes the app |
+| Android ends the process in the background | nothing to do: it was saved; the next launch starts at the menu |
+| Closed from Recents | saved on leaving and again at the end (a mod's `leave` runs); the process ends |
+| Low memory | saves and frees decoded sounds. The notice Android sends on every departure (`TRIM_MEMORY_UI_HIDDEN`) is ignored |
+| The activity must be made again (an overlay or theme change) | saves and ends, and `RestartActivity` opens the app again at the menu |
+| The GL context is gone on return | SDL makes an empty one and sends `SDL_EVENT_RENDER_DEVICE_RESET`; the engine stops drawing and `RestartActivity` opens the app again, with a message. `--lose-context` causes it |
+| Left while a world loads | nothing is unsaved; loading goes on after the return |
+
+`RestartActivity` has a process of its own (`:restart`), because the old one has to be gone before the app can start.
 
 ## Which macro
 | Macro | Meaning |
@@ -73,6 +94,7 @@ emulator can't show this fault, because `char` is signed there anyway.
 | `render/gl/gl_programs.cpp`, `gl_state.cpp`, `gl_renderer.cpp`, `gl_textures.cpp` | shader preamble, `glDepthRangef`, unsized L/A formats | ES |
 | `seam/DisplayMode_native.cpp`, `seam/Input_native.cpp` look trace | window units to points | its own: window units are pixels, so sizes and safe insets are divided by the display scale |
 | `render/gl/gl_stream.cpp` upload path | map a ring range, or `glBufferSubData` | its own: `glBufferSubData` (on Adreno 619 each map cost a pass over the whole ring: 3.5 fps menu); `--stream=map` and `--stream-ring=KB` compare |
+| `harness/core.cpp` `graphics_lost`, `gl_context_native.cpp` `--lose-context` | the GL context lost while the app was away | its own: the app starts again; no other target sends the event |
 | `seam/App.cpp` `eden_native_thermal_state` | thermal state | -1 (unknown), as on desktops |
 | `seam/DisplayProfile.cpp` Air 2 hardware list | 75% scale, 30 fps defaults | iOS only |
 | `seam/DisplayProfile.cpp` `eden_device_class` | option lists, memory caps | its own: `mobile_low` at 3 GB or less, else `mobile`; never `mobile_high` |
@@ -81,4 +103,4 @@ emulator can't show this fault, because `char` is signed there anyway.
 | `seam/WindowState_native.cpp` | window size, Quit button | as iOS |
 | `seam/Prefs_native.cpp` | prefs file | its own: internal storage `/prefs` |
 | `seam/HeapProbe_native.cpp` | memory probe | `/proc/self/status`; live bytes read as resident memory (no `mallinfo2`) |
-| `shim/foundation/eden_fs.cpp` `eden_fs_move_new` | rename that never replaces | as Linux: `renameat2`; its `link()` fallback is untested in an app's storage |
+| `shim/foundation/eden_fs.cpp` `eden_fs_move_new` | rename that never replaces | `renameat2` as on Linux; without it check-then-rename, because apps may not `link()` (`--base-selftest` runs both and prints which one the storage takes) |

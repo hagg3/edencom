@@ -486,6 +486,7 @@ mutant "console-flipburst" all 'QA\.9 a night flip streams in'                  
 mutant "console-unbound"  all  'QA\.19 every settings value row is bound'         $B --console-selftest --console-mutate=unbound --docs=@DOCS@
 mutant "audio-shared-layer" all  'lava plays on its own channel and the bed keeps playing' $B --audio-selftest --audio-mutate=shared-layer
 mutant "background-audio" all  'WILL_ENTER_BACKGROUND ends all audio' $B --background-selftest --world=bg --docs=@DOCS@ --background-mutate=audio
+mutant "background-reset" all  'a lost GL context: the app does not draw again' $B --background-selftest --world=bg --docs=@DOCS@ --background-mutate=reset
 mutant "console-exprguard" all 'expr: precedence, unary'                         $B --console-selftest --console-mutate=exprguard --docs=@DOCS@
 mutant "console-slice"    all  'budget: a script that never waits'                 $B --console-selftest --console-mutate=slice --docs=@DOCS@
 mutant "console-noflag"   all  'QA\.20 every edit verb is refused'                 $B --console-selftest --console-mutate=noflag --docs=@DOCS@
@@ -546,6 +547,7 @@ gate "android es3"            android android_es3
 # pinned to the rect and the count, so a new box outside it still fails.
 gate "android touch"          android android_known 'safe rect 0,0 636x295 in 676x320; 1 outside: paintframe|safe rect 25,26 626x274 in 676x320; 8 outside: block' env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
 gate "android background"     android $B --background-selftest --world=andbg
+gate "android base"           android $B --base-selftest --docs=$ADOCS/base
 
 flush
 if [ "$LIST" = 1 ]; then exit 0; fi

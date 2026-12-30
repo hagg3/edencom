@@ -4,12 +4,15 @@ import android.app.AlertDialog;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.util.Log;
 import android.view.ViewGroup;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
 
@@ -33,9 +36,26 @@ public class EmodActivity extends SDLActivity {
     private static final String ASSETS = "assets/bundle/";   // inside the APK
     private static final String STAMP = "apk-stamp";         // inside the extracted bundle: the install it came from
     private static final long MESSAGE_DELAY_MS = 1000;       // a copy faster than this shows nothing
+    private static final long ENGINE_END_MS = 3000;          // the engine's time to save and stop when the app is closed
+    private static final int COMMAND_GRAPHICS_LOST = COMMAND_USER + 1;   // from the engine (harness/core.cpp)
+
+    static final String RESTARTED = "restarted";             // why RestartActivity started the app:
+    private static final int GRAPHICS_LOST = 1;
+    private static final int GRAPHICS_LOST_NOT_SAVED = 2;
 
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private TextView mProgress;   // the UI thread's; null unless shown
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        final int reason = getIntent().getIntExtra(RESTARTED, 0);
+        if (reason == 0 || savedInstanceState != null) return;   // with a saved state it was said before
+        Toast.makeText(this, reason == GRAPHICS_LOST_NOT_SAVED
+                ? "Android closed the game's graphics, so Eden CE started again. Your last changes could not be saved."
+                : "Android closed the game's graphics, so Eden CE started again. Your world was saved.",
+                Toast.LENGTH_LONG).show();
+    }
 
     /** Runs on SDL's thread, the engine's main thread, so the screen stays responsive while assets are copied. */
     @Override
@@ -44,7 +64,7 @@ public class EmodActivity extends SDLActivity {
             installBundle();
         } catch (IOException | PackageManager.NameNotFoundException e) {
             Log.e(TAG, "bundle install failed", e);
-            showErrorAndWait("Emod could not unpack its files. Free some storage space and try again.\n\n" + e.getMessage());
+            showErrorAndWait("Eden CE could not unpack its files. Free some storage space and try again.\n\n" + e.getMessage());
             return;   // SDL finishes the activity
         }
         // Test options, parsed by the engine's main(). The activity is exported, so any app could send them:
@@ -63,11 +83,42 @@ public class EmodActivity extends SDLActivity {
     @Override
     public void setOrientationBis(int w, int h, boolean resizable, String hint) {}
 
-    /** The engine's globals can't be started twice. SDL leaves the finished process alive and kills it on the next launch. */
+    /** Android sends this one every time the app is left, when the engine has already saved. The rest are real warnings. */
+    @Override
+    public void onTrimMemory(int level) {
+        if (level != TRIM_MEMORY_UI_HIDDEN) super.onTrimMemory(level);
+    }
+
+    /** The GL context was gone when the app came back, and every texture with it. The engine has stopped drawing. */
+    @Override
+    protected boolean onUnhandledMessage(int command, Object param) {
+        if (command != COMMAND_GRAPHICS_LOST) return super.onUnhandledMessage(command, param);
+        RestartActivity.start(this, Integer.valueOf(0).equals(param) ? GRAPHICS_LOST : GRAPHICS_LOST_NOT_SAVED);
+        return true;
+    }
+
+    /**
+     * The process ends with the activity, whoever closed it: the engine can't start twice in one, and SDL would leave it
+     * for the next launch to trip over. SDL's own onDestroy waits one second and then frees what the engine's thread
+     * uses, so it runs only once that thread has ended; a save gets longer than that here.
+     * If Android wants the activity made again (a theme or overlay changed), the app is opened again.
+     */
     @Override
     protected void onDestroy() {
-        super.onDestroy();
-        if (mSDLMainFinished) System.exit(0);
+        final Thread engine = mSDLThread;
+        if (engine != null) {
+            nativeSendQuit();
+            try {
+                engine.join(ENGINE_END_MS);
+            } catch (InterruptedException ignored) {
+                // the process ends below
+            }
+        }
+        final boolean ended = engine == null || !engine.isAlive();
+        Log.i(TAG, "closing: engine " + (ended ? "ended" : "still busy") + (isChangingConfigurations() ? ", opening again" : ""));
+        if (ended) super.onDestroy();
+        if (isChangingConfigurations()) RestartActivity.start(this, 0);
+        Process.killProcess(Process.myPid());
     }
 
     /**
@@ -127,7 +178,7 @@ public class EmodActivity extends SDLActivity {
             if (percent != shownPercent) {
                 shownPercent = percent;
                 mUi.post(() -> {
-                    if (mProgress != null) mProgress.setText("Preparing Emod: " + percent + "%");
+                    if (mProgress != null) mProgress.setText("Preparing Eden CE: " + percent + "%");
                 });
             }
         }
@@ -152,7 +203,7 @@ public class EmodActivity extends SDLActivity {
     private void showErrorAndWait(String text) {
         final CountDownLatch closed = new CountDownLatch(1);
         mUi.post(() -> new AlertDialog.Builder(this)
-                .setTitle("Emod")
+                .setTitle("Eden CE")
                 .setMessage(text)
                 .setPositiveButton("Close", null)
                 .setOnDismissListener(d -> closed.countDown())

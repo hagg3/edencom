@@ -222,9 +222,13 @@ jobs:
           "$TOOLS/aapt2" dump badging "$APK" | tee badging.txt
           grep -F "package: name='io.github.hagg3.emod.debug' versionCode='$CODE' versionName='$VERSION'" badging.txt
           grep -E "^(sdkVersion|minSdkVersion):'30'" badging.txt
-          grep -F "application-label:'Emod'" badging.txt
+          grep -F "application-label:'Eden CE'" badging.txt
           "$TOOLS/apksigner" verify --print-certs "$APK"
           "$TOOLS/zipalign" -c -P 16 4 "$APK"     # 16 KB pages
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            unzip -Z1 "$APK" | grep -E "^res/drawable-$d(-v[0-9]+)?/ic_launcher_foreground.png$"
+            unzip -Z1 "$APK" | grep -E "^res/drawable-$d(-v[0-9]+)?/ic_launcher_background.png$"
+          done
           # The packager drops asset names it dislikes without a word, so count them.
           unzip -Z1 "$APK" > names.txt
           test "$(grep -c '^assets/bundle/' names.txt)" = "$(find stage/assets/bundle -type f | wc -l)"

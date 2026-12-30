@@ -738,7 +738,9 @@ Its audio leg (AUD.1; audio on for the leg, run with `SDL_AUDIO_DRIVER=dummy`): 
 music playing while "another app" plays (`eden_native_audio_test_other_audio(1)`), the music channel is at volume 0
 and the bed is not; after `WILL_ENTER_BACKGROUND` no voice, no channel and no device remain; after
 `DID_ENTER_FOREGROUND` (other app quiet) the same bed plays within 5 frames, the music is audible and an effect
-reopens the device. `--background-mutate=audio` skips the suspend and must FAIL.
+reopens the device. `--background-mutate=audio` skips the suspend and must FAIL. A lost GL context
+(`SDL_EVENT_RENDER_DEVICE_RESET`, Android) must keep the loop from drawing again; `--background-mutate=reset` ignores it and must FAIL.
+`--lose-context` (Android, interactive) destroys the real context each time the app is left.
 
 Select mode is checked on each input by `--input-selftest`, `--touch-selftest` and `--gamepad-selftest` (`mode_tools.cpp`).
 

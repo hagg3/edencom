@@ -16,6 +16,7 @@ trap 'rm -f "$TMP"' EXIT
 adb shell am force-stop "$PKG" < /dev/null
 adb shell run-as "$PKG" rm -f "$LOG" < /dev/null
 adb shell "am start -W -n $ACTIVITY --es args '$*'" < /dev/null > /dev/null
+FIRST="$(adb shell pidof "$PKG" < /dev/null)"   # another process later is the app started again, without the options
 
 die() {
   cat "$TMP"
@@ -32,7 +33,8 @@ while [ $SECONDS -lt $END ]; do
     cat "$TMP"
     case "$rc" in [0-9]|[1-9][0-9]) exit "$rc" ;; *) exit 3 ;; esac
   fi
-  if adb shell pidof "$PKG" < /dev/null > /dev/null; then gone=0; else gone=$((gone + 1)); fi
+  now="$(adb shell pidof "$PKG" < /dev/null)"
+  if [ -n "$now" ] && [ "$now" = "${FIRST:=$now}" ]; then gone=0; else gone=$((gone + 1)); fi
   [ $gone -lt 3 ] || die "the app died before it logged its exit code"
   sleep 2
 done

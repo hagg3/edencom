@@ -189,7 +189,7 @@ void Hotbar::load(const std::string& dir) {
             } else {
                 m_keepFile = future;
                 fprintf(stderr, "[hotbar] %s: %s; using the default bar\n", path.c_str(),
-                        future ? "written by a newer Emod" : "unreadable");
+                        future ? "written by a newer Eden CE" : "unreadable");
             }
         }
     }

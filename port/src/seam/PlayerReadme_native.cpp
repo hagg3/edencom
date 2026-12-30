@@ -3,8 +3,8 @@
 // One source for the text so --console-selftest can check it against the registries: every
 // `backticked` token that looks like a command or a variable must exist. Bump the version number on
 // the first line whenever the text changes; the file is rewritten only when that line differs, so a
-// player's own edits to a current file survive. Rule 11 (eden_app_identity.h): the directory belongs
-// to Emod, so the text says Emod.
+// player's own edits to a current file survive. Rule 11 (eden_app_identity.h): the text uses the
+// name the player sees.
 #include "PlayerReadme_native.h"
 
 #include <cstdio>
@@ -12,10 +12,10 @@
 #include <string>
 
 static const char kReadme[] =
-"Emod README v2\n"
+"Eden CE README v3\n"
 "==============\n"
 "\n"
-"This folder is where Emod keeps your worlds. Each world is one file ending in .emod (or .eden,\n"
+"This folder is where Eden CE keeps your worlds. Each world is one file ending in .emod (or .eden,\n"
 "if you imported an older one). Copy a file out to back it up; drop one in to add it. Before a\n"
 "save replaces a small world, the old copy is kept next to it with .bak added to its name.\n"
 "\n"
@@ -57,7 +57,7 @@ static const char kReadme[] =
 "--------------------\n"
 "A mod is a pack: a folder holding one pack.json and the 32x32 PNG pictures it names. No code, no\n"
 "rebuild. To add one, put its folder inside the Packs folder next to Worlds (make Packs if it is\n"
-"missing; on iOS it shows in the Files app under Emod). Every pack there is read each time you open\n"
+"missing; on iOS it shows in the Files app under Eden CE). Every pack there is read each time you open\n"
 "a world, so adding, editing or removing one needs no restart: just reopen the world.\n"
 "\n"
 "Packs are on all the time; there is no switch. Place a mod block from the Mods pages of the block\n"
@@ -92,9 +92,9 @@ static const char kReadme[] =
 "  4. Open a world and try `set ~ ~ ~2 my_blocks:brick`. If nothing appears, `packs` says why.\n"
 "\n"
 "A complete example with six blocks ships in the game's packs/emod_example folder: copy it into\n"
-"Packs to try it. The full list of traits and options is docs/content-packs.md in the Emod source.\n"
+"Packs to try it. The full list of traits and options is docs/content-packs.md in the Eden CE source.\n"
 "\n"
-"More: docs/console-reference.md in the Emod source lists every command and setting.\n";
+"More: docs/console-reference.md in the Eden CE source lists every command and setting.\n";
 
 extern "C" const char* eden_player_readme_text(void) { return kReadme; }
 

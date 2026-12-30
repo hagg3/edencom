@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Embedded in the binary (native/CMakeLists.txt) and copied as the release .app's Info.plist (native.yml).
+     The executable name in the package is "Eden CE". -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>Eden CE</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.hagg3.emod</string>
+	<key>CFBundleName</key>
+	<string>Eden CE</string>
+	<key>CFBundleDisplayName</key>
+	<string>Eden CE</string>
+	<key>CFBundleIconFile</key>
+	<string>eden-ce</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@EMOD_VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@EMOD_VERSION@</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- As ios/Info.plist.in: the Eden servers are plain HTTP. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>edengame.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

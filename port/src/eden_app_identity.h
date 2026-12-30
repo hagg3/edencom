@@ -9,9 +9,10 @@
 //
 // The rule, stated once so the next platform inherits it rather than re-deciding it:
 //
-//   * **Anything the OS uses to identify the application is "Emod"** — the application-data
-//     directory on all three desktop platforms, the iOS bundle identifier and display name, the
-//     window title.
+//   * **What a person sees is "Eden CE"** (Community Edition) — the display name, window title,
+//     program name and icon.
+//   * **What keys the player's data stays "Emod"** — the application-data directory on all three
+//     desktop platforms and the iOS/Android identifier. Renaming either orphans saves.
 //   * **Anything that names the GAME, the ENGINE or the FILE FORMAT stays "Eden"** — `.eden`
 //     saves, `Eden.eden`, the `eden_*` C seam, `EdenAppDelegate`, every symbol and every doc.
 //     Those are the thing this fork IS a port of, and renaming them would be both a lie and a
@@ -38,9 +39,9 @@
 #define EDEN_APP_DIR_NAME  "Emod"
 #define EDEN_APP_DIR_LOWER "emod"
 
-// The window title. Both halves on purpose: "Emod" is what this build is, "Eden: World Builder"
-// is what it plays.
-#define EDEN_APP_WINDOW_TITLE "Emod — Eden: World Builder"
+// The name shown to the player, and the identifier SDL hands the desktop (Wayland app id).
+#define EDEN_APP_NAME "Eden CE"
+#define EDEN_APP_ID   "io.github.hagg3.emod"
 
 // The directory names this fork used before 2026-09-06, migrated out of once at startup. Keep
 // them here rather than in the migration: the migration is the code, this is the fact.

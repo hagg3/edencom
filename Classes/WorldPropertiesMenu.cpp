@@ -79,7 +79,7 @@ std::string wp_typeName(const WorldProps& p){
     if(p.kind!=WP_KIND_EMOD&&p.type==WP_TYPE_CLASSIC) return "Classic";
     if(p.type==WP_TYPE_FLAT) return "Flat";
     if(p.type==WP_TYPE_NORMAL) return "Normal";
-    if(p.genSource==WP_GEN_VOID) return "Classic (newer Emod)";
+    if(p.genSource==WP_GEN_VOID) return "Classic (newer Eden CE)";
     return p.gen.profile==CLASSIC_PROFILE_LEGACY?"Classic (1.x)":"Classic";
 }
 // A UTF-8 string cut to at most n bytes without splitting a character, "..." when cut.

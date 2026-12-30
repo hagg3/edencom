@@ -16,6 +16,12 @@
 #if !defined(_WIN32)
 #include <sys/resource.h>   // RLIMIT_FSIZE (QA.17)
 #endif
+#if defined(__linux__)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 extern "C" {   // port/src/seam/WindowState_native.cpp (UX.5)
 int  eden_window_prefs_load(int* x, int* y, int* w, int* h);
@@ -67,6 +73,22 @@ void test_strings() {
     CHECK(utf8_valid("\xef\xbb\xbf" "a") && utf8_valid("\xef\xbf\xbf") && utf8_valid(""));
     CHECK(!utf8_valid("\xc0\xaf") && !utf8_valid("\xe0\x80\xaf") && !utf8_valid("\xed\xa0\x80"));
     CHECK(!utf8_valid("\xf4\x90\x80\x80") && !utf8_valid("\xf5\x80\x80\x80") && !utf8_valid("\xe2\x82") && !utf8_valid("\x80"));
+}
+
+// K.0w-1: no-replace move, mkdir -p, rm -rf, mtime, dir fsync
+void test_moves(const std::string& t) {
+    CHECK(eden_fs_make_dirs(t + "/a/b/c") && eden_fs_is_dir(t + "/a/b/c") && eden_fs_make_dirs(t + "/a/b/c"));
+    CHECK(!eden_fs_make_dirs(""));
+    CHECK(eden_fs_create_empty(t + "/x") && eden_fs_create_empty(t + "/y"));
+    CHECK(!eden_fs_move_new(t + "/x", t + "/y") && eden_fs_exists(t + "/x"));            // target exists: refused, source kept
+    CHECK(eden_fs_move_new(t + "/x", t + "/z") && !eden_fs_exists(t + "/x") && eden_fs_exists(t + "/z"));
+    CHECK(!eden_fs_move_new(t + "/missing", t + "/w"));
+    CHECK(eden_fs_move_new(t + "/a", t + "/a2") && eden_fs_is_dir(t + "/a2/b/c") && !eden_fs_exists(t + "/a"));   // a directory
+    CHECK(!eden_fs_move_new(t + "/a2", t + "/y"));
+    CHECK(eden_fs_mtime(t + "/y") > 1000000000LL && eden_fs_mtime(t + "/nope") == -1);
+    CHECK(eden_fs_sync_dir(t));
+    CHECK(eden_fs_create_empty(t + "/a2/b/f"));
+    CHECK(eden_fs_remove_tree(t) && !eden_fs_exists(t) && eden_fs_remove_tree(t));       // a missing path is already gone
 }
 
 void test_files(const std::string& dir) {
@@ -121,20 +143,18 @@ void test_files(const std::string& dir) {
     CHECK(eden_fs_size(sub) == -1);
     CHECK(eden_fs_remove(f));
 
-    // K.0w-1: no-replace move, mkdir -p, rm -rf, mtime, dir fsync
-    const std::string t = dir + "/k0w";
-    CHECK(eden_fs_make_dirs(t + "/a/b/c") && eden_fs_is_dir(t + "/a/b/c") && eden_fs_make_dirs(t + "/a/b/c"));
-    CHECK(!eden_fs_make_dirs(""));
-    CHECK(eden_fs_create_empty(t + "/x") && eden_fs_create_empty(t + "/y"));
-    CHECK(!eden_fs_move_new(t + "/x", t + "/y") && eden_fs_exists(t + "/x"));            // target exists: refused, source kept
-    CHECK(eden_fs_move_new(t + "/x", t + "/z") && !eden_fs_exists(t + "/x") && eden_fs_exists(t + "/z"));
-    CHECK(!eden_fs_move_new(t + "/missing", t + "/w"));
-    CHECK(eden_fs_move_new(t + "/a", t + "/a2") && eden_fs_is_dir(t + "/a2/b/c") && !eden_fs_exists(t + "/a"));   // a directory
-    CHECK(!eden_fs_move_new(t + "/a2", t + "/y"));
-    CHECK(eden_fs_mtime(t + "/y") > 1000000000LL && eden_fs_mtime(t + "/nope") == -1);
-    CHECK(eden_fs_sync_dir(t));
-    CHECK(eden_fs_create_empty(t + "/a2/b/f"));
-    CHECK(eden_fs_remove_tree(t) && !eden_fs_exists(t) && eden_fs_remove_tree(t));       // a missing path is already gone
+    test_moves(dir + "/k0w");
+    eden_fs_test_no_renameat2 = true;    // the fallback for a filesystem without RENAME_NOREPLACE (Linux, Android)
+    test_moves(dir + "/k0w");
+    eden_fs_test_no_renameat2 = false;
+#if defined(__linux__) && defined(SYS_renameat2)   // which of the two this filesystem really takes
+    const std::string a = dir + "/ra", b = dir + "/rb";
+    CHECK(eden_fs_create_empty(a));
+    const bool atomic = syscall(SYS_renameat2, AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), 1u /*RENAME_NOREPLACE*/) == 0;
+    printf("base-selftest: renameat2(RENAME_NOREPLACE) %s\n", atomic ? "works here" : strerror(errno));
+    eden_fs_remove(a);
+    eden_fs_remove(b);
+#endif
 }
 
 #if defined(_WIN32)

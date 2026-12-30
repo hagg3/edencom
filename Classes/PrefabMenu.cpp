@@ -87,7 +87,7 @@ void show(const std::string& at) {   // reads the folder, and brings the prefab 
     if (g_list.empty()) {
         ModMenu::Row r;
         r.type = ModMenu::R_TEXT;
-        r.label = g_folderRow ? "No prefabs yet." : "No prefabs yet. Files from elsewhere go in the Prefabs folder: the Files app, under Emod.";
+        r.label = g_folderRow ? "No prefabs yet." : "No prefabs yet. Files from elsewhere go in the Prefabs folder: the Files app, under Eden CE.";
         rows.push_back(r);
     }
     ModMenuScreen::open(SERIAL, s, 0);

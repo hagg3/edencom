@@ -2,3 +2,28 @@
 // 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, 24 = RT_MANIFEST (numbers, so no Windows header is needed).
 // native/CMakeLists.txt configures this with the manifest's absolute path.
 1 24 "@EDEN_WIN_MANIFEST@"
+
+// The exe's icon (SDL also gives it to the window) and the names Explorer and Task Manager show.
+1 ICON "@EDEN_WIN_ICON@"
+
+1 VERSIONINFO
+FILEVERSION @EDEN_VER_MAJOR@,@EDEN_VER_MINOR@,@EDEN_VER_PATCH@,0
+PRODUCTVERSION @EDEN_VER_MAJOR@,@EDEN_VER_MINOR@,@EDEN_VER_PATCH@,0
+FILEOS 0x40004
+FILETYPE 0x1
+{
+  BLOCK "StringFileInfo"
+  {
+    BLOCK "040904b0"
+    {
+      VALUE "FileDescription", "Eden CE"
+      VALUE "ProductName", "Eden CE"
+      VALUE "FileVersion", "@EMOD_VERSION@"
+      VALUE "ProductVersion", "@EMOD_VERSION@"
+    }
+  }
+  BLOCK "VarFileInfo"
+  {
+    VALUE "Translation", 0x409, 1200
+  }
+}

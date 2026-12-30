@@ -1779,7 +1779,7 @@ void drawVersionTag(float xOffset) {
     static Label tag;
     static float builtU = 0.0f;
     if (tag.empty() || builtU != u()) {
-        const std::string t = std::string("Emod ") + EMOD_VERSION_STRING;
+        const std::string t = std::string("Eden CE ") + EMOD_VERSION_STRING;
         tag.set(t.c_str(), textPt(14.0f, FACE_DISPLAY), UITextAlignmentLeft);   // UI.6: 15 OS pt floor (was a fixed 14)
         builtU = u();
     }

@@ -1103,7 +1103,7 @@ static void fm_damageNotice(){
 static void fm_generatorToast(){
     if(!fm_generatorVoidToast)return;
     fm_generatorVoidToast=false;
-    World::getWorld->hud->sb->setStatus("This world was made by a newer Emod: unexplored land stays empty",6);
+    World::getWorld->hud->sb->setStatus("This world was made by a newer Eden CE: unexplored land stays empty",6);
 }
 // A new world starts with no generator decided (a previous world's must not leak into it).
 static void fm_resetGenerator(){

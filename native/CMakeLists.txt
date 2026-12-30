@@ -360,6 +360,21 @@ endif()
 #
 # CFBundleSupportedPlatforms is configured rather than hard-coded because the same source tree
 # builds both slices and the two spellings differ (iPhoneOS / iPhoneSimulator).
+if(APPLE AND NOT IOS)
+  # The bare binary has no bundle; an embedded Info.plist is how the menu bar says "Eden CE".
+  set(EDEN_MAC_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in")
+  configure_file("${EDEN_MAC_PLIST}" "${CMAKE_CURRENT_BINARY_DIR}/Info-macos.plist" @ONLY)
+  target_link_options(eden_native PRIVATE "LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_BINARY_DIR}/Info-macos.plist")
+  # macOS takes a bare binary's Dock and menu bar name from its file name, so the build also leaves a
+  # "Eden CE.app" whose executable is a link to it: `open "build/Eden CE.app"`. The assets stay in build/.
+  set(EDEN_MAC_APP "${CMAKE_CURRENT_BINARY_DIR}/Eden CE.app/Contents")
+  add_custom_command(TARGET eden_native POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${EDEN_MAC_APP}/MacOS" "${EDEN_MAC_APP}/Resources"
+    COMMAND ${CMAKE_COMMAND} -E create_symlink ../../../eden_native "${EDEN_MAC_APP}/MacOS/Eden CE"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/Info-macos.plist" "${EDEN_MAC_APP}/Info.plist"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/icons/eden-ce.icns" "${EDEN_MAC_APP}/Resources/eden-ce.icns"
+    VERBATIM)
+endif()
 if(IOS)
   if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
     set(EDEN_IOS_PLATFORM "iPhoneSimulator")
@@ -494,11 +509,16 @@ if(WIN32)
   # (-Wall, -fno-strict-aliasing, ...) carry no language guard and would be handed to windres.
   find_program(EDEN_WINDRES NAMES windres llvm-windres x86_64-w64-mingw32-windres REQUIRED)
   set(EDEN_WIN_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/windows/eden_native.manifest")
+  set(EDEN_WIN_ICON "${CMAKE_CURRENT_SOURCE_DIR}/icons/eden-ce.ico")
+  string(REPLACE "." ";" _v "${EMOD_VERSION}.0.0")
+  list(GET _v 0 EDEN_VER_MAJOR)
+  list(GET _v 1 EDEN_VER_MINOR)
+  list(GET _v 2 EDEN_VER_PATCH)
   configure_file(windows/eden_native.rc.in "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" @ONLY)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/eden_native_rc.o"
     COMMAND "${EDEN_WINDRES}" -O coff -i "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" -o "${CMAKE_CURRENT_BINARY_DIR}/eden_native_rc.o"
-    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" "${EDEN_WIN_MANIFEST}"
-    COMMENT "Embedding the Windows application manifest (UTF-8 code page)")
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/eden_native.rc" "${EDEN_WIN_MANIFEST}" "${EDEN_WIN_ICON}"
+    COMMENT "Embedding the Windows manifest (UTF-8 code page), icon and version strings")
   target_sources(eden_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/eden_native_rc.o")   # an external object: linked as is
 
   # BUILD_GLU32 — a vendored header's dllimport default, Classes/glu.h (Mesa). (Its cocos2d twin,
@@ -708,6 +728,16 @@ endforeach()
 # iOS no longer gzips it (Stage 4.4's Eden.eden.gz, 8.4 MB) nor inflates a 52.5 MiB Documents cache
 # from it; a desktop bundle links it like every other asset.
 list(APPEND EDEN_ASSET_GLOBS "${EDEN_PARENT_DIR}/Eden.emod")
+# App icons (port/tools/app-icons.py). iOS takes loose PNGs named by Info.plist; a macOS or Linux window
+# sets app_icon.png (macOS has its own, with the margin the Dock expects); Windows uses the exe's .ico.
+if(IOS)
+  file(GLOB _f "${CMAKE_CURRENT_SOURCE_DIR}/icons/ios/*.png")
+  list(APPEND EDEN_ASSET_GLOBS ${_f})
+elseif(APPLE)
+  list(APPEND EDEN_ASSET_GLOBS "${CMAKE_CURRENT_SOURCE_DIR}/icons/mac/app_icon.png")
+elseif(NOT ANDROID AND NOT WIN32)
+  list(APPEND EDEN_ASSET_GLOBS "${CMAKE_CURRENT_SOURCE_DIR}/icons/app_icon.png")
+endif()
 list(REMOVE_DUPLICATES EDEN_ASSET_GLOBS)
 list(LENGTH EDEN_ASSET_GLOBS EDEN_ASSET_COUNT)
 
