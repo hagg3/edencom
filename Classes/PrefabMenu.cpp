@@ -136,8 +136,7 @@ void saveBox() {
     for (uint8_t t : g_clip.types) any |= t != 0;
     if (!any) { tell("Not saved", "There is only air in the box."); return; }
     g_note.clear();
-    if (g_clip.signs || g_clip.cmds) g_note = "Signs and commands stay behind.";
-    if (Prefab::stock(&g_clip)) g_note += std::string(g_note.empty() ? "" : " ") + "Mod blocks become ordinary ones.";
+    if (Prefab::stock(&g_clip)) g_note = "Mod blocks become ordinary ones.";
     g_from = Prefab::Origin();
     g_from.x = b.x; g_from.z = b.z; g_from.y = b.y;
     askName(Prefab::freeName());
@@ -170,7 +169,9 @@ void place(const Prefab::Entry& e) {
     std::string why;
     if (!Prefab::load(e.file, &l, &why)) { tell("Not placed", why); return; }
     std::string say = e.name;
-    if (l.records) say += ", without signs and commands";
+    const std::string with = BuildTools::recordsText((int)l.clip.signs.size(), (int)l.clip.cmds.size());
+    if (!with.empty()) say += ", with " + with;
+    if (l.badRecords) say += ". Its signs and commands are damaged";
     if (l.standIns) say += strf(". %d unknown blocks are stone", l.standIns);
     close();
     BuildTools::paste(std::move(l.clip), say);

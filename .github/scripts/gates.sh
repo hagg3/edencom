@@ -340,6 +340,8 @@ pmutant "region-clobber" all "an undo keeps the four cells changed by hand since
 pmutant "region-prefabaxes" all "every block, small block and column of a prefab is where VuencEdit puts it" $B --region-selftest --region-mutate=prefabaxes --docs=@DOCS@
 # A write that ignores the shape of what it writes must FAIL: Cut would empty the box round an L.
 pmutant "region-wholebox" all "Cut of an L leaves the notch as it was" $B --region-selftest --region-mutate=wholebox --docs=@DOCS@
+# An undo that leaves the signs and command blocks a paste brought must FAIL.
+pmutant "region-keepsigns" all "byte for byte what they were" $B --region-selftest --region-mutate=keepsigns --docs=@DOCS@
 pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
 pgate "recolor selftest"  all     $B --recolor-selftest --docs=@DOCS@
 pgate "display selftest"  all     $B --display-selftest --docs=@DOCS@

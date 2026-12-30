@@ -1643,6 +1643,7 @@ void Hud::renderColorPickScreen(){
     const int current=(int)paintColor-1;           // paintColor is the colour index + 1, 0 = none
     // PAD.6: keys=false, the keyboard keeps its own bindings here; a controller's highlight starts on the current colour.
     Focus::screen(colorBounds,NULL,false,current>=0&&current<NUM_COLORS?&colorBounds[current]:NULL);
+    Focus::ownSounds();
     Focus::hint(Focus::PAD_B,"Close");
     Focus::hint(Focus::PAD_LB,"Blocks");
     if(!BuildTools::picking()) Focus::hint(Focus::PAD_X,"Put in slot");
@@ -1856,6 +1857,7 @@ void Hud::renderMenuScreen(){
     Pen::color(1.0f,1.0f,1.0f,1.0f);
 
     Focus::screen(k,&k->btn[0]);   // UX.7: Return = Resume
+    Focus::ownSounds();
     fill(CGRectMake(0,0,SCREEN_WIDTH,SCREEN_HEIGHT), kScrim);
     bevel(k->panel, BEVEL_WINDOW);
     k->title.drawShadowed(k->panel.origin.x+osPt(9), k->titleTop, kText, kWhite);
@@ -1928,6 +1930,7 @@ void Hud::renderBlockScreen(){
         if(picker_stop(pickerPage,i,pickSecondBlock)&&picker_cell_on(hudBlocks[i],blocktype,pickSecondBlock,blocktype_pressed))
             first=&blockBounds[i];
     Focus::screen(blockBounds,NULL,false,first);
+    Focus::ownSounds();
     Focus::sideways(picker_sideways_cb);
     Focus::hint(Focus::PAD_B,"Close");
     Focus::hint(Focus::PAD_LB,"Colours");

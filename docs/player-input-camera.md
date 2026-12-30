@@ -186,7 +186,7 @@ Each is a step with its own toolbar, and ends when it has acted or with *Done*.
 - **Stack** repeats the box N times in a row, the way you look along most (up and down too), a gap apart. Out and In become *Add* and *Remove* (1 to 64 copies),
   *Gap -* and *Gap +* set the gap (0 to 32), *Skip air* is the paste step's switch. A tap or *Lock* stops the way following the view, then *Stack* writes it as one
   edit; the gap cells are left alone. All copies and gaps together must fit `maxCells()` and the loaded area (`Region::repeat`). The preview shows at most four
-  copies' worth of the largest mesh; the outline shows the whole row. Signs and command blocks are not repeated.
+  copies' worth of the largest mesh; the outline shows the whole row. Each copy has the box's signs and command blocks.
 - **Replace** changes one block and colour (*This*) into another (*With*). *This* starts as the block looked at and *With* as the tools' block; a tap on a block,
   a middle click or a picker's choice sets whichever button is lit. A ramp or corner piece matches all four ways it faces and each keeps its own if *With* is a ramp; a door or portal matches both
   halves (`Region::replace`). Doors and portals can't be *With*; small blocks can't be tapped, but those inside the box are matched.
@@ -203,8 +203,8 @@ Copy and Cut go straight on to the paste step (`BuildTools::pasting()`), which h
 - **Rotate** turns the copy a quarter round its middle, **Flip** swaps its left and right as the player sees them. Both change the copy itself.
 - **Skip air** starts off: the copy's air is written too, so the result is what was copied. Lit, the world's blocks stay between. **Place again** (on) stays in the step after
   Place, following again; off, Place goes back to the box, as Done does. Both keep their state until the game closes.
-- **A copy** is `Region::read` without `EXACT`: half doors at the edge are left out, mod blocks carry their names. Signs and command blocks stay behind, and the status line
-  counts them. Cut empties the box in the same frame, as one edit of its own, so moving something takes two undos.
+- **A copy** is `Region::read` without `EXACT`: half doors at the edge are left out, mod blocks carry their names. Signs and command blocks come along, and the status line
+  counts them; the preview doesn't show them. Placed, they replace those on the blocks written over, and the status line says how many the world can't take ([world-and-terrain.md](world-and-terrain.md) "Boxes of blocks"). Cut empties the box in the same frame, as one edit of its own, so moving something takes two undos.
 - **Where it does not fit** (out of the loaded area, a world too low) the box is red, Place says why, and the copy stays locked.
 - **The preview** (`Classes/BuildGhost`): the faces the outside air reaches, in the horizon's flat colours, equal ones merged into rectangles. Ramps, doors and other shapes
   are drawn as cubes; small blocks cell by cell. It is meshed once per copy, turn or flip (tens of ms at 128³ on a Mac) and freed when the step ends; the
@@ -214,7 +214,7 @@ Copy and Cut go straight on to the paste step (`BuildTools::pasting()`), which h
 ### Prefabs
 *Prefabs* on the toolbar opens a list over the running world (`Classes/PrefabMenu`, a `ModMenuScreen` of the game's own): *Save the box*, the folder on a
 computer, then each `.epfab` file with its size and a picture. The files: [prefab-file-format.md](prefab-file-format.md).
-- **Save** asks for a name (*Prefab 1* and on; without text entry it takes that) and before it replaces one. It says when signs, commands or mod blocks stay behind.
+- **Save** asks for a name (*Prefab 1* and on; without text entry it takes that) and before it replaces one. It says when mod blocks become ordinary ones.
 - **A tap on one** offers Place, Rename, Delete. *Place* makes it the copy and goes to the paste step, so it turns, flips and undoes as a copy does.
   A prefab with a shape (`Clip::columns`) leaves the world alone outside it, air or not. *Save the box* writes the box's own shape.
 - **Pictures** are made one a frame for the rows in view (`BuildGhost::picture`), and go with the list. The folder is looked at again once a second.

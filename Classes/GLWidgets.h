@@ -467,6 +467,8 @@ namespace Focus {
     // tint and focus ring. Call it after the row's own background, before its text.
     void row(const void* obj, int sub, CGRect r, bool selected);
 
+    void ownSounds();        // after screen(): this screen plays its own button sounds (the HUD's)
+    void clickSounds();      // once a tick, before any screen reads the touches: the menus' button and toggle sounds
     void frame();            // once a frame, after the event pump and before World::update
     bool key(int k);         // true = consumed. K_POINTER (a click or touch began) hides the ring.
     bool live();             // a keys screen drew last frame, on a pointer profile or with a pad in use

@@ -306,7 +306,8 @@
 //                        signs, small and mod blocks, undo, refusals, save and reopen; prints the 128^3 write's time. BLD.2: the tools' history (Classes/RegionUndo).
 //                        --region-mutate=norelight (a write that moves lamps re-lights nothing) and =clobber (an
 //                        undo writes over what was changed since), =prefabaxes (prefab files in the wrong
-//                        order) and =wholebox (a write ignores the clip's shape) must FAIL it.
+//                        order), =wholebox (a write ignores the clip's shape) and =keepsigns (an undo leaves a paste's signs)
+//                        must FAIL it.
 //   --horizon-selftest   RD.7b: the horizon's cells (Classes/Horizon). The cell rule on made-up columns and against
 //                        the baked asset, the generators, the toroidal grid, then worlds in --docs: Off holds
 //                        nothing, a save updates exactly its columns, a reopen reads them back, the `.emod` is
@@ -1001,6 +1002,9 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--power-log="))      power_log_set(atof(a + 12));
         else if (starts_with(a, "--power-exp="))      power_parse_exp(a + 12);
         else if (!std::strcmp(a, "--power-phases"))   power_phases_set(true);
+        else if (!std::strcmp(a, "--stream=map"))     eden_native_gl_set_stream(0, 0);
+        else if (!std::strcmp(a, "--stream=sub"))     eden_native_gl_set_stream(1, 0);
+        else if (starts_with(a, "--stream-ring="))    eden_native_gl_set_stream(-1, atoi(a + 14));
         else if (!std::strcmp(a, "--diag-clear"))     eden_native_gl_set_diag_clear(1);
         else if (!std::strcmp(a, "--scale-probe"))    g_opt.mode = "scale-probe";
         else if (!std::strcmp(a, "--preset-probe"))   g_opt.mode = "preset-probe";

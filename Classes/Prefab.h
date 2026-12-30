@@ -19,7 +19,7 @@ struct Loaded {
     Origin origin;
     bool hasOrigin = false;
     int standIns = 0;         // blocks and small cells no world knows, now stone
-    bool records = false;     // it holds signs or command blocks, which stay behind
+    bool badRecords = false;  // its signs and command blocks are damaged, and left out
 };
 
 // Stock blocks only: a mod block becomes the stand-in its name carries, small ones too. How many did.

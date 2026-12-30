@@ -2462,6 +2462,25 @@ return table.concat(r, ","))");
         check(sel == want && shaped == "2\t" + std::string(BlockRegistry::stockName(TYPE_STONE)) + "\tnil\tfalse" && shapedPut == "6" && type(X + 5, Y, Z + 1) == TYPE_NONE,
               "eden.selection() is the player's box; eden.copy() copies it in its shape", dd);
 
+        // h2. signs and command blocks go along; clip:set over steel takes the command block
+        tick(1);
+        clear();
+        lua("eden.set(" + n3(X, Y, Z) + ", 'steel') eden.setsign(" + n3(X, Y, Z) + ", 0, 'west', 7)");
+        w->fm->trailer()->addCmd(TrailerPos::fromTerrainArgs(X, Z, Y), "say hi");
+        lua("R = eden.copy(" + n3(X, Y, Z) + ", " + n3(X, Y, Z) + "):turn()");
+        tick(1);
+        lua("R:paste(" + n3(X + 4, Y, Z) + ")");
+        tick(1);
+        const bool cmdCame = w->fm->trailer()->findCmd(TrailerPos::fromTerrainArgs(X + 4, Z, Y)) >= 0;
+        lua("R:set(0, 0, 0, 'stone') R:paste(" + n3(X + 6, Y, Z) + ")");
+        tick(1);
+        const bool cmdGone = w->fm->trailer()->findCmd(TrailerPos::fromTerrainArgs(X + 6, Z, Y)) < 0;
+        const std::string signs = lua("return eden.sign(" + n3(X + 4, Y, Z) + ")") + "|" + lua("return eden.sign(" + n3(X + 6, Y, Z) + ")");
+        std::snprintf(dd, sizeof dd, "%s; command came %d, gone %d", signs.c_str(), cmdCame, cmdGone);
+        check(signs == "west\t7\t5|west\t7\t5" && cmdCame && cmdGone, "a clip carries signs and command blocks, turned with it", dd);
+        clear();
+        tick(1);
+
         // i. offer: into the paste step with that clip, not over a step of the player's
         const std::string offered = lua("return K:offer('Tower')");
         const bool pasting = BuildTools::active() && BuildTools::pasting() && BuildTools::clipboard().nz == 3 && BuildTools::clipboard().ny == 2;

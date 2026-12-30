@@ -137,6 +137,8 @@ public:
     // An undo puts a removed record back, byte for byte, as number `at` (the last, if there are fewer now).
     Result insertSign(size_t at, const TrailerSign& s);
     Result insertCmd(size_t at, const TrailerCmd& c);
+    // Several at once, by index, ascending.
+    void removeAt(const std::vector<int>& signs, const std::vector<int>& cmds);
     // D.3c's hook: a live edit turned `block` into air -> every sign on it and its command block go.
     // Returns how many records were removed (0 when opaque).
     int removeAnchored(const TrailerPos& block);

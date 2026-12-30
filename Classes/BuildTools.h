@@ -93,6 +93,7 @@ int  points();                  // tapped so far
 Region::Box pasteBox();
 Region::Box stackBox();         // all the copies and the gaps between them
 const Region::Clip& clipboard();   // empty until something is copied
+std::string recordsText(int signs, int cmds);   // "1 sign and 2 commands", or nothing
 int  focused();                 // the action under the highlight
 
 }  // namespace BuildTools

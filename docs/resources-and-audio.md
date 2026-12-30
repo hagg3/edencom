@@ -89,9 +89,10 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   later, sourced from `menu_button_press_01.mp3`/`menu_button_release_01.mp3` —
   those two files were pulled OUT of `S_MENU_BUTTON_PRESS`/`_RELEASE`'s random-
   variation pool (now 4 variations, `_02` through `_05`) because variation 01
-  audibly stands out from the rest; it's reserved for the settings
-  screen's toggles (`eden_play_switch_toggle_sound`, `Settings.cpp`) and
-  no longer turns up on an ordinary button click. Appending/reorganizing sound
+  audibly stands out from the rest; it's reserved for the menus'
+  toggles and no longer turns up on an ordinary button click. The menus' own sounds come from one
+  place, `GLW::Focus::clickSounds()`: each tick it matches the touches against the kit controls the last
+  frame drew. A screen that plays its own (the HUD's pause menu and pickers) says `Focus::ownSounds()`. Appending/reorganizing sound
   IDs freely is fine — unlike block types/`colorTable`, sound IDs aren't part of
   any on-disk struct, so the format-freeze rule doesn't apply to them.
   `S_ICE_LOOP_SLOW`/`_MEDIUM`/`_FAST` + `S_ICE_TURN`, `S_JOYSTICK_BEGIN`/`_RELEASE`,

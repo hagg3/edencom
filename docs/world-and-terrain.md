@@ -422,12 +422,12 @@ had only commented-out scaffolding (a dense `SmallBlock*` array that never shipp
 Reads a box of the world as data (a `Clip`), turns or flips it, writes it back anywhere in the loaded area. The building tools and mod scripts ([scripting.md](scripting.md) "Clips") use it. It is the only bulk
 writer of voxels, has no UI, and is single-player only. Main thread, before the frame's mesh pass.
 - **A clip** holds types and paints (`(x·nz + z)·ny + y`, y fastest), the cells of each small-block voxel, and the name and stand-in of
-  each mod block. Signs and command blocks are counted, not carried.
+  each mod block, and its signs and command blocks (`Hung`: the record with its position zeroed, and its cell).
 - **A clip can have a shape,** seen from above: `Clip::columns`, a byte a column, empty = the whole box. `read` takes one and neither reads nor counts what is
   outside it; `write` leaves those columns to the world, whatever its flags and mask; `turn`, `flip`, `fill` and `repeat` carry it along. Sizes and limits are
   those of the box round it. `footprint(points)` makes one from an outline: the columns inside by the even-odd rule, and every one the outline crosses.
 - **Two kinds of read.** A copy (`flags` 0) is made fit to place elsewhere: half a door or portal at the edge becomes air, air is
-  unpainted, mod blocks get their names. `EXACT` keeps the bytes as they are, for undo in the same world; give `write` the same flag. It also lifts the size cap,
+  unpainted, mod blocks get their names, and signs and command blocks come along. `EXACT` keeps the bytes as they are and reads no signs or command blocks, for undo in the same world; give `write` the same flag. It also lifts the size cap,
   since such a box can be a row taller than the edit.
 - **`write` is whole or nothing.** It refuses, with a reason and nothing changed, a box that is empty, over `maxCells()` (64³ on Air 2-class
   devices, 128³ elsewhere), outside the world or not wholly loaded, a session, a chunk that would hold more than 256 small-block voxels,
@@ -441,8 +441,11 @@ writer of voxels, has no UI, and is single-player only. Main thread, before the 
   written over, so `Result::changed` can be one row taller than the box. Written liquids do not start to flow, liquid already running in the box
   stops there, fires in the box go out and leave their block, and doors in it are shut.
 - **`SKIP_AIR` and `mask`** leave cells to the world. The rules above follow the cells written, not the box.
-- **Signs and command blocks** go with their block (a sign when it becomes air, a command block when it is no longer steel), and
-  `Result` returns them with their place in the trailer.
+- **Signs and command blocks** go with a block that becomes air. An `EXACT` write leaves the others alone, except a command block that is no longer
+  steel. A copy brings its own: a cell it writes gets the clip's records in place of those it had, and one that is there already, byte for byte, stays, so a
+  copy pasted over itself changes nothing (VuencEdit's rule too). New ones go at the end of the trailer. What the world can't take (512 command blocks, 1 MiB, a
+  trailer that can't be read) is left out and counted (`leftSigns`, `leftCmds`); the blocks land all the same. `Result` returns those that went, with their
+  place in the trailer, and those that came.
 - **Turning.** `turn` sends `(x, z)` to `(z, nx−1−x)`, the direction VuencEdit's rotate uses. A type that faces somewhere is one of four in a row,
   and a turn subtracts 1 within its four:
 
@@ -452,6 +455,8 @@ writer of voxels, has no UI, and is single-player only. Main thread, before the 
   | Corner pieces 40–55 | solid sides +x+z, −x+z, −x−z, +x−z |
   | Doors 66–69, portals 75–78 | faces −z, +x, +z, −x |
 
+  A sign's side (`a`) and the way it reads (`c`) turn and flip with it.
+
 - **Mod blocks** pasted into another world take that world's number for the name. Where the name has no definition they become the stand-in its
   palette recorded; in a small block, stone if the stand-in cannot be a small cell.
 - **Gate:** `--region-selftest`; its mutants `--region-mutate=norelight` and `=wholebox` (a write ignores the shape).
@@ -459,18 +464,18 @@ writer of voxels, has no UI, and is single-player only. Main thread, before the 
 ### Undo for boxes (`Classes/RegionUndo`)
 A building tool writes through `RegionUndo::edit`, never `Region::write`. `step(redo)` undoes or redoes one edit; `press(redo)` is that for a button or
 key, with the result in the status line. The tools themselves are Select mode ([player-input-camera.md](player-input-camera.md) "Select mode").
-- **An entry** is the box that changed, before and after, packed with zstd, and the signs and command blocks the last write there took down. A 128³
+- **An entry** is the box that changed, before and after, packed with zstd, and the signs and command blocks the last write there took down and put up. A 128³
   edit of a building holds about 13 KB and takes about 20 ms on a Mac, its undo the same; 64³ about 2 ms. An edit that changes nothing makes no entry.
 - **The limit** is 2 MB on Air 2-class devices, 8 MB elsewhere. The oldest go first. An edit too large to hold alone is refused before anything is written.
 - **Only cells the edit changed are written back**, and of those only the ones still as the edit left them. Anything placed, painted, mined or burnt since
   stays and is counted (`Outcome::kept`). A liquid that ran into the gap or out of it is no such change: it is less than a full block, or has its own kind above.
 - **Signs and command blocks** come back byte for byte to their old place in the trailer (`WorldTrailer::insertSign` / `insertCmd`), so an edit and its undo leave the
-  same trailer bytes. A sign hung on a pasted block since goes with the undo and returns with the redo.
+  same trailer bytes. Those a paste brought go again, unless their block or their words were changed since. A sign hung by hand since goes only if its block becomes air, and returns with the redo.
 - **Not loaded:** `step` answers `AWAY` and changes nothing; `goThere` warps to the chunk corner in the middle of the box, whose window holds any box that
   was ever loaded whole. `press` asks first.
 - **A player buried** by an edit or an undo is lifted to the first free space above (`Player::unstick`), except in noclip.
 - **It ends with the world** (`Terrain::unloadTerrain(true)`); a warp keeps it. Nothing is allocated before the first edit.
-- **Gate:** `--region-selftest`; its mutant `--region-mutate=clobber`.
+- **Gate:** `--region-selftest`; its mutants `--region-mutate=clobber` and `=keepsigns` (an undo leaves the signs a paste brought).
 
 Dirty-list mechanics: `chunksToUpdate[]` (per chunk) + `columnsToUpdate[]` (per
 column, an iteration accelerator). Drained once per frame by

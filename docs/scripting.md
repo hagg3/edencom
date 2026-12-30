@@ -318,7 +318,9 @@ end)
 | `clip:paste(x, y, z [, {air = true, undo = false}])` | the cells that changed, or `false, why` | the lowest corner lands there, all of it or nothing. `air = false` leaves the world's block where the clip is empty |
 | `clip:offer(title)` | `true`, or `false, why` | opens Select mode's paste step with a copy of the clip: the player sees a preview, moves and turns it, and places it. `title` is 1..24 bytes |
 
-- **What a clip leaves out:** signs and command blocks, and half a door or portal at its edge. A prefab holds stock blocks only.
+- **Signs and command blocks** are in a clip with their block, turn with it and are pasted with it; `clip:set` to air takes them, and any block but steel takes a
+  command block. Where the world has no room for more, the blocks land without them.
+- **What a clip leaves out:** half a door or portal at its edge. A prefab holds stock blocks only.
 - **What a paste takes away:** a sign or command block on a block it replaces goes too. It never replaces bedrock, lifts a player it would
   bury, and raises no `build` or `mine` event.
 - **One paste a frame over all packs,** and it spends the frame's whole world-edit budget. The next paste or edit pauses its handler to a later frame.

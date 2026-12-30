@@ -71,6 +71,8 @@ emulator can't show this fault, because `char` is signed there anyway.
 | `render/gl/gl_context_native.cpp` window flags, `EDEN_WINDOW_DISPLAY` | full screen, no window manager | as iOS |
 | `render/gl/gl_context_native.cpp` present guard, view colour format | SDL's UIKit view draws to a renderbuffer | iOS only: Android presents framebuffer 0 |
 | `render/gl/gl_programs.cpp`, `gl_state.cpp`, `gl_renderer.cpp`, `gl_textures.cpp` | shader preamble, `glDepthRangef`, unsized L/A formats | ES |
+| `seam/DisplayMode_native.cpp`, `seam/Input_native.cpp` look trace | window units to points | its own: window units are pixels, so sizes and safe insets are divided by the display scale |
+| `render/gl/gl_stream.cpp` upload path | map a ring range, or `glBufferSubData` | its own: `glBufferSubData` (on Adreno 619 each map cost a pass over the whole ring: 3.5 fps menu); `--stream=map` and `--stream-ring=KB` compare |
 | `seam/App.cpp` `eden_native_thermal_state` | thermal state | -1 (unknown), as on desktops |
 | `seam/DisplayProfile.cpp` Air 2 hardware list | 75% scale, 30 fps defaults | iOS only |
 | `seam/DisplayProfile.cpp` `eden_device_class` | option lists, memory caps | its own: `mobile_low` at 3 GB or less, else `mobile`; never `mobile_high` |

@@ -20,6 +20,9 @@ struct Box { int x = 0, z = 0, y = 0, nx = 0, nz = 0, ny = 0; };
 // block to use where that name has no definition.
 struct LocalName { uint8_t id, standType, standPaint; std::string name; };
 
+// A sign or command block a clip carries, and the cell it is on. The record's own position is always 0.
+template <class Rec> struct Hung { int at; Rec rec; };
+
 struct Clip {
     int nx = 0, nz = 0, ny = 0;
     std::vector<uint8_t> types, paints;   // index at(): y fastest, as in a chunk
@@ -29,7 +32,8 @@ struct Clip {
     std::vector<LocalName> names;         // one per mod block in the clip; empty in an exact clip
     // Its shape, one byte a column (x * nz + z): 0 = not part of it, and air here. Empty = all of the box.
     std::vector<uint8_t> columns;
-    int signs = 0, cmds = 0;              // signs and command blocks in the box that the clip does not carry
+    std::vector<Hung<TrailerSign>> signs;   // sorted by `at`; none in an exact clip
+    std::vector<Hung<TrailerCmd>> cmds;
     int at(int x, int z, int y) const { return (x * nz + z) * ny + y; }
     bool has(int x, int z) const { return columns.empty() || columns[(size_t)x * nz + z]; }
     size_t cells() const { return types.size(); }
@@ -39,8 +43,9 @@ struct Clip {
 
 enum {
     // Read: the bytes as they are (undo), not a copy to place elsewhere: half doors, paint on air and world-local ids
-    // stay. Write: the clip was read that way from this world. No cap on the size: a box that passed fits() may have grown
-    // by the other half of a door.
+    // stay, and signs and command blocks are not read. Write: the clip was read that way from this world, and what hangs on
+    // a block that stays one is left alone. No cap on the size: a box that passed fits() may have grown by the other half
+    // of a door.
     EXACT = 1,
     SKIP_AIR = 2,   // write: air in the clip leaves the world's block
 };
@@ -54,8 +59,12 @@ struct Result {
                                        // door or portal lost its other half above or below it
     int cells = 0;
     int standIns = 0;                  // mod blocks written as their stock stand-in
-    std::vector<Gone<TrailerSign>> signs;   // removed with the block they hung on
+    std::vector<Gone<TrailerSign>> signs;   // removed with the block they hung on, or for the clip's own
     std::vector<Gone<TrailerCmd>> cmds;
+    std::vector<TrailerSign> newSigns;      // the clip's, now in the world
+    std::vector<TrailerCmd> newCmds;
+    int leftSigns = 0, leftCmds = 0;        // the clip's that this world can't take: no room, or its signs can't be read
+    bool any() const { return cells || !signs.empty() || !cmds.empty() || !newSigns.empty() || !newCmds.empty(); }
 };
 
 int maxCells();   // 262,144 (64^3) on Air 2-class devices, 2,097,152 (128^3) elsewhere
@@ -70,7 +79,8 @@ bool loaded(const Box& b);   // are all its columns in the window?
 // `shape` becomes Clip::columns: nx * nz bytes, or empty (as NULL) for all of the box. What is outside it is not read or counted.
 bool read(const Box& b, Clip* out, int flags, std::string* why, const std::vector<uint8_t>* shape = NULL);
 // The clip at (x, z, y), whole, in this call. Only the lamps' light and the meshes follow over the next frames. Columns outside
-// the clip's shape are the world's, whatever `flags` and `mask` say.
+// the clip's shape are the world's, whatever `flags` and `mask` say. A cell written (not EXACT) gets the clip's signs and command
+// block in place of its own; one that is there already stays.
 // `mask` (NULL = all): one byte per cell, 0 = leave the world's. Bedrock is never written or overwritten. No half door or
 // portal is left behind, in the box or beside it. Liquids stay as written (nothing starts to flow), fires in the box go
 // out, doors in it are shut.
@@ -101,10 +111,13 @@ void fill(Clip& k, FillStyle style, bool onlyEmpty, int type, int paint, std::ve
 void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint8_t>* mask);
 
 // What read() does to a copy, for a clip from a file: half doors and portals and an 80 without cells become air, air is
-// unpainted.
+// unpainted and nothing hangs on it.
 void tidy(Clip& k);
 
 bool sameHost(const SmallHost* a, const SmallHost* b);   // false when either is NULL
+
+// How many signs and command blocks the world has in a box.
+void hungIn(const Box& b, int* signs, int* cmds);
 
 int turnType(int type);
 int flipType(int type, bool alongX);

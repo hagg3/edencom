@@ -389,7 +389,6 @@ void update(float etime) {
                 b->setPressed(false);
                 g_held = NULL;
                 if (!b->hit(x, y)) continue;
-                click();
                 act(b);
                 if (!g_open) return;
                 layout();

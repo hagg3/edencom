@@ -24,10 +24,12 @@ extern StreamRing g_iring;     // 256 KB, GL_ELEMENT_ARRAY_BUFFER
 
 void ensureRings();            // generate the two names (a context is live)
 // Reserve `bytes` at a 16-byte-aligned offset plus `phase` (0..3); returns a pointer to write through,
-// *off is the GL offset. streamEnd publishes. A refused map stages in memory (glBufferSubData).
+// *off is the GL offset. streamEnd publishes. A refused map stages in memory (glBufferSubData), as does every
+// upload after setStream(1, ..), Android's default.
 void* streamBegin(StreamRing& r, GLsizeiptr bytes, GLsizeiptr phase, GLintptr* off);
 void  streamEnd(StreamRing& r, GLintptr off, GLsizeiptr bytes);
 void  invalidateRings();
+void  setStream(int sub, int ringKB);   // --stream=, --stream-ring=: -1 / 0 keep; before the first upload
 
 GLsizei typeSize(GLenum type);
 

@@ -6,7 +6,7 @@
 //   3. turned ramps, corner pieces, doors and portals against the engine's own geometry.
 //   4. the mesh is the one the same edit makes with Terrain::setCellState; the light is a fresh sweep's, exactly.
 //   5. no half door or portal, by hand-made cases and by random masked writes; bedrock; fire; water; open doors.
-//   6. signs and command blocks; small blocks and the 256 a chunk; mod blocks and their stand-ins.
+//   6. signs and command blocks, those that go and those a copy brings; small blocks and the 256 a chunk; mod blocks and their stand-ins.
 //   7. an EXACT clip and a mask put a box back. Every refusal changes nothing. Save and reopen.
 //   8. RegionUndo: a chain of edits undone and redone, trailer and all; what changed since; the memory limit; an area that
 //      is not loaded; a player in the way; the history ends with the world.
@@ -16,7 +16,7 @@
 //
 // Mutation legs: --region-mutate=norelight (a write that moves lamps re-lights nothing) must fail 4, =clobber (an undo
 // writes over what was changed since) 8, =prefabaxes (a prefab file runs as a clip does, both ways) 10, =wholebox (a write
-// ignores the clip's shape) 11.
+// ignores the clip's shape) 11, =keepsigns (an undo leaves the signs and command blocks a paste brought) 8.
 #include "harness.h"
 #include <array>
 #include "../../../Classes/Region.h"
@@ -37,6 +37,8 @@
 #include "../../../Classes/PrefabMenu.h"
 #include "../shim/foundation/eden_fs.h"
 #include "../../../Classes/Portal.h"
+#include "../../../Classes/SignTool.h"
+#include "../../../Classes/StrUtil.h"
 #include "../../../Classes/TerrainChunk.h"
 #include "../../../Classes/TerrainInternal.h"
 #include "../../../Lighting.h"
@@ -74,7 +76,10 @@ bool same(const Clip& a, const Clip& b) {
         const SmallHost &p = a.hosts[i].h, &q = b.hosts[i].h;
         if (a.hosts[i].at != b.hosts[i].at || p.n != q.n || std::memcmp(p.cells, q.cells, (size_t)2 * p.count())) return false;
     }
-    return true;
+    const auto records = [](const auto& p, const auto& q) {
+        return p.size() == q.size() && std::equal(p.begin(), p.end(), q.begin(), [](const auto& r, const auto& s) { return r.at == s.at && !std::memcmp(&r.rec, &s.rec, sizeof r.rec); });
+    };
+    return records(a.signs, b.signs) && records(a.cmds, b.cmds);
 }
 std::string diff(const Clip& a, const Clip& b) {
     int n = 0, first = -1;
@@ -83,7 +88,7 @@ std::string diff(const Clip& a, const Clip& b) {
     char d[200];
     std::snprintf(d, sizeof d, "%d cells differ (first %d: %d/%d, %d/%d), hosts %d and %d", n, first, first < 0 ? 0 : a.types[first], first < 0 ? 0 : a.paints[first],
                   first < 0 ? 0 : b.types[first], first < 0 ? 0 : b.paints[first], (int)a.hosts.size(), (int)b.hosts.size());
-    return d;
+    return d + strf(", signs %d and %d, commands %d and %d", (int)a.signs.size(), (int)b.signs.size(), (int)a.cmds.size(), (int)b.cmds.size());
 }
 
 Clip grab(const Box& b, int flags = Region::EXACT) {
@@ -218,6 +223,19 @@ void hosts(Clip& k, uint32_t seed) {
     }
 }
 
+void hang(Clip& k, int x, int z, int y, int face, int reads, const char* text) {
+    Region::Hung<TrailerSign> s = {k.at(x, z, y), {}};
+    s.rec.a = face; s.rec.b = 9; s.rec.c = reads;
+    std::strncpy(s.rec.text, text, sizeof s.rec.text - 1);
+    k.signs.insert(std::upper_bound(k.signs.begin(), k.signs.end(), s, [](const auto& a, const auto& b) { return a.at < b.at; }), s);
+}
+void command(Clip& k, int x, int z, int y, const char* script) {
+    Region::Hung<TrailerCmd> c = {k.at(x, z, y), {}};
+    c.rec.flags = 7;
+    std::strncpy(c.rec.script, script, sizeof c.rec.script - 1);
+    k.cmds.insert(std::upper_bound(k.cmds.begin(), k.cmds.end(), c, [](const auto& a, const auto& b) { return a.at < b.at; }), c);
+}
+
 // The clear block of air every section works in, on a chunk corner's far side in all four directions.
 Box arena() { return {C - 24, C - 24, H - 28, 48, 48, 26}; }
 void clear_arena() {
@@ -269,6 +287,9 @@ void section_clips() {
     Clip k = mix(7, 5, 9, 11);
     for (int i = 0; i < 128 && i < (int)k.cells(); ++i) k.types[i] = (uint8_t)(i == TYPE_CUSTOM ? 0 : i);
     hosts(k, 12);
+    for (int i = 0; i < 12; ++i) hang(k, i % 7, i % 5, i % 9, i % 6, i % 4, i & 1 ? "odd" : "even");
+    hang(k, 3, 3, 3, 1, 2, "a second on that block");
+    command(k, 2, 4, 6, "say hi");
     Clip a = k;
     Region::turn(a);
     const int bad = misplaced(k, a, Region::turnType, [](int x, int z, int nx, int, int* u, int* v) { *u = z; *v = nx - 1 - x; });
@@ -293,6 +314,39 @@ void section_clips() {
     for (const auto& p : pins) pinned &= Region::turnType(p[0]) == p[1];
     for (int t = 0; t < 256; ++t)
         if (Region::turnType(t) != t || Region::flipType(t, true) != t || Region::flipType(t, false) != t) split &= !trait_smallCellAllowed(t);
+    // A sign keeps its place among the blocks: sand in front of it, clay the way it reads.
+    std::string lost;
+    const auto dir = [](int d, int* x, int* z) { *x = d == 0 ? -1 : d == 2; *z = d == 1 ? -1 : d == 3; };   // 0 -x, 1 -z, 2 +x, 3 +z
+    static const int kSide[6] = {0, 2, -1, -1, 1, 3};   // a sign's face as such a direction
+    for (int how = 0; how < 3; ++how)
+        for (const int face : {0, 1, 3, 4, 5})
+            for (int reads = 0; reads < 4; ++reads) {
+                Clip s;
+                s.size(4, 3, 3);
+                int x, z;
+                dir(reads, &x, &z);
+                set(s, 2 + x, 1 + z, 0, TYPE_BRICK);
+                if (kSide[face] >= 0) { dir(kSide[face], &x, &z); set(s, 2 + x, 1 + z, 1, TYPE_SAND); }
+                set(s, 2, 1, 1, TYPE_STONE);
+                hang(s, 2, 1, 1, face, reads, "x");
+                how ? Region::flip(s, how == 1) : Region::turn(s);
+                const Region::Hung<TrailerSign>& now = s.signs[0];
+                const int nx = now.at / s.ny / s.nz, nz = now.at / s.ny % s.nz;
+                bool ok = s.types[now.at] == TYPE_STONE && now.rec.b == 9;
+                dir(now.rec.c, &x, &z);
+                ok &= s.types[s.at(nx + x, nz + z, 0)] == TYPE_BRICK;
+                if (face == 3) ok &= now.rec.a == 3;
+                else {
+                    ok = ok && now.rec.a >= 0 && now.rec.a < 6 && kSide[now.rec.a] >= 0;
+                    if (ok) { dir(kSide[now.rec.a], &x, &z); ok = s.types[s.at(nx + x, nz + z, 1)] == TYPE_SAND; }
+                }
+                if (!ok) lost += strf(" %d: %d %d;", how, face, reads);
+            }
+    Clip odd = block(TYPE_STONE);
+    hang(odd, 0, 0, 0, -5, 9, "never written by the game");
+    const Clip was = odd;
+    Region::turn(odd); Region::flip(odd, true); Region::flip(odd, false);
+    check(lost.empty() && same(odd, was), "a sign turns and flips with its block and what is round it", lost.c_str());
     check(pinned && split, "a turn takes 24 to 27, 40 to 43, 66 to 69, 75 to 78, as VuencEdit's; no small cell has a direction", "");
 }
 
@@ -654,11 +708,11 @@ void section_trailer() {
     };
     dress();
     Clip k = grab(b, 0);
-    const bool counted = k.signs == 3 && k.cmds == 2;
+    const bool counted = k.signs.size() == 3 && k.cmds.size() == 2 && !std::strcmp(k.signs[0].rec.text, "goes with its block") && !k.signs[0].rec.x && grab(b).signs.empty();
     k.size(4, 4, 4);
     set(k, 1, 0, 0, TYPE_BRICK); set(k, 2, 0, 0, TYPE_STEEL, 8); set(k, 3, 0, 0, TYPE_STONE);
     Region::Result r;
-    const bool ok = put(b, k, 0, nullptr, &r);
+    const bool ok = put(b, k, Region::EXACT, nullptr, &r);
     const bool gone = t->signsOn(pos(0, 0, 0)).empty() && t->signsOn(pos(0, 0, 4)).empty() && t->findCmd(pos(3, 0, 0)) < 0;
     const bool kept = t->signsOn(pos(1, 0, 0)).size() == 1 && t->signsOn(pos(9, 0, 0)).size() == 1 && t->findCmd(pos(2, 0, 0)) >= 0;
     bool listed = r.signs.size() == 3 && r.cmds.size() == 1 && !std::strcmp(r.cmds[0].rec.script, "goes");
@@ -813,6 +867,113 @@ struct State { Clip cells; std::vector<uint8_t> trailer; };
 State state() { return {grab(arena()), trailer()->rebuild()}; }
 bool same(const State& a, const State& b) { return same(a.cells, b.cells) && a.trailer == b.trailer; }
 
+// What a copy brings: its signs and command blocks in place of those on the cells it writes.
+void section_records() {
+    char d[400];
+    using namespace RegionUndo;
+    clear_arena();
+    reset();
+    WorldTrailer* t = trailer();
+    const Box b = {C - 3, C - 2, H - 20, 4, 3, 3};   // over a chunk corner
+    const auto pos = [](const Box& q, int x, int z, int y) { return TrailerPos::fromTerrainArgs(q.x + x, q.z + z, q.y + y); };
+    const auto text = [&](const Box& q, int x, int z, int y, int face) { const int i = t->findSign(pos(q, x, z, y), face); return std::string(i < 0 ? "-" : t->sign((size_t)i).text); };
+    const auto script = [&](const Box& q, int x, int z, int y) { const int i = t->findCmd(pos(q, x, z, y)); return std::string(i < 0 ? "-" : t->cmd((size_t)i).script); };
+    const auto show = [&](const Region::Result& r) {
+        std::snprintf(d, sizeof d, "%d cells, gone %d and %d, new %d and %d, left %d and %d; %s", r.cells, (int)r.signs.size(), (int)r.cmds.size(), (int)r.newSigns.size(),
+                      (int)r.newCmds.size(), r.leftSigns, r.leftCmds, why.c_str());
+        return d;
+    };
+    Clip k;
+    k.size(4, 3, 3);
+    set(k, 0, 0, 0, TYPE_BRICK); set(k, 1, 0, 0, TYPE_STEEL); set(k, 2, 1, 1, TYPE_WOOD); set(k, 3, 2, 2, TYPE_STONE);
+    hang(k, 0, 0, 0, 0, 0, "west"); hang(k, 0, 0, 0, 3, 1, "top"); hang(k, 2, 1, 1, 5, 3, "south");
+    command(k, 1, 0, 0, "say copied");
+    hang(k, 1, 1, 1, 3, 0, "on air: never placed");
+
+    // where there was something
+    for (int x = 0; x < 4; ++x) cell(b.x + x, b.z, b.y, x == 1 ? TYPE_STEEL : TYPE_GLASS);
+    cell(b.x + 1, b.z + 1, b.y + 1, TYPE_GLASS);
+    t->addSign(pos(b, 0, 0, 0), 3, 5, 0, "old top"); t->addSign(pos(b, 0, 0, 0), 1, 5, 0, "old east");
+    t->addSign(pos(b, 1, 1, 1), 3, 5, 0, "under the copy's air");
+    t->addSign(pos(b, 4, 0, 0), 3, 5, 0, "beside it");
+    t->addCmd(pos(b, 1, 0, 0), "say old");
+    CmdTool::setRunning(pos(b, 1, 0, 0), true);
+    const State start = state();
+    Region::Result r;
+    bool ok = RegionUndo::edit(b.x, b.z, b.y, k, Region::SKIP_AIR, nullptr, &r, &why);
+    ok &= text(b, 0, 0, 0, 0) == "west" && text(b, 0, 0, 0, 3) == "top" && text(b, 0, 0, 0, 1) == "-" && text(b, 2, 1, 1, 5) == "south" && script(b, 1, 0, 0) == "say copied" &&
+          text(b, 1, 1, 1, 3) == "under the copy's air" && r.newSigns.size() == 3 && r.newCmds.size() == 1 && r.signs.size() == 2 && r.cmds.size() == 1 && !r.leftSigns && !r.leftCmds &&
+          t->cmd((size_t)t->findCmd(pos(b, 1, 0, 0))).flags == 7 && !CmdTool::running(pos(b, 1, 0, 0));
+    check(ok, "a paste brings its signs and command blocks in place of those on the blocks it writes; the rest stay", show(r));
+    const State pasted = state();
+    ok = back() == DONE && same(state(), start);
+    ok &= back(true) == DONE && same(state(), pasted) && back() == DONE && same(state(), start);
+    check(ok, "undone and redone, the signs and command blocks are byte for byte what they were", (diff(state().cells, start.cells) + why).c_str());
+    ok = RegionUndo::edit(b.x, b.z, b.y, k, 0, nullptr, &r, &why) && text(b, 1, 1, 1, 3) == "-" && r.signs.size() == 3 && text({b.x + 4, b.z, b.y, 1, 1, 1}, 0, 0, 0, 3) == "beside it";
+    check(ok, "with its air, the copy takes the sign there too", show(r));
+
+    // over itself; and only a sign is different
+    Clip copy = grab(b, 0);
+    Clip bare = k;
+    std::erase_if(bare.signs, [&](const auto& s) { return !bare.types[(size_t)s.at]; });   // the one on air
+    reset();
+    const State now = state();
+    ok = same(copy, bare) && RegionUndo::edit(b.x, b.z, b.y, copy, 0, nullptr, &r, &why) && !r.any() && !can(false) && same(state(), now);
+    check(ok, "a copy pasted over itself changes nothing and is no edit", (diff(copy, bare) + show(r)).c_str());
+    std::strcpy(copy.signs[0].rec.text, "new words");
+    ok = RegionUndo::edit(b.x, b.z, b.y, copy, 0, nullptr, &r, &why) && !r.cells && r.any() && can(false) && text(b, 0, 0, 0, 0) == "new words" && back() == DONE && same(state(), now);
+    check(ok && back(true) == DONE && text(b, 0, 0, 0, 0) == "new words", "a paste that changes only a sign is an edit, undone and redone", show(r));
+
+    // since then, by hand: new words stay with a block that stays, and go with one that goes
+    for (const bool onBlock : {true, false}) {
+        clear_arena();
+        reset();
+        if (onBlock) put(b, [&] { Clip f = k; f.signs.clear(); f.cmds.clear(); std::replace_if(f.types.begin(), f.types.end(), [](uint8_t v) { return v != 0; }, (uint8_t)TYPE_ICE); return f; }());
+        RegionUndo::edit(b.x, b.z, b.y, k, 0, nullptr, &r, &why);
+        t->setSignText((size_t)t->findSign(pos(b, 0, 0, 0), 3), "by hand");
+        const State hand = state();
+        ok = back() == DONE && text(b, 0, 0, 0, 3) == (onBlock ? "by hand" : "-") && text(b, 0, 0, 0, 0) == "-" && script(b, 1, 0, 0) == "-" && back(true) == DONE;
+        ok &= text(b, 0, 0, 0, 3) == "by hand" && text(b, 0, 0, 0, 0) == "west" && script(b, 1, 0, 0) == "say copied" && (onBlock || same(state(), hand));
+        check(ok, onBlock ? "a pasted sign rewritten since stays where a block stays" : "and goes with its block, and comes back with the redo", why.c_str());
+    }
+
+    // turned, in a row, and through a file
+    clear_arena();
+    reset();
+    Clip turned = bare;
+    Region::turn(turned);
+    ok = put({b.x, b.z, b.y, 3, 4, 3}, turned) && same(grab({b.x, b.z, b.y, 3, 4, 3}, 0), turned) && text(b, 0, 3, 0, 5) == "west" && text(b, 1, 1, 1, 1) == "south";
+    clear_arena();
+    Clip row;
+    std::vector<uint8_t> mask;
+    Region::repeat(bare, 0, 3, 1, &row, &mask);
+    ok &= put({b.x - 8, b.z, b.y, row.nx, row.nz, row.ny}, row, 0, mask.data());
+    for (int i = 0; i < 3; ++i) ok &= same(grab({b.x - 8 + 5 * i, b.z, b.y, 4, 3, 3}, 0), bare);
+    Prefab::Loaded l;
+    const std::vector<uint8_t> file = Prefab::pack(Prefab::encode(bare, {}));
+    ok &= Prefab::decode(file.data(), file.size(), &l, &why) && !l.badRecords && same(l.clip, bare);
+    check(ok, "a turned copy, a row of three and a prefab all have them", (diff(l.clip, bare) + why).c_str());
+
+    // a world that can take no more
+    clear_arena();
+    reset();
+    const size_t c0 = t->cmdCount();
+    Clip many;
+    many.size(24, 24, 1);
+    std::fill(many.types.begin(), many.types.end(), (uint8_t)TYPE_STEEL);
+    for (int i = 0; i < 24 * 24; ++i) command(many, i / 24, i % 24, 0, "say many");
+    const State empty = state();
+    ok = RegionUndo::edit(b.x - 12, b.z - 12, b.y, many, 0, nullptr, &r, &why) && t->cmdCount() == CmdTool::MAX_PER_WORLD && r.leftCmds == 24 * 24 - (int)(CmdTool::MAX_PER_WORLD - c0);
+    const std::string full = show(r);
+    ok &= back() == DONE && same(state(), empty);
+    t->setMaxBytes(1000);
+    ok &= RegionUndo::edit(b.x, b.z, b.y, k, 0, nullptr, &r, &why) && r.leftSigns + r.leftCmds > 0 && at(b.x, b.z, b.y) == TYPE_BRICK && t->encode().size() <= 1000;
+    t->setMaxBytes(WorldTrailer::MAX_BYTES);
+    ok &= back() == DONE && same(state(), empty);
+    check(ok, "past 512 command blocks, or without room, the blocks land and the rest is counted", (full + " / " + show(r)).c_str());
+    clear_arena();
+    reset();
+}
 void section_history() {
     char d[400];
     using namespace RegionUndo;
@@ -848,6 +1009,10 @@ void section_history() {
                 door(c, x, z, y, (j & 1 ? TYPE_PORTAL1 : TYPE_DOOR1) + r(4), r(55));
             }
             set(c, 0, 0, ny - 1, TYPE_LIGHTBOX, r(55));
+            for (int j = 0; j < 6; ++j) hang(c, r(nx), r(nz), r(ny), r(6), r(4), strf("copy %d", i).c_str());
+            const int sx = r(nx), sz = r(nz), sy = r(ny);
+            set(c, sx, sz, sy, TYPE_STEEL);
+            command(c, sx, sz, sy, "say copied");
             c.hosts.erase(std::remove_if(c.hosts.begin(), c.hosts.end(), [&](const Clip::Host& h) { return c.types[h.at] != TYPE_CUSTOM; }), c.hosts.end());
             Region::tidy(c);
         }
@@ -1242,10 +1407,42 @@ void section_epfab() {
     check(ok, "VuencEdit's prefab reads, and writes back byte for byte", why.c_str());
     ok = open(v2) && l.clip.columns == std::vector<uint8_t>{1, 0} && l.clip.types[0] == 74 && l.origin.x == 65546;
     ok &= Prefab::encode(l.clip, l.origin) == v2;
+    std::vector<uint8_t> later = v1;
+    for (char c : std::string("XXXX\1\0\0\0z", 9)) later.push_back((uint8_t)c);
+    later.insert(later.end(), v1.begin() + 22 + 4, v1.end());
+    ok &= open(later) && l.clip.types[0] == 74 && l.hasOrigin && !l.badRecords;
+    check(ok, "so do a shaped one, and one with a section from later", why.c_str());
+
+    // VuencEdit's golden_recs(): "hi" on the +x side of the first block and "say hi" on it.
     std::vector<uint8_t> recs = v1;
-    for (char c : std::string("XXXX\1\0\0\0zRECS\2\0\0\0hi", 19)) recs.push_back((uint8_t)c);
-    ok &= open(recs) && l.records && l.clip.types[0] == 74 && l.hasOrigin;
-    check(ok, "so do a shaped one, and one with signs or a section from later", why.c_str());
+    const size_t rec = v1.size() + 8;   // the section's own bytes: CMB1 (12 + 528), then SGN1 (12 + 120)
+    for (char c : std::string("RECS\xa0\2\0\0CMB1\1\0\0\0\1\0\0\0", 20)) recs.push_back((uint8_t)c);
+    recs.resize(rec + 12 + 16);
+    for (char c : std::string("say hi")) recs.push_back((uint8_t)c);
+    recs.resize(rec + 540);
+    for (char c : std::string("SGN1\1\0\0\0\1\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1\0\0\0\x9\0\0\0\2\0\0\0hi", 38)) recs.push_back((uint8_t)c);
+    recs.resize(rec + 672);
+    ok = open(recs) && !l.badRecords && l.clip.signs.size() == 1 && l.clip.cmds.size() == 1 && !l.clip.signs[0].at && l.clip.signs[0].rec.a == 1 && l.clip.signs[0].rec.b == 9 &&
+         l.clip.signs[0].rec.c == 2 && !std::strcmp(l.clip.signs[0].rec.text, "hi") && !std::strcmp(l.clip.cmds[0].rec.script, "say hi");
+    ok &= Prefab::encode(l.clip, l.origin) == recs;
+    check(ok, "and one with a sign and a command block, byte for byte too", why.c_str());
+    std::string wrong;
+    const auto without = [&](const char* what, std::vector<uint8_t> v) {
+        if (!open(v) || !l.badRecords || !l.clip.signs.empty() || !l.clip.cmds.empty() || l.clip.types[0] != 74) wrong += std::string(what) + "; ";
+    };
+    const auto poke = [&](size_t at, int b) { std::vector<uint8_t> v = recs; v[at] = (uint8_t)b; return v; };
+    for (size_t n = v1.size() + 8; n < recs.size(); n += 7) without("cut short", {recs.begin(), recs.begin() + (long)n});
+    without("a count for gigabytes", poke(rec + 11, 255));
+    without("one too many", poke(rec + 8, 2));
+    without("not a section", poke(rec, 'X'));
+    without("the same one twice", [&] { std::vector<uint8_t> v = recs; v.insert(v.end(), recs.begin() + (long)rec + 540, recs.end()); v[v1.size() + 4] = 0x24; v[v1.size() + 5] = 3; return v; }());
+    without("past the box", poke(rec + 12, 2));
+    without("below it", poke(rec + 12 + 11, 255));
+    ok = open(poke(rec + 12, 1)) && !l.badRecords && l.clip.signs.size() == 1 && l.clip.cmds.empty();   // on the air beside the block
+    std::vector<uint8_t> endless = recs;
+    std::fill(endless.begin() + (long)rec + 540 + 36, endless.end(), (uint8_t)'x');
+    ok &= open(endless) && l.clip.signs.size() == 1 && std::strlen(l.clip.signs[0].rec.text) == 95;
+    check(ok && wrong.empty(), "damaged signs and command blocks are left out and the blocks kept; one on air is dropped, a text always ends", wrong.c_str());
 
     ok = open(odd);
     const Clip k = l.clip;
@@ -1406,9 +1603,9 @@ void section_paste() {
     check(ok, "nothing is copied without a box, or from air; nothing pasted without a copy", show());
     select(b);
     act(COPY);
-    std::snprintf(d, sizeof d, "Copied %d blocks, without 1 sign and 1 command", blocks);
+    std::snprintf(d, sizeof d, "Copied %d blocks, 1 sign and 1 command", blocks);
     ok = says(d) && pasting() && !locked() && same(clipboard(), piece) && same(grab(a), before) && BuildGhost::quads() > 0 && !RegionUndo::can(false);
-    check(ok, "Copy takes the box, says what it leaves behind, and goes on to the paste step", show());
+    check(ok && piece.signs.size() == 1 && piece.cmds.size() == 1, "Copy takes the box, its sign and command block too, and goes on to the paste step", show());
 
     // Where it rests: a floor and four walls round the point looked at, then nothing in reach.
     const int fx = C + 4, fz = C + 4, fy = H - 14;
@@ -1514,7 +1711,7 @@ void section_paste() {
     const Clip start = grab(a);
     const std::vector<uint8_t> records = t->encode();
     act(CUT);
-    std::snprintf(d, sizeof d, "Cut %d blocks, without 1 sign and 1 command. Undo brings them back", blocks);
+    std::snprintf(d, sizeof d, "Cut %d blocks, 1 sign and 1 command", blocks);
     ok &= says(d) && pasting() && same(clipboard(), piece);
     const Clip hole = grab(b);
     ok &= std::count(hole.types.begin(), hole.types.end(), 0) == (long)hole.cells() && t->encode() != records;
@@ -1873,7 +2070,9 @@ void section_shapes() {
     for (int i = 0; i < (int)want.cells(); ++i) if (!ell[(size_t)i / 5]) want.types[i] = want.paints[i] = 0;
     want.hosts.erase(std::remove_if(want.hosts.begin(), want.hosts.end(), [&](const Clip::Host& h) { return !ell[(size_t)h.at / 5]; }), want.hosts.end());
     const int blocks = (int)(want.cells() - std::count(want.types.begin(), want.types.end(), 0));
-    std::snprintf(d, sizeof d, "Copied %d blocks, without 1 sign and 1 command", blocks);
+    std::erase_if(want.signs, [&](const auto& s) { return !ell[(size_t)s.at / 5]; });
+    std::erase_if(want.cmds, [&](const auto& c) { return !ell[(size_t)c.at / 5]; });
+    std::snprintf(d, sizeof d, "Copied %d blocks, 1 sign and 1 command", blocks);
     bool ok = hud->sb->current() && *hud->sb->current() == d && want.hosts.size() == 2 && piece.hosts.size() == 4;
     check(ok && clipboard().columns == ell && same(clipboard(), want) && same(grab(a), before), "Copy of an L takes and counts nothing of its notch", show());
     act(DONE);
@@ -1946,8 +2145,9 @@ void section_shapes() {
                     }
         std::sort(expect.hosts.begin(), expect.hosts.end(), [](const Clip::Host& i, const Clip::Host& j) { return i.at < j.at; });
         if (!same(grab(a), expect)) bad += (east ? "east: " : "up: ") + diff(grab(a), expect) + "; ";
+        if (t->signCount() != (east ? 4 : 3) || t->cmdCount() != (east ? 4 : 3)) bad += strf("%d signs, %d commands; ", (int)t->signCount(), (int)t->cmdCount());
         act(UNDO);
-        if (!same(grab(a), start)) bad += "undo; ";
+        if (!same(grab(a), start) || t->encode() != records) bad += "undo; ";
         act(STACK);
         if (east) { onBar(GAP_LESS); onBar(IN); }
         act(DONE);
@@ -2453,6 +2653,11 @@ bool section_reopen(const char* name) {
     Region::tidy(k);
     const bool ok = RegionUndo::edit(b.x, b.z, b.y, k, Region::EXACT, nullptr, nullptr, &why) && back() == RegionUndo::DONE && back(true) == RegionUndo::DONE;
     const bool held = RegionUndo::can(false) && RegionUndo::bytes();
+    Clip hung = block(TYPE_STEEL);
+    hang(hung, 0, 0, 0, 3, 2, "saved with the copy");
+    command(hung, 0, 0, 0, "say saved");
+    put({b.x + 25, b.z, b.y, 1, 1, 1}, hung);
+    const std::vector<uint8_t> records = trailer()->rebuild();
     const Look was = look();
     const Clip saved = grab(a);
     tick(2);
@@ -2472,6 +2677,7 @@ bool section_reopen(const char* name) {
     std::snprintf(d, sizeof d, "%s%s; light %s / %s", err.c_str(), diff(got, saved).c_str(), was.light.c_str(), now.light.c_str());
     check(ok && same(got, saved) && saved.hosts.size() == k.hosts.size() && was.light == now.light && at(b.x + 21, b.z + 20, b.y + 5) == BlockRegistry::idOf(kModA),
           "saved and reopened, the blocks, their cells and the light are the same", d);
+    check(trailer()->encode() == records && same(grab({b.x + 25, b.z, b.y, 1, 1, 1}, 0), hung), "and so are a pasted sign and command block", trailer()->describe().c_str());
     return true;
 }
 void time_write() {   // no assertion: the number a cap on the size rests on
@@ -2526,10 +2732,11 @@ void time_write() {   // no assertion: the number a cap on the size rests on
 
 int run_region_selftest() {
     g_selftestTag = "eden-region";
-    if (!mutation_known("eden-region", "--region-mutate", g_opt.regionMutate, {"norelight", "clobber", "prefabaxes", "wholebox"})) return 2;
+    if (!mutation_known("eden-region", "--region-mutate", g_opt.regionMutate, {"norelight", "clobber", "prefabaxes", "wholebox", "keepsigns"})) return 2;
     Prefab::testAxes = g_opt.regionMutate == "prefabaxes";
     Region::testWholeBox = g_opt.regionMutate == "wholebox";
     RegionUndo::testClobber = g_opt.regionMutate == "clobber";
+    RegionUndo::testKeepNew = g_opt.regionMutate == "keepsigns";
     if (g_opt.regionMutate == "norelight") g_light_test_mutation = 6;
     section_clips();
     section_ghost();
@@ -2563,6 +2770,7 @@ int run_region_selftest() {
         section_halves();
         section_cells();
         section_trailer();
+        section_records();
         section_small();
         section_mods(&carried);
         section_undo();

@@ -1,6 +1,7 @@
 # Beta 0.11
 
 ## New
+- **Credits:** *About* now credits Kenney, the fonts, Lua and the other work Emod uses.
 - **Multiplayer, names at any distance:** you now see where other players are from far away, smaller and with the distance in blocks. *Settings > Interface > Player names* limits them to nearby players or turns them off. More than 16 players can have a name shown.
 - **Multiplayer, kinds of message:** on a server that says what each line is, the bot, whispers, answers to your commands and staff alerts each have their own colour and mark, so you can tell them apart. Other servers look as before.
 - **Multiplayer, chat sound:** a short blip when another player says something. Turn it off in *Settings > Audio > Chat sound*.
@@ -12,6 +13,7 @@
 - **Building tools (experiment):** the button under the gear is now a red flag.
 - **Building tools (experiment), polygons:** select any outline, not only a box. Press *Polygon* (P on a keyboard), tap up to 32 blocks round the area, then tap the first one again or press *Close*. *Out* raises it, and every tool, prefabs too, keeps to the shape.
 - **Building tools (experiment), fill styles:** *Fill* now lets you choose *Solid*, *Hollow* (a closed shell), *Walls* or *Ground* (the top block of each column, for roads and lawns over hills), and *Only empty* leaves what is already there. Pick the style, then press the big *Fill* button.
+- **Building tools (experiment), signs and command blocks:** they now come along when you copy, cut, stack or save a prefab, turn with the building, and go again with *Undo*. Prefabs from VuencEdit bring theirs too.
 - **Building tools (experiment), block and colour:** a new button under the flag changes the block and colour the tools use, without leaving Select mode, and a middle click takes the block you look at. Your hotbar and the block in your hand stay as they were.
 - **Building tools (experiment):** the paste switch *With air* is now called *Skip air*, as in VuencEdit: lit, the world's blocks stay where the copy is empty.
 - **Building tools (experiment):** copying, turning and flipping a large box stalls the game much less.
@@ -19,6 +21,7 @@
 - **Smaller download:** about 160 old pictures and sounds the game no longer used are gone from the app.
 
 ## Fixes
+- **Menu sounds:** buttons click in every menu, not just the pause menu, and on/off switches have their own sound again.
 - **Small blocks, aiming (experiment):** a full-size block now goes against the side of the small block you aim at: on top of a slab when you aim at its top, even at a shallow angle.
 - **Small blocks, editing (experiment):** painting at half size over quarter blocks no longer fills the gaps or changes their block types; a block with a sign or command block can't be cut into small blocks; and painting small blocks at full size now reaches mods.
 - **Small blocks, walking (experiment):** you can climb small stairs and slabs while touching a wall, half steps no longer stop you for a moment, and a half slab now leads up onto a full block with *Auto-jump* off too.
@@ -43,36 +46,31 @@
 
 # Beta 0.10
 
-## New
-- **Building tools (experiment):** pick two corners, stretch or move the box, then copy, cut, clear, fill or repaint everything in it, replace one block with another, or stack copies of it in a row with a gap of your choosing, all with undo and redo. A copy shows a preview where you look: tap to lock it, nudge, rotate or flip it, then place it as often as you like, in other worlds too. Save a box as a prefab to keep it: *Prefabs* lists them with a picture, and opens `.epfab` files from VuencEdit. Turn on *Building tools* in Settings > Experiments, then use the cube under the gear, key G, or the controller's tool wheel. Single-player only for now.
-- **Map (experiment):** see your whole world from above, drag and zoom it, and tap a spot to teleport there. Turn on Building tools in Settings > Experiments, then press M or choose Map in the pause menu. Single-player only.
-- **Saved places (experiment):** on the map, choose *Places* to save where you stand under a name, or tap a spot and save that. Going back puts you on the exact spot with the same view. Places are kept in the world's file, so they come along when you copy it to another device.
-- **Save a plain copy:** *Properties > Save plain copy* makes a second world, "<name> (plain)", with mod blocks and small blocks left out (they become empty space), for other Eden tools such as VuencEdit that can't read them. The original world isn't changed.
+## Experimental building tools
+- **VuencEdit style building tools (experimental):** select, copy, paste, replace, and more. Support for saving and loading *prefabs* using `.epfab` files from VuencEdit.
+- **Map (experiment):** see your whole world from above, drag and zoom it, and tap a spot to teleport there. 
+- **Saved places** on the map.
 
 ## Command blocks
-- **Scripts now act as they do in Eden:** a world shared either way keeps its machines working. Old Emod scripts may need a look at these:
-  - **Time:** `time` counts from dawn, so 0.25 is noon, 0.5 dusk and 0.75 midnight (it was 0.5 for noon). `night` is now the middle of the night, not sunset. The console's `time` changed too; the *Time of day* setting and mods did not.
+- **Command script parity with latest official Eden betas:** 
+  - **Time:** `time` counts from dawn, so 0.25 is noon, 0.5 dusk and 0.75 midnight (it was 0.5 for noon). 
   - **Overlapping runs:** pressing or triggering a block that is still running starts it again beside the first run, up to 32 at once.
   - **`run`** starts the other block when your script next waits or ends, not in the middle of it.
   - **`if A; if B; ...`** no longer means "A and B": each `if` or `unless` guards only the one statement after it.
-  - **`sound`** uses Eden's numbers. 0 to 52 are unchanged and 86 is thunder; Eden sounds Emod doesn't have are silent.
+  - **`sound`** uses Eden's numbers. 0 to 52 are unchanged and 86 is thunder; Eden sounds Emod doesn't have are currently silent.
   - **Triggers:** `@near` and `@timer` work without a number (3 blocks, 5 seconds). A timer fires at most twice a second, and `@near` reaches up to 64 blocks.
-- **Numbers and variables in scripts:** start a value with `$` to work it out: `set 0 $n 0 glass`, `say you have $gold cubes`, `$rand(1,6)`. `let score score + 10` sets a variable that every command block in the world can read. Scripts can also read your position, health, the time, the weather and any nearby block. In `say`, a word starting with `$` is now worked out too, so `$5` shows as 5.
+- **Numbers and variables in scripts:** start a value with `$` to work it out: `set 0 $n 0 glass`, `say you have $gold cubes`, `$rand(1,6)`. `let score score + 10` sets a variable that every command block in the world can read. Scripts can read position, health, time, weather and any nearby block. 
 - **Blocks and loops in scripts:** `if gold>=5; say Rich!; else; say Poor; end` runs several statements on one condition, `repeat 10; ...; end` runs them ten times, and `while n<5; ...; end` keeps going as long as it holds. `stop` ends a script early.
-- **Runaway scripts can't freeze the game:** a script that never waits is spread over many frames, and one that runs far too long, changes more than 20,000 blocks, or sets off more than 20 explosions, 50 fires or 10 creatures in one run is stopped with a message. A very big machine that did all that in one run needs splitting up.
+- **Runaway scripts can't freeze the game:** a script that never waits is spread over many frames, and one that runs far too long is stopped with a message. 
 - **More block names:** Eden's own names such as `voidstone`, `skypillar`, `jungle`, `futuretech` and `log` work in scripts and the console.
-- **New words:** `clone` copies a box of blocks somewhere else, `weather` holds rain, storms, snow or mist until `weather auto`, `lightning` strikes with thunder, and `press` is another way to say `run`. Weather and lightning need *Settings > Gameplay > Weather* on. Mods get `eden.clone` and `eden.lightning`.
+
+## Improvements
+- **Ability to save a world as a plain copy** without Emod features (e.g. small blocks).
+- **More readable labels** e.g. hotbar items.
 
 ## Fixes
-- **Lamp light matches Eden:** in worlds with *New Dawn* lamp light, a lamp now reaches 15 blocks, the same as in the current Eden, instead of 16. Colours already matched.
-- **Readable text over the world:** the hotbar's item name and arrows, the controller hints and the fly button's *OFF* are white now, not black on black.
-- **Reset all:** `reset all yes` now gives your device its own defaults, not the desktop ones, and so does resetting a single setting from the console.
-- **iPhone and iPad settings:** a 60 fps cap saved by an old version stays 60, and a first launch on an older device shows the Default graphics preset.
-- **Key names:** the Backslash key is shown with one backslash.
-- **Fewer stutters:** the first thunderclap or firework fuse no longer makes older iPads skip a frame.
-- **Safer warps:** Warp Home and respawning no longer drop you into an empty world, losing signs and golden cubes, when the world's file can't be opened at that moment. They are a little faster in big worlds too.
-- **Lots of signs:** Eden only keeps 2,048 signs in a shared world. Uploads and NewFormat256z exports now include the 2,048 nearest your home instead of letting Eden pick or lose them, and tell you before you send. Your own world keeps every sign.
-- **Safer exports and uploads:** some 256-tall worlds, such as ones made in a world editor, could show garbage creatures in the original Eden and lose blocks when saved there. Exported and uploaded worlds now always carry the creature data Eden expects.
+- **New Dawn lamp mode better matches official Eden**
+- **Reset all:** now gives your device its own defaults, not the desktop ones.
 
 # Beta 0.9
 

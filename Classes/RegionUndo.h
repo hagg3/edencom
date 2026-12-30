@@ -40,6 +40,7 @@ size_t limit();      // 2 MB on Air 2-class devices, 8 MB elsewhere
 
 extern size_t testLimit;    // --region-selftest: a limit of its own (0 = none)
 extern bool testClobber;    // --region-mutate=clobber: step() writes over what was changed since
+extern bool testKeepNew;    // --region-mutate=keepsigns: step() leaves the signs and command blocks the last write put there
 
 }  // namespace RegionUndo
 

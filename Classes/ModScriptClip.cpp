@@ -33,7 +33,8 @@ struct ClipUD {
 };
 
 size_t bytesOf(const Region::Clip& k) {
-    return 2 * k.cells() + k.columns.size() + k.hosts.size() * sizeof k.hosts[0] + k.names.size() * 128;
+    return 2 * k.cells() + k.columns.size() + k.hosts.size() * sizeof k.hosts[0] + k.names.size() * 128 + k.signs.size() * sizeof k.signs[0] +
+           k.cmds.size() * sizeof k.cmds[0];
 }
 int no(lua_State* L, const std::string& why) {
     lua_pushboolean(L, 0);
@@ -60,7 +61,7 @@ void drop(lua_State* L, ClipUD* u) {
 }
 // The clip just filled, on top of the stack, or why not.
 int give(lua_State* L, ClipUD* u, bool ok, const std::string& why) {
-    if (ok) u->k.hosts.shrink_to_fit();
+    if (ok) { u->k.hosts.shrink_to_fit(); u->k.signs.shrink_to_fit(); u->k.cmds.shrink_to_fit(); }
     if (ok && charge(L, u, bytesOf(u->k))) return 1;
     drop(L, u);
     return no(L, ok ? kNoRoom : why);
@@ -149,6 +150,7 @@ int clipSet(lua_State* L) {
         const auto h = std::lower_bound(k.hosts.begin(), k.hosts.end(), at, [](const Region::Clip::Host& a, int i) { return a.at < i; });
         if (h != k.hosts.end() && h->at == at) k.hosts.erase(h);
     }
+    if (t != TYPE_STEEL) std::erase_if(k.cmds, [at](const auto& c) { return c.at == at; });   // a command block is steel
     k.types[at] = (uint8_t)t;
     k.paints[at] = (uint8_t)colour;
     u->edited = true;

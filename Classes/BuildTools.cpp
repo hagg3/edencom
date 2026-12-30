@@ -59,8 +59,20 @@ void click() { Resources::getResources->playSound(S_MENU_BUTTON_PRESS); }
 
 std::string blocks(int n) { return n == 1 ? "1 block" : strf("%d blocks", n); }
 
+std::string cantTake(const Region::Result& r) {
+    const std::string left = recordsText(r.leftSigns, r.leftCmds);
+    return left.empty() ? left : ". This world can't take " + left;
+}
+
 template <int N> Bar barOf(const int (&a)[N]) { return Bar{a, N}; }
 }  // namespace
+
+std::string recordsText(int signs, int cmds) {
+    std::string s;
+    if (signs) s = strf("%d sign%s", signs, signs == 1 ? "" : "s");
+    if (cmds) s += strf("%s%d command%s", signs ? " and " : "", cmds, cmds == 1 ? "" : "s");
+    return s;
+}
 
 const State& state() { return g; }
 Hud* hud() { return World::getWorld ? World::getWorld->hud : NULL; }
@@ -392,9 +404,8 @@ void stack() {
     if (!Region::fits(to, &why) || !readSource()) { if (!why.empty()) say(why); return; }
     Region::repeat(g_source, g.axis, g.copies, g.gap, &k, &mask);
     if (!RegionUndo::edit(to.x, to.z, to.y, k, g.air ? 0 : Region::SKIP_AIR, mask.data(), &r, &why)) { say(why); return; }
-    std::string did = r.cells ? "Stacked " + std::string(g.copies == 1 ? "1 copy" : strf("%d copies", g.copies)) : "It is all there already";
-    if (k.signs || k.cmds) did += ", without signs and commands";
-    say(did);
+    std::string did = r.any() ? "Stacked " + std::string(g.copies == 1 ? "1 copy" : strf("%d copies", g.copies)) : "It is all there already";
+    say(did + cantTake(r));
     endStep();
 }
 
@@ -486,13 +497,12 @@ void copy(bool cut) {
     const int n = (int)(k.cells() - std::count(k.types.begin(), k.types.end(), TYPE_NONE));
     if (!n) { say(cut ? "Nothing to cut there" : "Nothing to copy there"); return; }
     if (cut && !empty(NULL)) return;
-    std::string left;   // signs and command blocks stay behind
-    if (k.signs) left = strf("%d sign%s", k.signs, k.signs == 1 ? "" : "s");
-    if (k.cmds) left += strf("%s%d command%s", k.signs ? " and " : "", k.cmds, k.cmds == 1 ? "" : "s");
-    if (!left.empty()) left = ", without " + left + (cut ? ". Undo brings them back" : "");
+    std::string with = recordsText((int)k.signs.size(), (int)k.cmds.size());
+    if (!with.empty()) with = (k.signs.empty() || k.cmds.empty() ? " and " : ", ") + with;
+    if (!World::getWorld->fm->trailer()->parsed()) with = ". This world's signs can't be read";
     g_clip = std::move(k);
     startPaste();
-    say((cut ? "Cut " : "Copied ") + blocks(n) + left);
+    say((cut ? "Cut " : "Copied ") + blocks(n) + with);
 }
 
 void place() {
@@ -500,9 +510,9 @@ void place() {
     Region::Result r;
     if (!g_clip.hosts.empty() && !hud()->confirmSmallBlocks()) return;   // the only edit that can bring small blocks into a world
     if (!RegionUndo::edit(g.paste.x, g.paste.z, g.paste.y, g_clip, g.air ? 0 : Region::SKIP_AIR, NULL, &r, &why)) { say(why); return; }
-    std::string did = r.cells ? "Placed" : "It is all there already";
+    std::string did = r.any() ? "Placed" : "It is all there already";
     if (r.standIns) did += ". Replaced " + blocks(r.standIns) + " this world doesn't have";
-    say(did);
+    say(did + cantTake(r));
     if (g.again) g.locked = false;
     else endStep();
 }

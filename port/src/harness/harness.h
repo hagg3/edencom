@@ -110,6 +110,7 @@ int   eden_native_gl_present_guard_fires(void);
 int   eden_get_render_scale_pct(void);
 int   eden_sharp_ui_wanted(void);   // PW.4b (Settings.cpp)
 int   eden_power_exp(int bit);   // power.cpp (FT.15a): is this --power-exp switch on
+void  eden_native_gl_set_stream(int sub, int ringKB);   // --stream=map|sub, --stream-ring=KB
 void  eden_native_gl_set_diag_clear(int on);   // --diag-clear (FT.16a): magenta window clear in play
 SDL_Window* eden_native_gl_window(void);
 #define EDEN_PEXP_MENU30     16

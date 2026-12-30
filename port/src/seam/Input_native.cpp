@@ -1535,7 +1535,12 @@ void eden_native_input_handle_event(const SDL_Event& e) {
                 float x0 = 0.0f, x1 = 0.0f, yy = 0.0f;
                 window_to_point(0.0f, 0.0f, &x0, &yy);
                 window_to_point((float)ww, 0.0f, &x1, &yy);
-                if (x1 > x0) eden_look_trace_set_win_per_pt((float)ww / (x1 - x0));
+                float density = 1.0f;
+#if defined(EDEN_PLATFORM_ANDROID)
+                if (g_window) density = SDL_GetWindowDisplayScale(g_window);   // window units are pixels
+                if (!(density > 0.0f)) density = 1.0f;
+#endif
+                if (x1 > x0) eden_look_trace_set_win_per_pt((float)ww / density / (x1 - x0));
             }
             eden_input_pointer_event(phase, slot, x, y);
             // AFTER the event, not before: the core needs the slot to still resolve while it is

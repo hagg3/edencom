@@ -403,6 +403,7 @@ bool World::update(float etime){
     realtime=etime;
     
 	Resources::getResources->update(etime);
+	GLW::Focus::clickSounds();   // before anything below consumes a touch
 	// MP.3b: a session's socket pump, REGION pacer and join drain run every frame in every mode --
 	// the server keeps talking under a modal, a menu or a load (engine plan §5).
 	MpWorld::tick();

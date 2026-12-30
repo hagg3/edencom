@@ -65,7 +65,7 @@ struct MenuKit {
     // I.7: the home screen. `settings` and `getWorlds` above moved there (the Settings button and
     // the Get Worlds button); the list's titlebar has `back` in Settings' old place.
     GLW::Button     back, myWorlds, multiplayer;
-    static const int ABOUT_PARAS=6;
+    static const int ABOUT_PARAS=8;
     GLW::Button     about, aboutBack, modsBtn, quitBtn;   // quitBtn: UX.5, desktop only   // modsBtn: K.3-5, beside About
     GLW::Label      aboutTitle;
     GLW::RowList    aboutText;
@@ -748,7 +748,9 @@ static const char* const kAboutText[MenuKit::ABOUT_PARAS]={
     "Community Edition is built on Eden: World Builder, (c) Ari Ronen / Kingly Games, whose source code was released under the GNU General Public License v3 (GPLv3). Community Edition is a fork of that code and, as a whole, is distributed under the GPLv3. You may use, study, share and modify it under that licence, and you are entitled to its source code: github.com/hagg3/Edencom. It comes with NO WARRANTY. Full text: gnu.org/licenses/gpl-3.0 (the COPYING file).",
     "Music: \"Ether Vox\" by Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 4.0 (creativecommons.org/licenses/by/4.0).",
     "Additional art by maysunbo.",
-    "Third-party code: zstd (BSD 3-Clause), SDL3 (zlib), stb_image / stb_truetype (public domain / MIT), Mesa GLU (SGI Free Software License B), Lucide icons (ISC).",
+    "Controller button pictures: \"Input Prompts Pixel 16x\" by Kenney (kenney.nl), CC0. Rain sound: \"Rain (loopable)\" by Ylmir (opengameart.org), CC0.",
+    "Fonts: Rubik (The Rubik Project Authors) and Jersey 10 (The Soft Type Project Authors), SIL Open Font License 1.1. Icons: Lucide (ISC; portions from Feather, MIT).",
+    "Third-party code: Lua (MIT, Lua.org, PUC-Rio), zstd (BSD 3-Clause, Meta Platforms), SDL3 (zlib), stb_image / stb_truetype (public domain / MIT, Sean Barrett), dr_mp3 / dr_wav (public domain, David Reid), Mesa GLU (SGI Free Software License B).",
     "Full notices: the NOTICE file in the source repository.",
 };
 
