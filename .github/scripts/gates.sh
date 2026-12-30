@@ -540,8 +540,9 @@ gate "android console"        android $B --console-selftest --console-corpus=$AD
 gate "android mp replay"      android android_known 'leg 12b: hostile chat' $B --mp-replay=$ADOCS/mp-replay-1.lines
 gate "android smoke"          android $B --smoke --frames=90 --world=andsmoke
 gate "android es3"            android android_es3
-# Known until AND.6 hides the system bars: their insets leave the paint frame below the safe area.
-gate "android touch"          android android_known 'safe rect.*1 outside: paintframe' env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
+# Known until AND.6 hides the system bars, whose insets shrink the safe area. One pattern per CI image (API 30, 36),
+# pinned to the rect and the count, so a new box outside it still fails.
+gate "android touch"          android android_known 'safe rect 0,0 636x295 in 676x320; 1 outside: paintframe|safe rect 25,26 626x274 in 676x320; 8 outside: block' env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
 gate "android background"     android $B --background-selftest --world=andbg
 
 flush

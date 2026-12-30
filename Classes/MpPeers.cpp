@@ -126,6 +126,7 @@ void peerLeft(const char* name) {
 void peersClear() {
     for (int i = 0; i < MAX_PEERS; ++i) if (g_peers[i].used) freePeer(i);
     g_sentOnce = false;
+    g_lastSendMs = 0;   // the next session's first send must not wait on this one's clock
 }
 
 void peersUpdate(float etime) {
