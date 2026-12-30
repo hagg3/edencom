@@ -56,6 +56,13 @@ public class EmodActivity extends SDLActivity {
         super.main();
     }
 
+    /**
+     * The manifest alone sets the orientation. SDL would take it from the window's shape when the window is made, and
+     * lock the app in portrait if the screen had not turned yet.
+     */
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {}
+
     /** The engine's globals can't be started twice. SDL leaves the finished process alive and kills it on the next launch. */
     @Override
     protected void onDestroy() {

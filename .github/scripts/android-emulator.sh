@@ -72,6 +72,12 @@ wait_for 120 'context live'
 sleep 20
 adb shell pidof "$PKG" > /dev/null || fail "the app did not stay up"
 adb exec-out screencap -p > "$OUT/first-launch.png"
+python3 - "$OUT/first-launch.png" <<'PY' || fail "the first launch is not in landscape"
+import struct, sys
+w, h = struct.unpack(">II", open(sys.argv[1], "rb").read(24)[16:])
+print(f"screen {w}x{h}")
+sys.exit(w <= h)
+PY
 app cat "$LOG" | tr -d '\r' > "$OUT/first-launch.log"
 grep 'context live' "$OUT/first-launch.log" | grep 'OpenGL ES 3' || fail "not an OpenGL ES 3 context"
 adb logcat -d -s emod | tee "$OUT/bundle.txt"
@@ -88,7 +94,8 @@ grep -q 'bundle: current' "$OUT/bundle.txt" || fail "an intact bundle was unpack
 
 app mkdir -p "$DOCS/shots"
 run shot 1200 "--shot=/data/user/0/$PKG/$DOCS/shots/shot"
-adb exec-out run-as "$PKG" tar -C "$DOCS" -cf - shots | tar -xf - -C "$OUT"
+# Three of the tour's 120 screens: each is a 7 MB bitmap.
+adb exec-out run-as "$PKG" tar -C "$DOCS" -cf - shots/shot-home.bmp shots/shot-menu-world.bmp shots/shot-hud.bmp | tar -xf - -C "$OUT"
 test -s "$OUT/shots/shot-home.bmp" || fail "--shot wrote no home screen"
 adb logcat -d > "$OUT/logcat.txt"
 echo "ALL PASS"

@@ -31,13 +31,16 @@ emulator can't show this fault, because `char` is signed there anyway.
     activity, so a release build ignores it. `adb shell "am start -n <package>/io.github.hagg3.emod.EmodActivity --es args '--headless --stage1'"`.
 - **`SDLActivity` leaves the process alive after `main()` returns**, and kills it when the app is next opened. The engine can't
   start twice in one process, so `EmodActivity.onDestroy` ends it.
+- **The manifest alone sets the orientation** (landscape, either way up). `EmodActivity` drops SDL's own request, which copies the
+  window's shape at creation and so locked the app in portrait when it started before the screen had turned.
 - Worlds, prefs, `Packs/` and `Documents/emod-last-run.log` are in internal storage. The log ends with `[eden] exit rc=N`, since
   `am start` returns no exit code. In a debug build, `adb shell run-as <package> cat files/Documents/emod-last-run.log` reads it.
 - Package `io.github.hagg3.emod`; a debug build adds `.debug`, so both can be installed. `debug.keystore` is committed so that
   each debug build updates the last one and keeps its worlds. `versionCode` comes from `VERSION.txt`: 0.11 is 1100.
 - Android's backup is off: it has a size cap that worlds exceed.
 - `.github/scripts/android-emulator.sh` installs the APK on an emulator and checks the first launch, the repair of an emptied asset,
-  the two `--stage1` checksums and `--shot`.
+  the two `--stage1` checksums and `--shot`. A new emulator applies its overlays some seconds after boot, which makes Android
+  restart every activity and so ends the app: the script waits for that first.
 
 ## Which macro
 | Macro | Meaning |
