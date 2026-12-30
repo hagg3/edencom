@@ -6,7 +6,8 @@
 #   gates.sh --list <job>   print what <job> would run, in order (diff it in a PR)
 #   gates.sh --jobs         the job names
 #
-# Jobs: linux windows macos sanitize tsan.   Environment:
+# Jobs: linux windows macos sanitize tsan android.   `android` drives the debug APK installed on a running emulator
+# (android-emulator.sh installs it and copies the fixtures in first); its rows are their own section.   Environment:
 #   B           the binary (default ./build/eden_native[.exe])
 #   PY          python (default python3; windows: python)
 #   GATE_JOBS   how many `pgate`/`pmutant` rows run at once (default 1 = serial; CI sets 3)
@@ -38,18 +39,22 @@ SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 
 JOB=""; LIST=0; QUEUED=""
 case "${1:-}" in
-  --jobs)   echo "linux windows macos sanitize tsan"; exit 0 ;;
+  --jobs)   echo "linux windows macos sanitize tsan android"; exit 0 ;;
   --list)   LIST=1; JOB="${2:-}" ;;
   --run-queued) QUEUED="$2"; JOB="${3:-}" ;;
   -*)       echo "usage: gates.sh [--list] <job> | --jobs" >&2; exit 2 ;;
   *)        JOB="${1:-}" ;;
 esac
 case "$JOB" in
-  linux|windows|macos|sanitize|tsan) ;;
+  linux|windows|macos|sanitize|tsan|android) ;;
   *) echo "gates.sh: job must be one of: $(bash "$SELF" --jobs)" >&2; exit 2 ;;
 esac
 case "$JOB" in windows) : "${PY:=python}" ;; *) : "${PY:=python3}" ;; esac
-case "$JOB" in windows) : "${B:=./build/eden_native.exe}" ;; *) : "${B:=./build/eden_native}" ;; esac
+case "$JOB" in
+  windows) : "${B:=./build/eden_native.exe}" ;;
+  android) : "${B:=$HERE/android-run.sh}" ;;
+  *)       : "${B:=./build/eden_native}" ;;
+esac
 : "${GATE_JOBS:=1}"
 : "${GATE_RETRY:=1}"
 export B PY JOB GATE_JOBS
@@ -135,6 +140,40 @@ move_dump() {
 # --save-fail-selftest must also print the player-invisible half.
 save_fail_line() {
   grep -q '^emod: save failed: ' gate-save-fail-selftest.log || { echo "::error::--save-fail-selftest printed no 'emod: save failed:' line"; return 1; }
+}
+
+# Android: the app's own Documents, where android-emulator.sh puts the fixtures and the world Linux wrote.
+: "${ADOCS:=/data/user/0/io.github.hagg3.emod.debug/files/Documents}"
+# The app loads that world and must report the geometry Linux itself gets from it (ANDROID_WORLD_GEOM: a file).
+# The checksum alone can't tell: a new world has it too, and --stage1 makes one when it finds none. So this runs
+# before any other world exists, and afterwards the loose file must have moved into the only world folder.
+: "${APP_LS:=adb shell run-as io.github.hagg3.emod.debug ls}"
+android_crossload() {
+  local want got rc=0
+  "$B" --headless --stage1 --world=ci > gate-docs/android-crossload.out 2>&1 || rc=$?
+  cat gate-docs/android-crossload.out
+  [ "$rc" = 0 ] || return "$rc"
+  want=$(cat "${ANDROID_WORLD_GEOM:?}")
+  got=$(sed -n 's/.*"geom":"\([0-9a-f]*\)".*/\1/p' gate-docs/android-crossload.out | head -1)
+  echo "linux wrote it as $want; android read it as $got"
+  [ -n "$got" ] && [ "$want" = "$got" ] || { echo "crossload FAIL: android read Linux's world as '$got', linux reads it as '$want'"; return 1; }
+  local loose worlds
+  loose=$($APP_LS "$ADOCS" < /dev/null | grep -c 'world-linux')
+  worlds=$($APP_LS "$ADOCS/Worlds" < /dev/null | grep -c .)
+  [ "$loose" = 0 ] && [ "$worlds" = 1 ] || { echo "crossload FAIL: Linux's world was not the one loaded ($worlds world folder(s), $loose loose file(s))"; return 1; }
+}
+# Rows whose verdict is a line in an earlier row's log as well as its exit code.
+android_p1() {
+  local n
+  n=$(grep -c 'eden-p1. tick' gate-android-p1.log)
+  [ "$n" -ge 3 ] || { echo "::error::$n engine ticks, not 3"; return 1; }
+}
+android_es3() {   # the emulator must really give ES 3.0, or the smoke row proves nothing about the shaders
+  grep -E 'eden-smoke. (GL_VERSION|GL_RENDERER|world frame|centre)' gate-android-smoke.log
+  grep -q 'eden-smoke. GL_VERSION  OpenGL ES 3' gate-android-smoke.log || { echo "::error::not an OpenGL ES 3 context"; return 1; }
+}
+android_packs_ran() {   # the mode skips itself, and exits 0, when its fixture is missing
+  grep -q 'eden-packs. ALL PASS' gate-android-packs.log || { echo "::error::--packs-selftest did not run"; return 1; }
 }
 
 if [ -n "$QUEUED" ]; then   # a queued row, run by xargs below: output to <file>.out, status to <file>.rc
@@ -466,6 +505,31 @@ gate "tsan net selftest"  tsan    $B --net-selftest
 gate "tsan mp selftest"   tsan    $B --mp-selftest
 # The real join, load and leave with both threads, then a hostile server (MPR.5). The whole --mp-replay takes 11 min here.
 gate "tsan mp join"       tsan    $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --docs=@DOCS@
+
+# ---- Android, on the emulator: what the iOS simulator leg of native.yml runs, plus the cross-load -----
+# Serial (one app at a time). No --docs: the app's log stays in its own Documents, and each world has its own name.
+gate "android crossload"      android android_crossload
+gate "android p1"             android $B --p1-gate
+gate "android p1 ticks"       android android_p1
+gate "android stage1 64z"     android $B --headless --stage1 --shadows=off --world=and64
+gate "android stage1 256z"    android env ANDROID_LIMIT=900 $B --headless --stage1 --shadows=off --height=256 --world=and256
+gate "android stage1 sums"    android $PY ../.github/scripts/check-stage1.py gate-android-stage1-64z.log gate-android-stage1-256z.log
+gate "android stage1 shadows" android $B --headless --stage1 --shadows=classic --world=and64s
+gate "android shadows sum"    android $PY ../.github/scripts/check-stage1.py --shadows gate-android-stage1-shadows.log
+gate "android content dump"   android $B --content-dump
+gate "android content check"  android $PY ../.github/scripts/check-content-dump.py gate-android-content-dump.log
+gate "android json"           android $B --json-selftest
+gate "android pack"           android $B --pack-selftest=$ADOCS/content-packs
+gate "android packs"          android $B --packs-selftest
+gate "android packs ran"      android android_packs_ran
+gate "android lua"            android $B --lua-selftest
+gate "android classic"        android $B --classic-selftest --classic-fixture=$ADOCS/classic-fixture.bin.gz
+gate "android console"        android $B --console-selftest --console-corpus=$ADOCS/cmds-corpus.txt --console-reference=$ADOCS/console-reference.md
+gate "android mp replay"      android $B --mp-replay=$ADOCS/mp-replay-1.lines
+gate "android smoke"          android $B --smoke --frames=90 --world=andsmoke
+gate "android es3"            android android_es3
+gate "android touch"          android env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
+gate "android background"     android $B --background-selftest --world=andbg --background-mutate=audio
 
 flush
 if [ "$LIST" = 1 ]; then exit 0; fi

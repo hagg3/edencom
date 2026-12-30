@@ -38,8 +38,10 @@ emulator can't show this fault, because `char` is signed there anyway.
 - Package `io.github.hagg3.emod`; a debug build adds `.debug`, so both can be installed. `debug.keystore` is committed so that
   each debug build updates the last one and keeps its worlds. `versionCode` comes from `VERSION.txt`: 0.11 is 1100.
 - Android's backup is off: it has a size cap that worlds exceed.
-- `.github/scripts/android-emulator.sh` installs the APK on an emulator and checks the first launch, the repair of an emptied asset,
-  the two `--stage1` checksums and `--shot`. A new emulator applies its overlays some seconds after boot, which makes Android
+- `.github/scripts/android-emulator.sh` installs the APK on an emulator (CI: API 30 and 36, x86_64), checks the first launch, runs
+  `gates.sh android`, then checks the repair of an emptied asset and `--shot`. The gates are the iOS simulator's set plus loading a
+  world Linux wrote (the same geometry checksum, and no second world made). Each runs through `android-run.sh`, which takes the engine's options and returns
+  its log and exit code, and also works against a phone on `adb`. A new emulator applies its overlays some seconds after boot, which makes Android
   restart every activity and so ends the app: the script waits for that first.
 
 ## Which macro

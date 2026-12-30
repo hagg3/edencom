@@ -110,7 +110,78 @@ jobs:
           path: native/stage
           if-no-files-found: error
 
-  apk:                           # package both ABIs, then run the app on an emulator
+  linux:                         # a world Linux wrote, for the app to load (the save interchange gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SDL_VIDEO_DRIVER: dummy
+      SDL_AUDIO_DRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies     # native.yml's linux job's list, and its SDL cache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld ninja-build cmake gdb zlib1g-dev libcurl4-openssl-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev \
+            libasound2-dev libpulse-dev libudev-dev
+
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl3-prefix
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu-latest
+
+      - name: Build SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone --depth 1 --branch "release-${SDL_VERSION}" https://github.com/libsdl-org/SDL.git /tmp/SDL
+          cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/sdl3-prefix" \
+            -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF
+          cmake --build /tmp/SDL/build --parallel
+          cmake --install /tmp/SDL/build
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-linux
+
+      - name: Build
+        working-directory: native
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -e
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDEN_DIAGNOSTICS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_PREFIX_PATH="$HOME/sdl3-prefix"
+          cmake --build build --parallel
+
+      - name: Write a world and record the geometry it loads as
+        working-directory: native
+        run: |
+          set -e
+          . ../.github/scripts/run-gate.sh
+          export LD_LIBRARY_PATH="$HOME/sdl3-prefix/lib"
+          mkdir -p publish docs
+          run_gate "write" ./build/eden_native --headless --save-roundtrip --world=ci --docs="$PWD/docs"
+          cp "$(ls -S docs/Worlds/*/*.emod | head -1)" publish/world-linux.emod   # world files have random names
+          run_gate "load" ./build/eden_native --headless --stage1 --world=ci --docs="$PWD/docs"
+          sed -n 's/.*"geom":"\([0-9a-f]*\)".*/\1/p' gate-load.log | head -1 > publish/world-linux.geom
+          test -s publish/world-linux.geom
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-linux
+          retention-days: 1
+          path: native/publish/world-linux.*
+          if-no-files-found: error
+
+  apk:                           # package both ABIs
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -165,27 +236,45 @@ jobs:
           path: ${{ env.APK }}
           if-no-files-found: error
 
+  emulator:                      # install the APK, boot it, run .github/scripts/gates.sh's `android` job
+    needs: [apk, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 30, target: default }       # the floor: Android 11
+          - { api: 36, target: google_apis }   # the newest image
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: emod-debug-apk, path: apk }
+      - uses: actions/download-artifact@v4
+        with: { name: world-linux, path: from-linux }
+
       - name: Let the emulator use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Gate, the app boots on an emulator
+      - name: Gate, the app on an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: ${{ env.ANDROID_API }}
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
           arch: x86_64
           profile: pixel_4
           cores: 4
           ram-size: 4096M
           disk-size: 8G
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: bash .github/scripts/android-emulator.sh "$APK" emulator-out
+          script: bash .github/scripts/android-emulator.sh apk/emod-debug.apk emulator-out from-linux
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: emulator-out
+          name: emulator-out-api${{ matrix.api }}
           path: emulator-out
           if-no-files-found: warn
