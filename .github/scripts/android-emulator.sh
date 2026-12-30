@@ -84,7 +84,7 @@ cp "$REPO/docs/console-reference.md" "$FIX/"
 cp "$REPO/port/tools/fixtures/mp/replay-1.lines" "$FIX/mp-replay-1.lines"
 cp "$REPO/port/tools/fixtures/mp/replay-1.expect" "$FIX/mp-replay-1.expect"
 cp "$LINUX/world-linux.emod" "$FIX/"
-tar -C "$FIX" -cf - . | adb exec-in run-as "$PKG" tar -xf - -C "$DOCS"
+tar -C "$FIX" -cf - . | adb shell -T run-as "$PKG" tar -xf - -C "$DOCS"   # not exec-in: it returns before the copy ends
 app test -s "$DOCS/world-linux.emod" || fail "the fixtures did not reach the app"
 
 # An emptied asset has to be replaced at the next launch: the engine refuses to start without this one.
