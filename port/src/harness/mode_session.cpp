@@ -168,6 +168,33 @@ int run_input_selftest() {
         tick(30);
     }
 
+    // --- Android's Back ------------------------------------------------------------------------
+    // Escape's path with the menu key bound elsewhere; found and left with the in-game menu open.
+    {
+        const int row = eden_keybind_index("menu");
+        const int bound = eden_keybind_get(row);
+        eden_keybind_set(row, (int)SDL_SCANCODE_F9);
+        auto back = [&] { push_key(SDL_SCANCODE_AC_BACK, true); push_key(SDL_SCANCODE_AC_BACK, false); tick(30); };
+        const int menu0 = eden_hud_in_menu();
+        back();
+        const int off = eden_hud_in_menu();
+        const int leaves = eden_native_debug_system_back(1);
+        back();
+        const int closed = eden_hud_in_menu();
+        eden_tap_hud_button_begin(1); tick(4); eden_tap_hud_button_end(1); tick(20);
+        const int picker = player_state().hudMode;
+        back();
+        const int picked = player_state().hudMode, menuAfterPicker = eden_hud_in_menu();
+        back();
+        const int opened = eden_hud_in_menu();
+        const int left = eden_native_debug_system_back(0) - leaves;
+        eden_keybind_set(row, bound);
+        std::snprintf(detail, sizeof(detail), "in_menu %d, not Android %d, closed %d, picker mode %d -> %d (in_menu %d), opened %d, left %d",
+                      menu0, off, closed, picker, picked, menuAfterPicker, opened, left);
+        check(menu0 && off && !closed && picker == MODE_PICK_BLOCK && picked != MODE_PICK_BLOCK && !menuAfterPicker && opened && !left,
+              "Back closes the menu and the picker, and opens the menu in play", detail);
+    }
+
     // --- mine ---------------------------------------------------------------------------------
     // Put a block where the crosshair can definitely reach it, rather than trying to find one.
     //

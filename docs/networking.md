@@ -440,7 +440,7 @@ The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, Connecting w
   *without* the slash is not sent (`PIN_NO_SLASH`: everyone would read it); the panel puts the slash in front and says so.
 - **HUD feed** (`ChatFeed::renderHud`, from `Hud::render` after the peer tags, so Hide HUD hides it): top-left of the safe rect under the
   pause gear, ≤ 45% of the safe width / 420 pt, the newest 5 lines (3 on a screen under 360 pt high), each on a dark 85% backing, at least 12 pt text on every device, fading
-  after 10 s; a line is cut at 280 bytes there (the scrollback has all of it) and a word wider than the box is broken; `[Server]` amber, own lines lime. It claims no touches. It is not drawn while the Console screen is open.
+  after 10 s; a line is cut at 280 bytes there, and shorter still if wrapped it would push the feed into the bottom quarter of the screen (the scrollback has all of it), and a word wider than the box is broken; `[Server]` amber, own lines lime. It claims no touches. It is not drawn while the Console screen is open.
 - **Panel**: the Console screen. In a session the rail has five tiles, **Chat · Players · Console · Variables · Help**, and `T`
   (keybind `chat`), `/` (`chatCommand`; opens with `/` typed) and the touch chat button (right of the pause gear; `ART_CHAT` art since 2026-10-27, dimmed while held; lime dot when
   another player spoke since you last looked, not for `[Server]` or own lines) open it on Chat via `eden_chat_open`; the `` ` `` key and the pause menu's Console button still open it on the Console tile. The

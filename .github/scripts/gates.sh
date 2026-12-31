@@ -172,17 +172,6 @@ android_es3() {   # the emulator must really give ES 3.0, or the smoke row prove
   grep -E 'eden-smoke. (GL_VERSION|GL_RENDERER|world frame|centre)' gate-android-smoke.log
   grep -q 'eden-smoke. GL_VERSION  OpenGL ES 3' gate-android-smoke.log || { echo "::error::not an OpenGL ES 3 context"; return 1; }
 }
-# A known fault: the row stays green only if the run failed for that and nothing else. Every use names what retires it.
-android_known() {   # android_known <regex of the known FAIL line> <cmd…>
-  local known="$1" out=gate-docs/android-known.out rc=0
-  shift
-  "$@" > "$out" 2>&1 || rc=$?
-  cat "$out"
-  [ "$rc" = 1 ] || return "$rc"
-  grep -E ' FAIL( |$)' "$out" | grep -Eq "$known" || return 1
-  ! grep -E ' FAIL( |$)' "$out" | grep -Evq "$known" || return 1
-  echo "::warning::known fault, not counted: $known" >&2
-}
 android_packs_ran() {   # the mode skips itself, and exits 0, when its fixture is missing
   grep -q 'eden-packs. ALL PASS' gate-android-packs.log || { echo "::error::--packs-selftest did not run"; return 1; }
 }
@@ -539,13 +528,10 @@ gate "android packs ran"      android android_packs_ran
 gate "android lua"            android $B --lua-selftest
 gate "android classic"        android $B --classic-selftest --classic-fixture=$ADOCS/classic-fixture.bin.gz
 gate "android console"        android $B --console-selftest --console-corpus=$ADOCS/cmds-corpus.txt --console-reference=$ADOCS/console-reference.md
-# Known until MPR.16: on a small touch screen a flood of chat fills more than the feed's corner.
-gate "android mp replay"      android android_known 'leg 12b: hostile chat' $B --mp-replay=$ADOCS/mp-replay-1.lines
+gate "android mp replay"      android $B --mp-replay=$ADOCS/mp-replay-1.lines
 gate "android smoke"          android $B --smoke --frames=90 --world=andsmoke
 gate "android es3"            android android_es3
-# Known until AND.6 hides the system bars, whose insets shrink the safe area. One pattern per CI image (API 30, 36),
-# pinned to the rect and the count, so a new box outside it still fails.
-gate "android touch"          android android_known 'safe rect 0,0 636x295 in 676x320; 1 outside: paintframe|safe rect 25,26 626x274 in 676x320; 8 outside: block' env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
+gate "android touch"          android env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
 gate "android background"     android $B --background-selftest --world=andbg
 gate "android base"           android $B --base-selftest --docs=$ADOCS/base
 

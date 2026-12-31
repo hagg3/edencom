@@ -137,10 +137,11 @@ focus every key belongs to it**: Escape cancels the edit instead of opening the 
 - The platform ending input on its own (the iOS keyboard dismissed) is `EV_BLURRED`, distinct from Return (`EV_COMMIT`)
   and Escape (`EV_CANCEL`).
 - **Keyboard avoidance.** SDL shifts the whole view up until the bottom of the text-input area meets the keyboard.
-  `setKeepVisible(rect)` widens that area on iOS (a dialog passes its panel, so its buttons stay reachable), clamped by
+  On Android the port lifts the view itself, by the same rule (`port/docs/android.md`).
+  `setKeepVisible(rect)` widens that area on a phone (a dialog passes its panel, so its buttons stay reachable), clamped by
   `eden_text_input_clamp_keep` to the field plus ~38 % of the screen height so the field is never pushed off the top.
   Desktops ignore it, so the IME window stays on the field.
-- A screen that lays itself out around the keyboard instead uses `eden_text_input_keyboard_top()` (iOS only),
+- A screen that lays itself out around the keyboard instead uses `eden_text_input_keyboard_top()` (iOS and Android),
   `setCodeMode` (no autocorrect or capitalisation) and `takeKey()` (Tab/Up/Down). The Console is the one user
   ([console.md](console.md), *The on-screen keyboard*). A strip layout must reset the `titlebarHit()` boxes the full one left.
 

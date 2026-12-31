@@ -11,6 +11,7 @@
 //
 //   open <world name>          open (creating if absent, "normal" type) a world from the main menu
 //   set  x y z type [color]    one block — VECTOR order (y up), NOT Terrain's (x,z,y)
+//   small x y z m cx cy cz type [color]   one small cell: block (x y z) split m = 2 or 4 ways, cell 0..m-1 on each axis
 //   tp   x y z [yaw pitch]     move the player (and optionally the camera)
 //   look yaw pitch
 //   rate n                     max `set`s per frame (default 40) — what makes a build watchable
@@ -59,6 +60,7 @@
 #include "../../../Classes/Console.h"
 #include "../../../Classes/ModScript.h"  // EX.1-0: modspage
 #include "../../../Classes/PackInstall.h" // EX.1-0: installzip
+#include "../../../Classes/GLDialog.h"    // prompt
 #include "../../../Classes/Renderer.h"   // EX.1-0: R::readPixels
 #include "../render/gl/gl_context.h"     // EX.1-0: eden_gl_context_get_drawable_size
 #include <SDL3/SDL.h>
@@ -231,6 +233,13 @@ bool run(const std::string& line) {
     else if (!std::strcmp(cmd, "wait")) g_wait = atoi(rest);
     else if (!std::strcmp(cmd, "say"))  { std::printf("[live] %s\n", rest); std::fflush(stdout); }
     else if (!std::strcmp(cmd, "shot")) start_shot(rest);
+    else if (!std::strcmp(cmd, "prompt")) {   // a dialog with a text field, for the on-screen keyboard
+        static const char* const kButtons[] = {"OK", "Cancel"};
+        GLDialog::prompt("Prompt", nullptr, rest, 40, kButtons, 2, [](int chosen, const char* text) {
+            std::printf("[live] prompt %d %s\n", chosen, text ? text : "");
+            std::fflush(stdout);
+        });
+    }
     else if (!std::strcmp(cmd, "installzip")) {
         const PackInstall::Result r = PackInstall::installZip(rest, eden_platform_documents_root(), "");
         if (r.ok) std::printf("[live] installzip ok %s %s -> Packs/%s\n", r.id.c_str(), r.version.c_str(), r.folder.c_str());
@@ -257,6 +266,13 @@ bool run(const std::string& line) {
     else if (!std::strcmp(cmd, "set")) {
         int x, y, z, t, c = 0;
         if (std::sscanf(rest, "%d %d %d %d %d", &x, &y, &z, &t, &c) >= 4) { set_block(x, y, z, t, c); return true; }
+    } else if (!std::strcmp(cmd, "small")) {
+        int a[9] = {0};
+        std::string why;
+        if (std::sscanf(rest, "%d %d %d %d %d %d %d %d %d", &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &a[8]) >= 8) {
+            if (!w->terrain->setCell(a[0], a[2], a[1], a[3], a[4], a[6], a[5], a[7], a[8], &why)) { std::printf("[live] small refused: %s (%s)\n", rest, why.c_str()); std::fflush(stdout); }
+            return true;
+        }
     } else if (!std::strcmp(cmd, "tp") || !std::strcmp(cmd, "look")) {
         float v[5];
         int n = std::sscanf(rest, "%f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4]);

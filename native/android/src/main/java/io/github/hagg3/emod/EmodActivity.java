@@ -1,20 +1,27 @@
 package io.github.hagg3.emod;
 
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -38,6 +45,8 @@ public class EmodActivity extends SDLActivity {
     private static final long MESSAGE_DELAY_MS = 1000;       // a copy faster than this shows nothing
     private static final long ENGINE_END_MS = 3000;          // the engine's time to save and stop when the app is closed
     private static final int COMMAND_GRAPHICS_LOST = COMMAND_USER + 1;   // from the engine (harness/core.cpp)
+    private static final int COMMAND_LIFT = COMMAND_USER + 2;            // from seam/Input_native.cpp: pixels to move the picture up
+    private static final int COMMAND_PLAYING = COMMAND_USER + 3;         // same file: 1 in play, 0 over a menu
 
     static final String RESTARTED = "restarted";             // why RestartActivity started the app:
     private static final int GRAPHICS_LOST = 1;
@@ -51,9 +60,10 @@ public class EmodActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         final int reason = getIntent().getIntExtra(RESTARTED, 0);
         if (reason == 0 || savedInstanceState != null) return;   // with a saved state it was said before
+        // Android 12 and later cut a toast off after two lines: what happened to the world comes first, and short.
         Toast.makeText(this, reason == GRAPHICS_LOST_NOT_SAVED
-                ? "Android closed the game's graphics, so Eden CE started again. Your last changes could not be saved."
-                : "Android closed the game's graphics, so Eden CE started again. Your world was saved.",
+                ? "Last changes not saved. Eden CE had to restart."
+                : "World saved. Eden CE had to restart.",
                 Toast.LENGTH_LONG).show();
     }
 
@@ -89,12 +99,76 @@ public class EmodActivity extends SDLActivity {
         if (level != TRIM_MEMORY_UI_HIDDEN) super.onTrimMemory(level);
     }
 
-    /** The GL context was gone when the app came back, and every texture with it. The engine has stopped drawing. */
     @Override
     protected boolean onUnhandledMessage(int command, Object param) {
-        if (command != COMMAND_GRAPHICS_LOST) return super.onUnhandledMessage(command, param);
-        RestartActivity.start(this, Integer.valueOf(0).equals(param) ? GRAPHICS_LOST : GRAPHICS_LOST_NOT_SAVED);
-        return true;
+        final int value = param instanceof Integer ? (Integer) param : 0;
+        switch (command) {
+            case COMMAND_GRAPHICS_LOST:
+                // The GL context was gone when the app came back, and every texture with it. The engine has stopped drawing.
+                RestartActivity.start(this, value == 0 ? GRAPHICS_LOST : GRAPHICS_LOST_NOT_SAVED);
+                return true;
+            case COMMAND_LIFT:   // touches follow the view, so they still land where the picture shows
+                if (mSurface != null) mSurface.setTranslationY(-value);
+                return true;
+            case COMMAND_PLAYING:   // a drag that starts at the edge looks around; over a menu it is Back
+                if (mSurface != null) {
+                    mSurface.setSystemGestureExclusionRects(value == 0 ? Collections.emptyList()
+                            : Collections.singletonList(new Rect(0, 0, mSurface.getWidth(), mSurface.getHeight())));
+                }
+                return true;
+            default:
+                return super.onUnhandledMessage(command, param);
+        }
+    }
+
+    /** Back usually reaches the engine as a key; this is the way round it, which would close the app. */
+    @Override
+    public void onBackPressed() {
+        onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+        onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+    }
+
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new EmodSurface(context);
+    }
+
+    private static native void nativeKeyboard(int cover);   // seam/Input_native.cpp
+
+    /**
+     * SDL counts every gesture zone as unsafe, also with the system bars hidden. The strips along the top and bottom
+     * would cost a phone in landscape a sixth of its height, so there only the camera cutout counts. The sides keep
+     * SDL's rule: they hold the Back gesture and the screen's round corners.
+     */
+    private static class EmodSurface extends SDLSurface {
+        private static final int SIDES = WindowInsets.Type.systemBars() | WindowInsets.Type.systemGestures()
+                | WindowInsets.Type.mandatorySystemGestures() | WindowInsets.Type.tappableElement()
+                | WindowInsets.Type.displayCutout();
+        private Insets mSafe = Insets.NONE;
+        private int mCover;
+
+        EmodSurface(Context context) {
+            super(context);
+        }
+
+        @Override
+        public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+            final boolean typing = insets.isVisible(WindowInsets.Type.ime());
+            if (!typing) {   // the keyboard can bring the navigation bar with it: nothing should move for that
+                final Insets sides = insets.getInsets(SIDES), cutout = insets.getInsets(WindowInsets.Type.displayCutout());
+                mSafe = Insets.of(sides.left, cutout.top, sides.right, cutout.bottom);
+            }
+            final int cover = typing ? insets.getInsets(WindowInsets.Type.ime()).bottom : 0;
+            if (cover != mCover) {
+                mCover = cover;
+                nativeKeyboard(cover);
+            }
+            super.onApplyWindowInsets(v, new WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.systemBars(), mSafe)
+                    .setVisible(WindowInsets.Type.ime(), typing)
+                    .build());
+            return insets;
+        }
     }
 
     /**

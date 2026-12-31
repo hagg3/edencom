@@ -117,9 +117,9 @@ def tabs_html(current, root):
     return '<nav class="tabs" aria-label="Site">' + "".join(out) + "</nav>"
 
 
-OG_IMAGE = "static/img/clear-noon-level.jpg"  # 960x540, the home hero
-OG_SIZE = (960, 540)
-OG_ALT = "A riverbank in Eden at noon: trees, a stone pool and lamps, the hotbar along the bottom"
+OG_IMAGE = "static/img/marabella-dusk.jpg"  # 1280x720, the home hero
+OG_SIZE = (1280, 720)
+OG_ALT = "A city built in Eden at dusk: a palm-lined avenue between tall buildings"
 SITE_NAME = "Eden: Community Edition"
 
 

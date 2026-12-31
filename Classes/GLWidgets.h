@@ -1134,8 +1134,8 @@ void eden_text_input_stop(void);
 int  eden_text_input_active(void);
 int  eden_text_input_take(char* buf, int cap);
 // T.B1: the region to keep clear of an on-screen keyboard (point space, y up), set before
-// eden_text_input_start(); zero-size = only the field. iOS folds it into the text-input area SDL
-// lifts the view above the keyboard by; desktops ignore it so the IME still anchors on the field.
+// eden_text_input_start(); zero-size = only the field. A phone folds it into the area that is
+// lifted above the keyboard by; desktops ignore it so the IME still anchors on the field.
 void eden_text_input_keep_visible(float x, float y, float w, float h);
 void eden_text_input_clamp_keep(float fy, float fh, float* ky, float* kh);   // FT.6
 // C.4: eden_text_input_start() for code -- the system keyboard comes up with autocorrect and
@@ -1148,7 +1148,7 @@ void eden_text_input_start_kind(int kind, float x, float y, float w, float h);
 // C.4: the top edge of the on-screen keyboard in point space (y up), so a screen can lay itself
 // out above it. 0 = no on-screen keyboard over the window (always, on desktops); -1 = text input
 // started and a keyboard is expected but its frame is not known yet (lay out somewhere no keyboard
-// can cover). Native iOS: a UIKeyboardWillChangeFrameNotification observer (IOSKeyboard_native.mm).
+// can cover). iOS: a UIKeyboardWillChangeFrameNotification observer (IOSKeyboard_native.mm); Android: EmodActivity.
 float eden_text_input_keyboard_top(void);
 // Stage 5.6: mouse-wheel notches the platform saw while NOT in mouse-look, positive = away from
 // the user (scroll up), drained by the call. In Input_native.cpp.

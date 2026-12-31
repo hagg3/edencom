@@ -203,6 +203,15 @@ int eden_menu_back(void) {
     return (m && m->back()) ? 1 : 0;
 }
 
+// Android's Back leaves the app from here: the home screen, nothing loading, no screen or dialog over it.
+int eden_menu_at_home(void) {
+    World* w = World::getWorld;
+    Menu* m = menu_ptr();
+    if (!m || !w || w->game_mode != GAME_MODE_MENU || !m->showhome || m->loading || GLDialog::active()) return 0;
+    for (int i = 0; i < Menu::screenCount(); ++i) if (m->*Menu::screenFlag(i)) return 0;
+    return 1;
+}
+
 // C.3: the Console (Classes/ConsoleMenu.h) over a running world. Unlike the screens above it is not
 // a modal that freezes the world: World::update runs it first and then the play step. `_open` is the
 // pause menu's Console button; `_toggle` is the `console` key (opens from play, closes while the

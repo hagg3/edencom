@@ -151,7 +151,7 @@ most 128 of them. A byte whose definition is not loaded draws as the magenta "mi
 | `heal` | - | Full health. |
 | `hurt` | `N` | Deals N% damage. Only bites with Health on. |
 | `gold` | `N` | Grants N golden cubes (the purse holds 999). |
-| `sound` | `N` | Plays sound effect number N, as Eden numbers them. One Emod doesn't have is silent. |
+| `sound` | `N` | Plays sound effect number N, as Eden numbers them. One Eden CE doesn't have is silent. |
 | `flash` | - | White screen flash. |
 | `lightning` | `[X Y Z]` | Lightning and thunder at the block, or at the spot. Needs Settings > Gameplay > Weather. |
 | `wait` | `S` | Pauses this script S seconds (up to 600). Everything else keeps running. |

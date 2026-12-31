@@ -1,40 +1,55 @@
 #!/bin/sh
-# WS.4: make the website's screenshots from the binary's deterministic shot modes.
-# Usage: port/tools/site-shots.sh [--keep]    (macOS: needs sips; build native first)
-# Raw BMPs go to TESTERS/ws4/{atmo,menu}/; sized JPEGs land in site/static/img/.
-# Scene frames: --atmo-shot at 1280x720 -> 960x540 JPEG q75 (hero: 1280x720 q80).
-# Menu/HUD frames: --shot (1136x640) -> kept at full size, JPEG q80, named ui-<page>.jpg.
-# No size cap: the pages show them at 640 CSS px wide, so these are 1.5-2x for sharp screens.
-# Override with SHOT_W/SHOT_H/SHOT_Q (scenes) if you want other numbers.
-# Rerun is byte-identical for scene frames and the static menu pages (fixed etime, pinned RNG).
+# Make the website's screenshots. Usage: port/tools/site-shots.sh [--convert-only]   (macOS: needs sips; build native first)
+# World pictures: port/tools/site-shots/worlds.json (camera, time of day, keys pressed) in worlds from Get Worlds'
+# Featured list, downloaded here, shot by port/tools/world-shots.py and deleted again. Menu pictures: the --shot tour.
+# Everything temporary lives in TESTERS/site-shots/ and goes at the end (--convert-only: reuse the frames there, keep them).
+# To add a picture: a shot in worlds.json + a line below + the page in site/src/.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 BIN="$ROOT/native/build/eden_native"
 OUT="$ROOT/site/static/img"
-RAW="$ROOT/TESTERS/ws4"
-[ -x "$BIN" ] || { echo "build native first: $BIN missing" >&2; exit 1; }
-command -v sips >/dev/null || { echo "sips not found (macOS only)" >&2; exit 1; }
+RAW="$ROOT/TESTERS/site-shots"
+LIST="$ROOT/port/tools/site-shots/worlds.json"
+QUIET="--set=music=0 --set=music_volume=0 --set=ambience_volume=0"
 export SDL_AUDIO_DRIVER=dummy
-mkdir -p "$RAW/atmo" "$RAW/menu" "$OUT"
-(cd "$RAW/atmo" && rm -f ./*.bmp && "$BIN" --atmo-shot=a- --window=1280x720 >atmo.log 2>&1)
-(cd "$RAW/menu" && rm -f ./*.bmp && "$BIN" --shot=s- >shot.log 2>&1)
+command -v sips >/dev/null || { echo "sips not found (macOS only)" >&2; exit 1; }
+if [ "$1" != --convert-only ]; then
+  [ -x "$BIN" ] || { echo "build native first: $BIN missing" >&2; exit 1; }
+  trap 'rm -rf "$RAW"' EXIT
+  mkdir -p "$RAW/worlds" "$RAW/out" "$RAW/menu" "$RAW/home" "$RAW/docs1" "$RAW/docs2"
+  for id in $(python3 -c 'import json,sys; print(*sorted({w["id"] for w in json.load(open(sys.argv[1])) if not w.get("new")}))' "$LIST"); do
+    mkdir -p "$RAW/worlds/$id"
+    curl -sf -m 120 -o "$RAW/worlds/$id/$id.gz" "http://files2.edengame.net/$id.eden" || echo "no download: $id" >&2
+  done
+  (cd "$RAW/menu" && "$BIN" --shot=s --docs="$RAW/docs1" $QUIET >/dev/null 2>&1) &
+  (cd "$RAW/home" && "$BIN" --shot=s --window=1366x1024 --docs="$RAW/docs2" $QUIET >/dev/null 2>&1) &
+  python3 "$ROOT/port/tools/world-shots.py" "$LIST" --worlds="$RAW/worlds" --out="$RAW/out" --jobs=2
+  wait
+fi
 
-# conv SRC DEST W H Q
-W=${SHOT_W:-960}; H=${SHOT_H:-540}; Q=${SHOT_Q:-75}
-conv() { sips -s format jpeg -s formatOptions "$5" -z "$4" "$3" "$1" --out "$2" >/dev/null; }
-
-# Scene frames (name = a--<name>.bmp -> <name>.jpg), 960x540 unless listed below.
-for n in water-noon snow-noon ambient-canopy base-site clear-dusk-up rain-noon storm-noon \
-         clear-dawn-level under-noon ambient-fireflies halos-near clear-night-up; do
-  conv "$RAW/atmo/a--$n.bmp" "$OUT/$n.jpg" $W $H $Q
+# conv SRC.bmp NAME W H: JPEG q80
+conv() { sips -s format jpeg -s formatOptions 80 -z "$4" "$3" "$1" --out "$OUT/$2.jpg" >/dev/null; }
+world() { conv "$RAW/out/$1.bmp" "$2" 1280 720; }
+world 1607531887-marabella-dusk marabella-dusk      # the home hero and the link-preview card
+world 1579312122-cathedral      cathedral
+world 1592031274-tokyo-day      tokyo
+world 1376537202-hogwarts       hogwarts
+world 1398160310-villas         villas
+world 1603219072-palaisia       palaisia
+world 1523102817-olympus        olympus
+world 1436066868-retro          retro
+world 1331939814-mario          mario-castle
+world cottage-small-blocks      small-blocks
+world cottage-small-close       small-blocks-close
+world 1398160310-select         build-select
+world 1398160310-paste          build-paste
+world 1398160310-map            ui-map
+world 1398160310-hud            ui-hud
+world 1398160310-picker         ui-picker-blocks
+world 1398160310-colors         ui-picker-colors
+for n in newworld browser-current settings-video settings-controls-controller-buttons console-help mod-menu; do
+  conv "$RAW/menu/s-$n.bmp" "ui-$n" 1136 640
 done
-conv "$RAW/atmo/a--clear-noon-level.bmp" "$OUT/clear-noon-level.jpg" 720 1280 80   # hero (2x for Retina)
-
-# Menu pages, 1136x640, kept full size. These are byte-stable across runs.
-# menu, hud, picker-*, console draw a live world (its terrain/thumbnail varies per session), so
-# they are made too but differ by a few JPEG bytes on every run: expect those five to show as changed in git.
-for n in home settings-keys settings-video mods mp-list newworld \
-         menu hud picker-blocks picker-colors console; do
-  conv "$RAW/menu/s--$n.bmp" "$OUT/ui-$n.jpg" 640 1136 80
-done
+sips -c 768 1366 --cropOffset 200 0 "$RAW/home/s-home.bmp" --out "$RAW/home/crop.bmp" >/dev/null
+conv "$RAW/home/crop.bmp" ui-home 1280 720
 du -ch "$OUT"/*.jpg | tail -1

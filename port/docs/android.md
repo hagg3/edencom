@@ -65,6 +65,20 @@ where every other save does (`eden_lifecycle_event_watch`), just after `onStop` 
 
 `RestartActivity` has a process of its own (`:restart`), because the old one has to be gone before the app can start.
 
+## Back, the keyboard and the screen's edges
+- **Back** (button or gesture) reaches the engine as the `AC_BACK` key and does what Escape does, whatever the menu key is bound to
+  (`back_button()`, `seam/Input_native.cpp`): it closes what is open, opens the pause menu in play, and leaves the app from the home screen.
+- **The keyboard:** the window is `adjustNothing`, so Android moves nothing. SDL's own way, letting Android pan the window, follows the
+  place where typing began and not a field that moves. `EmodActivity` reports the height the keyboard covers (`nativeKeyboard`), and
+  `android_keyboard_tick()` answers with how far to lift the picture: the field and its keep-visible rect, as SDL does on iOS. Screens that
+  lay themselves out above the keyboard (the Console, the server form) are lifted only if the field itself is still covered. The surface view is moved, so
+  touches still land where the picture shows. A keyboard the player puts away ends the typing. Log: `[eden-input] keyboard N of H px, field A..B, lift L`.
+- **Safe area:** SDL counts Android's gesture zones as unsafe even with the system bars hidden. `EmodSurface` keeps that at the sides
+  (the Back gesture and round corners) and drops it at the top and bottom, where only a camera cutout counts.
+- **Edge swipes:** in play the whole screen is excluded from the Back gesture, so a drag that starts at an edge moves the camera. Over a menu
+  the gesture is Back.
+- `android-lifecycle.sh` checks Back on the home screen, and types into a dialog with the keyboard up.
+
 ## Which macro
 | Macro | Meaning |
 |---|---|
@@ -98,7 +112,8 @@ where every other save does (`eden_lifecycle_event_watch`), just after `onStop` 
 | `seam/App.cpp` `eden_native_thermal_state` | thermal state | -1 (unknown), as on desktops |
 | `seam/DisplayProfile.cpp` Air 2 hardware list | 75% scale, 30 fps defaults | iOS only |
 | `seam/DisplayProfile.cpp` `eden_device_class` | option lists, memory caps | its own: `mobile_low` at 3 GB or less, else `mobile`; never `mobile_high` |
-| `seam/Input_native.cpp` keyboard height, keep-visible area | the on-screen keyboard covers a field | iOS only: `eden_text_input_keyboard_top()` answers 0 on Android, so a field can be covered |
+| `seam/Input_native.cpp` keyboard height, keep-visible area | the on-screen keyboard covers a field | both, each with its own source: `IOSKeyboard_native.mm`, or `EmodActivity` through JNI; Android lifts the picture itself (above) |
+| `seam/Input_native.cpp` `g_systemBack`, `kCommandPlaying` | the `AC_BACK` key is the Back button; edge swipes in play | its own |
 | `seam/Input_native.cpp` `eden_pick_zip_available` | install a mod from a file | as iOS: not offered |
 | `seam/WindowState_native.cpp` | window size, Quit button | as iOS |
 | `seam/Prefs_native.cpp` | prefs file | its own: internal storage `/prefs` |

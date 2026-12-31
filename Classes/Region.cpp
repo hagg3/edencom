@@ -12,6 +12,7 @@
 #include "../Lighting.h"
 #include "port/src/seam/DisplayProfile.h"
 #include <algorithm>
+#include <cstdlib>
 #include <string.h>
 
 namespace Region {

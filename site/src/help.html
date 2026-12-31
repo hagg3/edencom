@@ -1,18 +1,18 @@
 title: Help and tutorials - Eden: Community Edition
 nav: help
-description: How to play Eden: Community Edition: controls for keyboard, gamepad and touch, your first world, building, painting, the hotbar, Get Worlds, multiplayer, settings and fixes.
-toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a href="#first">Your first world</a></li><li><a href="#controls">Controls</a></li><li><a href="#build">Building and painting</a></li><li><a href="#hotbar">The hotbar</a></li><li><a href="#flying">Flying</a></li><li><a href="#worlds">Get Worlds and sharing</a></li><li><a href="#multiplayer">Multiplayer</a></li><li><a href="#settings">Settings</a></li><li><a href="#faq">Questions and fixes</a></li></ol></section>
+description: How to play Eden: Community Edition: keyboard, controller and touch controls, building, small blocks, building tools, the map, Get Worlds and multiplayer.
+toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a href="#first">Your first world</a></li><li><a href="#controls">Controls</a></li><li><a href="#build">Building and painting</a></li><li><a href="#small">Small blocks</a></li><li><a href="#tools">Building tools</a></li><li><a href="#map">Map and places</a></li><li><a href="#hotbar">The hotbar</a></li><li><a href="#flying">Flying</a></li><li><a href="#worlds">Get Worlds and sharing</a></li><li><a href="#multiplayer">Multiplayer</a></li><li><a href="#settings">Settings</a></li><li><a href="#faq">Questions and fixes</a></li></ol></section>
 ---
 <h1>Help and tutorials</h1>
 <p>Everything you need to start playing, and to find the less obvious things. Want to make your own blocks or scripts? That is on the <a href="modding.html">Modding page</a>. Stuck? The <a href="{{discord}}">Discord</a> is the place to ask.</p>
 
 <h2 id="first">Your first world</h2>
 <ol>
-<li>Start the game. The home screen has a world list and the tiles <em>Settings</em>, <em>Mods</em>, <em>Multiplayer</em> and <em>Get Worlds</em>.</li>
-<li>Pick a world and press <em>Play</em>. The first world is the original Eden map, 2880 blocks square.</li>
-<li>Or make your own: choose a new world and set a name and, if you like, a seed (a number or any words; blank keeps the one shown). You can also set Height, Scale, Hilliness, Caves, Trees, Flowers, Clouds and Size, and <em>Random</em> rolls a new seed. <em>Play</em> starts it.</li>
+<li>Start the game. The home screen has <em>My Worlds</em>, <em>Get Worlds</em>, <em>Multiplayer</em>, <em>Settings</em>, <em>About</em> and <em>Mods</em>.</li>
+<li>In <em>My Worlds</em>, pick a world and press <em>Play</em>. The first world is the original Eden map, 2880 blocks square.</li>
+<li>Or make your own with <em>+</em>: flat, normal or classic, at the original height or four times taller. Classic lets you choose more: a seed (a number or any words; blank keeps the one shown), Scale, Hilliness, Caves, Trees, Flowers, Clouds and Size. <em>Play</em> starts it.</li>
 <li>Walk, look around, and start digging. <em>Save game</em> in the pause menu saves your world.</li></ol>
-<p>The pause menu (<kbd>Esc</kbd>, or Start on a gamepad) has: Resume, Save game, Warp home, Take photo, Settings, Console and Quit to menu.</p>
+<p>The pause menu (<kbd>Esc</kbd>, or Start on a gamepad) has: Resume, Save game, Warp home, Take photo, Settings and Quit to menu, and <em>Map</em> when the building tools are on.</p>
 
 <h2 id="controls">Controls</h2>
 <h3>Keyboard and mouse</h3>
@@ -25,11 +25,13 @@ toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a hre
 <tr><td>Jump (and fly up)</td><td>Space</td></tr>
 <tr><td>Crouch (and fly down)</td><td>Ctrl</td></tr>
 <tr><td>Sprint / walk slowly</td><td>Shift / Alt</td></tr>
-<tr><td>Block picker / colour picker</td><td>E / C</td></tr>
+<tr><td>Use (doors, command blocks, some mod blocks)</td><td>E</td></tr>
+<tr><td>Block picker / colour picker</td><td>Q / C</td></tr>
 <tr><td>Fire tool</td><td>F</td></tr>
 <tr><td>Cycle fly mode</td><td>V (see <a href="#flying">Flying</a>)</td></tr>
 <tr><td>Hotbar</td><td>1 to 9, or the mouse wheel</td></tr>
-<tr><td>Build brush size</td><td>X</td></tr>
+<tr><td>Block size: whole, half, quarter</td><td>X (see <a href="#small">Small blocks</a>)</td></tr>
+<tr><td>Building tools / map</td><td>G / M (see <a href="#tools">Building tools</a>)</td></tr>
 <tr><td>Show where the next block goes</td><td>B</td></tr>
 <tr><td>Console</td><td>` (the backtick key)</td></tr>
 <tr><td>Chat, chat command (multiplayer only)</td><td>T, /</td></tr>
@@ -38,8 +40,19 @@ toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a hre
 <tr><td>Fullscreen</td><td>F11</td></tr>
 <tr><td>Menu</td><td>Esc</td></tr></table>
 <p>While a block picker is open, <kbd>[</kbd> and <kbd>]</kbd> turn its pages. Mouse speed has separate sliders for left-right and up-down, and there is an <em>Invert look</em> switch.</p>
-<h3>Gamepad</h3>
-<p>Plug in a controller and it works, unless you switch <em>Gamepad</em> off in Settings. Left stick moves (click it to run faster) and the right stick looks. The right trigger mines and the left trigger builds. A jumps, B crouches, clicking the right stick flies down. X opens the block picker, D-pad up is the fire tool and D-pad down the colour picker. The shoulder buttons and D-pad left and right step through the hotbar. Start or Back opens the menu. <em>Gamepad deadzone</em> helps if the camera drifts.</p>
+<h3>Controller</h3>
+<p>Plug in a controller and it works, in the menus too. A bar at the bottom shows what the buttons do right now, with your controller's own pictures. These are the defaults; change any of them in Settings, Controls, <em>Controller</em>.</p>
+<table><tr><th>Action</th><th>Default (Xbox names)</th></tr>
+<tr><td>Move / sprint</td><td>Left stick / click it</td></tr>
+<tr><td>Look / pick the block you see</td><td>Right stick / click it</td></tr>
+<tr><td>Mine / build, paint or burn</td><td>RT / LT</td></tr>
+<tr><td>Jump (and fly up) / crouch (and fly down)</td><td>A / B</td></tr>
+<tr><td>Start or stop flying</td><td>Double-tap A, when <em>Allow fly</em> is on</td></tr>
+<tr><td>Use / blocks or colours</td><td>X / Y</td></tr>
+<tr><td>Hotbar</td><td>LB and RB</td></tr>
+<tr><td>Tool wheel (paint, build, block size, building tools)</td><td>D-pad down</td></tr>
+<tr><td>Fire tool / camera view / chat</td><td>D-pad left / up / right</td></tr></table>
+<p>The same page has look speed, deadzones, vibration and <em>Aim slowdown</em>.</p>
 <h3>Touch (iPhone and iPad)</h3>
 <p>These are the original Eden controls: a thumb stick on the screen moves you, dragging anywhere else turns the camera, and a short tap in the world acts in the current mode (mine, build, paint, burn or pick). Buttons on screen change the mode and open the pickers. Settings has the look speed, smoothing and glide to taste.</p>
 <p>If the game guesses wrong about whether you have a touch screen or a mouse, set <em>Input mode</em> in Settings to Touch or Keyboard+Mouse. The menus work in every mode.</p>
@@ -47,10 +60,28 @@ toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a hre
 <h2 id="build">Building and painting</h2>
 <ul>
 <li><strong>Mine and build.</strong> Aim at a block and click (or tap). Mining removes it; building puts the selected block against the face you are aiming at. You cannot build a block inside yourself.</li>
-<li><strong>Choose a block.</strong> Open the block picker (<kbd>E</kbd>) and pick one. Blocks come in shapes such as ramps and half blocks as well as cubes, and there are special blocks (doors, signs, command blocks, lamps, water, lava and more).</li>
+<li><strong>Choose a block.</strong> Open the block picker (<kbd>Q</kbd>) and pick one. Blocks come in shapes such as ramps and half blocks as well as cubes, and there are special blocks (doors, signs, command blocks, lamps, water, lava and more).</li>
 <li><strong>Paint.</strong> Open the colour picker (<kbd>C</kbd>) and choose one of the 54 colours. In paint mode, clicking a block colours it. A block you build while a colour is chosen is placed already painted.</li>
 <li><strong>Copy what you see.</strong> Middle click on a block puts that block, with its colour, in your hand and on the hotbar.</li>
-<li><strong>Burn.</strong> The fire tool sets things alight: wood, vines and some creatures burn. Two <em>Experiments</em> switches let fire also melt ice and char vines.</li></ul>
+<li><strong>Burn.</strong> The fire tool sets things alight: wood and some creatures burn.</li></ul>
+
+<h2 id="small">Small blocks</h2>
+<p>Half and quarter blocks, for detail a whole block can't do. Turn them on in Settings, Experiments, <em>Small blocks</em>.</p>
+<ul>
+<li>The size button on the left (or <kbd>X</kbd>, or the controller's tool wheel) switches between whole, half and quarter blocks. Mining, building and painting all use that size.</li>
+<li>A world with small blocks can't be opened by builds older than 0.7, and the original <code>.eden</code> format has no room for them. The game asks before a world gets its first one. <em>Save plain copy</em>, in the world's <em>Properties</em>, makes a copy without them.</li>
+<li>They are for your own worlds: not on servers.</li></ul>
+
+<h2 id="tools">Building tools</h2>
+<p>Work on a whole building at once. Turn them on in Settings, Experiments, <em>Building tools</em>; then press the flag under the gear, or <kbd>G</kbd>. They work in your own worlds, not on servers.</p>
+<ol>
+<li><strong>Select.</strong> Click two opposite corners. <em>Corner here</em> (<kbd>E</kbd>) uses the spot you are standing in, handy for tall things. <em>Out</em> and <em>In</em> move the side you face. For another outline, press <em>Polygon</em> (<kbd>P</kbd>) and click round it.</li>
+<li><strong>Pick a tool</strong> from the bar at the top. <em>Copy</em> and <em>Cut</em> let you aim, turn (<kbd>R</kbd>) and flip (<kbd>H</kbd>) the copy before you place it. <em>Stack</em> repeats it in a row. <em>Fill</em>, <em>Replace</em>, <em>Repaint</em> and <em>Clear</em> work on what is in the box.</li>
+<li><strong>Changed your mind?</strong> <em>Undo</em> (<kbd>Z</kbd>) and <em>Redo</em> (<kbd>Y</kbd>).</li></ol>
+<p><strong>Prefabs</strong> are buildings saved to a file: save the box, then place it in any world. They are <code>.epfab</code> files, the same as in <a href="https://hagg3.github.io/VuencEdit/">VuencEdit</a>, so you can move them between the two.</p>
+
+<h2 id="map">Map and places</h2>
+<p>With the building tools on, the pause menu has <em>Map</em> (or press <kbd>M</kbd>). Drag and zoom to look round your world, and tap a spot to teleport there or to save it. <em>Places</em> lists what you saved.</p>
 
 <h2 id="hotbar">The hotbar</h2>
 <p>Nine quick slots for blocks and colours, saved with each world. It is on by default with a keyboard and mouse and off on touch screens: turn it on or off in Settings, Gameplay, <em>Hotbar</em>.</p>
@@ -64,25 +95,25 @@ toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a hre
 <p>Flying is off until you allow it: Settings, Gameplay, <em>Allow fly</em>. After that <kbd>V</kbd> cycles Off, Fly and Noclip (noclip passes through blocks). Space goes up and Ctrl goes down. The fly sliders (acceleration, top speed, braking, rise speed, noclip speed) appear beside the switch.</p>
 
 <h2 id="worlds">Get Worlds and sharing</h2>
-<p><em>Get Worlds</em> on the home screen lists worlds made by players. It reads from three places, which you choose with the tabs: <em>Archive</em> (the community archive), <em>Current server</em> and <em>Legacy server</em>. <em>Featured</em> and <em>Recent</em> change the list, and <em>Search</em> looks for a name. Select a world to see its preview, then <em>Download</em>. Some worlds are very large (over a gigabyte), so watch your disk; <em>Cancel</em> stops a download.</p>
+<p><em>Get Worlds</em> on the home screen lists worlds made by players. It reads from three places, which you choose with the tabs: <em>Archive</em> (the community archive), <em>Current</em> and <em>Legacy</em>. <em>Featured</em> and <em>Recent</em> change the list, and <em>Search</em> looks for a name. Select a world to see its preview, then <em>Download</em>. Some worlds are very large (over a gigabyte), so watch your disk; <em>Cancel</em> stops a download.</p>
 <p>The <em>Share</em> screen on a world uploads it to the online list or exports it to an <code>.eden</code> file. To bring in a world you already have as a file, see <a href="download.html">Download</a>.</p>
 
 <h2 id="multiplayer">Multiplayer</h2>
 <ol>
 <li>On the home screen choose <em>Multiplayer</em>.</li>
-<li><em>+ Add</em> a server by its address (and a label if you like). The list shows whether each server is online, how many players it has, and whether it needs a password. <em>Refresh</em> checks them again.</li>
+<li><em>Suggested</em> has the busiest servers and <em>Show all</em> the rest. To add one by its address, press <em>+</em>; it goes under <em>Custom</em>. The list shows whether each server is online, how many players it has, and whether it needs a password. <em>Refresh</em> checks them again.</li>
 <li>Select one and press <em>Join</em>. The first time, the game asks for your player name. A server with a password asks for it, and can remember it for you.</li>
 <li>Press <kbd>T</kbd> to chat, or <kbd>/</kbd> to start a chat command. The console's Chat and Players tabs show the same.</li></ol>
-<p>In a multiplayer session you build in the server's shared world, and mod blocks are not available.</p>
+<p>In a multiplayer session you build in the server's shared world, and mod blocks, small blocks and the building tools are not available.</p>
 
 <h2 id="settings">Settings</h2>
 <p>Open them from the home screen or the pause menu. The groups:</p>
 <table><tr><th>Group</th><th>What is in it</th></tr>
-<tr><td>Gameplay</td><td>Health, auto-jump, creatures, hotbar, <em>Allow fly</em> and the fly sliders. World settings: day/night cycle and day length, weather, how often it rains and storms.</td></tr>
-<tr><td>Controls</td><td>Input mode, hold to mine/build, mouse and touch look speed, invert look, gamepad, and the key bindings screen.</td></tr>
-<tr><td>Video</td><td>Graphics preset (Low, Default, High), render distance, render scale, shadows, atmosphere, frame rate cap, field of view, UI scale, fullscreen, and <em>Reduce flashing</em> for lightning.</td></tr>
+<tr><td>Gameplay</td><td>Health, auto-jump, creatures, hotbar, crouch mode, <em>Allow fly</em> and the fly sliders. World settings: day/night cycle and day length, weather, how often it rains and storms.</td></tr>
+<tr><td>Controls</td><td>Input mode, hold to mine/build, mouse and touch look speed, invert look, the controller page, and the key bindings screen.</td></tr>
+<tr><td>Video</td><td>Graphics preset (Low, Default, High), render distance, render scale, shadows, atmosphere, frame rate cap, field of view, UI scale and fullscreen.</td></tr>
 <tr><td>Audio</td><td>Master, music, ambience and effects volume, and mute when the window is in the background.</td></tr>
-<tr><td>Experiments</td><td>Things that are still being tried: third-person camera, crouch mode and the developer tools (console and Debug menu).</td></tr></table>
+<tr><td>Experiments</td><td>Things that are still being tried: <a href="#small">small blocks</a>, the <a href="#tools">building tools and map</a>, <em>Horizon</em> (simple, far-off land past the render distance), third-person camera, <em>Reduce flashing</em> for lightning, and the developer tools (console and Debug menu).</td></tr></table>
 <p>Time of day and weather for the world you are in are under <em>This world</em>; they are saved with that world. Render distance applies when a world opens.</p>
 
 <h2 id="faq">Questions and fixes</h2>
@@ -93,7 +124,7 @@ toc: <section class="box toc"><h2 class="box__t">On this page</h2><ol><li><a hre
 <h3>There is no console.</h3>
 <p>Turn on <em>Developer tools</em> under Experiments. The game then has a Console button next to the settings icon, and the backtick key opens it. See the <a href="modding.html">Modding page</a> for what you can type.</p>
 <h3>The camera drifts, or I am on the wrong input.</h3>
-<p>Raise <em>Gamepad deadzone</em>, unplug the controller, or set <em>Input mode</em> by hand.</p>
+<p>Raise <em>Right stick deadzone</em> on the controller page, unplug the controller, or set <em>Input mode</em> by hand.</p>
 <h3>macOS or Windows will not open the game.</h3>
 <p>The builds are unsigned. The steps for each system are on the <a href="download.html">Download page</a>.</p>
 <h3>Where did my old Eden worlds go?</h3>

@@ -42,9 +42,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <string>
+#if defined(EDEN_PLATFORM_ANDROID)
+#include <jni.h>
+#endif
 
 // The engine-side input surface. All of it is port/src/seam/Input.cpp, compiled into this target
 // unchanged — see this file's header.
@@ -69,6 +73,7 @@ void eden_tap_hud_button_begin(int which);
 int  eden_picker_page_step(int delta);   // Input.cpp (D.2p)
 void eden_tap_hud_button_end(int which);
 int  eden_menu_back(void);              // Menu.cpp (QA.22): Escape over any menu screen = Menu::back()
+int  eden_menu_at_home(void);           // Menu.cpp: the home screen with nothing over it
 int  eden_picker_close(void);           // Input.cpp (PAD.1): 1 = a block / colour picker was open
 int  eden_picker_assign(void);          // Input.cpp (PAD.6): 1 = the highlighted cell went into a slot
 int  eden_picker_switch(void);          // Input.cpp: 1 = a picker was open, and is the other one now
@@ -457,6 +462,10 @@ void recompute_move() {
     eden_set_move_input(forward, strafe, speedMul);
 }
 
+#if defined(EDEN_PLATFORM_ANDROID)
+constexpr Uint32 kCommandLift = 0x8002, kCommandPlaying = 0x8003;   // EmodActivity.COMMAND_*
+#endif
+
 // Pointer capture. `SDL_SetWindowRelativeMouseMode` is SDL3's spelling, and it incidentally
 // resolves the A8 pointer-lock item the web port could never test — browser automation gets
 // WrongDocumentError on requestPointerLock(), so only a real human click could ever exercise it
@@ -482,6 +491,9 @@ void sync_mouse_capture() {
     g_relativeMouse = wantRelative;
     if (g_haveWindow && g_window) {
         SDL_SetWindowRelativeMouseMode(g_window, wantRelative);
+#if defined(EDEN_PLATFORM_ANDROID)
+        SDL_SendAndroidMessage(kCommandPlaying, wantRelative);   // no Back gesture from the screen's edges in play
+#endif
         g_mouseQuietUntilMs = SDL_GetTicks() + kCaptureQuietMs;
     }
 }
@@ -747,6 +759,30 @@ void gamepad_menu_back() {
     if (g_textActive) { g_textQueue += '\x1b'; return; }   // the field's cancel first, as the key does
     if (eden_menu_back()) return;
     if (eden_hud_in_menu()) hud_tap(0);
+    else eden_picker_close();
+}
+
+// Android's Back button or gesture. It arrives as the AC_BACK key; other platforms' keyboards have that key too, and
+// there it is an ordinary, bindable one.
+#if defined(EDEN_PLATFORM_ANDROID)
+bool g_systemBack = true;
+#else
+bool g_systemBack = false;   // --input-selftest turns it on
+#endif
+int g_backLeaves = 0;        // times Back asked to leave the app
+
+// What Escape does, whatever the menu key is bound to; on the home screen it leaves the app.
+void back_button() {
+    if (eden_keybind_capture_feed((int)SDL_SCANCODE_ESCAPE)) return;
+    if (g_textActive) { g_textQueue += '\x1b'; return; }
+    if (eden_menu_back()) return;
+    if (eden_menu_at_home()) {
+        ++g_backLeaves;
+        std::fprintf(stderr, "[eden-input] Back on the home screen: leaving the app\n");
+        if (g_window) SDL_MinimizeWindow(g_window);
+        return;
+    }
+    if (eden_hud_in_menu() || !eden_ui_wants_cursor()) hud_tap(0);   // the pause menu, both ways
     else eden_picker_close();
 }
 
@@ -1032,6 +1068,7 @@ void eden_debug_set_screen_keyboard(int on) { g_screenKeyboard = on; }
 // For --touch-selftest, and only for it: the mouse hold-to-act slot's state. A touch-synthesised
 // mouse button claiming this slot IS the "one tap, two block edits" bug, and there is no other way
 // to see it from outside without waiting for a terrain diff.
+int eden_native_debug_system_back(int on) { g_systemBack = on != 0; return g_backLeaves; }
 int eden_native_input_debug_hold_active(void) { return g_hold.active ? 1 : 0; }
 
 // ---------------------------------------------------------------------------------------------
@@ -1051,9 +1088,21 @@ bool        g_dropGrave = false;        // C.3: see SDL_EVENT_TEXT_INPUT
 char        g_dropChat = 0;             // MP.7: the one 't' / '/' the chat key may deliver after the field took focus
 float       g_keep[4] = {0, 0, 0, 0};   // eden_text_input_keep_visible(), point space
 float       g_kbOverride = -2.0f;       // C.4: --ui-selftest / --shot's fake keyboard top; -2 = none
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
 Uint64      g_textStartMs = 0;          // C.4: when text input last started, and the observer's
 unsigned    g_textStartSerial = 0;      //      notification count then (keyboard_top's "pending")
+#endif
+#if defined(EDEN_PLATFORM_ANDROID)
+std::atomic<int>      g_kbCover{0};     // written on Android's UI thread, read on the engine's
+std::atomic<unsigned> g_kbSerial{0};
+SDL_Rect    g_liftField = {0, 0, 0, 0}; // the field, and the field plus its keep-visible rect; window units
+SDL_Rect    g_liftArea = {0, 0, 0, 0};
+bool        g_screenAvoids = false;     // the screen asked for the keyboard's top, so it lays itself out above it
+float    keyboard_cover()  { return (float)g_kbCover.load(); }
+unsigned keyboard_serial() { return g_kbSerial.load(); }
+#elif defined(EDEN_PLATFORM_IOS)
+float    keyboard_cover()  { return eden_ios_keyboard_cover(); }
+unsigned keyboard_serial() { return eden_ios_keyboard_serial(); }
 #endif
 
 // Point space (y up) -> window points (y down), the inverse of window_to_point(). Only used to
@@ -1100,6 +1149,13 @@ extern "C" void eden_text_input_clamp_keep(float fy, float fh, float* ky, float*
     *kh = fh + down + up;
 }
 
+// How far the picture has to move up for the area's bottom to clear an on-screen keyboard that covers `cover` of the
+// window's bottom, without pushing the field's top off the screen. Window units, y down. iOS: SDL does this itself.
+extern "C" float eden_text_input_lift(float fieldTop, float areaBottom, float windowH, float cover) {
+    if (cover <= 0.0f) return 0.0f;
+    return std::max(0.0f, std::min(areaBottom - (windowH - cover), fieldTop));
+}
+
 extern "C" void eden_text_input_keep_visible(float x, float y, float w, float h) {
     g_keep[0] = x; g_keep[1] = y; g_keep[2] = w; g_keep[3] = h;
 }
@@ -1112,10 +1168,13 @@ static void text_input_start(float x, float y, float w, float h, int kind) {
     if (!g_textActive) release_held_input();   // the field owns the keyboard from here (D.4b)
     g_textActive = true;
     if (!g_window) return;
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_ANDROID)
+    point_rect_to_window(x, y, w, h, &g_liftField);
+#endif
+#if defined(EDEN_PLATFORM_MOBILE)
     // SDL's UIKit controller shifts the whole view up until the BOTTOM of the text-input area meets
     // the keyboard's top (SDL_uikitviewcontroller.m, updateKeyboard), and that is all the keyboard
-    // avoidance iOS gets. With only the field announced, a dialog's buttons below it stayed covered
+    // avoidance iOS gets (on Android android_keyboard_tick() does the same). With only the field announced, a dialog's buttons below it stayed covered
     // (T.B1, 2026-10-08), so the area is the field plus whatever the screen asked to keep visible.
     // Desktops skip this: there the area anchors the IME candidate window, which belongs on the field.
     if (g_keep[2] > 0.0f && g_keep[3] > 0.0f) {
@@ -1131,11 +1190,14 @@ static void text_input_start(float x, float y, float w, float h, int kind) {
 #endif
     SDL_Rect r;
     point_rect_to_window(x, y, w, h, &r);
+#if defined(EDEN_PLATFORM_ANDROID)
+    g_liftArea = r;
+#endif
     SDL_SetTextInputArea(g_window, &r, 0);
     if (SDL_TextInputActive(g_window)) return;
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
     g_textStartMs = SDL_GetTicks();
-    g_textStartSerial = eden_ios_keyboard_serial();
+    g_textStartSerial = keyboard_serial();
 #endif
     if (kind == 0) { SDL_StartTextInput(g_window); return; }
     // MP.6 (UI plan U12): an address or name is a username field, a password a hidden one; all
@@ -1157,9 +1219,9 @@ extern "C" void eden_text_input_start_kind(int kind, float x, float y, float w, 
     text_input_start(x, y, w, h, kind < 0 || kind > 3 ? 0 : kind);
 }
 
-// C.4: the on-screen keyboard's top edge in point space (y up). iOS only: the observer in
-// IOSKeyboard_native.mm reports how much of the window's bottom the docked keyboard covers, in
-// window points, and this maps it through the letterbox exactly as point_rect_to_window() maps the
+// C.4: the on-screen keyboard's top edge in point space (y up). Phones only: the observer in
+// IOSKeyboard_native.mm, or EmodActivity on Android, reports how much of the window's bottom the docked
+// keyboard covers, in window units, and this maps it through the letterbox exactly as point_rect_to_window() maps the
 // other way. A floating or undocked iPad keyboard covers no bottom strip and reads as 0.
 // "Pending" (-1) is the gap between starting text input and the keyboard's first frame
 // notification; it gives up after 600 ms, so an iPad with a hardware keyboard (no soft keyboard,
@@ -1167,10 +1229,13 @@ extern "C" void eden_text_input_start_kind(int kind, float x, float y, float w, 
 extern "C" float eden_text_input_keyboard_top(void) {
     if (g_kbOverride > -2.0f) return g_kbOverride;
     if (!eden_text_input_active()) return 0.0f;
-#if defined(EDEN_PLATFORM_IOS)
-    const float cover = eden_ios_keyboard_cover();
+#if defined(EDEN_PLATFORM_MOBILE)
+#if defined(EDEN_PLATFORM_ANDROID)
+    g_screenAvoids = true;
+#endif
+    const float cover = keyboard_cover();
     if (cover <= 0.0f) {
-        if (eden_ios_keyboard_serial() == g_textStartSerial && SDL_GetTicks() - g_textStartMs < 600) return -1.0f;
+        if (keyboard_serial() == g_textStartSerial && SDL_GetTicks() - g_textStartMs < 600) return -1.0f;
         return 0.0f;
     }
     int bx = 0, by = 0, bw = 0, bh = 0;
@@ -1199,6 +1264,9 @@ extern "C" void eden_text_input_stop(void) {
     g_textActive = false;
     g_textQueue.clear();
     g_keep[0] = g_keep[1] = g_keep[2] = g_keep[3] = 0.0f;
+#if defined(EDEN_PLATFORM_ANDROID)
+    g_screenAvoids = false;
+#endif
     if (g_window && SDL_TextInputActive(g_window)) SDL_StopTextInput(g_window);
 }
 
@@ -1209,6 +1277,43 @@ extern "C" int eden_text_input_active(void) {
     if (g_window && !SDL_TextInputActive(g_window)) return 0;
     return 1;
 }
+
+#if defined(EDEN_PLATFORM_ANDROID)
+// EmodActivity, on the UI thread: the window pixels the keyboard covers at the bottom, 0 = no keyboard.
+extern "C" JNIEXPORT void JNICALL Java_io_github_hagg3_emod_EmodActivity_nativeKeyboard(JNIEnv*, jclass, jint cover) {
+    g_kbCover.store(cover);
+    g_kbSerial.fetch_add(1);
+}
+
+// Android moves nothing for the keyboard (adjustNothing: its own panning follows the place where typing began, not a
+// field that moves), so EmodActivity is told how far to lift the picture. And a keyboard the player put away ends
+// the typing, as on iOS; the wait is for one that only changes hands between two fields.
+static void android_keyboard_tick() {
+    static bool seen = false;
+    static Uint64 goneMs = 0;
+    static int sentLift = 0, loggedCover = 0;
+    if (!g_window) return;
+    const int cover = g_kbCover.load();
+    const bool typing = eden_text_input_active() != 0;
+    if (!typing) seen = false;
+    if (!typing || cover > 0) goneMs = 0;
+    if (typing && cover > 0) seen = true;
+    if (typing && cover == 0 && seen) {
+        if (!goneMs) goneMs = SDL_GetTicks();
+        else if (SDL_GetTicks() - goneMs > 400) { SDL_StopTextInput(g_window); seen = false; }
+    }
+    int wh = 0;
+    SDL_GetWindowSize(g_window, nullptr, &wh);
+    const SDL_Rect& area = g_screenAvoids ? g_liftField : g_liftArea;
+    const int lift = typing ? (int)std::ceil(eden_text_input_lift((float)g_liftField.y, (float)(area.y + area.h), (float)wh, (float)cover)) : 0;
+    if (lift == sentLift && cover == loggedCover) return;
+    std::fprintf(stderr, "[eden-input] keyboard %d of %d px, field %d..%d, lift %d\n", cover, wh, g_liftField.y,
+                 g_liftField.y + g_liftField.h, lift);
+    loggedCover = cover;
+    if (lift != sentLift) SDL_SendAndroidMessage(kCommandLift, lift);
+    sentLift = lift;
+}
+#endif
 
 extern "C" int eden_text_input_take(char* buf, int cap) {
     if (!buf || cap <= 0 || g_textQueue.empty()) return 0;
@@ -1309,6 +1414,10 @@ void eden_native_input_handle_event(const SDL_Event& e) {
             return;
         }
         case SDL_EVENT_KEY_DOWN: {
+            if (g_systemBack && e.key.scancode == SDL_SCANCODE_AC_BACK) {
+                if (!e.key.repeat) back_button();
+                return;
+            }
             // N.4.5: while a GL text field has focus EVERY key is the field's — Escape must cancel
             // the edit rather than open the pause menu, and typing "w" must not walk. Ahead of the
             // repeat filter on purpose: a held Backspace should keep deleting.
@@ -1402,6 +1511,7 @@ void eden_native_input_handle_event(const SDL_Event& e) {
             return;
         }
         case SDL_EVENT_KEY_UP: {
+            if (g_systemBack && e.key.scancode == SDL_SCANCODE_AC_BACK) return;
             // Not filtered while a text field is up: the field swallowed this key's DOWN edge, so
             // clearing a continuous action here is at worst a no-op -- and it is the release of a
             // key that was already held when the field opened (release_held_input covers that too).
@@ -1627,6 +1737,9 @@ void eden_native_input_tick() {
     // host's only job is to call this once a frame, which is what public/eden-input.js does too.
     eden_ui_tick();
 
+#if defined(EDEN_PLATFORM_ANDROID)
+    android_keyboard_tick();
+#endif
     // Last, because it reads the mode eden_ui_tick() may just have changed.
     sync_mouse_capture();
     sync_cursor();

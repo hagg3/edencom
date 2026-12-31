@@ -111,6 +111,8 @@ pre code { background: none; padding: 0; }
 .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .gallery a { display: block; box-shadow: var(--sunken); padding: 3px; background: var(--gray-100); }
 .gallery img { display: block; width: 100%; height: auto; }
+.gallery figure, .hero__fig { margin: 0; }
+figcaption { font-size: 12px; padding: 3px 2px 0; }
 
 /* --- doc page --- */
 .crumbs { font-size: var(--fs-small); color: var(--gray-650); margin: 0 0 8px; }
