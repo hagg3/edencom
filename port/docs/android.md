@@ -1,7 +1,7 @@
 # Android: the platform differences
 
 Android compiles the same sources as every other target. It is an arm64-v8a build for Android 11 and later (API 30), landscape only;
-x86_64 is built too, for the emulator. Both come from `.github/workflows/android.yml`, the only place the target is built.
+x86_64 is built too, for the emulator. `.github/workflows/android.yml` builds both, and is the check that counts.
 **State:** a debug APK that boots; there is no release build yet.
 
 ## Shape of the build
@@ -72,7 +72,8 @@ where every other save does (`eden_lifecycle_event_watch`), just after `onStop` 
   place where typing began and not a field that moves. `EmodActivity` reports the height the keyboard covers (`nativeKeyboard`), and
   `android_keyboard_tick()` answers with how far to lift the picture: the field and its keep-visible rect, as SDL does on iOS. Screens that
   lay themselves out above the keyboard (the Console, the server form) are lifted only if the field itself is still covered. The surface view is moved, so
-  touches still land where the picture shows. A keyboard the player puts away ends the typing. Log: `[eden-input] keyboard N of H px, field A..B, lift L`.
+  touches still land where the picture shows. A keyboard the player puts away ends the typing; one that
+  goes by itself just after typing began (Android 16, when two dialogs follow each other quickly) is asked for once more. Log: `[eden-input] keyboard N of H px, field A..B, lift L`.
 - **Safe area:** SDL counts Android's gesture zones as unsafe even with the system bars hidden. `EmodSurface` keeps that at the sides
   (the Back gesture and round corners) and drops it at the top and bottom, where only a camera cutout counts.
 - **Edge swipes:** in play the whole screen is excluded from the Back gesture, so a drag that starts at an edge moves the camera. Over a menu

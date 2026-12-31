@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="android:Theme.NoTitleBar.Fullscreen" />
+    <style name="AppTheme" parent="android:Theme.NoTitleBar.Fullscreen">
+        <!-- Android outlines the focused view once a key or a controller is used: the whole game, or SDL's hidden text field. -->
+        <item name="android:selectableItemBackground">@android:color/transparent</item>
+    </style>
 </resources>

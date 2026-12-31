@@ -16,6 +16,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -47,6 +48,7 @@ public class EmodActivity extends SDLActivity {
     private static final int COMMAND_GRAPHICS_LOST = COMMAND_USER + 1;   // from the engine (harness/core.cpp)
     private static final int COMMAND_LIFT = COMMAND_USER + 2;            // from seam/Input_native.cpp: pixels to move the picture up
     private static final int COMMAND_PLAYING = COMMAND_USER + 3;         // same file: 1 in play, 0 over a menu
+    private static final int COMMAND_KEYBOARD = COMMAND_USER + 4;        // same file: show the keyboard for the field again
 
     static final String RESTARTED = "restarted";             // why RestartActivity started the app:
     private static final int GRAPHICS_LOST = 1;
@@ -115,6 +117,9 @@ public class EmodActivity extends SDLActivity {
                     mSurface.setSystemGestureExclusionRects(value == 0 ? Collections.emptyList()
                             : Collections.singletonList(new Rect(0, 0, mSurface.getWidth(), mSurface.getHeight())));
                 }
+                return true;
+            case COMMAND_KEYBOARD:
+                if (mTextEdit != null) getSystemService(InputMethodManager.class).showSoftInput(mTextEdit, 0);
                 return true;
             default:
                 return super.onUnhandledMessage(command, param);

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Leaving the app and coming back, for real: every way Android ends or restarts it, with a world open and one unsaved
 # block per case; then the Back button and the on-screen keyboard. Needs the debug APK on the running emulator, or on a phone on adb (unlocked).
-#   android-lifecycle.sh <output dir>
+#   android-lifecycle.sh <output dir> [regex of the cases to run]
 # The engine is driven through --live-cmds; a block that is there after the next launch was saved.
 set -euo pipefail
 OUT="$1"
+ONLY="${2:-.}"
 PKG=io.github.hagg3.emod.debug
 ACTIVITY="$PKG/io.github.hagg3.emod.EmodActivity"
 DOCS=files/Documents
@@ -41,7 +42,9 @@ front() { adb shell am start -n "$ACTIVITY" < /dev/null > /dev/null; }
 FAILED=""
 case_() {   # case_ <function> <name>: every case runs, whatever became of the one before
   local rc
-  CASE="$2"; echo "== $CASE"
+  CASE="$2"
+  grep -qE -- "$ONLY" <<< "$CASE" || return 0
+  echo "== $CASE"
   adb logcat -c < /dev/null || true
   set +e; (set -e; "$1"); rc=$?; set -e   # not `if ! (…)`: that would switch -e off inside
   [ $rc = 0 ] || FAILED="$FAILED; $CASE"
@@ -164,6 +167,7 @@ back_leaves() {
   echoed back
   [ "$(pid)" = "$p" ] || fail "coming back started a new process"
 }
+keyboard_up() { log | grep '^\[eden-input\] keyboard' | tail -1 | grep -q 'keyboard [1-9]'; }
 keyboard() {   # the field is lifted clear of the keyboard; Back puts the keyboard away, then closes the dialog
   local was line cover high bottom lift
   was="$(adb shell settings get secure show_ime_with_hard_keyboard < /dev/null | tr -d '\r')"
@@ -180,10 +184,11 @@ keyboard() {   # the field is lifted clear of the keyboard; Back puts the keyboa
   [ $((bottom - lift)) -le $((high - cover)) ] || fail "the keyboard covers the field: $line"
   adb shell input text abc < /dev/null
   press KEYCODE_ENTER
-  until_true 20 "the typed text" in_log '^\[live\] prompt 0 firstabc$'
+  until_true 20 "the typed text" in_log '^\[live\] prompt 0 first[Aa]bc$'   # a phone's keyboard may capitalise
   until_true 20 "end of the lift" in_log '^\[eden-input\] keyboard 0 of .* lift 0$'
-  tell "prompt second"
+  tell "prompt second"   # at once: Android may still be hiding the first one's keyboard
   sleep 4
+  until_true 20 "keyboard for the second dialog" keyboard_up
   press KEYCODE_BACK
   sleep 2
   ! in_log '^\[live\] prompt 1 ' || fail "the first Back closed the dialog, not only the keyboard"

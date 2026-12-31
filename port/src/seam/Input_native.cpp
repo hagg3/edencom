@@ -463,7 +463,7 @@ void recompute_move() {
 }
 
 #if defined(EDEN_PLATFORM_ANDROID)
-constexpr Uint32 kCommandLift = 0x8002, kCommandPlaying = 0x8003;   // EmodActivity.COMMAND_*
+constexpr Uint32 kCommandLift = 0x8002, kCommandPlaying = 0x8003, kCommandKeyboard = 0x8004;   // EmodActivity.COMMAND_*
 #endif
 
 // Pointer capture. `SDL_SetWindowRelativeMouseMode` is SDL3's spelling, and it incidentally
@@ -1287,10 +1287,12 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hagg3_emod_EmodActivity_nativeK
 
 // Android moves nothing for the keyboard (adjustNothing: its own panning follows the place where typing began, not a
 // field that moves), so EmodActivity is told how far to lift the picture. And a keyboard the player put away ends
-// the typing, as on iOS; the wait is for one that only changes hands between two fields.
+// the typing, as on iOS; the wait is for one that only changes hands between two fields. One that goes just after typing
+// began was not the player's doing (Back ends the typing by itself): Android 16 drops a request made while it is still
+// hiding the keyboard of the field before. It is asked for once more.
 static void android_keyboard_tick() {
     static bool seen = false;
-    static Uint64 goneMs = 0;
+    static Uint64 goneMs = 0, askedAgainFor = 0;
     static int sentLift = 0, loggedCover = 0;
     if (!g_window) return;
     const int cover = g_kbCover.load();
@@ -1300,7 +1302,17 @@ static void android_keyboard_tick() {
     if (typing && cover > 0) seen = true;
     if (typing && cover == 0 && seen) {
         if (!goneMs) goneMs = SDL_GetTicks();
-        else if (SDL_GetTicks() - goneMs > 400) { SDL_StopTextInput(g_window); seen = false; }
+        else if (SDL_GetTicks() - goneMs > 400) {
+            seen = false;
+            goneMs = 0;
+            if (askedAgainFor != g_textStartMs && SDL_GetTicks() - g_textStartMs < 3000) {
+                askedAgainFor = g_textStartMs;
+                std::fprintf(stderr, "[eden-input] the keyboard went away by itself: asking again\n");
+                SDL_SendAndroidMessage(kCommandKeyboard, 0);
+            } else {
+                SDL_StopTextInput(g_window);
+            }
+        }
     }
     int wh = 0;
     SDL_GetWindowSize(g_window, nullptr, &wh);
