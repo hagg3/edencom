@@ -51,9 +51,10 @@ public class EmodActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         final int reason = getIntent().getIntExtra(RESTARTED, 0);
         if (reason == 0 || savedInstanceState != null) return;   // with a saved state it was said before
+        // Android 12 and later cut a toast off after two lines: what happened to the world comes first, and short.
         Toast.makeText(this, reason == GRAPHICS_LOST_NOT_SAVED
-                ? "Android closed the game's graphics, so Eden CE started again. Your last changes could not be saved."
-                : "Android closed the game's graphics, so Eden CE started again. Your world was saved.",
+                ? "Last changes not saved. Eden CE had to restart."
+                : "World saved. Eden CE had to restart.",
                 Toast.LENGTH_LONG).show();
     }
 

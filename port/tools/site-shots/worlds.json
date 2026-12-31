@@ -1,0 +1,358 @@
+[
+ {
+  "id": "1579312122",
+  "name": "Cathedral of Mary Queen of Angels",
+  "shots": [
+   {
+    "name": "cathedral",
+    "at": [
+     65462,
+     17,
+     65510.8
+    ],
+    "look": [
+     -2.4,
+     2
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "1607531887",
+  "name": "Puerto Marabella V63'0 Alpha",
+  "shots": [
+   {
+    "name": "marabella-dusk",
+    "at": [
+     65536.8,
+     58,
+     65544
+    ],
+    "look": [
+     88.6,
+     -10
+    ],
+    "time": 0.49
+   }
+  ]
+ },
+ {
+  "id": "1592031274",
+  "name": "Tokyo Unified Karasu 96100962'63",
+  "shots": [
+   {
+    "name": "tokyo-day",
+    "at": [
+     66203,
+     76,
+     65895
+    ],
+    "look": [
+     225,
+     -22
+    ],
+    "time": 0.25
+   }
+  ]
+ },
+ {
+  "id": "1398160310",
+  "name": "Luxury Villas Grand Finale",
+  "shots": [
+   {
+    "name": "villas",
+    "at": [
+     65853.8,
+     59,
+     65545.4
+    ],
+    "look": [
+     -88.2,
+     -12
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "1398160310",
+  "name": "Luxury Villas Grand Finale",
+  "tag": "tools",
+  "window": "1280x720",
+  "set": {
+   "build_tools": 1,
+   "small_blocks": 1
+  },
+  "shots": [
+   {
+    "name": "hud",
+    "at": [
+     65854.2,
+     49,
+     65531.4
+    ],
+    "look": [
+     91.8,
+     3
+    ],
+    "time": 0.2,
+    "hud": true
+   },
+   {
+    "name": "picker",
+    "at": [
+     65854.2,
+     49,
+     65531.4
+    ],
+    "look": [
+     91.8,
+     3
+    ],
+    "time": 0.2,
+    "hud": true,
+    "cmds": [
+     "key q",
+     "wait 20"
+    ],
+    "after": [
+     "key q",
+     "wait 5"
+    ]
+   },
+   {
+    "name": "colors",
+    "at": [
+     65854.2,
+     49,
+     65531.4
+    ],
+    "look": [
+     91.8,
+     3
+    ],
+    "time": 0.2,
+    "hud": true,
+    "cmds": [
+     "key c",
+     "wait 20"
+    ],
+    "after": [
+     "key c",
+     "wait 5"
+    ]
+   },
+   {
+    "name": "map",
+    "at": [
+     65854.2,
+     49,
+     65531.4
+    ],
+    "look": [
+     91.8,
+     3
+    ],
+    "time": 0.2,
+    "hud": true,
+    "cmds": [
+     "key m",
+     "wait 240"
+    ],
+    "after": [
+     "key m",
+     "wait 5"
+    ]
+   },
+   {
+    "name": "select",
+    "at": [
+     65854,
+     56,
+     65538
+    ],
+    "look": [
+     91,
+     -10
+    ],
+    "time": 0.2,
+    "hud": true,
+    "cmds": [
+     "key g",
+     "wait 5",
+     "tp 65837.5 33.5 65556.5",
+     "wait 2",
+     "key e",
+     "wait 2",
+     "tp 65871.5 57 65590.5",
+     "wait 2",
+     "key e",
+     "wait 2",
+     "tp 65838 62 65530 62 -20",
+     "wait 30"
+    ]
+   },
+   {
+    "name": "paste",
+    "at": [
+     65846,
+     70,
+     65534
+    ],
+    "look": [
+     72,
+     -14
+    ],
+    "time": 0.2,
+    "hud": true,
+    "settle": 5,
+    "cmds": [
+     "key 1",
+     "wait 200",
+     "tp 65854 68 65546 -90 -24",
+     "wait 60"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1376537202",
+  "name": "Hogwarts Castle By Dylan",
+  "shots": [
+   {
+    "name": "hogwarts",
+    "at": [
+     65523,
+     62,
+     65523
+    ],
+    "look": [
+     45,
+     -14
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "1603219072",
+  "name": "Palaisia Garden City",
+  "shots": [
+   {
+    "name": "palaisia",
+    "at": [
+     64483.2,
+     39.9,
+     65344.7
+    ],
+    "look": [
+     26.8,
+     -12
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "1523102817",
+  "name": "Mount Olympus",
+  "shots": [
+   {
+    "name": "olympus",
+    "at": [
+     66071.6,
+     72,
+     65513
+    ],
+    "look": [
+     45,
+     -24
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "1436066868",
+  "name": "Retro II WIP v0'7",
+  "shots": [
+   {
+    "name": "retro",
+    "at": [
+     65471.6,
+     36,
+     65560
+    ],
+    "look": [
+     20.8,
+     -10
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "1331939814",
+  "name": "Super Mario 64 Castle by Boa49",
+  "shots": [
+   {
+    "name": "mario",
+    "at": [
+     65554.2,
+     34,
+     65478.2
+    ],
+    "look": [
+     97.8,
+     6
+    ],
+    "time": 0.2
+   }
+  ]
+ },
+ {
+  "id": "cottage",
+  "new": true,
+  "name": "flat:Small blocks",
+  "set": {
+   "small_blocks": 1
+  },
+  "build": [
+   "python3",
+   "port/tools/site-shots/cottage.py",
+   "65532",
+   "33",
+   "65533"
+  ],
+  "shots": [
+   {
+    "name": "small-blocks",
+    "at": [
+     65531,
+     38.5,
+     65522
+    ],
+    "look": [
+     68,
+     -8
+    ],
+    "time": 0.2
+   },
+   {
+    "name": "small-close",
+    "at": [
+     65535,
+     37,
+     65526
+    ],
+    "look": [
+     80,
+     -4
+    ],
+    "time": 0.2,
+    "hud": true
+   }
+  ]
+ }
+]

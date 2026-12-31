@@ -40,7 +40,7 @@ static bool parseNum(const std::string& s, double& v) {
     if (s.empty()) return false;
     char* e = nullptr;
     v = std::strtod(s.c_str(), &e);
-    return !*e && (std::fabs(v) <= kMaxPlace || (g_testRawWire && std::isfinite(v)));   // false for NaN; SPAWN/POS/VEL reach (float) and (int) casts
+    return !*e && std::fabs(v) <= kMaxPlace;   // false for NaN; SPAWN/POS/VEL reach (float) and (int) casts
 }
 
 static bool startsWith(const std::string& s, const char* p) { return s.compare(0, std::strlen(p), p) == 0; }

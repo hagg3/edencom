@@ -10,7 +10,7 @@ constexpr size_t kMaxText = 2048;    // one chat or [Server] line; the longest r
 constexpr size_t kMaxName = 31;      // a player name: servers allow 20 bytes, MpWorld::PeerView holds 31
 constexpr size_t kMaxHello = 512;    // an EMOD:hello line, either way
 constexpr double kMaxPlace = 2e7;    // positions and speeds: past the 24-bit coordinates every server uses
-inline bool g_testRawWire = false;   // --mp-mutate=rawwire: none of this happens (fails --mp-replay leg 12)
+inline bool g_testRawWire = false;   // --mp-mutate=rawwire: text passes uncleaned (fails --mp-replay leg 12b)
 
 // No control bytes, no broken UTF-8, at most `cap` bytes (never splitting a character).
 inline std::string cleanText(const std::string& s, size_t cap) {
