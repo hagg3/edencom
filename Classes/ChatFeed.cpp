@@ -234,11 +234,13 @@ void renderHud(bool panelOpen) {
     const float x = safe.origin.x + du(6);
     const float pad = du(4);
     float top = y, bottom = y;
+    // The feed never reaches the bottom quarter of the screen: each line it may show gets an equal share of the rest.
+    const float maxH = (y - SCREEN_HEIGHT * 0.25f) / cap - du(1);
     for (int i : pick) {
         const unsigned ser = base + (unsigned)i;
         FeedLabel*& fl = g_labels[ser];
         if (!fl) fl = new FeedLabel();
-        const std::string key = g_lines[i].text + "|" + std::to_string(u()) + "|" + std::to_string((int)maxW);
+        const std::string key = g_lines[i].text + "|" + std::to_string(u()) + "|" + std::to_string((int)maxW) + "|" + std::to_string((int)maxH);
         if (fl->key != key) {
             fl->key = key;
             // The feed is a corner of the screen, not the scrollback: a line longer than a chat line can be is cut.
@@ -249,6 +251,13 @@ void renderHud(bool panelOpen) {
                 text = text.substr(0, n) + "...";
             }
             fl->label.set(text.c_str(), textPt(15, FACE_BODY), UITextAlignmentLeft, maxW - pad * 2, FACE_BODY, BREAK_WORDS);
+            // Too tall once wrapped (a small screen): cut in proportion until it fits.
+            while (fl->label.height() + pad > maxH && n > 16) {
+                n = std::min(n - 8, (size_t)(std::min(n, text.size()) * maxH / (fl->label.height() + pad)));
+                while (n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80) --n;
+                text = text.substr(0, n) + "...";
+                fl->label.set(text.c_str(), textPt(15, FACE_BODY), UITextAlignmentLeft, maxW - pad * 2, FACE_BODY, BREAK_WORDS);
+            }
         }
         float alpha = 1.0f;
         const float left = kLifeSec - g_ages[i];

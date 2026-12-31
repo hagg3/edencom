@@ -539,8 +539,7 @@ gate "android packs ran"      android android_packs_ran
 gate "android lua"            android $B --lua-selftest
 gate "android classic"        android $B --classic-selftest --classic-fixture=$ADOCS/classic-fixture.bin.gz
 gate "android console"        android $B --console-selftest --console-corpus=$ADOCS/cmds-corpus.txt --console-reference=$ADOCS/console-reference.md
-# Known until MPR.16: on a small touch screen a flood of chat fills more than the feed's corner.
-gate "android mp replay"      android android_known 'leg 12b: hostile chat' $B --mp-replay=$ADOCS/mp-replay-1.lines
+gate "android mp replay"      android $B --mp-replay=$ADOCS/mp-replay-1.lines
 gate "android smoke"          android $B --smoke --frames=90 --world=andsmoke
 gate "android es3"            android android_es3
 # Known until AND.6 hides the system bars, whose insets shrink the safe area. One pattern per CI image (API 30, 36),

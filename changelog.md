@@ -22,6 +22,7 @@
 - **Smaller download:** about 160 old pictures and sounds the game no longer used are gone from the app.
 
 ## Fixes
+- **Multiplayer, very long messages on a phone:** one huge chat line could fill most of the screen. The chat in the corner now cuts it short; the full text is still in the chat screen.
 - **Menu sounds:** buttons click in every menu, not just the pause menu, and on/off switches have their own sound again.
 - **Small blocks, aiming (experiment):** a full-size block now goes against the side of the small block you aim at: on top of a slab when you aim at its top, even at a shallow angle.
 - **Small blocks, editing (experiment):** painting at half size over quarter blocks no longer fills the gaps or changes their block types; a block with a sign or command block can't be cut into small blocks; and painting small blocks at full size now reaches mods.
