@@ -22,9 +22,11 @@ An unknown section is skipped, and one cut short ends the reading; the blocks be
 - **`ORGN`** (21 bytes): i32 x, z, height of the lowest corner where it was copied; u8 source and u64 id, VuencEdit's round-trip mark (Emod writes 0, 0).
 - **`SMLB`**, small blocks: u32 count, then per host u32 index (as above, strictly rising), u8 n (2 or 4), n³ types, n³ paints, height fastest
   (`sh_index`). The block arrays hold air there. A damaged or cut `SMLB` refuses the file: a building with holes is worse than none.
-- **`RECS`**, signs and command blocks: Emod doesn't read it, and says that they stay behind.
+- **`RECS`**, signs and command blocks, at most 1 MiB: a `CMB1` section, then an `SGN1` section, each `magic (4), u32 version = 1, u32 count` and its records
+  (528 and 120 bytes, [eden-file-format.md](eden-file-format.md)), left out when empty. A record's x, y, z count from the box's lowest corner, z up; they run
+  by y, then x, then z. If any of it is wrong all of it is left out, and the player is told: the blocks are good without it. A record on air is dropped.
 
-Emod writes version 1 with `ORGN`, and `SMLB` if there are small blocks. Since old readers stop at `ORGN`, it comes first.
+Emod writes version 1, or 2 for a box with a shape (its blocks outside the shape are air), with `ORGN`, `SMLB` if there are small blocks, and `RECS` if there are signs or command blocks. Since old readers stop at `ORGN`, it comes first.
 
 ## What Emod does with a file from outside
 - The sizes are checked before anything is allocated: over `Region::maxCells()` (64³ on phones and tablets with little memory, 128³ elsewhere), or with a side over 512 (`T_SIZE_MAX`, the largest loaded area), it is refused. No more
@@ -34,5 +36,5 @@ Emod writes version 1 with `ORGN`, and `SMLB` if there are small blocks. Since o
 - Saving turns a mod block into the stand-in its definition names ([content-packs.md](content-packs.md)).
 - A file that can't be used stays in the list with its reason.
 
-**Gate:** `--region-selftest` holds VuencEdit's two golden files byte for byte and a 3 × 2 × 2 one with a shape, half and quarter blocks;
+**Gate:** `--region-selftest` holds VuencEdit's two golden files and its `RECS` section byte for byte, read and written, and a 3 × 2 × 2 one with a shape, half and quarter blocks;
 `--region-mutate=prefabaxes` must fail it.

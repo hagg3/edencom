@@ -21,6 +21,9 @@
 //      Player::smallEdit place / upgrade / mine / paint, a size-1 paint and mine of a host, the middle-click pick, where
 //      the size applies (smallDiv) and the cycle.
 //
+//   8. losses (MB.16): 1/2 paint over 1/4 blocks keeps types and air, a no-change edit marks nothing, and a block with a
+//      sign or a command block is not split.
+//
 // Mutation legs: --emod-mutate=dropsmall (saveEmodWorld leaves SMALL_BLOCKS out), --export-mutate=keep80 (the
 // exporter copies 80 verbatim) and --mesh-mutate=hostcount (the count pass misses a face per host) must each fail.
 //
@@ -738,6 +741,78 @@ void section_edit() {
     fly_set_state(0);
 }
 
+// MB.18: a whole block built against small blocks goes across the face of the cell the ray hits, not across the face
+// where the ray entered the host's voxel. A lower slab, an upper slab and a stair, each alone in air, from 1-5 blocks.
+void section_aim() {
+    char d[512];
+    Terrain* t = World::getWorld->terrain;
+    Hud* hud = World::getWorld->hud;
+    Player* pl = World::getWorld->player;
+    const int y = g_world_height - 24;
+    const int bx = (65536 / CHUNK_SIZE) * CHUNK_SIZE, X = bx + 8, Z = bx + 8 * CHUNK_SIZE + 8;
+    for (int x = X - 6; x <= X + 6; x++)
+        for (int z = Z - 6; z <= Z + 6; z++)
+            for (int yy = y - 6; yy <= y + 6; yy++)
+                if (t->getLand(x, z, yy) != 0) t->updateChunks(x, z, yy, TYPE_NONE);
+    hud->buildDiv = 1;
+    hud->mode = MODE_BUILD;
+    hud->blocktype = TYPE_STONE;
+    fly_set_state(2);
+    pl->pos = MakeVector(X + 0.5f, y + 3.0f, Z + 0.5f);
+    pl->vel = MakeVector(0, 0, 0);
+    tick(2);
+    const float off = World::getWorld->cam->py - pl->pos.y;
+    // Aim at point a of the host's voxel from `dist` blocks out along v (all x, y up, z).
+    auto aims = [&](const char* what, Vector a, Vector v, int dx, int dy, int dz) {
+        NormalizeVector(&v);
+        std::string got;
+        for (int dist = 1; dist <= 5; dist++) {
+            pl->pos = MakeVector(X + a.x + v.x * dist, y + a.y + v.y * dist - off, Z + a.z + v.z * dist);
+            pl->vel = MakeVector(0, 0, 0);
+            pl->yaw = std::atan2(-v.z, -v.x) * 180.0f / (float)M_PI;
+            const float k = -v.y / std::sqrt(v.x * v.x + v.z * v.z);   // Camera::render2 looks along rise/run = s/(1-|s|)
+            pl->pitch = std::asin(k / (1.0f + std::fabs(k))) * 180.0f / (float)M_PI;
+            tick(1);
+            const Point3D p = findWorldCoords((int)(SCREEN_HEIGHT / 2), (int)(SCREEN_WIDTH / 2), FC_PLACE);
+            if (p.x != X + dx || p.y != y + dy || p.z != Z + dz || fwc_cell.m != 0) {
+                std::snprintf(d, sizeof d, " at %d: (%d,%d,%d)", dist, p.x - X, p.y - y, p.z - Z);
+                got += d;
+            }
+        }
+        check(got.empty(), what, got.c_str());
+    };
+    std::string why;
+    // a 1/2 host: bit cx of `low` fills that column of the bottom layer, of `high` the top one
+    auto host = [&](int low, int high) {
+        t->updateChunks(X, Z, y, TYPE_NONE);
+        for (int cx = 0; cx < 2; cx++)
+            for (int cz = 0; cz < 2; cz++) {
+                if (low >> cx & 1) t->setCell(X, Z, y, 2, cx, cz, 0, TYPE_STONE, 0, &why);
+                if (high >> cx & 1) t->setCell(X, Z, y, 2, cx, cz, 1, TYPE_STONE, 0, &why);
+            }
+    };
+    host(3, 0);
+    aims("aim: a slab's top, seen at a shallow angle, builds above", MakeVector(0.7f, 0.5f, 0.5f), MakeVector(-1, 0.3f, 0), 0, 1, 0);
+    aims("aim: a slab's top, seen from above, builds above", MakeVector(0.5f, 0.5f, 0.5f), MakeVector(-0.3f, 1, 0), 0, 1, 0);
+    aims("aim: a slab's -x side builds beside", MakeVector(0, 0.25f, 0.5f), MakeVector(-1, 0.3f, 0), -1, 0, 0);
+    aims("aim: a slab's +x side builds beside", MakeVector(1, 0.25f, 0.5f), MakeVector(1, 0.3f, 0), 1, 0, 0);
+    aims("aim: a slab's -z side builds beside", MakeVector(0.5f, 0.25f, 0), MakeVector(0, 0.3f, -1), 0, 0, -1);
+    aims("aim: a slab's +z side builds beside", MakeVector(0.5f, 0.25f, 1), MakeVector(0, 0.3f, 1), 0, 0, 1);
+    aims("aim: a slab's underside builds below", MakeVector(0.5f, 0, 0.5f), MakeVector(-0.3f, -1, 0), 0, -1, 0);
+    host(0, 3);
+    aims("aim: an upper slab's underside, seen at a shallow angle, builds below", MakeVector(0.7f, 0.5f, 0.5f), MakeVector(-1, -0.3f, 0), 0, -1, 0);
+    host(3, 2);   // a stair rising toward +x
+    aims("aim: a stair's lower tread builds above", MakeVector(0.25f, 0.5f, 0.5f), MakeVector(-0.5f, 1, 0), 0, 1, 0);
+    aims("aim: a stair's upper tread builds above", MakeVector(0.75f, 1, 0.5f), MakeVector(-0.5f, 1, 0), 0, 1, 0);
+    aims("aim: a stair's riser builds in front of it", MakeVector(0.5f, 0.75f, 0.5f), MakeVector(-1, 0.4f, 0), -1, 0, 0);
+    aims("aim: a stair's riser, seen from above the voxel, builds in front of it", MakeVector(0.5f, 0.6f, 0.5f), MakeVector(-1, 1.5f, 0), -1, 0, 0);
+    aims("aim: a stair's underside builds below", MakeVector(0.5f, 0, 0.5f), MakeVector(-0.3f, -1, 0), 0, -1, 0);
+    t->updateChunks(X, Z, y, TYPE_NONE);
+    pl->pitch = 0;
+    pl->yaw = 0;
+    fly_set_state(0);
+}
+
 // ---- 6 ----------------------------------------------------------------------------------------------------------
 // MB.5 (plan §6): per-cell collision and the step-up. A walker is driven into a 1/2 slab (stepped onto), a 1/4 step
 // (stepped onto), a 3/4 wall (blocked), and a flier into the slab (never stepped).
@@ -830,6 +905,129 @@ void section_collide() {
     check(pl->boxBlocked(), "the box inside a slab's cell is blocked", "");
     pl->pos = MakeVector(bx + 4.5f, y + 0.5f + pl->boxheight / 2, Z + 0.5f);
     check(!pl->boxBlocked(), "the box standing on the slab's top is not blocked", "");
+}
+
+// MB.15: walking on small blocks as a player does, forward held and the view turned toward a wall: stairs leaning on it, a
+// 1/2 climb as quick as a 1/4 one, a slab as the step up to a full block, and what a full block does otherwise.
+void section_walk() {
+    char d[256];
+    Terrain* t = World::getWorld->terrain;
+    Player* pl = World::getWorld->player;
+    const int y = g_world_height - 24;
+    const int bx = (65536 / CHUNK_SIZE) * CHUNK_SIZE, Z = bx + 6 * CHUNK_SIZE + 8;
+    const bool autojump = pl->autojump_option;
+    std::string why;
+    auto put = [&](int x, int z, int yy, int type) { if (t->getLand(x, z, yy) != type) t->updateChunks(x, z, yy, type); };
+    auto clear = [&]() {
+        for (int x = bx; x <= bx + 14; x++)
+            for (int z = Z - 3; z <= Z + 1; z++) {
+                put(x, z, y - 1, TYPE_STONE);
+                for (int yy = y; yy <= y + 7; yy++) put(x, z, yy, TYPE_NONE);
+            }
+    };
+    // `n` cells of 1/n: a stair one voxel deep whose steps rise along +x (n 2 or 4), or its lowest step only (a slab)
+    auto small = [&](int x, int z, int yy, int n, bool slab) {
+        for (int cx = 0; cx < n; cx++)
+            for (int cz = 0; cz < n; cz++)
+                for (int cy = 0; cy <= (slab ? 0 : cx); cy++) t->setCell(x, z, yy, n, cx, cz, cy, TYPE_STONE, 0, &why);
+    };
+    auto wall = [&]() {
+        for (int x = bx; x <= bx + 14; x++)
+            for (int yy = y; yy <= y + 6; yy++) put(x, Z + 1, yy, TYPE_BRICK);
+    };
+    auto stairs = [&](int n) {
+        clear();
+        for (int i = 0; i < 3; i++)
+            for (int z = Z - 2; z <= Z; z++) {
+                for (int k = 0; k < i; k++) put(bx + 5 + i, z, y + k, TYPE_STONE);
+                small(bx + 5 + i, z, y + i, n, false);
+            }
+    };
+    float maxFeet = 0;
+    // From x 1 to stopX; the frames it took, or -1 for never within 5 s.
+    auto walk = [&](float yaw, float stopX, int hz = 60) {
+        g_app->setFixedEtime(1.0f / hz);
+        fly_set_state(0);
+        pl->autojump_option = false;
+        pl->pos = MakeVector(bx + 1.0f, y + 0.02f + pl->boxheight / 2, Z + 0.5f);
+        pl->vel = MakeVector(0, 0, 0);
+        pl->yaw = yaw;
+        pl->pitch = 0;
+        tick(10);
+        eden_set_move_input(1.0f, 0.0f, 1.0f);
+        maxFeet = 0;
+        int i = 0;
+        for (; i < 5 * hz && pl->pos.x < bx + stopX; i++) {
+            tick(1);
+            maxFeet = std::fmax(maxFeet, pl->pos.y - pl->boxheight / 2 - y);
+        }
+        eden_set_move_input(0.0f, 0.0f, 1.0f);
+        tick(2);
+        g_app->setFixedEtime(0.0f);
+        return i < 5 * hz ? i : -1;
+    };
+
+    int climb[2] = {};
+    for (int k = 0; k < 2; k++) {
+        const int n = k ? 4 : 2;
+        stairs(n);
+        climb[k] = walk(0, 7.8f);
+        wall();
+        int took[4], bad = 0;
+        const float yaws[4] = {5, 15, 30, 30};
+        const int hz[4] = {60, 60, 60, 20};
+        for (int i = 0; i < 4; i++) {
+            took[i] = walk(yaws[i], 7.8f, hz[i]);
+            bad += took[i] < 0 || maxFeet < 2.9f || pl->pos.z < Z + 0.6f;   // up, and against the wall all along
+        }
+        std::snprintf(d, sizeof d, "frames %d %d %d, at 20 Hz %d; z %.3f", took[0], took[1], took[2], took[3], pl->pos.z - Z);
+        check(!bad, k ? "1/4 stairs are climbed leaning on a wall" : "1/2 stairs are climbed leaning on a wall", d);
+    }
+    std::snprintf(d, sizeof d, "1/2 %d frames, 1/4 %d", climb[0], climb[1]);
+    check(climb[0] > 0 && climb[1] > 0 && std::abs(climb[0] - climb[1]) <= 3, "1/2 stairs are climbed as fast as 1/4 stairs", d);
+
+    clear();
+    small(bx + 5, Z, y, 2, true);
+    for (int x = 6; x <= 8; x++) put(bx + x, Z, y, TYPE_STONE);
+    int took = walk(0, 7.5f);
+    std::snprintf(d, sizeof d, "%d frames, highest feet %.3f", took, maxFeet);
+    check(took > 0 && maxFeet > 0.98f && maxFeet < 1.1f, "a 1/2 slab leads up onto a full block without Auto-jump", d);
+    put(bx + 6, Z, y + 1, TYPE_STONE);
+    took = walk(0, 7.5f);
+    std::snprintf(d, sizeof d, "%d frames, highest feet %.3f", took, maxFeet);
+    check(took < 0 && maxFeet < 0.6f, "two full blocks behind the slab still stop the walker", d);
+
+    clear();
+    small(bx + 5, Z, y, 4, true);
+    for (int x = 6; x <= 8; x++) put(bx + x, Z, y, TYPE_STONE);
+    took = walk(0, 7.5f);
+    std::snprintf(d, sizeof d, "%d frames, highest feet %.3f", took, maxFeet);
+    check(took < 0 && maxFeet < 0.35f, "a 1/4 slab does not: a full block is 3/4 above it", d);
+
+    // Not from a small block: walking from the floor, and a jump that meets the block's side half way up
+    clear();
+    for (int x = 6; x <= 8; x++) put(bx + x, Z, y, TYPE_STONE);
+    took = walk(0, 7.5f);
+    std::snprintf(d, sizeof d, "%d frames, highest feet %.3f", took, maxFeet);
+    check(took < 0 && maxFeet < 0.05f, "a full block on the floor stops the walker", d);
+    // Feet 0.6 up beside the block, falling: a step would put them on its top.
+    pl->pos = MakeVector(bx + 6 - pl->boxbase / 2 - 0.02f, y + 0.6f + pl->boxheight / 2, Z + 0.5f);
+    pl->vel = MakeVector(0, 0, 0);
+    pl->jumping = true;
+    g_app->setFixedEtime(1.0f / 60);
+    float top = 0;
+    for (int i = 0; i < 40; i++) {
+        pl->vel.x = 3.0f;
+        tick(1);
+        top = std::fmax(top, pl->pos.y - pl->boxheight / 2 - y);
+    }
+    g_app->setFixedEtime(0.0f);
+    std::snprintf(d, sizeof d, "highest feet %.3f, x %.2f", top, pl->pos.x - bx);
+    check(top < 0.65f && pl->pos.x < bx + 6, "a jump that meets a full block's side slides down it", d);
+
+    clear();
+    pl->autojump_option = autojump;
+    pl->yaw = 0;
 }
 
 // ---- 7 ----------------------------------------------------------------------------------------------------------
@@ -963,14 +1161,78 @@ int run_budget() {
     std::printf("[eden-small] budget: files %s/A.emod, %s/A-prime.emod; street at --at=%d,%d,%d\n", out.c_str(), out.c_str(),
                 bx + 32, y + 2, bz + 20);
     check(c1 && c2, "A and A' saved and copied", fm->lastSaveError().c_str());
-    std::snprintf(d, sizeof d, "%d (want 256 x 1152)", vb);
-    check(vb == 294912, "B: 256 1/4 checkerboard hosts in one chunk", d);
+    std::snprintf(d, sizeof d, "%d (want 256 x 768)", vb);
+    check(vb == 196608, "B: 256 1/4 checkerboard hosts in one chunk", d);
     std::snprintf(d, sizeof d, "best %.2f ms", best);
     check(best <= 8.0, "B's chunk rebuilds in <= 8 ms (plan §5 Mac pass)", d);
     return 0;
 }
 
 }  // namespace
+
+// ---- 8 ----------------------------------------------------------------------------------------------------------
+// MB.16: an edit loses nothing and leaves nothing behind. Paint changes only paint, a block with a sign or a command
+// block is not split, and an edit that changes nothing does not mark its chunk.
+void section_losses() {
+    char d[512];
+    Terrain* t = World::getWorld->terrain;
+    Hud* hud = World::getWorld->hud;
+    Player* pl = World::getWorld->player;
+    const int H = g_world_height, y = H - 24;
+    const int bx = (65536 / CHUNK_SIZE) * CHUNK_SIZE, Z = bx + 7 * CHUNK_SIZE + 8, X = bx + 4;
+    std::string why;
+    for (int x = X - 1; x <= X + 6; x++)
+        if (t->getLand(x, Z, y) != 0) t->updateChunks(x, Z, y, TYPE_NONE);
+    auto chunk = [&]() { return t->chunkTable[threeToOne(X / CHUNK_SIZE, y / CHUNK_SIZE, Z / CHUNK_SIZE)]; };
+
+    // 1/2 paint over 1/4 blocks: the first covered cell already has the colour, the second does not
+    t->setCell(X, Z, y, 4, 0, 0, 0, TYPE_STONE, 7, &why);
+    t->setCell(X, Z, y, 4, 1, 1, 1, TYPE_WOOD, 0, &why);
+    t->setCell(X, Z, y, 4, 3, 3, 3, TYPE_BRICK, 0, &why);
+    const Point3D at = {X, y, Z};
+    const FwcCell half = {2, 0, 0, 0};
+    hud->paintColor = 7;
+    pl->smallEdit(MODE_PAINT, at, half);
+    const SmallHost* h = t->hostAt(X, Z, y);
+    int filled = 0;
+    for (int i = 0; h && i < h->count(); i++) filled += h->type(i) != 0;
+    const int a = sh_index(4, 0, 0, 0), b = sh_index(4, 1, 1, 1), c = sh_index(4, 3, 3, 3);
+    std::snprintf(d, sizeof d, "host %d filled %d", h != NULL, filled);
+    check(h && h->n == 4 && filled == 3 && h->type(a) == TYPE_STONE && h->type(b) == TYPE_WOOD && h->type(c) == TYPE_BRICK &&
+          h->paint(a) == 7 && h->paint(b) == 7 && h->paint(c) == 0, "a 1/2 paint on 1/4 blocks changes only their paint: types and air stay", d);
+
+    // nothing to change: the chunk is not marked
+    chunk()->modified = false;
+    const bool samePaint = !t->paintCell(X, Z, y, 2, 0, 0, 0, 7, &why);
+    const bool sameCell = t->setCell(X, Z, y, 4, 1, 1, 1, TYPE_WOOD, 7, &why);
+    t->paintHost(X, Z, y, 9);
+    chunk()->modified = false;
+    const bool sameHost = !t->paintHost(X, Z, y, 9);
+    std::snprintf(d, sizeof d, "paint %d cell %d host %d modified %d", samePaint, sameCell, sameHost, (int)chunk()->modified);
+    check(samePaint && sameCell && sameHost && !chunk()->modified, "a same-colour repaint and an identical cell mark nothing", d);
+
+    // a sign, then a command block: neither block can be split
+    auto whole = [&](int x, int type) {
+        why.clear();
+        const bool mine = t->setCell(x, Z, y, 2, 0, 0, 0, 0, 0, &why);
+        const bool paint = t->paintCell(x, Z, y, 4, 0, 0, 0, 12, &why);
+        std::snprintf(d, sizeof d, "mine %d paint %d type %d: %s", mine, paint, t->getLand(x, Z, y), why.c_str());
+        return !mine && !paint && t->getLand(x, Z, y) == type && !t->hostAt(x, Z, y) &&
+               why.find("sign or command block") != std::string::npos;
+    };
+    WorldTrailer* tr = World::getWorld->fm->trailer();
+    t->updateChunks(X + 2, Z, y, TYPE_STONE);
+    const bool hung = SignTool::set(X + 2, Z, y, 3, "hi", 0, 0.0f, &why);
+    const bool signKept = whole(X + 2, TYPE_STONE);
+    check(hung && signKept && tr->hasAnchored(TrailerPos::fromTerrainArgs(X + 2, Z, y)), "a block with a sign is not split, and keeps it", d);
+    t->updateChunks(X + 4, Z, y, TYPE_STEEL);
+    const bool cmd = tr->addCmd(TrailerPos::fromTerrainArgs(X + 4, Z, y), "say hi") == WorldTrailer::TR_OK;
+    check(cmd && whole(X + 4, TYPE_STEEL), "a command block is not split", d);
+    t->updateChunks(X + 2, Z, y, TYPE_NONE);   // the sign goes with its block
+    t->updateChunks(X + 4, Z, y, TYPE_NONE);
+    t->updateChunks(X + 2, Z, y, TYPE_STONE);
+    check(t->setCell(X + 2, Z, y, 2, 0, 0, 0, 0, 0, &why) && t->hostAt(X + 2, Z, y) != NULL, "the same block without them is split", why.c_str());
+}
 
 int run_smallblocks_selftest() {
     ::SMALL_BLOCKS_ENABLED = true;   // the toggle defaults off; the legs below drive the feature
@@ -993,8 +1255,11 @@ int run_smallblocks_selftest() {
         section_engine();
         section_mesh();
         section_edit();
+        section_aim();
         section_collide();
+        section_walk();
         section_rules();
+        section_losses();
     }
     std::printf("[eden-small] %s (%d failure(s))\n", g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);
     std::fflush(stdout);

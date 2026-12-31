@@ -1,6 +1,7 @@
 // ServerList.cpp — see ServerList.h.
 #include "ServerList.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,6 +9,7 @@
 #include "../shim/foundation/eden_fs.h"   // eden_fs_write_atomic (QA.17)
 #include "NetFramer.h"
 #include "NetSock.h"
+#include "WireText.h"
 
 namespace eden_net {
 
@@ -109,6 +111,7 @@ std::string nameProblem(const std::string& n) {
 namespace {
 
 const char kHeader[] = "emod-servers";
+const int kMaxShownPlayers = 9999;   // a stranger's number, drawn in a narrow column
 
 // A field never holds a tab or a line break (the file's separators).
 std::string flat(const std::string& s) {
@@ -147,7 +150,7 @@ bool parseInt(const std::string& s, int& out) {
     if (s.empty() || s.size() > 10) return false;
     char* end = nullptr;
     const long v = std::strtol(s.c_str(), &end, 10);
-    if (*end) return false;
+    if (*end || v < -2147483647L || v > 2147483647L) return false;
     out = (int)v;
     return true;
 }
@@ -165,7 +168,7 @@ void splitTabs(const std::string& l, std::vector<std::string>& f) {
 
 std::string formatCache(const ServerInfo& c) {
     std::string o;
-    auto put = [&](const char* k, const std::string& v) {
+    auto put = [&](const std::string& k, const std::string& v) {
         if (!o.empty()) o += ';';
         o += k;
         o += '=';
@@ -179,7 +182,7 @@ std::string formatCache(const ServerInfo& c) {
     if (!c.mods.empty()) put("mods", c.mods);
     if (!c.motd.empty()) put("motd", c.motd);
     if (c.seen > 0) put("seen", std::to_string((long long)c.seen));
-    for (const auto& kv : c.extra) put(kv.first.c_str(), kv.second);
+    for (const auto& kv : c.extra) put(kv.first, kv.second);
     return o;
 }
 
@@ -278,28 +281,6 @@ bool saveServers(const std::string& path, const ServerFile& f) {
 
 // ---- INFO --------------------------------------------------------------------------------
 
-namespace {
-
-// Remote text: no control bytes, no broken UTF-8, at most `cap` bytes (never splitting a char).
-std::string cleanRemote(const std::string& s, size_t cap) {
-    std::string o;
-    for (size_t i = 0; i < s.size();) {
-        const unsigned char c = (unsigned char)s[i];
-        int len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-        if (!len || i + len > s.size()) { ++i; continue; }
-        bool ok = true;
-        for (int k = 1; k < len; ++k) ok = ok && ((unsigned char)s[i + k] & 0xC0) == 0x80;
-        if (!ok) { ++i; continue; }
-        if (len == 1 && (c < 0x20 || c == 0x7f)) { ++i; continue; }
-        if (o.size() + len > cap) break;
-        o.append(s, i, len);
-        i += len;
-    }
-    return o;
-}
-
-}  // namespace
-
 bool modsHashOk(const std::string& v) {
     if (v.size() != 64) return false;
     for (char c : v) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
@@ -315,7 +296,7 @@ bool parseInfoLine(const std::string& line, ServerInfo& out) {
     ServerInfo r;
     size_t p = 5;
     while (p < line.size()) {
-        if (line.compare(p, 5, "motd=") == 0) { r.motd = cleanRemote(line.substr(p + 5), 128); break; }
+        if (line.compare(p, 5, "motd=") == 0) { r.motd = cleanText(line.substr(p + 5), 128); break; }
         size_t e = line.find(':', p);
         if (e == std::string::npos) e = line.size();
         const std::string kv = line.substr(p, e - p);
@@ -324,11 +305,11 @@ bool parseInfoLine(const std::string& line, ServerInfo& out) {
         if (eq == std::string::npos) continue;
         const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
         int n = 0;
-        if (k == "name") r.name = cleanRemote(v, 48);
-        else if (k == "players") { if (parseInt(v, n) && n >= 0) r.players = n; }
-        else if (k == "max") { if (parseInt(v, n) && n >= 0) r.max = n; }
+        if (k == "name") r.name = cleanText(v, 48);
+        else if (k == "players") { if (parseInt(v, n) && n >= 0) r.players = std::min(n, kMaxShownPlayers); }
+        else if (k == "max") { if (parseInt(v, n) && n >= 0) r.max = std::min(n, kMaxShownPlayers); }
         else if (k == "locked") r.locked = v == "1" ? 1 : 0;
-        else if (k == "flags") r.flags = cleanRemote(v, 16);
+        else if (k == "flags") r.flags = cleanText(v, 16);
         else if (k == "mods") r.mods = modsHashOk(v) ? v : std::string("?");   // K.3: "?" = present but unreadable
     }
     out = r;
@@ -351,7 +332,7 @@ ProbeResult probeServer(const std::string& host, int port, int connectTimeoutMs,
     r.status = ProbeStatus::OnlineBasic;
     static const char kInfo[] = "INFO\n";
     sendAll(s, kInfo, sizeof kInfo - 1, 500);
-    LineFramer fr;
+    LineFramer fr(kMaxLine, kMaxLine);   // no SNAPZ line belongs here
     std::string line;
     char buf[2048];
     const int64_t t0 = nowMs();
@@ -452,13 +433,14 @@ bool parseMatchLine(const std::string& line, MatchRow& out) {
     }
     if (f.size() < 4) return false;
     out = MatchRow();
-    out.name = cleanRemote(f[0], 48);   // FX-18: control bytes / length, like INFO
+    out.name = cleanText(f[0], 48);   // FX-18: control bytes / length, like INFO
     out.host = f[1];
-    out.port = std::atoi(f[2].c_str());
+    if (!parseInt(f[2], out.port)) return false;
     { std::string h; int pp; if (!parseAddress(out.host, h, pp, nullptr)) return false; }
     if (out.host.empty() || out.port < 1 || out.port > 65535) return false;
     out.locked = f[3] == "1" ? 1 : f[3] == "0" ? 0 : -1;
-    if (f.size() > 4) { const int p = std::atoi(f[4].c_str()); out.players = p < 0 ? -1 : p; }
+    int p = 0;
+    if (f.size() > 4 && parseInt(f[4], p) && p >= 0) out.players = std::min(p, kMaxShownPlayers);
     return true;
 }
 
@@ -473,7 +455,7 @@ MatchResult fetchMatchList(const std::string& host, int port) {
     }
     static const char kList[] = "LIST\n";
     sendAll(s, kList, sizeof kList - 1, 1000);
-    LineFramer fr;
+    LineFramer fr(kMaxLine, kMaxLine);   // no SNAPZ line belongs here
     std::string line;
     char buf[2048];
     const int64_t t0 = nowMs();

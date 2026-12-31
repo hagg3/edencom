@@ -156,6 +156,7 @@ static int sfxNumVariations[NUM_SOUNDS]={
     [S_TNT_MIX_GLASS]=1,
     [S_RESPAWN]=1,
     [S_THUNDER]=3,
+    [S_CHAT]=1,
 
 };
 static const char* soundFiles[NUM_SOUNDS][MAX_VARIATIONS2]={
@@ -240,6 +241,7 @@ static const char* soundFiles[NUM_SOUNDS][MAX_VARIATIONS2]={
     [S_TNT_MIX_GLASS]={"tnt_explode_mix_glass_crystal.mp3"},
     [S_RESPAWN]={"respawn_fade_from_black_to_world.mp3"},
     [S_THUNDER]={"thunder_01.mp3","thunder_02.mp3","thunder_03.mp3"},
+    [S_CHAT]={"chat_blip.mp3"},
 
 };
 
@@ -1014,137 +1016,13 @@ void Resources::stopMenuTune(){
      rainvolume=raintarget=rainsilent=0;
 
 }
+// In MENU_* order.
+static const char* const menuTexFiles[]={
+    "eden_menu_header.png", "ground.png", "sky.png", "pinwheel.png", "treelayerleft.png", "treelayerright.png",
+};
+static_assert(sizeof(menuTexFiles)/sizeof(menuTexFiles[0])==MENU_TEX_COUNT,"menuTexFiles is in MENU_* order");
 void Resources::loadMenuTextures(){
-	Texture2D* temp=
-		  new Texture2D("menu_autojump.png" , false);
-    
-    menutextures.push_back(temp);
-	
-   	temp=
-		  new Texture2D("eden_menu_header.png" , false);
-   
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("arrow_left.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("arrow_right.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("create_world.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("delete_world.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("share_world.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("ground.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("world_selected.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("world_unselected.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("load_world.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("options.png" , false);
-	menutextures.push_back(temp);
-	
-	temp=
-		  new Texture2D("arrow_up.png" , false);
-	menutextures.push_back(temp);	
-	temp=
-		  new Texture2D("arrow_down.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("back.png" , false);
-	menutextures.push_back(temp);	
-	temp=
-		  new Texture2D("menu_shared_worlds.png" , false);
-	menutextures.push_back(temp);	
-	temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-	menutextures.push_back(temp);	
-	temp=
-		  new Texture2D("menu_cancel.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_health.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_music.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_off.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_on.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_options.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_save.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_send.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_sound_effects.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_text_box.png" , false);
-	menutextures.push_back(temp);
-	
-	temp=
-		  new Texture2D("sky.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("pinwheel.png" , false);
-	menutextures.push_back(temp);
-	temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-	menutextures.push_back(temp);
-    temp=
-		  new Texture2D("menu_text_load.png" , false);
-	menutextures.push_back(temp);
-    temp=
-		  new Texture2D("menu_text_back.png" , false);
-	menutextures.push_back(temp);
-    temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-	menutextures.push_back(temp);
-    temp=NULL;   // Q.1 F5: never drawn (slot kept, positional)
-	menutextures.push_back(temp);
-    
-	temp=
-		  new Texture2D("shared_world_selected.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("shared_world_unselected.png" , false);
-	menutextures.push_back(temp);
-    
-    temp=
-		  new Texture2D("menu_fast.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_best.png" , false);
-	menutextures.push_back(temp);
-	temp=
-		  new Texture2D("menu_creatures.png" , false);
-	menutextures.push_back(temp);
-	
-    temp=new Texture2D("treelayerleft.png" , false);
-	menutextures.push_back(temp);
-    
-    temp=new Texture2D("treelayerright.png" , false);
-	menutextures.push_back(temp);
-    
-    temp= new Texture2D("report_flag.png" , false);
-    menutextures.push_back(temp);
-	
+    for(const char* f:menuTexFiles) menutextures.push_back(new Texture2D(f,false));
 }
 static float cuetimer=0;
 
@@ -1173,32 +1051,28 @@ void Resources::unloadGameTextures(){
     gameTexNext=0;
 }
 
-// The game texture set, in ICO_* order. "" is the colour-picker background (csbkg, loaded at boot); "@flame" is
-// Flame_512.png. Moof_DefaultMASK.png and Stalker_Default.png appear twice on purpose:
-// the indices are the ICO_* values.
+// The game texture set, in ICO_* order, then the masks: nothing draws those, they are loaded for kRecolourSources.
+// "" is the colour-picker background (csbkg, loaded at boot); "@flame" is Flame_512.png. Stalker_Default.png
+// appears twice on purpose: the Stalker has no Rage skin.
 static const char* const kGameTexFiles[]={
-    "moof_icon.png", "build.png", "destroy.png", "burn.png", "save.png", "cancel.png", "home.png", "jump.png",
-    "smoke_tex.png", "analog_top.png", "analog_bottom.png", "camera.png", "block_border.png", "block_background.png",
-    "", "palette.png", "block_border_pressed.png", "color_border_pressed.png", "color_border.png", "sky_box.png",
-    "triangle_border_pressed.png", "triangle_border.png", "build2.png", "build3.png", "destroy_active.png",
-    "paint_active.png", "build2_active.png", "build3_active.png", "burn_active.png", "jump_depressed.png",
-    "Moof_Default.png", "Moof_Rage.png", "Moof_Blink.png", "Batty_Default.png", "Batty_Rage.png", "Batty_Blink.png",
-    "Green_Default.png", "Green_Rage.png", "Green_Blink.png", "Nergle_Default.png", "Nergle_Rage.png", "Nergle_Blink.png",
+    "moof_icon.png", "destroy.png", "burn.png", "jump.png", "smoke_tex.png", "analog_top.png", "analog_bottom.png",
+    "", "palette.png", "sky_box.png", "build2.png", "build3.png", "destroy_active.png", "paint_active.png",
+    "build2_active.png", "build3_active.png", "burn_active.png", "jump_depressed.png", "Moof_Default.png",
+    "Moof_Rage.png", "Moof_Blink.png", "Batty_Default.png", "Batty_Rage.png", "Batty_Blink.png", "Green_Default.png",
+    "Green_Rage.png", "Green_Blink.png", "Nergle_Default.png", "Nergle_Rage.png", "Nergle_Blink.png",
     "Stumpy_Default.png", "Stumpy_Rage.png", "Stumpy_Blink.png", "shadow.png", "menu_icon.png", "door.png",
-    "sky_box_bw.png", "golden_cube.png", "golden_cube_bw.png", "door_mask.png", "flower_tex.png", "portal.png",
-    "sphere_map.png", "build2_top.png", "buildplus.png", "uisave.png", "uihome.png", "uiphoto.png", "uiexit.png",
-    "portal_twirl.png", "build3_top.png", "blocktoggle1.png", "blocktoggle2.png", "flower_icon.png", "block_border2.png",
-    "block_border_pressed2.png", "triangle_border2.png", "triangle_border_pressed2.png", "build_under2.png",
-    "build_over2.png", "build2_active2.png", "build2_under2.png", "build3_top2.png", "build3_active2.png",
-    "digits.png", "goldcube_icon.png", "portal_icon2.png", "door_icon2.png", "Charger_Default.png", "Charger_Rage.png",
-    "Charger_Blink.png", "Stalker_Default.png", "Stalker_Default.png", "Stalker_Blink.png", "Moof_DefaultMASK.png",
-    "@flame", "text_numbers.png", "paint_mask.png", "goldcube_icon_mask.png", "flower_icon_mask.png", "door_icon2_mask.png",
-    "portal_icon2_mask.png", "goldcube_icon_active.png", "flower_icon_active.png", "door_icon2_active.png",
-    "portal_icon2_active.png", "block_border_active.png", "triangle_border_active.png", "Moof_BlinkMASK.png",
-    "Moof_DefaultMASK.png", "Batty_BlinkMASK.png", "Batty_DefaultMASK.png", "Green_BlinkMASK.png", "Green_DefaultMASK.png",
-    "Nergle_BlinkMASK.png", "Nergle_DefaultMASK.png", "Stumpy_BlinkMASK.png", "Stumpy_DefaultMASK.png",
+    "sky_box_bw.png", "flower_tex.png", "portal.png", "sphere_map.png", "build2_top.png", "buildplus.png",
+    "portal_twirl.png", "build3_top.png", "flower_icon.png", "goldcube_icon.png", "portal_icon2.png",
+    "door_icon2.png", "Charger_Default.png", "Charger_Rage.png", "Charger_Blink.png", "Stalker_Default.png",
+    "Stalker_Default.png", "Stalker_Blink.png", "@flame", "text_numbers.png", "goldcube_icon_active.png",
+    "flower_icon_active.png", "door_icon2_active.png", "portal_icon2_active.png",
+    "door_mask.png", "Moof_DefaultMASK.png", "paint_mask.png", "goldcube_icon_mask.png", "flower_icon_mask.png",
+    "door_icon2_mask.png", "portal_icon2_mask.png", "Moof_BlinkMASK.png", "Batty_BlinkMASK.png",
+    "Batty_DefaultMASK.png", "Green_BlinkMASK.png", "Green_DefaultMASK.png", "Nergle_BlinkMASK.png",
+    "Nergle_DefaultMASK.png", "Stumpy_BlinkMASK.png", "Stumpy_DefaultMASK.png",
 };
 static const int kGameTexCount=(int)(sizeof(kGameTexFiles)/sizeof(kGameTexFiles[0]));
+static_assert(kGameTexCount==ICO_TEX_COUNT+16,"kGameTexFiles is in ICO_* order, then the masks");
 
 // Decodes and uploads the next game textures until `budgetMs` has gone (at least one per call; <= 0 = all of them).
 // World::loadWorld calls this a few ms a frame while the world loads, so the join frame no longer pays the whole
@@ -1487,7 +1361,9 @@ void Resources::update(float etime){
 
 Texture2D* Resources::getArtTex(int id){
     static const char* const kArtFiles[ART_COUNT]={"sign_icon.png","cmd_block_V2_icon.png",
-        "crouch_pressed.png","crouch_depressed.png","console_button.png","chat_button.png","sky_sprites.png"};
+        "crouch_pressed.png","crouch_depressed.png","console_button.png","chat_button.png","sky_sprites.png",
+        "report_flag.png","report_flag_active.png","blocktoggle1.png","blocktoggle2.png",
+        "fly_off.png","fly_on.png","fly_noclip.png"};
     static Texture2D* art[ART_COUNT];
     if(id<0||id>=ART_COUNT) return NULL;
     // Mipmapped: the 90 px icons draw at ~30-50 px and the 32 px block face at any distance, and

@@ -60,7 +60,7 @@ bool overNothing() {   // a drop of more than 4 blocks, and not into water
 }  // namespace
 
 const std::vector<Place>& list() { return g_list; }
-const char* closed() { return g_newer ? "A newer Emod saved the places in this world. Update to use them." : NULL; }
+const char* closed() { return g_newer ? "A newer Eden CE saved the places in this world. Update to use them." : NULL; }
 bool full() { return g_list.size() >= emod::PLACES_MAX; }
 
 Place here() {

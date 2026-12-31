@@ -3,12 +3,17 @@
 #ifndef Eden_UseAction_h
 #define Eden_UseAction_h
 
+#include <cstdint>
+
 namespace UseAction {
 
-enum Kind { NONE, COMMAND, BLOCK, DOOR };   // a command block; a mod block with the `usable` trait; a door (its bottom half)
+// a command block; a mod block with the `usable` trait; a door (its bottom half); a creature a script made usable
+enum Kind { NONE, COMMAND, BLOCK, DOOR, CREATURE };
 struct Target {
     int kind = NONE;
     int x = 0, z = 0, y = 0;          // the voxel, in Terrain's argument order
+    int slot = -1;                    // CREATURE: its slot and generation (Model.h)
+    uint32_t gen = 0;
     float sx = 0, sy = 0;             // its centre on the screen (point space, y up); touch only
 };
 

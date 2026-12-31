@@ -45,18 +45,6 @@ void texParameteri(GLenum target, GLenum pname, GLint param) {
     glTexParameteri(target, pname, param);
 }
 
-#if defined(EDEN_PLATFORM_IOS)
-// EDEN_TEX_EXP_STORAGE: the sized internal format for an unsized ES upload, or 0 when ES 3.0 has
-// none (LUMINANCE / ALPHA / LUMINANCE_ALPHA), in which case the upload takes the ordinary path.
-static GLenum eden_tex_sized_format(GLenum format, GLenum type) {
-    if (format == GL_RGBA && type == GL_UNSIGNED_BYTE) return GL_RGBA8;
-    if (format == GL_RGBA && type == GL_UNSIGNED_SHORT_4_4_4_4) return GL_RGBA4;
-    if (format == GL_RGBA && type == GL_UNSIGNED_SHORT_5_5_5_1) return GL_RGB5_A1;
-    if (format == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5) return GL_RGB565;
-    if (format == GL_RGB && type == GL_UNSIGNED_BYTE) return GL_RGB8;
-    return 0;
-}
-#endif
 #if !defined(EDEN_GL_ES_DIALECT)
 // Q.4 (F3): desktop core GL removed LUMINANCE / ALPHA / LUMINANCE_ALPHA (GL_INVALID_ENUM, no
 // texture). Each becomes a sized R8/RG8 texture plus a per-texture swizzle (GL 3.3 core; the

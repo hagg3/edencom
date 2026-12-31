@@ -279,7 +279,7 @@ int run_input_selftest() {
 // path with no window and no OS involvement.
 int run_background_selftest() {
     g_selftestTag = "eden-background";
-    if (!mutation_known("eden-background", "--background-mutate", g_opt.backgroundMutate, {"audio"})) return 2;
+    if (!mutation_known("eden-background", "--background-mutate", g_opt.backgroundMutate, {"audio", "reset"})) return 2;
     const char* name = g_opt.world.empty() ? "background-selftest" : g_opt.world.c_str();
 
     check(eden_app_will_background() == 1, "on the menu: refuses (NO_WORLD)", "");
@@ -393,6 +393,22 @@ int run_background_selftest() {
     ev.common.timestamp = SDL_GetTicksNS();
     SDL_PushEvent(&ev);
     check(eden_app_background_save_count() == 3, "foreground then background saves again", "");
+
+    // AND.5: Android took the GL context while the app was away. SDL says so on the way back, before the foreground
+    // event; the loop must not start again over names that are gone. --background-mutate=reset must FAIL.
+    {
+        for (const Uint32 type : {SDL_EVENT_RENDER_DEVICE_RESET, SDL_EVENT_DID_ENTER_FOREGROUND}) {
+            SDL_zero(ev);
+            ev.type = type;
+            ev.common.timestamp = SDL_GetTicksNS();
+            SDL_PushEvent(&ev);
+        }
+        double next = 0.0;
+        const bool runs = interactive_iteration(next);
+        check(g_graphicsLostMs > 0.0 && !g_app->isAnimating(), "a lost GL context: the app does not draw again", "");
+        check(runs, "...and waits for the process to be replaced", "");
+        g_graphicsLostMs = 0.0;
+    }
 
     // AUD.1: audio leaves with the app and comes back with it. Audio is off in scripted modes, so it is
     // switched on here (CI runs with SDL_AUDIO_DRIVER=dummy) and the Music setting toggled so Resources

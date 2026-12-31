@@ -1,0 +1,106 @@
+# Android: the platform differences
+
+Android compiles the same sources as every other target. It is an arm64-v8a build for Android 11 and later (API 30), landscape only;
+x86_64 is built too, for the emulator. Both come from `.github/workflows/android.yml`, the only place the target is built.
+**State:** a debug APK that boots; there is no release build yet.
+
+## Shape of the build
+- `native/CMakeLists.txt`'s `if(ANDROID)` blocks, configured with the NDK's toolchain file. The engine is a **shared library**,
+  `libmain.so`; SDL's Java activity loads it after `libSDL3.so` and calls its exported `SDL_main` (`main()`, renamed by `SDL_main.h`).
+- That call comes on a thread SDL makes, not on Android's UI thread. It is the engine's main thread: GL and engine state stay on it.
+- **It can't run from `adb shell` without an APK**, headless or not. With no Java VM, SDL's storage and gamepad calls crash and
+  `SDL_PollEvent` never returns: the semaphore it waits on is made by SDL's Java start-up. Test modes need the installed app.
+- Assets are copied into `<build>/bundle`, apart from the libraries, and packaged under `assets/bundle/` in the APK.
+- OpenGL ES 3.0, linked directly (`libGLESv3`), with no entry-point loader. No HTTP backend: Get Worlds is not offered.
+
+**`char` is signed by flag.** arm64 Android (and arm64 Linux) make plain `char` unsigned; every other target makes it signed, and
+the engine relies on that. `-fsigned-char` is on for every target, and `eden_prefix.h` has a `static_assert` for it. The x86_64
+emulator can't show this fault, because `char` is signed there anyway.
+
+**`far` is defined as itself.** The NDK's `zconf.h` otherwise defines it as nothing, and any variable called `far` after
+`<zlib.h>` stops compiling.
+
+## The app (`native/android/`)
+- A Gradle project that compiles only Java and packages what the workflow built: both libraries, the bundle, and SDL's own
+  Java from the **same SDL checkout** as `libSDL3.so` (SDL refuses to start if the two versions differ).
+- `EmodActivity` extends `SDLActivity`. Its `main()` runs on SDL's thread, before the engine's:
+  - **Assets become real files**, because the engine opens files by path. They are copied to `<internal storage>/bundle` on the
+    first launch, after every install, and when a file's size is wrong. The copy is made in `bundle.partial` and renamed.
+    A copy that takes over a second shows its progress.
+  - **Arguments:** the intent extra `args` becomes `EDEN_ARGS`, **in debug builds only**. Any app can start an exported
+    activity, so a release build ignores it. `adb shell "am start -n <package>/io.github.hagg3.emod.EmodActivity --es args '--headless --stage1'"`.
+- **The process ends with the activity.** The engine can't start twice in one process, and `SDLActivity` would leave the
+  finished one alive for the next launch to trip over, so `EmodActivity.onDestroy` ends it, after giving the engine up to 3 s to
+  save and stop. See "Leaving and coming back".
+- **The manifest alone sets the orientation** (landscape, either way up). `EmodActivity` drops SDL's own request, which copies the
+  window's shape at creation and so locked the app in portrait when it started before the screen had turned.
+- Worlds, prefs, `Packs/` and `Documents/emod-last-run.log` are in internal storage. The log ends with `[eden] exit rc=N`, since
+  `am start` returns no exit code. In a debug build, `adb shell run-as <package> cat files/Documents/emod-last-run.log` reads it.
+- Package `io.github.hagg3.emod`; a debug build adds `.debug`, so both can be installed. `debug.keystore` is committed so that
+  each debug build updates the last one and keeps its worlds. `versionCode` comes from `VERSION.txt`: 0.11 is 1100.
+- Android's backup is off: it has a size cap that worlds exceed.
+- `.github/scripts/android-emulator.sh` installs the APK on an emulator (CI: API 30 and 36, x86_64), checks the first launch, runs
+  `gates.sh android`, then checks the repair of an emptied asset and `--shot`. The gates are the iOS simulator's set plus loading a
+  world Linux wrote (the same geometry checksum, and no second world made). Each runs through `android-run.sh`, which takes the engine's options and returns
+  its log and exit code, and also works against a phone on `adb`. A new emulator applies its overlays some seconds after boot, which makes Android
+  make every activity again and so restarts the app: the script waits for that first.
+- `.github/scripts/android-lifecycle.sh` (run by the script above, or by hand against a phone) opens a world, places a block, and
+  leaves in each of the ways below; the block has to be there at the next launch. One case ends the app with no warning and expects
+  the block to be missing, so the check is known to be able to fail.
+
+## Leaving and coming back
+SDL sends pause and resume from `onStop` and `onStart`, and handles them on the engine's thread, in its event pump. So the save runs
+where every other save does (`eden_lifecycle_event_watch`), just after `onStop` has returned. The log has a
+`[eden] leaving the app: save status N, T ms` line for each time (0 = saved, 1 = no world open).
+
+| What happens | What the app does |
+|---|---|
+| Home, another app, lock, a call | saves, then the engine's thread sleeps until the app is back. A multiplayer session's network thread keeps answering the server until Android freezes the app |
+| Android ends the process in the background | nothing to do: it was saved; the next launch starts at the menu |
+| Closed from Recents | it was saved on leaving. Android usually kills the process at once; if not, it saves again (a mod's `leave` runs) and ends |
+| Low memory | saves and frees decoded sounds. The notice Android sends on every departure (`TRIM_MEMORY_UI_HIDDEN`) is ignored |
+| The activity must be made again (an overlay or theme change) | saves and ends, and `RestartActivity` opens the app again at the menu |
+| The GL context is gone on return | SDL makes an empty one and sends `SDL_EVENT_RENDER_DEVICE_RESET`; the engine stops drawing and `RestartActivity` opens the app again, with a message. `--lose-context` causes it |
+| Left while a world loads | nothing is unsaved; loading goes on after the return |
+
+`RestartActivity` has a process of its own (`:restart`), because the old one has to be gone before the app can start.
+
+## Which macro
+| Macro | Meaning |
+|---|---|
+| `EDEN_PLATFORM_MOBILE` | iOS and Android answer alike |
+| `EDEN_GL_ES_DIALECT` | the GL context is ES 3.0 (both phones) |
+| `EDEN_PLATFORM_IOS`, `EDEN_PLATFORM_ANDROID` | only that one |
+
+## Every platform site and its Android answer
+| Site (`port/src/`) | What it decides | Android |
+|---|---|---|
+| `harness/core.cpp` `default_bundle` | asset root | its own: internal storage `/bundle`, filled by `EmodActivity` |
+| `harness/core.cpp` `default_docs` | save folder | its own: internal storage `/Documents` |
+| `harness/core.cpp` `migrate_legacy_saves` | rescue of old macOS saves | shared non-Apple path; finds nothing |
+| `harness/main.cpp` `SDL_main.h` | SDL supplies the entry point | as iOS |
+| `harness/main.cpp` `arg_error_exit` | a bad option ends the process | its own: returns, because SDL's activity must not be `exit()`ed under |
+| `harness/main.cpp` `emod-last-run.log` | the log is always a file | as iOS |
+| `harness/main.cpp` `eden-args.txt` | one-launch arguments | iOS only: Android has the intent extra `args` |
+| `harness/main.cpp` `exit`/`_Exit` after `main` | iOS keeps the process alive | iOS only: Android returns, and logs `[eden] exit rc=N` |
+| `harness/main.cpp` `--touch-selftest` window, detected touch | a phone has a screen and fingers | as iOS |
+| `harness/mode_packs.cpp`, `mode_shots.cpp`, `mode_ui.cpp` | fixtures, render scales, preset values in tests | as iOS |
+| `harness/mode_weather.cpp` | Atmosphere may default to Off | iOS only (its Air 2 list) |
+| `harness/mode_audio.cpp`, `mode_perf.cpp`, `seam/SimpleAudioEngine_native.cpp` | Apple audio session, thread QoS | Apple only |
+| `render/gl/framework/GLES/gl.h` | GL header | its own: `<GLES3/gl3.h>` |
+| `render/gl/gl_context_native.cpp` context request, VAO and point size, depth discard, version ladder, loader | ES 3.0 or desktop core | ES |
+| `render/gl/gl_context_native.cpp` window flags, `EDEN_WINDOW_DISPLAY` | full screen, no window manager | as iOS |
+| `render/gl/gl_context_native.cpp` present guard, view colour format | SDL's UIKit view draws to a renderbuffer | iOS only: Android presents framebuffer 0 |
+| `render/gl/gl_programs.cpp`, `gl_state.cpp`, `gl_renderer.cpp`, `gl_textures.cpp` | shader preamble, `glDepthRangef`, unsized L/A formats | ES |
+| `seam/DisplayMode_native.cpp`, `seam/Input_native.cpp` look trace | window units to points | its own: window units are pixels, so sizes and safe insets are divided by the display scale |
+| `render/gl/gl_stream.cpp` upload path | map a ring range, or `glBufferSubData` | its own: `glBufferSubData` (on Adreno 619 each map cost a pass over the whole ring: 3.5 fps menu); `--stream=map` and `--stream-ring=KB` compare |
+| `harness/core.cpp` `graphics_lost`, `gl_context_native.cpp` `--lose-context` | the GL context lost while the app was away | its own: the app starts again; no other target sends the event |
+| `seam/App.cpp` `eden_native_thermal_state` | thermal state | -1 (unknown), as on desktops |
+| `seam/DisplayProfile.cpp` Air 2 hardware list | 75% scale, 30 fps defaults | iOS only |
+| `seam/DisplayProfile.cpp` `eden_device_class` | option lists, memory caps | its own: `mobile_low` at 3 GB or less, else `mobile`; never `mobile_high` |
+| `seam/Input_native.cpp` keyboard height, keep-visible area | the on-screen keyboard covers a field | iOS only: `eden_text_input_keyboard_top()` answers 0 on Android, so a field can be covered |
+| `seam/Input_native.cpp` `eden_pick_zip_available` | install a mod from a file | as iOS: not offered |
+| `seam/WindowState_native.cpp` | window size, Quit button | as iOS |
+| `seam/Prefs_native.cpp` | prefs file | its own: internal storage `/prefs` |
+| `seam/HeapProbe_native.cpp` | memory probe | `/proc/self/status`; live bytes read as resident memory (no `mallinfo2`) |
+| `shim/foundation/eden_fs.cpp` `eden_fs_move_new` | rename that never replaces | `renameat2` as on Linux; without it check-then-rename, because apps may not `link()` (`--base-selftest` runs both and prints which one the storage takes) |

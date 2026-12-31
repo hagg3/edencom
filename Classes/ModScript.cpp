@@ -10,6 +10,7 @@
 #include "Hud.h"
 #include "Console.h"
 #include "MpWorld.h"
+#include "Model.h"
 #include "Weather.h"
 #include "Util.h"
 
@@ -35,8 +36,9 @@ bool testNoGen = false;
 bool testNonFinite = false;
 bool testLookBuild = false;
 bool testNoReport = false;
+bool testClipMem = false;
 
-const char* const kEventNames[] = {"load", "tick", "build", "mine", "paint", "burn", "weather", "use", "sign", "leave", "setting", "menu", NULL};
+const char* const kEventNames[] = {"load", "tick", "build", "mine", "paint", "burn", "weather", "use", "sign", "leave", "setting", "menu", "timer", "interact", "arrived", "gone", NULL};
 std::vector<std::unique_ptr<Pack>> g_packs;
 Stats g_stats;
 bool g_started = false;
@@ -92,12 +94,20 @@ void* luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
 // ---- CPU (S6) -----------------------------------------------------------------------------------------
 bool overBudget(const Pack* p) { return p->instrFrame >= g_lim.packPerFrame || g_instrFrame >= g_lim.allPerFrame; }
 
+void count(Pack* p, long n) {
+    p->instrFrame += n;
+    p->instrResume += n;
+    p->instrTotal += n;
+    g_instrFrame += n;
+}
+void checkHard(lua_State* L, const Pack* p) {
+    if (p->instrResume > g_lim.hardPerResume || p->instrFrame > 2 * g_lim.hardPerResume)
+        luaL_error(L, "used too much CPU without a pause (more than %d instructions)", (int)g_lim.hardPerResume);
+}
+
 void countHook(lua_State* L, lua_Debug*) {
     Pack* p = packOf(L);
-    p->instrFrame += HOOK_EVERY;
-    p->instrResume += HOOK_EVERY;
-    p->instrTotal += HOOK_EVERY;
-    g_instrFrame += HOOK_EVERY;
+    count(p, HOOK_EVERY);
     if (p->closing) luaL_error(L, "the world closed");   // (no script __gc exists to run at lua_close: safeSetmetatable)
     if (testNoHook) return;
     if (overBudget(p) && !g_leaving && L == p->running && lua_isyieldable(L)) {
@@ -107,8 +117,7 @@ void countHook(lua_State* L, lua_Debug*) {
     }
     // Code that can't pause (a callback inside C, a coroutine the script made): bounded instead. The hook never runs
     // inside the C loops themselves: the vendored Lua caps those (pattern steps, string.rep, table.move/insert/remove).
-    if (p->instrResume > g_lim.hardPerResume || p->instrFrame > 2 * g_lim.hardPerResume)
-        luaL_error(L, "used too much CPU without a pause (more than %d instructions)", (int)g_lim.hardPerResume);
+    checkHard(L, p);
 }
 
 void luaWarn(void* ud, const char* msg, int tocont) {
@@ -117,6 +126,33 @@ void luaWarn(void* ud, const char* msg, int tocont) {
     if (msg[0] == '@') return;   // a control message ("@on"), not text
     if (p->printsFrame++ < MAX_PRINTS) Console::print(CmdScript::Sink::ERR, "[" + p->id + "] warning: " + msg);
 }
+
+}  // namespace
+
+bool chargeMem(lua_State* L, size_t was, size_t now) {
+    if (testClipMem) return true;
+    Pack* p = packOf(L);
+    const auto fits = [&] { return p->mem - was + now <= g_lim.memBytes && g_allMem - was + now <= g_lim.allMemBytes; };
+    if (now > was && !fits()) {
+        lua_gc(L, LUA_GCCOLLECT);   // Lua can't see these bytes, so clips nobody holds may still be there
+        if (!fits()) { p->memRefusals++; return false; }
+    }
+    p->mem = p->mem - was + now;
+    g_allMem = g_allMem - was + now;
+    p->memPeak = std::max(p->memPeak, p->mem);
+    return true;
+}
+bool mustPause(lua_State* L) {
+    const Pack* p = packOf(L);
+    return overBudget(p) && !g_leaving && L == p->running && lua_isyieldable(L);
+}
+void spend(lua_State* L, long instructions) {
+    Pack* p = packOf(L);
+    count(p, instructions);
+    checkHard(L, p);
+}
+
+namespace {
 
 // ---- reporting -----------------------------------------------------------------------------------------
 void say(Pack* p, int kind, const std::string& text, CmdScript::Sink* sink) {
@@ -463,6 +499,8 @@ void closePack(Pack* p) {
     lua_close(p->L);
     p->L = NULL;
     p->menus.clear();
+    p->hud.reset();
+    CreatureForgetScript(p);   // MX.3b: its creature labels and Use verbs
 }
 
 void closeAll() {
@@ -620,7 +658,7 @@ void queueEvent(const QEvent& q) {
 
 }  // namespace
 
-void noteEdit(int ev, int x, int z, int y, int before) {
+void noteEdit(int ev, int x, int z, int y, int before, int colour) {
     if (ev < EV_BUILD || ev >= EV_COUNT || !eventWanted(ev)) return;
     Terrain* t = World::getWorld->terrain;
     const int after = t->getLand(x, z, y);
@@ -628,7 +666,7 @@ void noteEdit(int ev, int x, int z, int y, int before) {
     switch (ev) {
     case EV_BUILD: if (after == before || after <= 0) return; q.a = after; break;
     case EV_MINE: if (after == before || before <= 0) return; q.a = before; break;
-    case EV_PAINT: if (before <= 0) return; q.a = t->getColor(x, z, y); q.b = before; break;
+    case EV_PAINT: if (before <= 0) return; q.a = colour >= 0 ? colour : t->getColor(x, z, y); q.b = before; break;
     case EV_BURN: if (before <= 0 || !(blockinfo[before] & IS_FLAMMABLE)) return; q.a = before; break;
     case EV_USE: if (before <= 0 || (testUseFilter && !(blockinfo[before] & IS_FLAMMABLE))) return; q.a = before; break;   // K.6-1a: any non-air block
     }
@@ -647,10 +685,21 @@ void noteSign(int x, int z, int y, int face, const char* text) {
     if (eventWanted(EV_SIGN)) queueEvent(QEvent{EV_SIGN, x, y, z, face, 0, text ? text : ""});
 }
 
+void noteInteract(int slot, uint32_t gen) {
+    if (eventWanted(EV_INTERACT)) queueEvent(QEvent{EV_INTERACT, slot, 0, 0, (int)gen, 0, std::string()});
+}
+void noteArrived(int slot, uint32_t gen, bool ok) {
+    if (eventWanted(EV_ARRIVED)) queueEvent(QEvent{EV_ARRIVED, slot, 0, 0, (int)gen, ok, std::string()});
+}
+void noteGone(int slot, uint32_t gen, int why) {
+    if (eventWanted(EV_GONE)) queueEvent(QEvent{EV_GONE, slot, 0, 0, (int)gen, why, std::string()});
+}
+
 void update(float etime) {
     if (g_resetPending && g_depth == 0) { g_resetPending = false; reset(); return; }
     if (!worldOpen() || g_session || MpWorld::active()) return;
     g_clock += etime;
+    tickHudTimers(etime);   // before any script runs: a timer set this frame starts counting next frame
     g_instrFrame = 0;
     for (std::unique_ptr<Pack>& p : g_packs) {
         p->instrLastFrame = p->instrFrame;
@@ -689,6 +738,14 @@ void update(float etime) {
                     lua_pushstring(L, Weather::name(e.b));
                     return 2;
                 }
+                if (e.ev >= EV_INTERACT) {   // MX.3b: (h [, ok | why])
+                    static const char* const kWhy[] = {"died", "picked_up", "unloaded", "removed"};
+                    pushCreature(L, e.x, (uint32_t)e.a);
+                    if (e.ev == EV_INTERACT) return 1;
+                    if (e.ev == EV_ARRIVED) lua_pushboolean(L, e.b);
+                    else lua_pushstring(L, kWhy[e.b]);
+                    return 2;
+                }
                 lua_pushinteger(L, e.x);
                 lua_pushinteger(L, e.y);
                 lua_pushinteger(L, e.z);
@@ -701,6 +758,7 @@ void update(float etime) {
         }
     }
     dispatchMenus();   // K.7-3a: the menu's on_action / on_close for what the player did this frame (V10)
+    dispatchHudTimers();
     // 3. tick
     for (std::unique_ptr<Pack>& p : g_packs)
         if (!p->stopped && !p->handlers[EV_TICK].empty())
@@ -842,6 +900,17 @@ bool runCommand(const std::string& name, const std::vector<std::string>& args, C
 }
 
 Stats stats() { return g_stats; }
+
+bool testRunAs(const std::string& packId, const std::string& code) {
+    if (!worldOpen() || g_session) return false;
+    Pack* p = newPack(packId, true);
+    std::string syntax;
+    if (!spawnChunk(p, code, "=" + packId, packId, NULL, false, &syntax)) return false;
+    resumeCo(p, p->cos.size() - 1);
+    const bool ok = p->errors == 0;
+    sweep();
+    return ok;
+}
 
 const char* describe() {
     static char buf[400];

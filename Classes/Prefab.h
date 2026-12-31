@@ -19,18 +19,20 @@ struct Loaded {
     Origin origin;
     bool hasOrigin = false;
     int standIns = 0;         // blocks and small cells no world knows, now stone
-    bool records = false;     // it holds signs or command blocks, which stay behind
+    bool badRecords = false;  // its signs and command blocks are damaged, and left out
 };
 
 // Stock blocks only: a mod block becomes the stand-in its name carries, small ones too. How many did.
 int stock(Region::Clip* k);
 
-// The file before it is packed, and packed. The clip must be stock() and have no shape.
+// The file before it is packed, and packed. The clip must be stock(). One with a shape is version 2, any other version 1.
 std::vector<uint8_t> encode(const Region::Clip& k, const Origin& at);
 std::vector<uint8_t> pack(const std::vector<uint8_t>& raw);
 // Packed or not. False: *why, for the player. Nothing is allocated on the word of a header that is over the size limit
 // (Region::maxCells()), and no more is unpacked than its size can need.
 bool decode(const uint8_t* data, size_t n, Loaded* out, std::string* why);
+
+bool measure(const uint8_t* data, size_t n, int* nx, int* nz, int* ny, std::string* why);   // from the file's first bytes; refuses as decode() does
 
 // ---- the folder
 struct Entry {

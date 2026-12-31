@@ -63,6 +63,10 @@ static GLW::Color lineColor(int kind){
     case ChatFeed::K_SELF:              return rgb(0x3f6b0a);
     case ChatFeed::K_CMD:               return kTextSecondary;
     case ChatFeed::K_NOTICE:            return rgb(0xb3261e);
+    case ChatFeed::K_BOT:               return rgb(0x00697a);
+    case ChatFeed::K_WHISPER:           return rgb(0x6a1b9a);
+    case ChatFeed::K_REPLY:             return rgb(0x1f56a8);
+    case ChatFeed::K_STAFF:             return rgb(0xad1457);
     default:                            return kText;
     }
 }
@@ -70,8 +74,8 @@ static GLW::Color lineColor(int kind){
 ConsoleMenu::ConsoleMenu()
  : m_open(false), m_collapsed(false), m_tab(TAB_CONSOLE), m_railN(3), m_railSession(false), m_srcTab(0),
    m_fieldTab(0), m_fieldCode(true), m_titleTab(-1), m_follow(true), m_newBelow(false), m_lastSerial(0),
-   m_builtU(0), m_builtW(0), m_labelsU(0), m_labelsCollapsed(false), m_builtMatchW(-1), m_histPos(-1), m_builtUOther(0), m_builtWOther(-1), m_titleY(0),
-   m_touchScroll(-1), m_touchRail(-1), m_barDrag(false), m_downButton(CB_NONE), m_stripLines(3),
+   m_builtU(0), m_builtW(0), m_labelsU(0), m_labelsStrip(false), m_builtMatchW(-1), m_histPos(-1), m_builtUOther(0), m_builtWOther(-1), m_titleY(0),
+   m_touchScroll(-1), m_touchRail(-1), m_barDrag(false), m_downButton(CB_NONE), m_downTouch(-1), m_stripLines(3),
    m_autoStrip(false), m_noRail(false) {
     m_panel=m_content=m_bar=m_scrollArea=m_stripRect=m_inputRect=m_toolsRect=CGRectMake(0,0,0,0);
     const int icons[3]={UIICON_TERMINAL,UIICON_SETTINGS,UIICON_INFO};
@@ -223,6 +227,7 @@ void ConsoleMenu::configureField(){
 }
 
 int ConsoleMenu::playerRows() const{ return (int)m_info[TAB_PLAYERS].size(); }
+std::string ConsoleMenu::playerRow(int i) const{ return i>=0&&i<playerRows()?m_info[TAB_PLAYERS][(size_t)i]->title:std::string(); }
 
 // The Players tab: you, then every player seen (MpWorld's peers: joined, moved or spoke, and not
 // left or silent for 30 s). The protocol has no who-is-on query, so this is "seen", not "online".
@@ -231,7 +236,7 @@ void ConsoleMenu::fillPlayerRows(){
     const int n=MpWorld::peerCount();
     std::vector<std::string> names, hints;
     char me[40];
-    if(!eden_mp_profile_name(me,sizeof(me))) std::snprintf(me,sizeof(me),"You");
+    if(!eden_mp_session_name(me,sizeof(me))&&!eden_mp_profile_name(me,sizeof(me))) std::snprintf(me,sizeof(me),"You");
     names.push_back(std::string(me)+" (you)");
     hints.push_back("");
     Vector pp=World::getWorld&&World::getWorld->player?World::getWorld->player->pos:MakeVector(0,0,0);
@@ -288,6 +293,12 @@ void ConsoleMenu::submit(){
             ChatFeed::addNotice("Chat line not sent (too fast). Wait a moment and send it again.");
             m_follow=true;
             break;
+        case ChatFeed::PIN_NO_SLASH:
+            ChatFeed::addNotice("Not sent: everyone would read your PIN. A / is in front now, so Send logs you in.");
+            m_field.setText(("/"+m_field.text().substr(m_field.text().find_first_not_of(' '))).c_str());
+            configureField();
+            m_follow=true;
+            break;
         case ChatFeed::NO_SESSION:
             ChatFeed::addNotice("Not connected to a server.");
             break;
@@ -303,7 +314,7 @@ void ConsoleMenu::submit(){
     while(k<line.size()&&std::isspace((unsigned char)line[k])) ++k;
     line=line.substr(k);
     if(line.empty()) return;
-    Console::print(Console::ECHO,"> "+line);   // the echo is the screen's job (Console::run's contract)
+    Console::print(Console::ECHO,"> "+(ChatFeed::holdsPin(line)?std::string("/login ****"):line));   // the echo is the screen's job (Console::run's contract)
     m_field.setText("");
     m_histPos=-1; m_draft.clear(); m_matches.clear();
     m_follow=true; m_newBelow=false;
@@ -385,7 +396,7 @@ void ConsoleMenu::syncScrollback(){
         if(m_cache.count(key)) continue;
         Cached* c=new Cached();
         c->kind=sb[i].kind;
-        c->label.set(sb[i].text.empty()?" ":sb[i].text.c_str(),TXT_BODY, UITextAlignmentLeft,textW>osPt(40)?textW:osPt(40));
+        c->label.set(sb[i].text.empty()?" ":sb[i].text.c_str(),TXT_BODY, UITextAlignmentLeft,textW>osPt(40)?textW:osPt(40),GLW::BREAK_WORDS);
         c->height=c->label.height()+osPt(3);
         m_cache[key]=c;
     }
@@ -460,8 +471,8 @@ void ConsoleMenu::buildLabels(){
     m_title.set(m_tab==TAB_CHAT?"Chat":m_tab==TAB_PLAYERS?"Players":"Console",TXT_TITLE, UITextAlignmentCenter);
     m_titleTab=m_tab;
     m_back.setLabel("Back");       m_back.sizeToFit();
-    // C.11: "Menu" while collapsed says the rail (Chat/Console/Sessions...) is behind it.
-    m_collapse.setLabel(m_collapsed?"Menu":"Collapse"); m_collapse.sizeToFit();
+    // C.11: "Menu" on the bar says the rail (Chat/Console/Sessions...) is behind it.
+    m_collapse.setLabel(strip()?"Menu":"Collapse"); m_collapse.sizeToFit();
     m_tabsChip.setLabel("Tabs");   m_tabsChip.sizeToFit(7.0f);
     m_run.setLabel(m_tab==TAB_CHAT?"Send":"Run"); m_run.setTone(GLW::Button::TONE_POSITIVE); m_run.sizeToFit();
     m_tabBtn.setLabel("Tab");      m_tabBtn.sizeToFit(7.0f);
@@ -528,8 +539,8 @@ void ConsoleMenu::layout(){
         m_builtU=0;
     }
     if(m_field.lines()!=(strip()?1:2)) m_field.setLines(strip()?1:2);
-    const bool relabel=m_labelsU!=osPt(1)||m_labelsCollapsed!=m_collapsed||m_title.empty()||m_titleTab!=m_tab;
-    if(relabel){ buildLabels(); m_labelsU=osPt(1); m_labelsCollapsed=m_collapsed; }
+    const bool relabel=m_labelsU!=osPt(1)||m_labelsStrip!=strip()||m_title.empty()||m_titleTab!=m_tab;
+    if(relabel){ buildLabels(); m_labelsU=osPt(1); m_labelsStrip=strip(); }
 
     if(strip()){
         // STRIP: top-docked, as wide as the screen less a margin, so the world shows underneath.
@@ -555,9 +566,8 @@ void ConsoleMenu::layout(){
                 m_panel.size.width-=nx-m_panel.origin.x; m_panel.origin.x=nx; panelW=m_panel.size.width;
             }
         }
-        // Expand and Back, top right (the lines' width stops short of them, see below). The auto
-        // strip has no Expand: the keyboard's going expands it.
-        const float bw=m_back.fitWidth(), cw=m_autoStrip?0.0f:m_collapse.fitWidth()+osPt(6);
+        // Menu and Back, top right (the lines' width stops short of them, see below).
+        const float bw=m_back.fitWidth(), cw=m_collapse.fitWidth()+osPt(6);
         const float by=m_panel.origin.y+panelH-pad-bh;
         placeBtn(m_back,CGRectMake(m_panel.origin.x+panelW-pad-bw,by,0,bh),tok(TOK_BAR_BTN));
         placeBtn(m_collapse,CGRectMake(m_panel.origin.x+panelW-pad-bw-cw,by,0,bh),tok(TOK_BAR_BTN));
@@ -675,12 +685,12 @@ static bool inRectPt(CGRect r,float x,float y){
     return x>=r.origin.x&&x<=r.origin.x+r.size.width&&y>=r.origin.y&&y<=r.origin.y+r.size.height;
 }
 
-// Which titlebar/tool button is under the point (CB_NONE if none). The strip has Expand, Back and Run;
+// Which titlebar/tool button is under the point (CB_NONE if none). The strip has Menu, Back and Run;
 // the Console tab adds the tools and the "new lines" pill; Variables/Help have Back and Collapse.
 int ConsoleMenu::hitButton(float mx,float my) const{
     const bool consoleTab=inputTab();
     if(m_back.hit(mx,my)) return CB_BACK;
-    if(!m_autoStrip&&m_collapse.hit(mx,my)) return CB_COLLAPSE;
+    if(m_collapse.hit(mx,my)) return CB_COLLAPSE;
     if(!strip()&&m_noRail&&m_tabsChip.hit(mx,my)) return CB_TABS;
     if((strip()||consoleTab)&&m_run.hit(mx,my)) return CB_RUN;
     if(!strip()&&consoleTab){
@@ -743,6 +753,8 @@ void ConsoleMenu::update(float etime){
 
     Input* input=Input::getInput();
     itouch* touches=input->getTouches();
+    // A button belongs to the finger that pressed it; a finger lost without a release gives it up.
+    if(m_downButton!=CB_NONE&&touches[m_downTouch].inuse!=usage_id) m_downButton=CB_NONE;
     for(int i=0;i<MAX_TOUCHES;i++){
         if(touches[i].inuse==0&&touches[i].down==M_DOWN){
             // Every touch is this screen's while it is open: the world runs on, but nothing reaches
@@ -750,11 +762,15 @@ void ConsoleMenu::update(float etime){
             touches[i].inuse=usage_id;
             const float mx=touches[i].mx, my=touches[i].my;
             const int b=hitButton(mx,my);
-            m_downButton=b;
-            m_back.setPressed(b==CB_BACK); m_collapse.setPressed(b==CB_COLLAPSE); m_run.setPressed(b==CB_RUN); m_tabsChip.setPressed(b==CB_TABS);
-            m_tabBtn.setPressed(b==CB_TAB); m_up.setPressed(b==CB_UP); m_down.setPressed(b==CB_DOWN);
-            m_newPill.setPressed(b==CB_PILL);
-            if(b!=CB_NONE) continue;
+            if(b!=CB_NONE){
+                if(m_downButton==CB_NONE){
+                    m_downButton=b; m_downTouch=i;
+                    m_back.setPressed(b==CB_BACK); m_collapse.setPressed(b==CB_COLLAPSE); m_run.setPressed(b==CB_RUN); m_tabsChip.setPressed(b==CB_TABS);
+                    m_tabBtn.setPressed(b==CB_TAB); m_up.setPressed(b==CB_UP); m_down.setPressed(b==CB_DOWN);
+                    m_newPill.setPressed(b==CB_PILL);
+                }
+                continue;
+            }
             if(strip()) continue;
             if(railShown()&&m_rail.hitRail(mx,my)&&m_touchRail<0){
                 m_touchRail=i; m_rail.setHeld(m_rail.hit(mx,my)); m_rail.beginDrag(my);
@@ -781,15 +797,19 @@ void ConsoleMenu::update(float etime){
             const float mx=touches[i].mx, my=touches[i].my;
             touches[i].inuse=0;
             touches[i].down=M_NONE;
-            m_back.setPressed(false); m_collapse.setPressed(false); m_run.setPressed(false); m_tabsChip.setPressed(false);
-            m_tabBtn.setPressed(false); m_up.setPressed(false); m_down.setPressed(false); m_newPill.setPressed(false);
-            const int downB=m_downButton;
-            m_downButton=CB_NONE;
+            const int downB=m_downButton!=CB_NONE&&m_downTouch==i?m_downButton:CB_NONE;
             if(downB!=CB_NONE){
+                m_downButton=CB_NONE;
+                m_back.setPressed(false); m_collapse.setPressed(false); m_run.setPressed(false); m_tabsChip.setPressed(false);
+                m_tabBtn.setPressed(false); m_up.setPressed(false); m_down.setPressed(false); m_newPill.setPressed(false);
                 if(hitButton(mx,my)!=downB) continue;     // pressed here, released elsewhere: no press
                 switch(downB){
                 case CB_BACK:     close(); return;
-                case CB_COLLAPSE: setCollapsed(!m_collapsed); break;
+                case CB_COLLAPSE:
+                    // Menu lowers a phone keyboard first: under one the full panel has no room and stays a bar.
+                    if(!strip()) setCollapsed(true);
+                    else{ if(eden_text_input_keyboard_top()!=0.0f) m_field.blur(); setCollapsed(false); }
+                    break;
                 case CB_TABS:     m_field.blur(); break;     // C.11: the keyboard goes, the rail comes back
                 case CB_RUN:      submit(); if(m_open) refocus(); else return; break;
                 case CB_TAB:      complete(); refocus(); break;
@@ -898,7 +918,7 @@ void ConsoleMenu::render(){
             fill(P.origin.x,P.origin.y,t,P.size.height,kWindowKeyline);
             fill(P.origin.x+P.size.width-t,P.origin.y,t,P.size.height,kWindowKeyline);
         }
-        if(!m_autoStrip) m_collapse.render();
+        m_collapse.render();
         m_back.render();
         drawStrip();
         m_field.render();

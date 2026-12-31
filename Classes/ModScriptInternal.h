@@ -4,6 +4,7 @@
 //
 //    ModScript.cpp       the Lua states: memory, CPU budget, coroutines, sandbox, events, update(), the console
 //    ModScriptApi.cpp    eden.*: world edits, creatures, weather, signs, player, commands, settings; the API docs
+//    ModScriptClip.cpp   eden.copy, eden.prefab, eden.selection and the clip handle
 //    ModScriptStore.cpp  eden.store and its record
 //    ModScriptUi.cpp     eden.ask / eden.input, eden.menu, the pause menu's Mods page
 //
@@ -83,9 +84,11 @@ struct Pack {
     bool dlgSeen = false;
     double dlgLast = 0, dlgNext = 0;      // game time of this pack's last dialog; before dlgNext its next one is held (0.5 s)
     double toastNext = 0;                 // K.7-1a: g_clock before which eden.toast returns false
+    double undoNext = 0, offerNext = 0;   // g_clock before which a clip can't be pasted with undo / offered
     bool settingsRead = false;            // K.7-2b: settingVals holds this pack's values (read on the first eden.setting)
     std::vector<ContentPack::SettingValue> settingVals;
     std::vector<std::unique_ptr<MenuRec>> menus;   // K.7-3a
+    std::unique_ptr<HudPanel> hud;        // MX.3a: eden.hud's panel
     CmdScript::Sink* sink = NULL;         // the running coroutine's sink
     std::vector<int> handlers[EV_COUNT];
     std::vector<Co> cos;
@@ -107,6 +110,12 @@ bool worldOpen();
 // Not resumed here. False: not started (too many waiting, or out of memory: reported).
 bool spawn(Pack* p, int fnRef, const std::function<int(lua_State*)>& push, int ev, const std::string& what,
            CmdScript::Sink* sink, bool printResults);
+// What a C function costs that the count hook can't see. chargeMem: bytes on the heap for a handle, `was` -> `now`, against the
+// pack's and the total cap (false: no room, nothing changed). Work done in one go: first `if (mustPause(L))` yield, then spend()
+// its worth in instructions, which raises where a pause is not possible and the hard limit is passed.
+bool chargeMem(lua_State* L, size_t was, size_t now);
+bool mustPause(lua_State* L);
+void spend(lua_State* L, long instructions);
 void runNew(Pack* p);   // resume what spawn() just made, if the budget allows
 void dispatch(Pack* p, int ev, const std::function<int(lua_State*)>& push);   // spawn + run every handler of ev
 
@@ -114,7 +123,18 @@ void dispatch(Pack* p, int ev, const std::function<int(lua_State*)>& push);   //
 inline constexpr const char* kCreatureMeta = "emod.creature";   // K.6-4a
 void openApi(lua_State* L);                      // the handles' metatables and the global `eden` (setupState's last step)
 void pushBlock(lua_State* L, int t);             // a block byte as its name
+void pushCreature(lua_State* L, int slot, uint32_t gen);
+int coordArg(lua_State* L, int i);
+std::string wordArg(lua_State* L, int i);        // a block or creature: one word, or a number
+std::string shortText(lua_State* L, int i, size_t most);   // nil = ""; longer raises
+const ContentPack::ModPack* loadedPack(const std::string& id);   // NULL for the console
 bool cmdNameOk(const char* s, size_t n);         // [a-z0-9_]{1,24}: a command name, a menu id
+
+// ---- ModScriptClip.cpp
+int apiCopy(lua_State* L);
+int apiPrefab(lua_State* L);
+int apiSelection(lua_State* L);
+void openClipMeta(lua_State* L);                 // the clip handle's metatable
 
 // ---- ModScriptStore.cpp
 void pushStoreApi(lua_State* L);                 // the eden.store table
@@ -125,6 +145,10 @@ int apiAsk(lua_State* L);
 int apiInput(lua_State* L);
 int apiMenu(lua_State* L);
 void openMenuMeta(lua_State* L);                 // the eden.menu handle's metatable
+int apiHud(lua_State* L);
+void openHudMeta(lua_State* L);                  // the eden.hud handle's metatable
+void tickHudTimers(float etime);                 // start of update(): timers count; a countdown that ends is queued
+void dispatchHudTimers();                        // step 2 of update(): the `timer` events
 bool hasResult(int ticket);                      // the player answered this dialog request (Co::ticket)
 void pumpDialogs();
 void dispatchMenus();

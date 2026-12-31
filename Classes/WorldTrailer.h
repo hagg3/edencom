@@ -97,6 +97,8 @@ public:
     // no section of that magic yet; marks the trailer dirty so the next save writes it in. TR_OK, TR_EXISTS
     // (the trailer already has one: the trailer wins), TR_BAD (not a section we can read), TR_OPAQUE, TR_FULL.
     Result adoptSidecar(const uint8_t* p, size_t n);
+    // MPR.4: a multiplayer session's trailer is never written, so the server's sign count bounds it, not the file's.
+    void setMaxBytes(size_t n) { maxBytes_ = n; }
     bool parsed() const { return parsed_; }
     const std::string& why() const { return why_; }          // why it is opaque ("" when parsed)
     // Changed since load()/clear()/markSaved(). FileManager forces a directory rewrite (`.eden`) or a
@@ -135,6 +137,8 @@ public:
     // An undo puts a removed record back, byte for byte, as number `at` (the last, if there are fewer now).
     Result insertSign(size_t at, const TrailerSign& s);
     Result insertCmd(size_t at, const TrailerCmd& c);
+    // Several at once, by index, ascending.
+    void removeAt(const std::vector<int>& signs, const std::vector<int>& cmds);
     // D.3c's hook: a live edit turned `block` into air -> every sign on it and its command block go.
     // Returns how many records were removed (0 when opaque).
     int removeAnchored(const TrailerPos& block);
@@ -160,6 +164,7 @@ private:
     void touch(int kind);
     bool parse(const uint8_t* p, size_t n);
 
+    size_t maxBytes_ = MAX_BYTES;
     std::vector<uint8_t> original_;
     std::vector<Section> sections_;
     std::vector<uint8_t> tail_;            // the zero bytes after the last section, verbatim

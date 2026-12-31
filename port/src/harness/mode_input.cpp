@@ -9,6 +9,8 @@
 #include "../../../Classes/CmdScript.h"
 #include "../../../Classes/FileManager.h"
 #include "../../../Classes/Model.h"
+#include "../../../Classes/ModScript.h"
+#include "../../../Classes/Globals.h"
 #include "../../../Classes/Joystick.h"
 #include "../../../Classes/GLWidgets.h"    // GLW::Focus
 #include "../../../Classes/GLDialog.h"
@@ -1384,6 +1386,10 @@ void face_from(float x, float y, float z, float dist) {
 // ---------------------------------------------------------------------------------------------
 // --gamepad-selftest: *Use* on a command block, by controller, keyboard and touch. In the air, flying.
 // ---------------------------------------------------------------------------------------------
+struct UsedSink : CmdScript::Sink {   // the console's `return Used`
+    int n = -1;
+    void line(int kind, const std::string& t) override { if (kind == OUT) n = std::atoi(t.c_str()); }
+};
 void use_checks(SDL_Joystick* vj, Hud* hud) {
     char d[240];
     Player* pl = World::getWorld->player;
@@ -1640,8 +1646,68 @@ void use_checks(SDL_Joystick* vj, Hud* hud) {
         check(one && by && same && !open(), "a door has one touch button, which opens and shuts it", d);
     }
     put(X, Y + 1, Z, TYPE_NONE);
-
     put(X, Y, Z, TYPE_NONE);
+
+    // --- MX.3b: a creature a script made usable ---
+    {
+        const bool keepCreatures = CREATURES_ON;
+        CREATURES_ON = true;
+        put(X, Y - 1, Z, TYPE_STONE);
+        SpawnCreatureAt(M_GREEN, MakeVector(X + 0.5f, Y + 0.6f, Z + 0.5f));
+        int s = -1;
+        CreatureSpawns(&s);
+        tick(60);   // let it land
+        Vector spot = MakeVector(0, 0, 0), lo, hi;
+        CreatureRead(s, NULL, &spot);
+        static UsedSink quiet;   // outlives every coroutine it is given to
+        const std::string near = std::to_string(X) + ", " + std::to_string(Y) + ", " + std::to_string(Z);
+        ModScript::runConsole("Used = 0 eden.on('interact', function(h) if h == C then Used = Used + 1 end end) "
+                              "C = eden.creatures(" + near + ", 3)[1]", &quiet);
+        tick(2);
+        const auto aim = [&](float dist) {   // at its middle, wherever the AI has wandered it: put it back first
+            CreatureSetPos(s, spot);
+            CreatureBounds(s, &lo, &hi);
+            face_from((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, hi.z, dist);
+        };
+        const auto used = [] {
+            static UsedSink out;
+            out.n = -1;
+            ModScript::runConsole("return Used", &out);
+            return out.n;
+        };
+        hud->mode = MODE_NONE;
+        aim(1.5f);
+        x_tap();
+        check(!UseAction::target().kind && hud->useHint().empty() && used() == 0, "a creature no script made usable is not a Use target",
+              state(presses()));
+        ModScript::runConsole("C:usable('Talk')", &quiet);
+        aim(1.5f);
+        const bool offered = UseAction::target().kind == UseAction::CREATURE;
+        if (!touch) {
+            const std::string hint = hud->useHint();
+            x_tap();
+            std::snprintf(d, sizeof(d), "slot %d offered %d hint '%s' used %d", s, offered, hint.c_str(), used());
+            check(offered && hint == "X Talk" && used() == 1, "X on a usable creature fires `interact` once, and the hint says its verb", d);
+        } else {
+            eden_debug_set_active_input(EDEN_INPUT_TOUCH);
+            aim(1.5f);
+            const Button b = hud->ruse;
+            ui_tap(b.origin.x + b.size.width * 0.5f, b.origin.y + b.size.height * 0.5f);
+            tick(3);
+            std::snprintf(d, sizeof(d), "slot %d offered %d button %.0fx%.0f used %d", s, offered, b.size.width, b.size.height, used());
+            check(offered && b.size.width > 0 && used() == 1, "a usable creature has the touch button; a tap fires `interact` once", d);
+        }
+        aim(3.6f);
+        check(!UseAction::target().kind, "a usable creature out of reach is not a target", state(presses()));
+        for (int x = -1; x <= 1; ++x) for (int y = 0; y <= 2; ++y) put(X + x, Y + y, Z + 1, TYPE_STONE);
+        aim(2.0f);
+        check(UseAction::target().kind != UseAction::CREATURE, "nor through a wall", state(presses()));
+        for (int x = -1; x <= 1; ++x) for (int y = 0; y <= 2; ++y) put(X + x, Y + y, Z + 1, TYPE_NONE);
+        RemoveCreature(s);
+        put(X, Y - 1, Z, TYPE_NONE);
+        CREATURES_ON = keepCreatures;
+    }
+
     pl->pos = home;
     pl->yaw = homeYaw;
     pl->pitch = homePitch;

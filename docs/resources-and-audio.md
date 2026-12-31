@@ -40,7 +40,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   flower sheet, spheremap, HUD icons…). Game vs. menu sets are loaded/unloaded on
   world enter/exit (`loadGameAssets`/`unloadGameAssets`,
   `loadMenuTextures`/`unloadMenuTextures`) to fit early-device memory.
-  Q.3: the game set (106 textures, 14.9 MiB) is also deferred to world entry on every platform via the
+  Q.3: the game set (76 textures) is also deferred to world entry on every platform via the
   `DEFER_GAME_TEXTURES` global (default on);
   `World::loadWorld` loads it a few ms a frame while the world loads (`stepGameTextures`, `GAME_TEX_FRAME_MS`; OPT.F2);
   `getTex` finishes an incomplete set on first use, and `--recolor-selftest` calls `loadGameAssets()` first.
@@ -65,7 +65,7 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   moves any sound). The ladder/vine climbing sound and `S_BOUNCE` are still per-site.
 - H.6/H.9 (2026-10-14): `S_JUMP` (73, `player_jump_1/2`, on grounded jumps), `S_TNT_DIRT/STONE/MIX/MIX_GLASS`
   (74–77, picked by `Terrain::tntSoundForBlast` from the blast sphere's majority material; painted TNT
-  keeps `S_GOOP_EXPLODE`) `S_THUNDER` (79, AT.4: `thunder_01..03.mp3`, played by `Resources::playThunder(variation)` from `Weather`, bypassing `playSound`'s repeat filter and random variation) and `S_RESPAWN` (78, `pendingRespawnSound` set in `Hud::updateTimers`' death warp,
+  keeps `S_GOOP_EXPLODE`) `S_THUNDER` (79, AT.4: `thunder_01..03.mp3`, played by `Resources::playThunder(variation)` from `Weather`, bypassing `playSound`'s repeat filter and random variation), `S_CHAT` (80, `chat_blip.mp3`, the multiplayer chat sound) and `S_RESPAWN` (78, `pendingRespawnSound` set in `Hud::updateTimers`' death warp,
   played in `Terrain::render` right after `firstframe` clears). `Player::takeDamage(damage, cause)` picks the
   death sound by `DEATH_*` cause, not the damage float. Break tables use the shipped variations 5–7/`_v2`
   (wood/leaves/glass 7, stone/dirt 8; `MAX_VARIATIONS2` 8). Nergle's `VO_STRETCHING` is `Nergle_Stretch_1/2`.
@@ -89,9 +89,10 @@ the entire audio layer (sound effects, ambience, music, creature voices).
   later, sourced from `menu_button_press_01.mp3`/`menu_button_release_01.mp3` —
   those two files were pulled OUT of `S_MENU_BUTTON_PRESS`/`_RELEASE`'s random-
   variation pool (now 4 variations, `_02` through `_05`) because variation 01
-  audibly stands out from the rest; it's reserved for the settings
-  screen's toggles (`eden_play_switch_toggle_sound`, `Settings.cpp`) and
-  no longer turns up on an ordinary button click. Appending/reorganizing sound
+  audibly stands out from the rest; it's reserved for the menus'
+  toggles and no longer turns up on an ordinary button click. The menus' own sounds come from one
+  place, `GLW::Focus::clickSounds()`: each tick it matches the touches against the kit controls the last
+  frame drew. A screen that plays its own (the HUD's pause menu and pickers) says `Focus::ownSounds()`. Appending/reorganizing sound
   IDs freely is fine — unlike block types/`colorTable`, sound IDs aren't part of
   any on-disk struct, so the format-freeze rule doesn't apply to them.
   `S_ICE_LOOP_SLOW`/`_MEDIUM`/`_FAST` + `S_ICE_TURN`, `S_JOYSTICK_BEGIN`/`_RELEASE`,
@@ -268,10 +269,14 @@ both swapped in `World::loadWorld`/`exitToMenu`.
 
 ## Common pitfalls
 - Texture loads must happen with the GL context current (main thread).
-- The `ICO_*` indices are positional — adding a texture mid-list shifts everything
-  after it; append only. New port art goes in `ART_*` instead (`Resources.h`; files in `media/ui/`):
+- **Everything under `media/` that the globs in `native/CMakeLists.txt` match ships in every package.** Art and sounds
+  nothing loads are in `media/legacy/`, which they do not reach. Before moving a sound there, check `soundFiles[]`: a
+  command-block script can play any of the first 53 `S_*` sounds by number, and a pack can name any of them, so a sound
+  with no call site is still in use.
+- The `ICO_*` and `MENU_*` enums and their file tables (`kGameTexFiles`, `menuTexFiles`) are in the same order: a new
+  picture goes in both, before the masks. New port art goes in `ART_*` instead (`Resources.h`; files in `media/ui/`):
   `Resources::getArtTex(id)` loads each on first use (mipmapped) and keeps it for the app's life, so
-  it touches neither the `ICO_*` order nor the skin/mask counters. It drains (and prints) any GL error
+  it does not touch the `ICO_*` order. It drains (and prints) any GL error
   already pending first, because `Texture2D::initData` used to check `glGetError` after its upload and a
   stale one blanked the texture — the HUD's first frame leaves a stale `GL_INVALID_ENUM` (0x0500,
   source not yet found, 2026-10-27) that blanked the crouch button. Since G.5b-3 `initData` uploads through

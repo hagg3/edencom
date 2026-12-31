@@ -13,6 +13,8 @@ namespace RegionUndo {
 // A player it buries is lifted to the first free space above, here and in step().
 bool edit(int x, int z, int y, const Region::Clip& k, int flags, const uint8_t* mask, Region::Result* res, std::string* why);
 
+void liftPlayer();   // that lift, for a Region::write nobody undoes (a mod script's)
+
 enum Did {
     DONE,
     NOTHING,   // no edit left on that side
@@ -38,6 +40,7 @@ size_t limit();      // 2 MB on Air 2-class devices, 8 MB elsewhere
 
 extern size_t testLimit;    // --region-selftest: a limit of its own (0 = none)
 extern bool testClobber;    // --region-mutate=clobber: step() writes over what was changed since
+extern bool testKeepNew;    // --region-mutate=keepsigns: step() leaves the signs and command blocks the last write put there
 
 }  // namespace RegionUndo
 

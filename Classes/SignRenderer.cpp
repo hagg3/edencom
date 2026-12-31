@@ -428,6 +428,7 @@ void SignRenderer::render() {
     }
 
     extern Vector colorTable[256];
+    bool full = false;   // every cached texture is on a nearer sign: no use asking again this frame
     for (const Candidate& c : cand) {
         const TrailerSign& s = tr->sign((size_t)c.index);
         int ex, ey, ez;
@@ -478,8 +479,8 @@ void SignRenderer::render() {
         const std::string key = cacheKey(kind, text);
         auto it = g_cache.find(key);
         if (it == g_cache.end()) {
-            if (g_stats.built >= BUILDS_PER_FRAME) continue;
-            if (!makeRoom(kTexW * 64 * 4 * 4 / 3)) continue;
+            if (full || g_stats.built >= BUILDS_PER_FRAME) continue;
+            if (!makeRoom(kTexW * 64 * 4 * 4 / 3)) { full = true; continue; }
             TextTex t;
             memset(&t, 0, sizeof(t));
             g_stats.built++;

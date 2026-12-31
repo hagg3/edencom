@@ -1,0 +1,284 @@
+# .github/workflows/android.yml: the Android build, apart from native.yml so nothing there waits for it.
+# There is no Android toolchain on the development Mac: this is the only place the target is built.
+name: android
+
+on:
+  push:
+    branches: [android]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SDL_VERSION: "3.4.12"          # the same pin as native.yml
+  NDK_VERSION: "28.2.13676358"   # r28c: 16 KB pages by default
+  ANDROID_API: "30"              # the floor: Android 11
+
+jobs:
+  build:                         # the engine and SDL, per ABI
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false           # a compile error in one ABI should not hide the other's
+      matrix:
+        abi: [arm64-v8a, x86_64]   # phones; the emulator
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null || true
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -f "$NDK/build/cmake/android.toolchain.cmake"
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl3-android
+          key: sdl3-${{ env.SDL_VERSION }}-android-${{ matrix.abi }}-ndk${{ env.NDK_VERSION }}-api${{ env.ANDROID_API }}-java
+
+      - name: Build SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        # Shared: SDL's Java activity loads libSDL3.so and libmain.so as two libraries.
+        run: |
+          set -e
+          git clone --depth 1 --branch "release-${SDL_VERSION}" https://github.com/libsdl-org/SDL.git /tmp/SDL
+          cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM="android-$ANDROID_API" \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_ANDROID_JAR=OFF \
+            -DCMAKE_INSTALL_PREFIX="$HOME/sdl3-android"
+          cmake --build /tmp/SDL/build --parallel
+          cmake --install /tmp/SDL/build
+          cp -r /tmp/SDL/android-project/app/src/main/java "$HOME/sdl3-android/java"   # the matching Java half
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-${{ matrix.abi }}
+
+      - name: Configure
+        working-directory: native
+        # SDL3_DIR, not CMAKE_PREFIX_PATH: the NDK toolchain restricts find_package to the sysroot (as on iOS).
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM="android-$ANDROID_API" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DSDL3_DIR="$HOME/sdl3-android/lib/cmake/SDL3"
+
+      - name: Build
+        working-directory: native
+        run: cmake --build build --parallel -- -k 0   # every error in one round
+
+      - name: Gate, the libraries are what an APK needs
+        working-directory: native
+        run: |
+          set -e
+          RE="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-readelf)"
+          mkdir -p stage
+          cp build/libmain.so "$HOME/sdl3-android/lib/libSDL3.so" stage/
+          cp -r build/bundle stage/bundle
+          cp -r "$HOME/sdl3-android/java" stage/sdl-java
+          test -s stage/sdl-java/org/libsdl/app/SDLActivity.java
+          case "${{ matrix.abi }}" in arm64-v8a) WANT=AArch64 ;; x86_64) WANT=X86-64 ;; esac
+          for so in stage/libmain.so stage/libSDL3.so; do
+            "$RE" -h "$so" | grep "Machine:" | grep "$WANT"
+            # Every LOAD segment 16 KB aligned, or a 16 KB-page phone refuses the library.
+            ALIGN="$("$RE" -lW "$so" | awk '$1=="LOAD"{print $NF}' | sort -u)"
+            echo "$so LOAD align: $ALIGN"
+            test "$ALIGN" = 0x4000
+          done
+          "$RE" --dyn-syms -W stage/libmain.so | grep -E "GLOBAL +DEFAULT +[0-9]+ SDL_main$"
+          "$RE" -dW stage/libmain.so | grep NEEDED | tee needed.txt
+          grep -q libSDL3.so needed.txt
+          grep -q libGLESv3.so needed.txt
+          test -s stage/bundle/Eden.emod
+          test -s stage/bundle/packs/eden/pack.json
+          test -z "$(find stage/bundle -type l)"
+          ls -l stage; du -sh stage/bundle
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.abi }}
+          path: native/stage
+          if-no-files-found: error
+
+  linux:                         # a world Linux wrote, for the app to load (the save interchange gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SDL_VIDEO_DRIVER: dummy
+      SDL_AUDIO_DRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies     # native.yml's linux job's list, and its SDL cache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld ninja-build cmake gdb zlib1g-dev libcurl4-openssl-dev libgl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev \
+            libasound2-dev libpulse-dev libudev-dev
+
+      - name: Cache SDL3
+        id: sdl-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sdl3-prefix
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu-latest
+
+      - name: Build SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone --depth 1 --branch "release-${SDL_VERSION}" https://github.com/libsdl-org/SDL.git /tmp/SDL
+          cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/sdl3-prefix" \
+            -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF
+          cmake --build /tmp/SDL/build --parallel
+          cmake --install /tmp/SDL/build
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-linux
+
+      - name: Build
+        working-directory: native
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          set -e
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDEN_DIAGNOSTICS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_PREFIX_PATH="$HOME/sdl3-prefix"
+          cmake --build build --parallel
+
+      - name: Write a world and record the geometry it loads as
+        working-directory: native
+        run: |
+          set -e
+          . ../.github/scripts/run-gate.sh
+          export LD_LIBRARY_PATH="$HOME/sdl3-prefix/lib"
+          mkdir -p publish docs
+          run_gate "write" ./build/eden_native --headless --save-roundtrip --world=ci --docs="$PWD/docs"
+          cp "$(ls -S docs/Worlds/*/*.emod | head -1)" publish/world-linux.emod   # world files have random names
+          run_gate "load" ./build/eden_native --headless --stage1 --world=ci --docs="$PWD/docs"
+          sed -n 's/.*"geom":"\([0-9a-f]*\)".*/\1/p' gate-load.log | head -1 > publish/world-linux.geom
+          test -s publish/world-linux.geom
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-linux
+          retention-days: 1
+          path: native/publish/world-linux.*
+          if-no-files-found: error
+
+  apk:                           # package both ABIs
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      APK: native/android/build/outputs/apk/debug/emod-debug.apk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: libs             # libs/android-<abi>/...
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"   # with the Android plugin 8.7.3 and JDK 17: what SDL's own project uses
+
+      - name: Package
+        run: |
+          set -e
+          mkdir -p stage/assets
+          for abi in arm64-v8a x86_64; do
+            mkdir -p "stage/jniLibs/$abi"
+            cp libs/android-$abi/lib*.so "stage/jniLibs/$abi/"
+          done
+          cp -r libs/android-arm64-v8a/bundle stage/assets/bundle
+          cp -r libs/android-arm64-v8a/sdl-java stage/sdl-java
+          (cd native/android && gradle --no-daemon assembleDebug -PemodStage="$GITHUB_WORKSPACE/stage")
+          ls -l "$APK"
+
+      - name: Gate, the APK says and holds what it should
+        run: |
+          set -e
+          TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/35.* | tail -1)"
+          VERSION="$(tr -d '[:space:]' < VERSION.txt)"
+          CODE="$(echo "$VERSION" | awk -F. '{print $1*10000 + $2*100 + $3}')"
+          "$TOOLS/aapt2" dump badging "$APK" | tee badging.txt
+          grep -F "package: name='io.github.hagg3.emod.debug' versionCode='$CODE' versionName='$VERSION'" badging.txt
+          grep -E "^(sdkVersion|minSdkVersion):'30'" badging.txt
+          grep -F "application-label:'Eden CE'" badging.txt
+          "$TOOLS/apksigner" verify --print-certs "$APK"
+          "$TOOLS/zipalign" -c -P 16 4 "$APK"     # 16 KB pages
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            unzip -Z1 "$APK" | grep -E "^res/drawable-$d(-v[0-9]+)?/ic_launcher_foreground.png$"
+            unzip -Z1 "$APK" | grep -E "^res/drawable-$d(-v[0-9]+)?/ic_launcher_background.png$"
+          done
+          # The packager drops asset names it dislikes without a word, so count them.
+          unzip -Z1 "$APK" > names.txt
+          test "$(grep -c '^assets/bundle/' names.txt)" = "$(find stage/assets/bundle -type f | wc -l)"
+          for abi in arm64-v8a x86_64; do grep -x "lib/$abi/libmain.so" names.txt; grep -x "lib/$abi/libSDL3.so" names.txt; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emod-debug-apk
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+  emulator:                      # install the APK, boot it, run .github/scripts/gates.sh's `android` job
+    needs: [apk, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 30, target: default }       # the floor: Android 11
+          - { api: 36, target: google_apis }   # the newest image
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: emod-debug-apk, path: apk }
+      - uses: actions/download-artifact@v4
+        with: { name: world-linux, path: from-linux }
+
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Gate, the app on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_4
+          cores: 4
+          ram-size: 4096M
+          disk-size: 8G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/android-emulator.sh apk/emod-debug.apk emulator-out from-linux
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-out-api${{ matrix.api }}
+          path: emulator-out
+          if-no-files-found: warn

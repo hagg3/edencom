@@ -13,7 +13,8 @@ namespace eden_net {
 struct SnapzRec { int32_t x, y, z, flag, type; };
 
 constexpr size_t kSnapzRecBytes = 20;
-constexpr size_t kSnapzMaxRecords = size_t(1) << 22;   // ~84 MB inflated; real frames hold <= 3000
+constexpr size_t kSnapzMaxRecords = size_t(1) << 17;   // 2.6 MB inflated; real frames hold <= 3000. Deflate packs
+                                                       // 1000:1, so this is what bounds a hostile line
 
 bool base64Decode(const char* p, size_t n, std::string& out);       // padding tolerated, junk rejected
 std::string base64Encode(const void* p, size_t n, bool pad = false);

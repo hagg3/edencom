@@ -33,7 +33,7 @@ Finished one-off scripts (`bool-modernise`, `sm2-spelling`, `atlas-d2t`, `atlas-
   command-block parser corpus (block vs console options); `fixtures/content/stock-dump.txt` is `--content-dump`'s
   pinned text (`.github/scripts/check-content-dump.py` holds its SHA).
 - **Pack fixtures:** `fixtures/content/packs/` (corrupt packs + `expect.txt`) is `--pack-selftest`'s input; `eden_native --check-pack=DIR` is the one pack validator.
-- **`fuzz/`** (K.0): four libFuzzer targets (`.emod` reader, `.eden`/`.gz`/`.zip` converter, `Json.cpp`, net framer + SNAPZ). `build.sh [outdir]` then `run.sh [seconds] [outdir]`
+- **`fuzz/`** (K.0): five libFuzzer targets (`.emod` reader, `.eden`/`.gz`/`.zip` converter, `Json.cpp`, net framer + SNAPZ, multiplayer session + server list lines). `build.sh [outdir]` then `run.sh [seconds] [outdir]`
   (seeds come from the fixtures; a crash input lands in `native/fuzz-work/crashes`). Linux uses clang's `-fsanitize=fuzzer`; on a Mac set `FUZZER_LIB` to Homebrew LLVM's `libclang_rt.fuzzer_osx.a`.
   CI job `fuzz` runs 4 minutes a target.
 - **`check-lua-stubs.py`** (K.8-8): `eden_native --lua-api-dump` must equal `docs/eden-api.lua`.

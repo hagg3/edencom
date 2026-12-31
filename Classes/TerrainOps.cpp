@@ -108,6 +108,14 @@ const SmallHost* Terrain::hostAt(int x,int z,int y){
 }
 
 bool Terrain::setCell(int x,int z,int y,int m,int cx,int cz,int cy,int type,int paint,std::string* why){
+    return editCell(x,z,y,m,cx,cz,cy,type,paint,false,why);
+}
+
+bool Terrain::paintCell(int x,int z,int y,int m,int cx,int cz,int cy,int paint,std::string* why){
+    return editCell(x,z,y,m,cx,cz,cy,0,paint,true,why);
+}
+
+bool Terrain::editCell(int x,int z,int y,int m,int cx,int cz,int cy,int type,int paint,bool paintOnly,std::string* why){
     auto refuse=[why](const char* m){ if(why)*why=m; return false; };
     if(y<0||y>=T_HEIGHT)return refuse("Outside the world");
     if((m!=2&&m!=4)||cx<0||cz<0||cy<0||cx>=m||cz>=m||cy>=m)return refuse("Not a small-block cell");
@@ -126,15 +134,21 @@ bool Terrain::setCell(int x,int z,int y,int m,int cx,int cz,int cy,int type,int 
     else if(trait_smallCellAllowed(cur))sh_fill(h,m,cur,curPaint);
     else return refuse("This block can't be split into small blocks");
     h.idx=(uint16_t)idx;
-    sh_set(h,m,cx,cz,cy,type,paint);
+    if(!paintOnly)sh_set(h,m,cx,cz,cy,type,paint);
+    else if(!sh_paint(h,m,cx,cz,cy,paint))return false;   // nothing to paint: no refusal, *why stays empty
     int pt=0,pp=0;
-    if(sh_canonical(h,&pt,&pp)){
+    const bool plain=sh_canonical(h,&pt,&pp);
+    if(old&&!plain&&sh_same(h,*old))return true;   // nothing changed: the chunk is not marked
+    if(plain){
         if(!old&&pt==cur&&(pt==TYPE_NONE||pp==curPaint))return true;   // nothing changed
         updateChunks(x,z,y,pt);   // the choke frees the host's cells
         if(pt)setColor(x,z,y,(color8)pp);
         return true;
     }
     if(!old){
+        // A sign or a command block needs the whole block under it (and air has neither).
+        if(World::getWorld->fm->trailer()->hasAnchored(TrailerPos::fromTerrainArgs(x,z,y)))
+            return refuse("Can't split a block with a sign or command block");
         if(chunk->hosts.size()>=emod::SMALL_MAX_PER_CHUNK)
             return refuse("Too many small blocks here: 256 per 16x16x16 area");
         if(!World::getWorld->fm->prepareSmallBlocks(why))return false;
@@ -170,8 +184,10 @@ bool Terrain::paintHost(int x,int z,int y,int paint){
     if(!old||paint<0||paint>=256)return false;
     SmallHost h=*old;
     const int c=h.count();
+    bool changed=false;
     for(int i=0;i<c;i++)
-        if(h.cells[i])h.cells[c+i]=(uint8_t)paint;
+        if(h.cells[i]&&h.cells[c+i]!=paint){ h.cells[c+i]=(uint8_t)paint; changed=true; }
+    if(!changed)return false;
     int pt=0,pp=0;
     if(sh_canonical(h,&pt,&pp)){
         updateChunks(x,z,y,pt);

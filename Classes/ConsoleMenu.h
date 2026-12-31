@@ -80,6 +80,7 @@ public:
     // MP.7 harness: the rail's tiles left to right (Chat, Players, Console, Variables, Help in a session).
     int    railTabs() const   { return m_railN; }
     int    playerRows() const;
+    std::string playerRow(int i) const;  // its title
     bool   chatTab() const    { return m_tab==TAB_CHAT; }
     bool   inputTab() const   { return m_tab==TAB_CONSOLE||m_tab==TAB_CHAT; }   // the tabs with the scrollback + input
 
@@ -128,7 +129,7 @@ private:
     float m_builtU;                      // osPt(1) and text width the scrollback labels were built at
     float m_builtW;
     float m_labelsU;                     // osPt(1) the chrome labels were built at (and their state)
-    bool  m_labelsCollapsed;
+    bool  m_labelsStrip;
     std::string m_builtMatches;
     float m_builtMatchW;
     int  m_histPos;                      // -1: editing; else an index into the history
@@ -154,7 +155,8 @@ private:
     float  m_titleY;
     int    m_touchScroll, m_touchRail;
     bool   m_barDrag;
-    int    m_downButton;                 // 0 none, else the button a touch went down on (Button enum in .mm)
+    int    m_downButton;                 // 0 none, else the button a touch went down on (Button enum in .cpp)
+    int    m_downTouch;                  // the touch slot that owns m_downButton
     int    m_stripLines;                 // lines the strip shows
     bool   m_autoStrip;                  // C.4: strip forced by the keyboard (not the player's collapse)
     bool   m_noRail;                     // C.4: the full layout above a keyboard has no rail

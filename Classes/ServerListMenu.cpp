@@ -75,6 +75,8 @@ void ServerListMenu::open(){
     m_listTouch=m_barTouch=m_downRow=-1;
     for(int k=0;k<SL_MAX_VISIBLE;k++) m_rowUi[k].key.clear();
     eden_mp_servers_refresh(-1);   // list plan §4: every row on open, no polling after
+    // Back from a session, or from a failed join: on that server.
+    if(m_tab==TAB_CUSTOM&&!m_join_.host.empty()) select(eden_mp_servers_find(m_join_.host.c_str(),m_join_.port,-1));
 }
 
 void ServerListMenu::close(){
@@ -321,7 +323,8 @@ void ServerListMenu::join(int row){
     const EdenMpServerRow& r=m_rows[row];
     if(r.status==EDEN_MP_ST_UNKNOWN_HOST) return;
     if(r.usesMods){   // K.3-6 (plan M8): a session loads no packs yet, so a modded server cannot be joined
-        World::getWorld->menu->sbar->setStatus("This server uses mods (not supported yet)",4);
+        static const char* const kOk[]={"OK"};
+        GLDialog::show(("Can't join "+displayName(r)).c_str(),"This server uses mods, which don't work in multiplayer yet.",kOk,1,NULL);
         return;
     }
     Pending p;
@@ -330,14 +333,13 @@ void ServerListMenu::join(int row){
     p.port=r.port;
     p.label=displayName(r);
     p.locked=r.locked;
-    if(m_tab!=TAB_CUSTOM){   // MP.8: a listed server is a direct connect (Save adds it to the list)
-        p.row=-1;
-        p.remember=false;
-    }else{
+    // MP.8: a listed server is a direct connect (Save adds it to the list), unless it is saved already.
+    p.row=m_tab==TAB_CUSTOM?row:eden_mp_servers_find(r.host,r.port,-1);
+    p.remember=false;
+    if(p.row>=0){
         char pw[80];
-        eden_mp_servers_password(row,pw,sizeof(pw));
+        p.remember=eden_mp_servers_password(p.row,pw,sizeof(pw))!=0;
         p.password=pw;
-        p.remember=r.hasPassword!=0;
     }
     m_join_=p;
     continueJoin();
@@ -347,7 +349,7 @@ void ServerListMenu::continueJoin(){
     char nm[32];
     if(!eden_mp_profile_name(nm,sizeof(nm))){ m_form->openProfile(true); return; }   // UI plan §4: the first Join
     if(m_join_.locked==1&&m_join_.password.empty()){
-        promptPassword(false);   // known locked, nothing saved: ask before connecting (§5)
+        promptPassword("Enter the server password to join.");   // known locked, nothing saved: ask before connecting (§5)
         return;
     }
     startJoin(m_join_);
@@ -364,13 +366,13 @@ void ServerListMenu::startJoin(const Pending& p){
     eden_mp_join_state(&m_js);
 }
 
-void ServerListMenu::promptPassword(bool again){
+void ServerListMenu::promptPassword(const char* body){
     char title[128];
     std::snprintf(title,sizeof(title),"%s is locked",m_join_.label.c_str());
     static const char* const kSaved[]={"Join","Join and remember","Cancel"};
     static const char* const kDirect[]={"Join","Cancel"};
     const bool saved=m_join_.row>=0;
-    GLDialog::prompt(title,again?"Wrong password. Try again.":"Enter the server password to join.","",64,
+    GLDialog::prompt(title,body,"",64,
                      saved?kSaved:kDirect,saved?3:2,passwordCb);
     GLDialog::setPromptSecure(true);
 }
@@ -380,7 +382,8 @@ void ServerListMenu::passwordCb(int chosen,const char* text){
     if(!s) return;
     const bool saved=s->m_join_.row>=0;
     if(chosen==(saved?2:1)) return;   // Cancel / Escape
-    if(!text||!*text||std::strchr(text,':')){ s->promptPassword(true); return; }
+    if(!text||!*text){ s->promptPassword("Type a password first."); return; }
+    if(std::strchr(text,':')){ s->promptPassword("A password cannot hold a : character."); return; }
     s->m_join_.password=text;
     if(saved&&chosen==1){   // Join and remember: overwrites a saved one that failed (§5)
         EdenMpServerRow r;
@@ -467,7 +470,7 @@ void ServerListMenu::pollJoin(){
     m_connecting=false;
     if(m_js.err==EDEN_MP_ERR_WRONG_PASSWORD){
         if(m_join_.row>=0){ eden_mp_servers_set_locked(m_join_.row,1); eden_mp_servers_save(); }
-        promptPassword(!m_join_.password.empty());
+        promptPassword(m_join_.password.empty()?"Enter the server password to join.":"Wrong password. Try again.");
         return;
     }
     showError(m_js.err,m_js.text);
@@ -682,7 +685,7 @@ void ServerListMenu::render(){
     if(m_connecting){
         // Over the menu backdrop, not the list (UI plan §6).
         Focus::screen(&m_cancel,&m_cancel);   // UX.7: its own owner, so the list's focus does not carry over
-        Focus::hint(Focus::PAD_B,"Cancel");
+        if(m_cancel.enabled()) Focus::hint(Focus::PAD_B,"Cancel");   // not while the world loads
         renderConnecting();
     }else{
         Focus::screen(this,&m_join);   // UX.7: Return = Join
@@ -793,5 +796,5 @@ void ServerListMenu::debugError(int err,const char* text){
 
 void ServerListMenu::debugPassword(bool again){
     if(m_sel>=0&&m_sel<(int)m_rows.size()){ m_join_.row=m_sel; m_join_.label=displayName(m_rows[m_sel]); }
-    promptPassword(again);
+    promptPassword(again?"Wrong password. Try again.":"Enter the server password to join.");
 }

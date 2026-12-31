@@ -5,6 +5,10 @@
 #include "../../../Classes/Places.h"
 #include "../../../Classes/Prefab.h"
 #include "harness.h"
+#include "../../../Classes/Globals.h"
+#include "../../../Classes/Player.h"
+#include "../../../Classes/Camera.h"
+#include "../../../Classes/Model.h"
 #include "../../../Classes/FileManager.h"
 #include "../../../Classes/WorldTrailer.h"
 #include <cmath>
@@ -17,6 +21,7 @@
 #include "../../../Classes/Graphics.h"
 #include "../../../Classes/DebugMenu.h"
 #include "../../../Classes/ModMenuScreen.h"
+#include "../../../Classes/ModScript.h"
 #include "../../../Classes/UIIcons.h"
 #include "../../../Classes/Hud.h"
 #include "../../../Classes/Hotbar.h"
@@ -67,6 +72,7 @@ bool write_bmp(const char* path, int w, int h, const std::vector<unsigned char>&
 static bool g_shotPinned = false;   // G.5b-1: run_shot()'s determinism pin is on
 bool g_fitGate = false;   // I.3: --fit-selftest runs run_shot()'s tour and checks instead of shooting
 void fit_check(const char* label);   // defined after check()
+void mod_hud_check();                // likewise
 
 bool capture(const char* label, void (*overlay)()) {
     if (g_fitGate) {
@@ -361,6 +367,53 @@ static void shoot_icon_pages() {
     if (haveDef) BlockRegistry::unregisterDef("icons:marble");
 }
 
+// MPR.7: what a player sees inside a session, with no server: chat as a bar, full and over a keyboard, the Players
+// tile with names of full length, the HUD feed and the Disconnected dialog. From the main menu and back to it.
+static void session_pages() {
+    MpWorld::beginSession("castle.example", 27015, "Castle Build");
+    MpWorld::setSpawn(65536.5f, 34.0f, 65536.5f);
+    if (!MpWorld::openSession() || !tick_until([] { return game_mode() == 1; }, 60000, "the session world")) return;
+    tick(60);
+    const double at[2][6] = {{65540.5, 34, 65526.5, 0, 0, 0}, {65532.5, 34, 65524.5, 0, 0, 0}};
+    MpWorld::peerSeen("Kim", 2, 0, at[0]);
+    MpWorld::peerSeen("WWWWWWWWWWWWWWWWWWWW", 1, 0, at[1]);
+    ChatFeed::addWire(true, "", "Welcome, Sam! (Character Type: 1)");
+    ChatFeed::addWire(true, "", "Welcome to Castle Build. No griefing. /help lists the commands.");
+    ChatFeed::addWire(false, "Kim", "anyone near spawn? I found a cave with a lot of gold in it");
+    ChatFeed::addWire(false, "WWWWWWWWWWWWWWWWWWWW", "on my way");
+    ChatFeed::addWire(false, "", "[Kim whispers] don't tell the others", ChatFeed::K_WHISPER);
+    ChatFeed::addWire(false, "Robo", "Ask me about /home.", ChatFeed::K_BOT);
+    ChatFeed::addWire(true, "", "Returned to spawn.", ChatFeed::K_REPLY);
+    ChatFeed::addWire(false, "", "[Alert] Kim is breaking blocks fast", ChatFeed::K_STAFF);
+    tick(5);
+    capture("session-hud");
+    ConsoleMenu* cm = World::getWorld->menu->console;
+    eden_chat_open(0);
+    tick(5);
+    capture("session-chat-bar");
+    cm->setCollapsed(false);
+    tick(5);
+    capture("session-chat");
+    eden_native_debug_set_keyboard_top(SCREEN_HEIGHT * 0.55f);
+    tick(5);
+    capture("session-chat-keyboard");
+    eden_native_debug_set_keyboard_top(-2.0f);
+    cm->showTab(ConsoleMenu::TAB_PLAYERS);
+    tick(5);
+    capture("session-players");
+    cm->close();
+    eden_tap_hud_button_begin(0); tick(6); eden_tap_hud_button_end(0); tick(10);
+    capture("session-pause");
+    eden_tap_hud_button_begin(0); tick(6); eden_tap_hud_button_end(0); tick(10);
+    static const char* const kLost[] = {"Reconnect", "Exit"};
+    GLDialog::show("Disconnected", "The server closed the connection. It said: \"You were kicked by the operator.\"", kLost, 2, nullptr);
+    tick(5);
+    capture("session-lost");
+    GLDialog::dismiss();
+    tick(2);
+    quit_to_menu();
+    tick(5);
+}
 
 int run_shot() {
     const char* name = g_opt.world.empty() ? "shot" : g_opt.world.c_str();
@@ -705,6 +758,38 @@ int run_shot() {
     }
     capture("hud-status");
     World::getWorld->hud->sb->clear();
+    {   // MX.3a: two mods' eden.hud panels, at the six-row limit and with words that have to be cut
+        ModScript::testRunAs("race", "eden.hud{rows={{type='text',id='lap',label='Lap',value='1/3',icon='flag'},"
+                                     "{type='bar',id='boost',label='Boost',value=0.6,icon='zap'},"
+                                     "{type='timer',id='time',label='Time',value=83},"
+                                     "{type='timer',id='left',label='Time left',value=3599,icon='clock'}}}");
+        ModScript::testRunAs("quest", "eden.hud{rows={{type='text',id='a',label='Gold bars found',value='A rather long value!!'},"
+                                      "{type='text',id='b',label='Score',value=12500}}}");
+        tick(3);
+        capture("hud-mod");
+        if (g_fitGate) mod_hud_check();
+        ModScript::restart();   // no pack in this tour runs scripts: this only drops the two states
+        tick(2);
+    }
+    if (CREATURES_ON) {   // MX.3b: a creature's name tag, and its Use hint or button with a long verb
+        Vector eye, at;
+        World::getWorld->cam->viewPoints(&eye, &at);
+        const float dx = at.x - eye.x, dz = at.z - eye.z, l = std::max(std::sqrt(dx * dx + dz * dz), 0.01f);
+        const Vector spot = MakeVector(eye.x + dx / l * 2.2f, eye.y - 1.0f, eye.z + dz / l * 2.2f);
+        const float pitch = World::getWorld->player->pitch;
+        if (SpawnCreatureAt(M_GREEN, spot)) {
+            int s = -1;
+            CreatureSpawns(&s);
+            CreatureSetLabel(s, "Quartermaster Bea", NULL);
+            CreatureSetUsable(s, "Trade goods", NULL);
+            World::getWorld->player->pitch = 15;
+            tick(2);
+            capture("creature-tag");
+            RemoveCreature(s);
+        }
+        World::getWorld->player->pitch = pitch;
+        tick(2);
+    }
     if (g_opt.padInUse) {   // the tool wheel, on the block in hand; then on a size; then the hint an empty hand leaves
         Hud* hud = World::getWorld->hud;
         ToolWheel::open();
@@ -798,6 +883,26 @@ int run_shot() {
         tick(3);
         capture("select-move");
         BuildTools::press(MOVE);
+        {   // a polygon: six points, then closed and raised
+            BuildTools::press(POLYGON);
+            const int at[][2] = {{-5, -9}, {4, -9}, {5, -14}, {0, -13}, {-1, -18}, {-6, -16}};
+            for (const auto& c : at) cornerAt((float)c[0], 6, (float)c[1]);
+            pl->vel = MakeVector(0, 0, 0);
+            pl->pos = MakeVector(home.x, home.y + 14, home.z - 3);
+            pl->yaw = -90; pl->pitch = -40;
+            tick(3);
+            capture("polygon");
+            BuildTools::press(PLACE);
+            tick(2);
+            for (int i = 0; i < 3; ++i) BuildTools::press(OUT);
+            tick(3);
+            capture("polygon-closed");
+            cornerAt(-4, 6, -16);
+            cornerAt(3, 9, -9);
+            face_from(home.x, home.y + 9, home.z - 10, 9);
+            pl->vel = MakeVector(0, 0, 0);
+            tick(3);
+        }
         if (BuildTools::numberOf(MORE) >= 0) {
             BuildTools::press(MORE);
             tick(3);
@@ -810,6 +915,10 @@ int run_shot() {
             BuildTools::press(DONE);
         }
         if (BuildTools::numberOf(MORE) >= 0) BuildTools::press(MORE);
+        BuildTools::press(FILL);
+        tick(3);
+        capture("fill");
+        BuildTools::press(DONE);
         {   // a small house, copied: the preview following the view, then locked and turned
             Terrain* ter = World::getWorld->terrain;
             const int X = (int)(home.x - 4), Y = (int)floorf(home.y + 6 - pl->boxheight / 2 + 0.05f), Z = (int)(home.z - 16);
@@ -1263,6 +1372,7 @@ int run_shot() {
             }
         }
     }
+    if (game_mode() == 0) session_pages();
     return 0;
 }
 
@@ -1304,8 +1414,8 @@ int run_scale_probe() {
     if (g_opt.haveAt) eden_console_teleport(g_opt.at[0], g_opt.at[1], g_opt.at[2]);
     tick(g_opt.frames);                       // let the window fill before timing anything
     SDL_GL_SetSwapInterval(0);
-#if defined(EDEN_PLATFORM_IOS)
-    const int kScales[] = {100, 75, 50, 100};   // no 125% on iOS (Settings.cpp, N.4.11b)
+#if defined(EDEN_PLATFORM_MOBILE)
+    const int kScales[] = {100, 75, 50, 100};   // no 125% on a phone (Settings.cpp, N.4.11b)
 #else
     const int kScales[] = {100, 75, 50, 125, 100};
 #endif
@@ -1447,6 +1557,33 @@ static void density_check(const char* label, const char* what, int bad, const ch
     char w[160];
     std::snprintf(w, sizeof(w), "%s: %s", label, what);
     check(bad == 0, w, detail);
+}
+
+// MX.3a: eden.hud's panels are no kit control, so --fit-selftest asks the HUD where it drew them: inside the safe
+// rect, clear of the corner buttons, the tool column, the hotbar and the crosshair, in at most 3 draws.
+void mod_hud_check() {
+    Hud* h = World::getWorld->hud;
+    float sx = 0, sy = 0, sw = 0, sh = 0;
+    eden_safe_rect(&sx, &sy, &sw, &sh);
+    std::string bad;
+    auto over = [](CGRect a, CGRect b) {
+        return b.size.width > 0 && a.origin.x < b.origin.x + b.size.width && b.origin.x < a.origin.x + a.size.width &&
+               a.origin.y < b.origin.y + b.size.height && b.origin.y < a.origin.y + a.size.height;
+    };
+    for (int i = 0; i < h->modHud.panels; ++i) {
+        const CGRect r = h->modHud.rect[i];
+        const std::string n = " panel" + std::to_string(i);
+        if (r.origin.x < sx || r.origin.y < sy || r.origin.x + r.size.width > sx + sw || r.origin.y + r.size.height > sy + sh) bad += n + " outside";
+        const std::pair<const char*, ::Button> buttons[] = {{"menu", h->rmenu}, {"console", h->rcons}, {"tools", h->rtools}, {"size", h->rsize},
+            {"mine", h->rmine}, {"burn", h->rburn}, {"build", h->rbuild}, {"paint", h->rpaint}};
+        for (const auto& b : buttons) if (over(r, RectFromButton(b.second))) bad += n + " on " + b.first;
+        for (int k = 0; k < 11; ++k) if (over(r, RectFromButton(h->hotbarButton(k)))) { bad += n + " on the hotbar"; break; }
+        if (over(r, CGRectMake(SCREEN_WIDTH / 2 - 8, SCREEN_HEIGHT / 2 - 8, 16, 16))) bad += n + " on the crosshair";
+    }
+    char d[300];
+    std::snprintf(d, sizeof(d), "%d panels %d rows %ld draws;%s", h->modHud.panels, h->modHud.rows, h->modHud.draws, bad.c_str());
+    check(h->modHud.panels == 2 && h->modHud.rows == 6 && h->modHud.draws <= 3 && bad.empty(),
+          "hud-mod: two mod panels, clear of the buttons and the crosshair, in at most 3 draws", d);
 }
 
 void fit_check(const char* label) {

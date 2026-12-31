@@ -24,6 +24,9 @@
 #include <stdio.h>
 #include <assert.h>
 #ifdef __cplusplus
+// The engine keeps signed data in plain `char`; arm64 Android and Linux default it to unsigned (-fsigned-char
+// in native/CMakeLists.txt).
+static_assert((char)-1 < 0, "plain char must be signed: build with -fsigned-char");
 extern "C"
 #endif
 uint32_t eden_arc4random(void);

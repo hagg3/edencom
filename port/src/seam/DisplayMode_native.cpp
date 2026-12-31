@@ -36,6 +36,7 @@
 // screen and this code will fit the box to it with no bars at all.
 
 #include <SDL3/SDL.h>
+#include <cmath>
 
 #include <cstdio>
 
@@ -70,10 +71,16 @@ void eden_native_apply_display_mode(void) {
     // whole number of device pixels per point (DisplayProfile.cpp, eden_display_snap).
     int ww = 0, wh = 0;
     SDL_GetWindowSize(win, &ww, &wh);
+    // Android's window units are device pixels; its points are the display scale's (dp).
+    float density = 1.0f;
+#if defined(EDEN_PLATFORM_ANDROID)
+    density = SDL_GetWindowDisplayScale(win);
+    if (!(density > 0.0f)) density = 1.0f;
+#endif
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(win, &pw, &ph);
     if (pw <= 0 || ph <= 0) eden_gl_context_get_drawable_size(&pw, &ph);
-    if (ww > 0 && wh > 0) eden_display_set_viewport_px(ww, wh, pw, ph);
+    if (ww > 0 && wh > 0) eden_display_set_viewport_px((int)std::lround(ww / density), (int)std::lround(wh / density), pw, ph);
 
     // (2) What the engine settled on. It is not necessarily the window's aspect: Classic pins
     // 16:9, and DisplayProfile clamps extreme shapes rather than hand its absolutely-sized HUD
@@ -109,6 +116,7 @@ void eden_native_apply_display_mode(void) {
         if (SDL_GetWindowSafeArea(win, &sa) && sa.w > 0 && sa.h > 0) {
             l = (float)sa.x; t = (float)sa.y;
             r = (float)(ww - (sa.x + sa.w)); b = (float)(wh - (sa.y + sa.h));
+            l /= density; t /= density; r /= density; b /= density;
         }
     }
     eden_display_set_safe_insets(l, t, r, b);

@@ -33,6 +33,10 @@ const std::string& platform_path() {
         const char* appdata = getenv("APPDATA");
         if (!appdata || !*appdata) return std::string();
         dir = std::string(appdata) + "\\" EDEN_APP_DIR_NAME;
+#elif defined(EDEN_PLATFORM_ANDROID)
+        const char* files = SDL_GetAndroidInternalStoragePath();
+        if (!files) return std::string();
+        dir = files;
 #else
         const char* home = getenv("HOME");
         if (!home || !*home) return std::string();

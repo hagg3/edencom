@@ -325,7 +325,12 @@ int run_json_selftest() {
         const bool okBig = Json::parse(doc.data(), doc.size(), &v, &e);
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         check(okBig && (int)v.obj.size() == keys, strf("%d distinct keys accepted", keys));
-        check(ms < 200, strf("%d keys parsed in %lld ms (< 200)", keys, ms));
+#if defined(EDEN_PLATFORM_ANDROID)
+        const long long limit = 1500;   // the CI emulator takes over 400 ms; a quadratic check would take many seconds
+#else
+        const long long limit = 200;
+#endif
+        check(ms < limit, strf("%d keys parsed in %lld ms (< %lld)", keys, ms, limit));
         const size_t dupAt = doc.size() - 1;
         doc.insert(dupAt, strf(",\"k%d\":1", keys / 2));
         check(!Json::parse(doc.data(), doc.size(), &v, &e) && e.offset == dupAt + 1 && e.message.find("duplicate key") != std::string::npos,

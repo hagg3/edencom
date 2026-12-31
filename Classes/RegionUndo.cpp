@@ -24,6 +24,7 @@ using Region::Gone;
 
 size_t testLimit = 0;
 bool testClobber = false;
+bool testKeepNew = false;
 
 namespace {
 
@@ -35,8 +36,12 @@ struct Entry {
     // What the last write here took down: the edit's until it is undone, then the undo's.
     std::vector<Gone<TrailerSign>> signs;
     std::vector<Gone<TrailerCmd>> cmds;
+    // And what it put there: a copy's own, or what an undo brought back.
+    std::vector<TrailerSign> newSigns;
+    std::vector<TrailerCmd> newCmds;
     size_t bytes() const {
-        return sizeof *this + packed.capacity() + signs.capacity() * sizeof signs[0] + cmds.capacity() * sizeof cmds[0];
+        return sizeof *this + packed.capacity() + signs.capacity() * sizeof signs[0] + cmds.capacity() * sizeof cmds[0] +
+               newSigns.capacity() * sizeof newSigns[0] + newCmds.capacity() * sizeof newCmds[0];
     }
 };
 std::vector<Entry> g_ring;   // oldest first
@@ -113,7 +118,9 @@ void trim() {
 // Will the edit fit in the history? Packed as it would be, the few cells that depend on the write apart (a door's other half,
 // a mod block's number in this world).
 bool remembers(const Clip& before, const Box& wide, const Box& b, const Clip& k, int flags, const uint8_t* mask) {
-    const size_t records = (size_t)before.signs * sizeof(Gone<TrailerSign>) + (size_t)before.cmds * sizeof(Gone<TrailerCmd>) + sizeof(Entry);
+    int signs, cmds;
+    Region::hungIn(wide, &signs, &cmds);
+    const size_t records = (signs + k.signs.size()) * sizeof(Gone<TrailerSign>) + (cmds + k.cmds.size()) * sizeof(Gone<TrailerCmd>) + sizeof(Entry);
     const size_t raw = rawSize(before.cells(), 2 * before.hosts.size() + k.hosts.size());
     if (records + raw + raw / 128 + 1024 <= limit()) return true;   // even if it does not pack at all
     Clip after = before;
@@ -121,7 +128,7 @@ bool remembers(const Clip& before, const Box& wide, const Box& b, const Clip& k,
     std::vector<uint8_t> ours(before.cells(), 0);
     for (int x = 0; x < k.nx; ++x)
         for (int z = 0; z < k.nz; ++z)
-            for (int y = 0; y < k.ny; ++y) {
+            for (int y = 0; k.has(x, z) && y < k.ny; ++y) {
                 const int s = k.at(x, z, y), d = after.at(x + b.x - wide.x, z + b.z - wide.z, y + b.y - wide.y);
                 const int t = k.types[s];
                 if ((mask && !mask[s]) || t == TYPE_BEDROCK || before.types[d] == TYPE_BEDROCK || ((flags & Region::SKIP_AIR) && !t)) continue;
@@ -136,8 +143,6 @@ bool remembers(const Clip& before, const Box& wide, const Box& b, const Clip& k,
     return records + e.packed.size() <= limit();
 }
 
-void liftPlayer() { if (!NOCLIP_MODE) World::getWorld->player->unstick(); }
-
 // Was this liquid carried here rather than placed? Running down, it is a full block under its own kind.
 bool ran(int type, int above) {
     return getLevel(type) && (getLevel(type) < 4 || (getLevel(above) && getBaseType(above) == getBaseType(type)));
@@ -148,19 +153,33 @@ Entry* next(bool redo) {
     return g_done ? &g_ring[g_done - 1] : NULL;
 }
 
+// The record's cell in the entry's box. -1: outside, which edit() leaves none.
+template <class Rec> int cellOf(const Rec& r, const Entry& e) {
+    const int x = r.x - e.box.x, z = r.y - e.box.z, y = r.z - e.box.y;
+    return x < 0 || z < 0 || y < 0 || x >= e.box.nx || z >= e.box.nz || y >= e.box.ny ? -1 : (x * e.box.nz + z) * e.box.ny + y;
+}
+
+// Those of `mine` that are in the trailer as they were, with their places.
+template <class Rec, class Find> std::vector<Gone<Rec>> present(const std::vector<Rec>& mine, Find find) {
+    std::vector<Gone<Rec>> v;
+    for (const Rec& r : mine) {
+        const int i = find(r);
+        if (i >= 0) v.push_back({i, r});
+    }
+    return v;
+}
+
 // Everything that hung on a block comes back to its place in the trailer, if the block did.
-template <class Rec, class Insert>
-int restore(std::vector<Gone<Rec>>& gone, const Entry& e, const Clip& now, const Clip& to, Insert insert) {
+template <class Rec, class Settled, class Insert>
+int restore(std::vector<Gone<Rec>>& gone, std::vector<Rec>* back, Settled settled, Insert insert) {
     std::sort(gone.begin(), gone.end(), [](const Gone<Rec>& a, const Gone<Rec>& b) { return a.at < b.at; });
     int lost = 0;
+    back->clear();
     for (const Gone<Rec>& g : gone) {
-        const int x = g.rec.x - e.box.x, z = g.rec.y - e.box.z, y = g.rec.z - e.box.y;
-        if (x < 0 || z < 0 || y < 0 || x >= to.nx || z >= to.nz || y >= to.ny) { ++lost; continue; }   // edit() grows the box round them all
-        const int o = to.at(x, z, y);
-        if (now.types[o] == to.types[o] && now.paints[o] == to.paints[o]) {
-            const WorldTrailer::Result did = insert((size_t)g.at, g.rec);
-            lost += did != WorldTrailer::TR_OK && did != WorldTrailer::TR_EXISTS;   // one is there again already: fine
-        }
+        if (!settled(g.rec)) continue;
+        const WorldTrailer::Result did = insert((size_t)g.at, g.rec);
+        if (did == WorldTrailer::TR_OK) back->push_back(g.rec);
+        else lost += did != WorldTrailer::TR_EXISTS;   // one is there again already: fine
     }
     return lost;
 }
@@ -173,6 +192,8 @@ void grow(Box& b, int x, int z, int y) {
 }
 
 }  // namespace
+
+void liftPlayer() { if (!NOCLIP_MODE) World::getWorld->player->unstick(); }
 
 size_t limit() { return testLimit ? testLimit : eden_device_class() == EDEN_DEVICE_MOBILE_LOW ? 2u << 20 : 8u << 20; }
 size_t bytes() {
@@ -206,11 +227,15 @@ bool edit(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, Re
     e.box = r.changed;
     for (const auto& g : r.signs) grow(e.box, g.rec.x, g.rec.y, g.rec.z);   // one can hang on air
     for (const auto& g : r.cmds) grow(e.box, g.rec.x, g.rec.y, g.rec.z);
+    for (const TrailerSign& s : r.newSigns) grow(e.box, s.x, s.y, s.z);
+    for (const TrailerCmd& c : r.newCmds) grow(e.box, c.x, c.y, c.z);
     if (!e.box.nx) return true;   // nothing changed
     Region::read(e.box, &after, Region::EXACT, NULL);
     pack(cut(before, wide, e.box), after, &e);
     e.signs = r.signs;
     e.cmds = r.cmds;
+    e.newSigns = r.newSigns;
+    e.newCmds = r.newCmds;
     g_ring.resize(g_done);
     g_ring.push_back(std::move(e));
     ++g_done;
@@ -251,13 +276,42 @@ Did step(bool redo, Outcome* out, std::string* why) {
         any |= mask[i];
         o.kept += !mask[i];
     }
+    WorldTrailer* t = World::getWorld->fm->trailer();
+    const auto findSign = [t](const TrailerSign& s) {
+        const int i = t->findSign(s.pos(), s.a);
+        return i >= 0 && !memcmp(&t->sign((size_t)i), &s, sizeof s) ? i : -1;
+    };
+    const auto findCmd = [t](const TrailerCmd& c) {
+        const int i = t->findCmd(c.pos());
+        return i >= 0 && !memcmp(&t->cmd((size_t)i), &c, sizeof c) ? i : -1;
+    };
+    const auto signsHere = present(e->newSigns, findSign);   // before the write takes any: their places count them all
+    const auto cmdsHere = present(e->newCmds, findCmd);
     Region::Result r;
     if (any && !Region::write(e->box.x, e->box.z, e->box.y, to, Region::EXACT, mask.data(), &r, why)) { o = Outcome(); return REFUSED; }
     o.cells = r.cells;
     if (any) Region::read(e->box, &now, Region::EXACT, NULL);
-    WorldTrailer* t = World::getWorld->fm->trailer();
-    o.lost = restore(e->signs, *e, now, to, [&](size_t at, const TrailerSign& s) { return t->insertSign(at, s); });
-    o.lost += restore(e->cmds, *e, now, to, [&](size_t at, const TrailerCmd& c) {
+    const auto settled = [&](const auto& rec) {
+        const int i = cellOf(rec, *e);
+        return i >= 0 && now.types[i] == to.types[i] && now.paints[i] == to.paints[i];
+    };
+    // What the last write put there goes, if its block did: the write took what is on air by now.
+    const auto takeBack = [&](const auto& here, auto& gone, auto find) {
+        std::vector<int> at;
+        for (const auto& g : here) {
+            const int i = settled(g.rec) && !testKeepNew ? find(g.rec) : -1;
+            if (i < 0) continue;
+            at.push_back(i);
+            gone.push_back(g);
+        }
+        std::sort(at.begin(), at.end());
+        return at;
+    };
+    const std::vector<int> signsGo = takeBack(signsHere, r.signs, findSign), cmdsGo = takeBack(cmdsHere, r.cmds, findCmd);
+    for (int i : cmdsGo) CmdTool::setRunning(t->cmd((size_t)i).pos(), false);
+    t->removeAt(signsGo, cmdsGo);
+    o.lost = restore(e->signs, &e->newSigns, settled, [&](size_t at, const TrailerSign& s) { return t->insertSign(at, s); });
+    o.lost += restore(e->cmds, &e->newCmds, settled, [&](size_t at, const TrailerCmd& c) {
         return t->cmdCount() < CmdTool::MAX_PER_WORLD ? t->insertCmd(at, c) : WorldTrailer::TR_FULL;
     });
     e->signs = std::move(r.signs);

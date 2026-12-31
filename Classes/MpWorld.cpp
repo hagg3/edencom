@@ -14,11 +14,8 @@
 #include "Hud.h"
 #include "Player.h"
 #include "Util.h"
-#include "Model.h"
-#include "GLWidgets.h"
 #include "ChatFeed.h"   // MP.7
 #include "WorldTrailer.h"
-#include "Renderer.h"   // G.5b-4: the name tags' 2D bracket
 #include "SkyCycle.h"   // DN.2: the session-local clock
 #include "Weather.h"    // AT.1b: session-local weather, never saved
 #include "ModScript.h"  // K.4: the player's edits are mod-script events
@@ -34,18 +31,17 @@
 #include <deque>
 #include <vector>
 
-extern float eden_fov_degrees;   // Settings.cpp: the vertical FOV setting (MP.5's name tags)
 extern block8* blockarray;
 extern int g_offcx, g_offcz;   // GBLOCK reads them (Globals.cpp)
 extern BurnNode* burnList;      // TerrainStream.cpp: the fires (MP.4 marks the player's own)
+extern bool NOCLIP_MODE;        // Player.cpp
 
 namespace MpWorld {
-
-void peersClear();   // MP.5, below
 
 bool testNoEvictCommit = false;
 bool testAllow80 = false;
 bool testNoLandHook = false;
+bool testNoPark = false;
 size_t overlayCapBytes = size_t(48) << 20;
 
 namespace {
@@ -55,12 +51,13 @@ namespace {
 // flat (the recipe's type, colour 0) is never stored.
 typedef std::vector<uint32_t> ColumnDelta;
 const int kColH = 256;       // a session is always 256z
+const size_t kSignBytes = size_t(8) << 20;   // ~52,000 signs; a server may hold 20,000, a world file 6,553
 const int kMaxCoord = 1 << 19;   // twoToOne packs 15 bits of chunk: cells at x or z >= 524,288 can't be addressed
 
 std::unordered_map<uint32_t, ColumnDelta> g_overlay;
-std::unordered_set<uint64_t> g_burstTouched;   // (colKey << 16 | idx) named by the current REGION reply
 bool g_inBurst = false;
 int g_dropped = 0;
+int g_editsSinceCap = 0;   // applyAction
 WorldFileHeader g_header;
 std::string g_name;   // "mp:<host>:<port>"; "" outside a session
 bool g_creaturesWanted = true, g_creaturesKnown = false;
@@ -70,6 +67,58 @@ inline uint32_t pack(int idx, int t, int c) { return ((uint32_t)idx << 16) | ((u
 inline int entIdx(uint32_t e) { return (int)(e >> 16); }
 inline int entType(uint32_t e) { return (int)(signed char)((e >> 8) & 0xff); }
 inline int entColor(uint32_t e) { return (int)(e & 0xff); }
+inline uint64_t cellKey(int x, int y, int z) {
+    return ((uint64_t)colKey(x >> 4, z >> 4) << 16) | (uint64_t)((x & 15) * 4096 + (z & 15) * 256 + y);
+}
+inline int keyX(uint64_t k) { return (int)((k >> 31) & 0x7fff) * 16 + (int)((k >> 12) & 15); }
+inline int keyZ(uint64_t k) { return (int)((k >> 16) & 0x7fff) * 16 + (int)((k >> 8) & 15); }
+inline int keyY(uint64_t k) { return (int)(k & 255); }
+
+// A set of cellKeys as one bitmap a chunk. A reply can name hundreds of thousands of cells, chunk by chunk: a hash node
+// each took 40 bytes and a quarter of the time spent applying it.
+class CellSet {
+public:
+    CellSet() { forget(); }
+    CellSet(CellSet&&) = default;   // the nodes `last_` points to move with the map; copying would leave it behind
+    CellSet& operator=(CellSet&&) = default;
+    bool insert(uint64_t key) {   // TRUE = it wasn't in
+        const uint64_t ck = chunkOf(key);
+        Last& l = last_[ck & 15];
+        if (l.key != ck || !l.bits) l = {ck, &chunks_[ck]};
+        uint64_t& w = l.bits->w[bitOf(key) >> 6];
+        const uint64_t m = uint64_t(1) << (bitOf(key) & 63);
+        if (w & m) return false;
+        w |= m;
+        return true;
+    }
+    bool has(uint64_t key) const {
+        const uint64_t ck = chunkOf(key);
+        Last& l = last_[ck & 15];
+        if (l.key != ck) {
+            auto it = chunks_.find(ck);
+            l = {ck, it == chunks_.end() ? nullptr : const_cast<Bits*>(&it->second)};
+        }
+        return l.bits && (l.bits->w[bitOf(key) >> 6] >> (bitOf(key) & 63) & 1);
+    }
+    void add(const CellSet& o) {
+        for (const auto& kv : o.chunks_) {
+            Bits& b = chunks_[kv.first];
+            for (int i = 0; i < 64; ++i) b.w[i] |= kv.second.w[i];
+        }
+        forget();   // has() may have cached one of these as absent
+    }
+    void clear() { std::unordered_map<uint64_t, Bits>().swap(chunks_); forget(); }
+    size_t bytes() const { return chunks_.size() * (sizeof(Bits) + 40); }
+private:
+    struct Bits { uint64_t w[64] = {}; };
+    struct Last { uint64_t key; Bits* bits; };
+    static uint64_t chunkOf(uint64_t key) { return (key >> 16) << 4 | (key >> 4 & 15); }   // column, then the chunk's height
+    static unsigned bitOf(uint64_t key) { return (unsigned)((key >> 8 & 255) << 4 | (key & 15)); }
+    void forget() { for (Last& l : last_) l = {~uint64_t(0), nullptr}; }
+    std::unordered_map<uint64_t, Bits> chunks_;
+    mutable Last last_[16];   // the last chunk used at each height
+};
+CellSet g_burstTouched;   // the cells named by the current REGION reply
 
 bool cellInRange(int x, int y, int z) { return x >= 0 && z >= 0 && x < kMaxCoord && z < kMaxCoord && y >= 0 && y < kColH; }
 
@@ -128,6 +177,44 @@ void enforceCap() {
     }
 }
 
+// MPR.1: the signs of a block that went air here (cell -> signs). A snapshot can take a block away and bring it
+// back, a fire can burn one the server still has, and the server sends its signs once, at the join. So they wait
+// here and return with the block when the server puts it back; a new block built there by a player drops them.
+std::unordered_map<uint64_t, std::vector<TrailerSign> > g_parked;
+size_t g_parkedSigns = 0;
+
+void dropParked(int x, int y, int z, int face = -1) {   // -1 = every face
+    if (g_parked.empty()) return;
+    auto it = g_parked.find(cellKey(x, y, z));
+    if (it == g_parked.end()) return;
+    std::vector<TrailerSign>& v = it->second;
+    g_parkedSigns -= v.size();
+    v.erase(std::remove_if(v.begin(), v.end(), [face](const TrailerSign& s) { return face < 0 || s.a == face; }), v.end());
+    g_parkedSigns += v.size();
+    if (v.empty()) g_parked.erase(it);
+}
+
+void unparkSigns(int x, int y, int z) {
+    if (g_parked.empty()) return;
+    auto it = g_parked.find(cellKey(x, y, z));
+    if (it == g_parked.end()) return;
+    WorldTrailer* tr = World::getWorld->fm->trailer();
+    for (const TrailerSign& s : it->second) {
+        char text[96];
+        std::memcpy(text, s.text, 95);
+        text[95] = 0;
+        if (tr->findSign(s.pos(), s.a) < 0) tr->addSign(s.pos(), s.a, s.b, s.c, text, true);
+    }
+    g_parkedSigns -= it->second.size();
+    g_parked.erase(it);
+}
+
+// An ACTION builds on (x, y, z): the server putting a block back, or a player's new one.
+void signsOnBuild(bool server, int x, int y, int z, int type) {
+    if (server && type != TYPE_NONE) unparkSigns(x, y, z);
+    else dropParked(x, y, z);
+}
+
 void resetLive();   // MP.3b's queue, pacer and reconcile (below)
 
 void resetHeader() {
@@ -172,6 +259,7 @@ void beginSession(const char* host, int port, const char* displayName) {
     g_name = strf("mp:%s:%d", host ? host : "", port);
     w->fm->sessionWorld = true;
     w->fm->trailer()->clear();
+    w->fm->trailer()->setMaxBytes(kSignBytes);
     SkyCycle::reset();   // DN.2 (plan D9): a session-local clock from 0.30, kept across its warps, never saved
     Weather::reset();    // AT.1b (A13): session-local weather, kept across its warps, never saved
     // E11: no creatures (Model.cpp paints blocks nobody else would see).
@@ -197,12 +285,13 @@ void endSession() {
     if (!w || !w->fm || !w->fm->sessionWorld) return;
     w->fm->sessionWorld = false;
     std::unordered_map<uint32_t, ColumnDelta>().swap(g_overlay);
-    std::unordered_set<uint64_t>().swap(g_burstTouched);
+    g_burstTouched.clear();
     g_inBurst = false;
     resetLive();
     peersClear();   // MP.5
     dropLink();   // MP.3b: the host closes its socket
     w->fm->trailer()->clear();
+    w->fm->trailer()->setMaxBytes(WorldTrailer::MAX_BYTES);
     resetHeader();
     if (w->menu) w->menu->session_world_name.clear();
     g_name.clear();
@@ -251,7 +340,7 @@ void mergeRecs(const MpRec* recs, size_t n) {
             int t = flatType(y), c = 0;
             // The first record of a cell in this reply replaces it; later ones (its flag 0/3 partner,
             // possibly in a later frame) refine it.
-            const bool first = g_burstTouched.insert(((uint64_t)kv.first << 16) | (uint64_t)idx).second;
+            const bool first = g_burstTouched.insert(((uint64_t)kv.first << 16) | (uint64_t)idx);
             if (have && !first) { t = entType(d[i]); c = entColor(d[i]); }
             if (have) i++;
             for (; j < ops.size() && ops[j].idx == idx; ++j) {
@@ -260,6 +349,10 @@ void mergeRecs(const MpRec* recs, size_t n) {
                 else c = ops[j].val;
             }
             if (t != flatType(y) || c != 0) out.push_back(pack(idx, t, c));
+            if (t != TYPE_NONE && !g_parked.empty()) {
+                const uint64_t key = ((uint64_t)kv.first << 16) | (uint64_t)idx;
+                unparkSigns(keyX(key), y, keyZ(key));
+            }
         }
         while (i < d.size()) out.push_back(d[i++]);
         if (out.empty()) g_overlay.erase(kv.first);
@@ -301,11 +394,14 @@ void mergeSnapz(const MpRec* recs, size_t n) {
 void applyAction(const char* who, int x, int y, int z, int mode, int extra) {
     if (!cellInRange(x, y, z)) { g_dropped++; return; }
     const bool server = who && !std::strcmp(who, "server");
+    if (mode == 0) signsOnBuild(server, x, y, z, extra);
     int t, c;
     cellState(x, y, z, &t, &c);
     const int r = actionRule(server, mode, extra, &t, &c);
     if (r < 0) g_dropped++;
     if (r > 0) setCell(x, y, z, t, c);
+    // Edits far away open columns too, and no snapshot need ever come to enforce the cap. Now and then: it counts them all.
+    if (r > 0 && ++g_editsSinceCap >= 4096) { g_editsSinceCap = 0; enforceCap(); }
 }
 
 void applySign(int x, int y, int z, int a, int b, int c, const char* text) {
@@ -322,10 +418,22 @@ void applySign(int x, int y, int z, int a, int b, int c, const char* text) {
     }
     t[n] = 0;
     const TrailerPos p = TrailerPos::fromEngine(x, y, z);
+    dropParked(x, y, z, a);   // what the server says now replaces what waited
     const int i = tr->findSign(p, a);
     if (i >= 0) tr->removeSign((size_t)i);
     if (n == 0) return;   // empty text removes the sign on that face (a newer server relays removals so)
     if (tr->addSign(p, a, b, c, t, true) != WorldTrailer::TR_OK) g_dropped++;
+}
+
+void parkSigns(int x, int y, int z) {
+    if (!active() || testNoPark || !cellInRange(x, y, z)) return;
+    WorldTrailer* tr = World::getWorld->fm->trailer();
+    for (int i : tr->signsOn(TrailerPos::fromEngine(x, y, z))) {
+        const TrailerSign& s = tr->sign((size_t)i);
+        dropParked(x, y, z, s.a);
+        g_parked[cellKey(x, y, z)].push_back(s);
+        g_parkedSigns++;
+    }
 }
 
 // ---- landing and commit --------------------------------------------------------------------------
@@ -447,9 +555,11 @@ WindowState windowState() {
 // ==== MP.3b: the live world ========================================================================
 
 bool testNoReconcile = false;
+bool testQuietEnds = false;
+bool testStaleEdit = false;
+bool testAnyAnswer = false;
 bool reconcileOn = true;
 bool testEcho = false;
-const char* testTagOnly = nullptr;
 
 namespace {
 
@@ -465,24 +575,24 @@ const int kLattice = 128;          // §6.1: REGION points sit on a 128-block la
 const int kSwitch = 64 + 8;        // ... switched with 8 blocks of hysteresis
 const int kReconcileHalf = 208;    // §6.3: the server's R = 224 less one chunk
 const int kFullFrame = 3000;
-const int64_t kGapMs = 750, kQuietMs = 300, kUnansweredMs = 3000;
+const int64_t kGapMs = 750, kUnansweredMs = 3000;
 const int kMaxAsks = 3;
+// MPR.1, telling our answer from other bursts (see answerOf):
+const int kReach = 224, kMaxReach = 4096;      // a reply covers its point +- the server's R, whole chunks
+const int kHeldRange = 128, kHeldZone = 64;
+const int64_t kPushDelayMaxMs = 10000;         // the longest --region-push-delay-ms
+const int64_t kAskMemoryMs = 60000;            // an ask not answered by then never will be
+const int kMaxLooks = 3;                       // second looks a point may cost
 const double kPlayMs = 2.0, kJoinMs = 8.0;
 const int kPlayChunks = 24;
-
-inline uint64_t cellKey(int x, int y, int z) {
-    return ((uint64_t)colKey(x >> 4, z >> 4) << 16) | (uint64_t)((x & 15) * 4096 + (z & 15) * 256 + y);
-}
-inline int keyX(uint64_t k) { return (int)((k >> 31) & 0x7fff) * 16 + (int)((k >> 12) & 15); }
-inline int keyZ(uint64_t k) { return (int)((k >> 16) & 0x7fff) * 16 + (int)((k >> 8) & 15); }
-inline int keyY(uint64_t k) { return (int)(k & 255); }
 
 struct Ev {
     enum Kind { Snapz, Action, Sign, EndBurst } kind = Snapz;
     int64_t t = 0;                       // enqueue time (clockMs): the "Syncing..." age
     int x = 0, y = 0, z = 0, mode = 0, extra = 0, a = 0, b = 0, c = 0;
-    bool solicited = false;              // EndBurst: answered our REGION at (x, z), sent at sentAt
-    int64_t sentAt = 0;
+    bool answers = false, sure = false;  // EndBurst: may be / is certainly the whole answer to a REGION sent at sentAt,
+    int64_t sentAt = 0;                  // about the blocks x0..x1, z0..z1. Snapz: the oldest REGION it may answer
+    int x0 = 0, z0 = 0, x1 = 0, z1 = 0;
     std::string who, text;
     std::vector<MpRec> recs;
     bool started = false;                // Snapz: the non-resident half is merged, `res` is what's left
@@ -492,7 +602,7 @@ struct Ev {
 };
 std::deque<Ev> g_q;
 size_t g_qBytes = 0;   // Q.6 (F21): what g_q holds, reported to the session's cap (heldBytes)
-const size_t kSetEntryBytes = 40;   // ~ one unordered_set<uint64_t> node on a 64-bit libc++/libstdc++
+const size_t kSetEntryBytes = 40;   // ~ one hash map node on a 64-bit libc++/libstdc++
 const size_t kLocalEditsPrune = 65536;   // Q.6: past this many, g_localEdits drops entries older than kLocalEditMaxAgeMs
 const int64_t kLocalEditMaxAgeMs = 60000;
 size_t g_localEditsPruneAt = kLocalEditsPrune;
@@ -502,25 +612,52 @@ void pushEv(Ev&& e) {
     g_qBytes += e.bytes;
     g_q.push_back(std::move(e));
 }
-std::unordered_set<uint64_t> g_burstRelayed;   // cells an ACTION changed inside the open burst (§6.3)
+CellSet g_burstRelayed;   // cells an ACTION changed inside the open burst (§6.3)
 std::unordered_map<uint64_t, int64_t> g_localEdits;   // noteLocalEdit: cell -> when
 Link* g_link = nullptr;
 bool g_inPump = false, g_dropPending = false;
 Stats g_stats;
 
+struct Ask { int x, z; int64_t at; };
+
+// The SNAPZ frames since the last short one.
+struct Burst {
+    bool open = false, stalled = false;    // stalled: nothing for kUnansweredMs after a full frame; its tail may still come
+    int64_t last = 0;                      // when its last frame came
+    size_t recs = 0;
+    int x0 = 0, z0 = 0, x1 = 0, z1 = 0;    // the blocks it names
+    uint64_t cols = 0;                     // a digest of the columns it names
+    int ccx = -1, ccz = -1;
+    bool nearHeld = false;                 // names a block near the last sure answer's point
+    MpRec tail = {0, 0, 0, 0, 0};
+};
+
 struct Pacer {
     bool on = false, legacy = false;
     bool havePoint = false; int px = 0, pz = 0;   // the current lattice point
     bool want = false; int asks = 0; bool gaveUp = false;
-    bool inFlight = false; int ax = 0, az = 0; int64_t sentAt = 0; int frames = 0;
-    bool burstOpen = false; int64_t lastFrame = 0, gapUntil = 0, startedAt = 0;
+    bool inFlight = false; int64_t sentAt = 0;    // waiting for open.back()'s answer
+    std::vector<Ask> open;                        // every ask whose answer may still come, oldest first
+    int64_t gapUntil = 0, startedAt = 0;
+    Burst burst;
+    int reach = kReach;
+    bool answered = false;                        // a burst has ended: from now on one may be a strip
+    bool held = false; int hx = 0, hz = 0;        // the last sure answer's point, while the player stays near it
+    bool havePos = false; Vector lastPos; bool jumped = false; int64_t jumpAt = 0;
+    bool look = false, lookWant = false; uint64_t lookCols = 0; int64_t lookAt = 0; int looks = 0;   // an unsure answer
     bool firstReplyApplied = false, legacyBurstApplied = false;
 } g_pacer;
 
+// MPR.4: a SPAWN in mid-session put the player here, and the land may still be on its way. They stay put until the
+// REGION for it is settled: let go at once they fell to the flat ground, and the land then buried them.
+struct Landing { bool on = false; Vector pos; int64_t since = 0; } g_land;
+const int64_t kLandMaxMs = 10000;
+
 struct Recon {
     bool on = false;
-    int px = 0, pz = 0; int64_t sentAt = 0;
-    std::unordered_set<uint64_t> named;
+    bool sure = false, differs = false;   // not sure: change nothing, only find out whether it differs
+    int64_t sentAt = 0;
+    CellSet named;
     std::vector<uint32_t> cols; size_t ci = 0;
     bool colReady = false;
     std::vector<uint64_t> todo; size_t ti = 0;
@@ -529,12 +666,20 @@ struct Recon {
 struct Budget {
     double t0, ms; int cap;
     std::unordered_set<uint64_t> chunks;
-    bool worked = false;
+    bool worked = false, wrote = true;
+    int unread = 0;
     Budget(double m, int c) : t0(realMs()), ms(m), cap(c) {}
     bool over() const { return (cap && (int)chunks.size() >= cap) || realMs() - t0 >= ms; }
+    // Between cells: one that changes nothing takes less time than reading the clock, so that waits for a write or 64 cells.
+    bool overCell() {
+        if (!wrote && ++unread < 64) return false;
+        wrote = false;
+        unread = 0;
+        return over();
+    }
     // The chunks updateChunks queues for a rebuild: the cell's, and its 6 neighbours'.
     void dirty(int x, int y, int z) {
-        worked = true;
+        worked = wrote = true;
         const int d[7][3] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         for (const auto& o : d) {
             const int yy = y + o[1];
@@ -556,11 +701,21 @@ int latticeOf(float p) { return kLattice * (int)std::floor(p / (float)kLattice +
 void resetLive() {
     g_q.clear();
     g_qBytes = 0;
-    std::unordered_set<uint64_t>().swap(g_burstRelayed);
+    g_burstRelayed.clear();
     std::unordered_map<uint64_t, int64_t>().swap(g_localEdits);
     g_localEditsPruneAt = kLocalEditsPrune;
+    std::unordered_map<uint64_t, std::vector<TrailerSign> >().swap(g_parked);
+    g_parkedSigns = 0;
     g_pacer = Pacer();
     g_recon = Recon();
+    g_land = Landing();
+}
+
+// Did the player change this cell after that REGION went out? Then a snapshot it brings may not know, and ours stands:
+// if the server refused the edit it says so itself, and the next reply has the last word.
+bool editedSince(uint64_t key, int64_t sentAt) {
+    auto it = g_localEdits.find(key);
+    return it != g_localEdits.end() && it->second >= sentAt;
 }
 
 // A resident cell to (t, c), through the engine's write sequence. The chunk goes `modified`, so the
@@ -575,62 +730,185 @@ void writeResident(int x, int y, int z, int t, int c, Budget& b) {
 
 void sendLine(const char* l) { if (g_link) g_link->sendLine(l); }
 
-void endBurst(int64_t now) {
-    Ev e;
-    e.kind = Ev::EndBurst;
-    e.t = now;
+// MPR.1. Which REGION, if any, this burst answers. The wire doesn't say: a reply has no id and no end mark but a
+// short frame (one of exactly 3000 * n records has none), and between our asks the server also pushes strips, the
+// columns it thinks have slid into the retail client's 28 x 28-chunk window. Taking one of those, or half a reply,
+// for the answer erases everything it doesn't name. What is certain:
+//   * replies come in the order we asked, and one names no block outside its box: every ask whose box holds the
+//     whole burst may be the one, so only what ALL their boxes cover is judged;
+//   * no strip is sent before the first reply, and none is ever empty;
+//   * a strip holds only columns the server thinks we don't have. The columns around the last answered point have
+//     been in that window ever since, if the player stayed near: a burst naming one of them is no strip.
+// Anything else is unsure. It only merges, and if the world here has more than it names we ask again: two equal
+// answers in a row are no strips either (a strip is sent once).
+void answerOf(Ev& e) {
     Pacer& p = g_pacer;
-    e.solicited = p.inFlight && p.frames > 0;
-    e.x = p.ax; e.z = p.az; e.sentAt = p.sentAt;
-    if (p.inFlight) {
+    const Burst& b = p.burst;
+    const int64_t now = e.t;
+    p.open.erase(std::remove_if(p.open.begin(), p.open.end(), [now](const Ask& a) { return now - a.at > kAskMemoryMs; }), p.open.end());
+    if (p.open.empty()) return;
+    const Ask last = p.open.back();
+    if (!p.answered && b.recs)   // a server may run a larger R; the first reply shows it
+        p.reach = std::min(kMaxReach, std::max({p.reach, last.x - b.x0, last.z - b.z0, b.x1 - 15 - last.x, b.z1 - 15 - last.z}));
+    int first = -1;
+    bool newest = false, onePoint = true;
+    for (size_t i = 0; i < p.open.size(); ++i) {
+        const Ask& a = p.open[i];
+        if (b.recs && !testAnyAnswer && (b.x0 < a.x - p.reach || b.z0 < a.z - p.reach || b.x1 > a.x + p.reach + 15 || b.z1 > a.z + p.reach + 15)) continue;
+        if (first < 0) {
+            first = (int)i;
+            e.sentAt = a.at;
+            e.x0 = a.x - kReconcileHalf; e.x1 = a.x + kReconcileHalf;
+            e.z0 = a.z - kReconcileHalf; e.z1 = a.z + kReconcileHalf;
+        } else {
+            onePoint = onePoint && a.x == p.open[first].x && a.z == p.open[first].z;
+            e.x0 = std::max(e.x0, a.x - kReconcileHalf); e.x1 = std::min(e.x1, a.x + kReconcileHalf);
+            e.z0 = std::max(e.z0, a.z - kReconcileHalf); e.z1 = std::min(e.z1, a.z + kReconcileHalf);
+        }
+        newest = i + 1 == p.open.size();
+    }
+    if (first < 0) return;
+    e.answers = true;
+    e.sure = b.recs == 0 || !p.answered || (p.held && b.nearHeld) || testAnyAnswer || testQuietEnds;
+    if (!e.sure && newest) {
+        if (p.look && p.lookCols == b.cols && p.lookAt < last.at) {
+            e.sure = true;
+            e.sentAt = std::min(e.sentAt, p.lookAt);
+        } else {
+            p.look = true;
+            p.lookCols = b.cols;
+            p.lookAt = last.at;
+        }
+    }
+    if (newest && p.inFlight) {
         p.inFlight = false;
         p.asks = 0;
         p.gapUntil = now + kGapMs;
         g_stats.repliesComplete++;
     }
-    p.burstOpen = false;
-    p.frames = 0;
+    if (!e.sure) return;
+    if (newest) p.look = p.lookWant = false;
+    // After a jump the server's idea of what we hold is in doubt until its push delay has passed.
+    if (onePoint && (!p.jumped || now - p.jumpAt > kPushDelayMaxMs)) { p.held = true; p.hx = p.open[first].x; p.hz = p.open[first].z; }
+    p.open.erase(p.open.begin(), p.open.begin() + first + 1);
+}
+
+// whole = it ended with a short frame.
+void endBurst(int64_t now, bool whole) {
+    Ev e;
+    e.kind = Ev::EndBurst;
+    e.t = now;
+    if (whole) answerOf(e);
+    g_pacer.answered = true;
+    g_pacer.burst = Burst();
     pushEv(std::move(e));
+}
+
+void noteFrame(const MpRec* recs, size_t n) {
+    Pacer& p = g_pacer;
+    Burst& b = p.burst;
+    for (size_t i = 0; i < n; ++i) {
+        const MpRec& r = recs[i];
+        if (!cellInRange(r.x, r.y, r.z)) continue;
+        if (!b.recs++) { b.x0 = b.x1 = r.x; b.z0 = b.z1 = r.z; }
+        b.x0 = std::min(b.x0, r.x); b.x1 = std::max(b.x1, r.x);
+        b.z0 = std::min(b.z0, r.z); b.z1 = std::max(b.z1, r.z);
+        b.tail = r;
+        if (r.x >> 4 == b.ccx && r.z >> 4 == b.ccz) continue;
+        b.ccx = r.x >> 4; b.ccz = r.z >> 4;
+        b.cols = (b.cols ^ colKey(b.ccx, b.ccz)) * 1099511628211ULL + 1;
+        b.nearHeld = b.nearHeld || (p.held && std::abs(b.ccx * 16 + 8 - p.hx) <= kHeldZone && std::abs(b.ccz * 16 + 8 - p.hz) <= kHeldZone);
+    }
+}
+
+// The order the server lists a reply in: chunk by chunk (x, z, y), then x, z, y inside one.
+bool listedAfter(const MpRec& a, const MpRec& b) {
+    const int ka[6] = {a.x >> 4, a.z >> 4, a.y >> 4, a.x, a.z, a.y}, kb[6] = {b.x >> 4, b.z >> 4, b.y >> 4, b.x, b.z, b.y};
+    return !std::lexicographical_compare(ka, ka + 6, kb, kb + 6);
+}
+
+void setPoint(float x, float z) {
+    Pacer& p = g_pacer;
+    p.havePoint = true;
+    p.px = latticeOf(x);
+    p.pz = latticeOf(z);
+    p.want = true;   // re-asked every time it becomes current, never deduplicated
+    p.asks = 0;
+    p.look = p.lookWant = false;
+    p.looks = 0;
+}
+
+// Where the player is decides whether the last sure answer still says what a strip can't hold.
+void trackHeld(const Vector& pos, int64_t now) {
+    Pacer& p = g_pacer;
+    if (p.havePos && (std::fabs(pos.x - p.lastPos.x) > 48.0f || std::fabs(pos.z - p.lastPos.z) > 48.0f)) {
+        p.jumped = true;
+        p.jumpAt = now;
+    }
+    p.havePos = true;
+    p.lastPos = pos;
+    if (std::fabs(pos.x - (float)p.hx) > kHeldRange || std::fabs(pos.z - (float)p.hz) > kHeldRange) p.held = false;
+}
+
+// The mode first: until it is PLAY the load thread may be writing `loaded`.
+bool inPlay() {
+    const World* w = World::getWorld;
+    return w->game_mode == GAME_MODE_PLAY && w->terrain && w->terrain->loaded;
 }
 
 void pacerTick() {
     Pacer& p = g_pacer;
     if (!p.on) return;
     const int64_t now = clockMs();
-    if (p.burstOpen && now - p.lastFrame >= kQuietMs) endBurst(now);
-    if (p.inFlight && p.frames == 0 && now - p.sentAt >= kUnansweredMs) {
-        // Silence is "unanswered", not "empty": the server may have refused it for backpressure.
+    if (testQuietEnds && p.burst.open && now - p.burst.last >= 300) endBurst(now, true);
+    // A pause is not the end: the rest of a reply can't be lost, only late. The burst stays open for it.
+    if (p.burst.open && now - p.burst.last >= kUnansweredMs) p.burst.stalled = true;
+    const bool begun = p.burst.open && p.burst.last >= p.sentAt;   // frames since we asked
+    if (p.inFlight && now - (begun ? p.burst.last : p.sentAt) >= kUnansweredMs) {
         p.inFlight = false;
         p.gapUntil = now + kGapMs;
-        g_stats.unanswered++;
-        if (++p.asks < kMaxAsks) p.want = true;
-        else p.gaveUp = true;   // wait for the next point change
+        if (!begun) {
+            // Silence is "unanswered", not "empty": the server may have refused it for backpressure.
+            g_stats.unanswered++;
+            if (++p.asks < kMaxAsks) p.want = true;
+            else p.gaveUp = true;   // wait for the next point change
+        }
     }
     if (p.legacy) return;
-    World* w = World::getWorld;
-    const bool playing = w->terrain && w->terrain->loaded && w->game_mode == GAME_MODE_PLAY;
-    const Vector pos = playing ? w->player->pos : g_header.pos;
-    if (!p.havePoint || std::fabs(pos.x - (float)p.px) > kSwitch || std::fabs(pos.z - (float)p.pz) > kSwitch) {
-        p.havePoint = true;
-        p.px = latticeOf(pos.x);
-        p.pz = latticeOf(pos.z);
-        p.want = true;   // re-asked every time it becomes current, never deduplicated
-        p.asks = 0;
-    }
-    if (p.want && !p.inFlight && now >= p.gapUntil) {
-        p.want = false;
+    const Vector pos = inPlay() ? World::getWorld->player->pos : g_header.pos;
+    trackHeld(pos, now);
+    if (!p.havePoint || std::fabs(pos.x - (float)p.px) > kSwitch || std::fabs(pos.z - (float)p.pz) > kSwitch) setPoint(pos.x, pos.z);
+    if ((p.want || p.lookWant) && !p.inFlight && now >= p.gapUntil) {
+        p.want = p.lookWant = false;
         if (p.px < 0 || p.pz < 0 || p.px > 0xFFFFFF || p.pz > 0xFFFFFF) return;   // never sent
         char l[48];
         std::snprintf(l, sizeof l, "REGION:%d:%d", p.px, p.pz);
         sendLine(l);
         p.inFlight = true;
-        p.ax = p.px; p.az = p.pz;
         p.sentAt = now;
-        p.frames = 0;
+        p.open.push_back({p.px, p.pz, now});
         g_stats.regionsSent++;
         g_stats.lastRegionX = p.px;
         g_stats.lastRegionZ = p.pz;
     }
+}
+
+void holdLanding() {
+    Player* pl = World::getWorld->player;
+    if (!g_land.on || !inPlay() || pl->dead) return;
+    pl->pos = pl->lpos = g_land.pos;
+    pl->vel = MakeVector(0, 0, 0);
+}
+
+// After a drain: settled = its REGION was answered (or nothing came for 3 s) and everything that came is in the world.
+void settleLanding() {
+    if (!g_land.on) return;
+    const Pacer& p = g_pacer;
+    const bool settled = !p.on || p.legacy || (p.sentAt >= g_land.since && !p.inFlight && g_q.empty());
+    if (!settled && clockMs() - g_land.since < kLandMaxMs) return;
+    holdLanding();
+    g_land.on = false;
+    if (inPlay() && !NOCLIP_MODE) World::getWorld->player->unstick();   // somebody built there
 }
 
 // ---- applying one event ------------------------------------------------------------------------
@@ -651,6 +929,7 @@ bool applySnapz(Ev& e, Budget& b) {
                 auto it = res.find(k);
                 if (it == res.end()) it = res.insert(std::make_pair(k, columnResident(r.x >> 4, r.z >> 4))).first;
                 resident = it->second;
+                if (!resident && editedSince(cellKey(r.x, r.y, r.z), e.sentAt)) { g_burstTouched.insert(cellKey(r.x, r.y, r.z)); continue; }
             }
             if (resident) e.res.push_back((uint32_t)i);
             else rest.push_back(r);
@@ -660,7 +939,7 @@ bool applySnapz(Ev& e, Budget& b) {
         enforceCap();
     }
     while (e.cur < e.res.size()) {
-        if (b.over()) return false;
+        if (b.overCell()) return false;
         // One cell's run (its flag 0 and flag 3 records are adjacent in the server's order).
         const MpRec& r0 = e.recs[e.res[e.cur]];
         size_t j = e.cur;
@@ -669,14 +948,16 @@ bool applySnapz(Ev& e, Budget& b) {
             if (r.x != r0.x || r.y != r0.y || r.z != r0.z) break;
             j++;
         }
-        if (!columnResident(r0.x >> 4, r0.z >> 4)) {   // evicted (committed) since the frame started
+        if (!testStaleEdit && editedSince(cellKey(r0.x, r0.y, r0.z), e.sentAt)) {
+            g_burstTouched.insert(cellKey(r0.x, r0.y, r0.z));   // named, so no reconcile either
+        } else if (!columnResident(r0.x >> 4, r0.z >> 4)) {   // evicted (committed) since the frame started
             std::vector<MpRec> run;
             for (size_t k = e.cur; k < j; ++k) run.push_back(e.recs[e.res[k]]);
             mergeRecs(run.data(), run.size());
         } else {
             Terrain* ter = World::getWorld->terrain;
             int t = flatType(r0.y), c = 0;
-            if (!g_burstTouched.insert(cellKey(r0.x, r0.y, r0.z)).second) {
+            if (!g_burstTouched.insert(cellKey(r0.x, r0.y, r0.z))) {
                 t = ter->getLand(r0.x, r0.z, r0.y);
                 c = ter->getColor(r0.x, r0.z, r0.y);
             }
@@ -686,6 +967,7 @@ bool applySnapz(Ev& e, Budget& b) {
                 else if (r.flag == 1) { t = TYPE_NONE; c = 0; }
                 else c = r.type;
             }
+            if (t != TYPE_NONE) unparkSigns(r0.x, r0.y, r0.z);
             writeResident(r0.x, r0.y, r0.z, t, c, b);
         }
         e.cur = j;
@@ -706,6 +988,7 @@ void applyActionLive(const Ev& e, Budget& b) {
     // Not resident: the overlay's rules (a peer's burn is ignored; the server applied it and the
     // next REGION brings the result).
     if (!columnResident(e.x >> 4, e.z >> 4)) { applyAction(e.who.c_str(), e.x, e.y, e.z, e.mode, e.extra); return; }
+    if (e.mode == 0) signsOnBuild(server, e.x, e.y, e.z, e.extra);
     Terrain* ter = World::getWorld->terrain;
     int t = ter->getLand(e.x, e.z, e.y), c = ter->getColor(e.x, e.z, e.y);
     if (server || e.mode == 0) {   // restores raw; a peer's build only into air or liquid, unpainted
@@ -738,13 +1021,11 @@ void applyActionLive(const Ev& e, Budget& b) {
     b.dirty(e.x, e.y, e.z);
 }
 
-bool exempt(uint64_t key) {
-    auto it = g_localEdits.find(key);
-    return it != g_localEdits.end() && it->second >= g_recon.sentAt;
-}
+bool exempt(uint64_t key) { return editedSince(key, g_recon.sentAt); }
 
 // §6.3: every cell of the box the reply didn't name goes back to flat. Column by column; a resident
 // column is committed first, so local uncommitted results are part of what is reconciled. TRUE = done.
+// For an unsure answer it changes nothing: it stops at the first such cell and asks again.
 bool stepReconcile(Budget& b) {
     Recon& R = g_recon;
     while (R.ci < R.cols.size()) {
@@ -762,9 +1043,10 @@ bool stepReconcile(Budget& b) {
                 ColumnDelta keep;
                 for (uint32_t ent : d) {
                     const uint64_t key = ((uint64_t)k << 16) | (uint64_t)entIdx(ent);
-                    if (R.named.count(key) || exempt(key)) keep.push_back(ent);
+                    if (R.named.has(key) || exempt(key)) keep.push_back(ent);
                     else R.todo.push_back(key);
                 }
+                if (!R.sure && !R.todo.empty()) { R.differs = true; break; }
                 if (!resident) {   // overlay only: drop them in one pass (a resident one goes cell by cell below)
                     g_stats.reconciledCells += (int)R.todo.size();
                     if (keep.empty()) g_overlay.erase(it);
@@ -776,7 +1058,7 @@ bool stepReconcile(Budget& b) {
             R.colReady = true;
         }
         while (R.ti < R.todo.size()) {
-            if (b.over()) return false;
+            if (b.overCell()) return false;
             const uint64_t key = R.todo[R.ti++];
             if (exempt(key)) continue;   // the player may have edited it since the column was listed
             const int x = keyX(key), y = keyY(key), z = keyZ(key);
@@ -787,13 +1069,17 @@ bool stepReconcile(Budget& b) {
         R.colReady = false;
         R.ci++;
     }
-    for (auto it = g_localEdits.begin(); it != g_localEdits.end();) {   // now part of the server's answer
-        if (it->second < R.sentAt) it = g_localEdits.erase(it);
-        else ++it;
+    if (R.sure) {
+        for (auto it = g_localEdits.begin(); it != g_localEdits.end();) {   // now part of the server's answer
+            if (it->second < R.sentAt) it = g_localEdits.erase(it);
+            else ++it;
+        }
     }
     R.on = false;
-    std::unordered_set<uint64_t>().swap(R.named);
-    g_stats.reconciles++;
+    R.named.clear();
+    std::vector<uint64_t>().swap(R.todo);
+    if (!R.differs) g_stats.reconciles++;
+    else if (g_pacer.look && g_pacer.looks < kMaxLooks) { g_pacer.looks++; g_pacer.lookWant = true; }
     return true;
 }
 
@@ -801,15 +1087,14 @@ bool applyEndBurst(Ev& e, Budget& b) {
     if (!e.started) {
         e.started = true;
         g_inBurst = false;
-        if (e.solicited && reconcileOn && !testNoReconcile) {   // resident columns are 256z by construction
+        if (e.answers && reconcileOn && !testNoReconcile) {   // resident columns are 256z by construction
             Recon& R = g_recon;
             R = Recon();
             R.on = true;
-            R.px = e.x; R.pz = e.z; R.sentAt = e.sentAt;
-            R.named.swap(g_burstTouched);
-            R.named.insert(g_burstRelayed.begin(), g_burstRelayed.end());
-            const int c0x = (e.x - kReconcileHalf) >> 4, c1x = (e.x + kReconcileHalf) >> 4;
-            const int c0z = (e.z - kReconcileHalf) >> 4, c1z = (e.z + kReconcileHalf) >> 4;
+            R.sure = e.sure; R.sentAt = e.sentAt;
+            R.named = std::move(g_burstTouched);
+            R.named.add(g_burstRelayed);
+            const int c0x = e.x0 >> 4, c1x = e.x1 >> 4, c0z = e.z0 >> 4, c1z = e.z1 >> 4;
             for (int cx = std::max(c0x, 0); cx <= c1x && cx < kMaxCoord / 16; ++cx)
                 for (int cz = std::max(c0z, 0); cz <= c1z && cz < kMaxCoord / 16; ++cz) R.cols.push_back(colKey(cx, cz));
         }
@@ -817,7 +1102,7 @@ bool applyEndBurst(Ev& e, Budget& b) {
         g_burstRelayed.clear();
     }
     if (g_recon.on && !stepReconcile(b)) return false;
-    if (e.solicited) g_pacer.firstReplyApplied = true;
+    if (e.answers) g_pacer.firstReplyApplied = true;
     else g_pacer.legacyBurstApplied = true;
     return true;
 }
@@ -863,16 +1148,21 @@ void dropLink() {
 
 void enqueueSnapz(const MpRec* recs, size_t n) {
     const int64_t now = clockMs();
-    Pacer& p = g_pacer;
-    if (p.inFlight) p.frames++;
-    p.burstOpen = true;
-    p.lastFrame = now;
+    Burst& b = g_pacer.burst;
+    // After a stall, a frame that doesn't carry on where the last one stopped starts another reply: the stalled one
+    // had 3000 * n records, or was cut off. Either way nobody can say it was whole.
+    if (b.stalled && n && !listedAfter(recs[0], b.tail)) endBurst(now, false);
+    b.open = true;
+    b.stalled = false;
+    b.last = now;
+    noteFrame(recs, n);
     Ev e;
     e.kind = Ev::Snapz;
     e.t = now;
+    e.sentAt = std::max(g_pacer.open.empty() ? now - kUnansweredMs : g_pacer.open.front().at, now - kAskMemoryMs);
     e.recs.assign(recs, recs + n);
     pushEv(std::move(e));
-    if (n < (size_t)kFullFrame) endBurst(now);
+    if (n < (size_t)kFullFrame) endBurst(now, true);
 }
 
 void enqueueAction(const char* who, int x, int y, int z, int mode, int extra) {
@@ -896,8 +1186,8 @@ void enqueueSign(int x, int y, int z, int a, int b, int c, const char* text) {
 size_t queuedEvents() { return g_q.size(); }
 
 size_t heldBytes() {
-    return g_qBytes + (g_burstTouched.size() + g_burstRelayed.size() + g_recon.named.size()) * kSetEntryBytes +
-           g_recon.todo.capacity() * sizeof(uint64_t);
+    return g_qBytes + g_burstTouched.bytes() + g_burstRelayed.bytes() + g_recon.named.bytes() +
+           g_recon.todo.capacity() * sizeof(uint64_t) + g_parkedSigns * (sizeof(TrailerSign) + kSetEntryBytes);
 }
 
 void tick() {
@@ -915,259 +1205,20 @@ void tick() {
     if (w->doneLoading == 0 && !(w->terrain && w->terrain->loaded)) {
         Budget b(kJoinMs, 0);
         drain(b);
+        settleLanding();
     }
 }
 
-
-// ==== MP.5: remote players ==========================================================================
-
-namespace {
-
-const int kPeerSilenceMs = 30000;     // a peer that said nothing this long is gone (we send/expect 1 Hz at least)
-const int kPosVelMovingMs = 250, kPosVelIdleMs = 1000;
-const float kSnapDist = 12.0f;        // farther than this from where it should be: jump, don't glide
-const float kMaxExtrapolate = 0.6f;   // seconds of dead reckoning past the last report
-const float kTagRange = 64.0f;
-
-struct Peer {
-    bool used = false;
-    std::string name;
-    int type = 0;
-    Vector pos, target, vel;   // pos: shown; target: last report; vel: last report (blocks/s)
-    bool haveVel = false;
-    int64_t lastMs = 0;        // last line from them
-    float yaw = 0;
-    int motion = 0;
-    GLW::Label tag;
-    bool haveTag = false;
-    int lastTagType = -1;
-};
-Peer g_peers[MAX_REMOTE_BODIES];
-int g_posVelSent = 0;
-int64_t g_lastSendMs = 0;
-float g_lastSent[6] = {0, 0, 0, 0, 0, 0};
-bool g_sentOnce = false;
-
-Peer* findPeer(const char* name) {
-    for (auto& p : g_peers) if (p.used && p.name == name) return &p;
-    return nullptr;
-}
-
-void freePeer(int i) {
-    g_peers[i].used = false;
-    g_peers[i].tag.clear();
-    g_peers[i].haveTag = false;
-    HideRemoteBody(i);
-}
-
-float angleLerp(float a, float b, float t) {   // degrees, the short way round
-    float d = std::fmod(b - a + 540.0f, 360.0f) - 180.0f;
-    return a + d * t;
-}
-
-}  // namespace
-
-int avatarModel(int t) {
-    // Vanilla's characterType picks one of 18 models, 7 of which Emod ships (the rest are closed assets).
-    static const int kMap[11] = {M_GREEN, M_MOOF, M_BATTY, M_NERGLE, M_STUMPY, M_CHARGER, M_STALKER,
-                                 M_GREEN, M_MOOF, M_BATTY, M_NERGLE};
-    return kMap[t < 0 ? 0 : (t > 10 ? 10 : t)];
-}
-
-void peerSeen(const char* name, int characterType, int verb, const double v[6]) {
-    if (!name || !*name || !active()) return;
-    Peer* p = findPeer(name);
-    const int64_t now = clockMs();
-    if (!p) {
-        int slot = -1;
-        for (int i = 0; i < MAX_REMOTE_BODIES; ++i) if (!g_peers[i].used) { slot = i; break; }
-        if (slot < 0) return;   // 16 others are plenty; the rest are not drawn
-        p = &g_peers[slot];
-        p->used = true;
-        p->name = name;
-        p->haveVel = false;
-        p->vel = MakeVector(0, 0, 0);
-        p->pos = p->target = MakeVector((float)v[0], (float)v[1], (float)v[2]);
-        p->haveTag = false;
-        p->motion = 0;
-        p->yaw = 0;
-    }
-    p->type = characterType;
-    if (verb != 1) p->target = MakeVector((float)v[0], (float)v[1], (float)v[2]);
-    if (verb != 0) { p->vel = MakeVector((float)v[3], (float)v[4], (float)v[5]); p->haveVel = true; }
-    else if (!p->haveVel) p->vel = MakeVector(0, 0, 0);
-    p->lastMs = now;
-    if (verb == 1 && !p->haveVel) p->haveVel = true;
-}
-
-void peerLeft(const char* name) {
-    for (int i = 0; i < MAX_REMOTE_BODIES; ++i)
-        if (g_peers[i].used && g_peers[i].name == name) freePeer(i);
-}
-
-void peersClear() {
-    for (int i = 0; i < MAX_REMOTE_BODIES; ++i) if (g_peers[i].used) freePeer(i);
-    g_sentOnce = false;
-}
-
-static void peersUpdate(float etime) {
-    World* w = World::getWorld;
-    const int64_t now = clockMs();
-    const float bh = w->player ? w->player->boxheight : 6.0f;
-    for (int i = 0; i < MAX_REMOTE_BODIES; ++i) {
-        Peer& p = g_peers[i];
-        if (!p.used) continue;
-        if (now - p.lastMs > kPeerSilenceMs) { freePeer(i); continue; }
-        // Dead reckoning: where the last report says they are now, then glide there.
-        const float age = std::min((float)(now - p.lastMs) * 0.001f, kMaxExtrapolate);
-        const Vector goal = MakeVector(p.target.x + p.vel.x * age, p.target.y + p.vel.y * age, p.target.z + p.vel.z * age);
-        const float dx = goal.x - p.pos.x, dy = goal.y - p.pos.y, dz = goal.z - p.pos.z;
-        if (dx * dx + dy * dy + dz * dz > kSnapDist * kSnapDist) {
-            p.pos = goal;
-        } else {
-            const float k = std::min(1.0f, etime * 10.0f);
-            p.pos.x += dx * k; p.pos.y += dy * k; p.pos.z += dz * k;
-        }
-        const float hs2 = p.vel.x * p.vel.x + p.vel.z * p.vel.z;
-        if (hs2 > 0.25f) p.yaw = angleLerp(p.yaw, (float)(std::atan2(p.vel.z, p.vel.x) * 180.0 / M_PI), std::min(1.0f, etime * 12.0f));
-        p.motion = std::fabs(p.vel.y) > 2.0f ? PB_JUMP : (hs2 > 0.25f ? PB_WALK : PB_IDLE);
-        UpdateRemoteBody(i, avatarModel(p.type), MakeVector(p.pos.x, p.pos.y - bh * 0.5f, p.pos.z), p.yaw, p.motion, etime);
-    }
-    // POSVEL out: 4 Hz while anything about the player's motion changed, 1 Hz otherwise.
-    Player* pl = w->player;
-    if (g_link && pl && !pl->dead) {
-        const float cur[6] = {pl->pos.x, pl->pos.y, pl->pos.z, pl->vel.x, pl->vel.y, pl->vel.z};
-        bool changed = !g_sentOnce;
-        for (int k = 0; k < 6; ++k) changed = changed || std::fabs(cur[k] - g_lastSent[k]) > 0.01f;
-        const int64_t gap = now - g_lastSendMs;
-        if (gap >= kPosVelIdleMs || (changed && gap >= kPosVelMovingMs)) {
-            char b[160];
-            std::snprintf(b, sizeof b, "POSVEL:%.2f:%.2f:%.2f:%.2f:%.2f:%.2f", cur[0], cur[1], cur[2], cur[3], cur[4], cur[5]);
-            g_link->sendLine(b);
-            std::memcpy(g_lastSent, cur, sizeof cur);
-            g_lastSendMs = now;
-            g_sentOnce = true;
-            ++g_posVelSent;
-        }
-    }
-}
-
-// FT.11: where a peer's tag point (a block above its head) lands in normalised device coords (-1..1, y up),
-// from the same (eye, target) and vertical FOV the scene's gluLookAt + perspective use. The basis is
-// gluLookAt's: side = forward x up, up' = side x forward. MP.12 had side = up x forward, which flipped
-// both axes and mirrored every tag through the screen centre (right at the centre, so it hid there).
-static bool tagNdc(const Peer& p, float* nx, float* ny, float* depth) {
-    World* w = World::getWorld;
-    Vector eye, at;
-    w->cam->viewPoints(&eye, &at);
-    Vector f = MakeVector(at.x - eye.x, at.y - eye.y, at.z - eye.z);
-    const float fl = std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z);
-    if (fl < 1e-4f) return false;
-    f.x /= fl; f.y /= fl; f.z /= fl;
-    Vector r = MakeVector(-f.z, 0, f.x);   // f x up(0,1,0)
-    const float rl = std::sqrt(r.x * r.x + r.z * r.z);
-    if (rl < 1e-4f) return false;   // looking straight up or down
-    r.x /= rl; r.z /= rl;
-    const Vector u = MakeVector(r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x);   // r x f
-    const float th = std::tan((eden_fov_degrees > 0.0f ? eden_fov_degrees : 80.0f) * (float)M_PI / 360.0f);
-    const float bh = w->player ? w->player->boxheight : 6.0f;
-    const Vector d = MakeVector(p.pos.x - eye.x, p.pos.y + bh * 0.5f + 1.0f - eye.y, p.pos.z - eye.z);
-    const float zc = d.x * f.x + d.y * f.y + d.z * f.z;
-    if (zc < 0.5f || zc > kTagRange) return false;
-    *nx = (d.x * r.x + d.y * r.y + d.z * r.z) / (zc * th * P_ASPECT_RATIO);
-    *ny = (d.x * u.x + d.y * u.y + d.z * u.z) / (zc * th);
-    *depth = zc;
-    return std::fabs(*nx) <= 1.1f && std::fabs(*ny) <= 1.1f;
-}
-
-// FT.11: the tag's centre in GLW's coordinates. The kit (GLW::fill, Label, Texture2D::drawText) takes the
-// engine's POINT space and multiplies by its own 2x-UI factor itself, so this must not: MP.12 passed
-// SCREEN * us here, which drew every tag at twice its distance from the bottom-left corner (IS_IPAD is
-// true on every port target, desktop included).
-static bool tagPoint(const Peer& p, float* sx, float* sy, float* zc) {
-    float nx, ny;
-    if (!tagNdc(p, &nx, &ny, zc)) return false;
-    *sx = (nx * 0.5f + 0.5f) * SCREEN_WIDTH;
-    *sy = (ny * 0.5f + 0.5f) * SCREEN_HEIGHT;
-    return true;
-}
-
-// The kit's point -> ortho factor (GLWidgets.cpp's uiScale) and the ortho renderPeerTags binds, which
-// is ChatFeed's: SCREEN * the same factor, so a point lands at the same fraction of the screen.
-static float tagKitScale() { return IS_IPAD ? SCALE_WIDTH : 1.0f; }
-
-void renderPeerTags() {
-    World* w = World::getWorld;
-    if (!active() || !w->cam) return;
-    bool any = false;
-    for (auto& p : g_peers) any = any || p.used;
-    if (!any) return;
-    const float us = tagKitScale();
-    // G.5b-4: R::begin2D is that ortho with an identity modelview. The tags draw through GLW::fill
-    // and Texture2D (both R::), whose quads take blend and colour from the pen (G.5b-7).
-    R::begin2D(SCREEN_WIDTH * us, SCREEN_HEIGHT * us, 1.0f);
-    Pen::blend(true);
-    Pen::blendFunc(R::B_ALPHA);
-    for (auto& p : g_peers) {
-        float sx, sy, zc;
-        if (!p.used || !tagPoint(p, &sx, &sy, &zc)) continue;
-        if (testTagOnly && p.name != testTagOnly) continue;
-        if (!p.haveTag) { p.tag.set(p.name.c_str(), GLW::du(18), UITextAlignmentCenter, 0, GLW::FACE_DISPLAY); p.haveTag = true; }
-        const float tw = p.tag.width(), lh = p.tag.lineHeight(), pad = GLW::du(5);
-        const float a = zc > kTagRange * 0.7f ? 0.55f : 0.85f;
-        GLW::fill(sx - tw * 0.5f - pad, sy - lh * 0.5f - pad * 0.5f, tw + 2 * pad, lh + pad, GLW::Color{0.17f, 0.17f, 0.17f, a});
-        p.tag.drawCentered(sx, sy + lh * 0.5f, GLW::kWhite);
-    }
-    Pen::color(1.0f, 1.0f, 1.0f, 1.0f);
-    R::end2D();
-}
-
-bool peerTagNdc(int i, float* nx, float* ny) {
-    if (!World::getWorld->cam) return false;
-    int k = 0;
-    float sx, sy, zc;
-    const float us = tagKitScale();
-    for (auto& p : g_peers) {
-        if (!p.used || k++ != i) continue;
-        if (!tagPoint(p, &sx, &sy, &zc)) return false;
-        // Where the pill's centre is drawn: kit point * kit factor, over renderPeerTags' ortho, as NDC.
-        *nx = sx * us / (SCREEN_WIDTH * us) * 2.0f - 1.0f;
-        *ny = sy * us / (SCREEN_HEIGHT * us) * 2.0f - 1.0f;
-        return true;
-    }
-    return false;
-}
-
-int peerCount() {
-    int n = 0;
-    for (auto& p : g_peers) n += p.used ? 1 : 0;
-    return n;
-}
-
-bool peerView(int i, PeerView* o) {
-    int k = 0;
-    for (int s = 0; s < MAX_REMOTE_BODIES; ++s) {
-        if (!g_peers[s].used) continue;
-        if (k++ != i) continue;
-        const Peer& p = g_peers[s];
-        std::snprintf(o->name, sizeof o->name, "%s", p.name.c_str());
-        o->type = p.type; o->motion = p.motion; o->yaw = p.yaw; o->slot = s;
-        o->x = p.pos.x; o->y = p.pos.y; o->z = p.pos.z;
-        o->tx = p.target.x; o->ty = p.target.y; o->tz = p.target.z;
-        return true;
-    }
-    return false;
-}
-
-int posVelSent() { return g_posVelSent; }
 
 void update(float etime) {
     World* w = World::getWorld;
     if (!active() || w->doneLoading != 0 || !w->terrain || !w->terrain->loaded || w->game_mode != GAME_MODE_PLAY) return;
     ChatFeed::update(etime);   // MP.7: the HUD feed's ages
+    holdLanding();
     peersUpdate(etime);   // MP.5: before the drain; the world events never touch a peer
     Budget b(kPlayMs, kPlayChunks);
     drain(b);
+    settleLanding();
     if (!g_q.empty() && clockMs() - g_q.front().t > 2000 && w->hud && w->hud->sb)
         w->hud->sb->setStatus("Syncing...", 0.5f);
 }
@@ -1182,9 +1233,10 @@ void startRegions(bool caps) {
 
 bool joinReady() {
     const Pacer& p = g_pacer;
-    if (!active() || !p.on) return false;
-    if (p.legacy) return p.legacyBurstApplied || (g_q.empty() && !p.burstOpen && clockMs() - p.startedAt > kUnansweredMs);
-    return p.firstReplyApplied || (p.gaveUp && g_q.empty());
+    if (!active() || !p.on || g_land.on) return false;   // g_land: a late SPAWN moved us; wait for the land there
+    // A stalled first reply doesn't hold the join: the rest lands in play.
+    if (p.legacy) return p.legacyBurstApplied || (g_q.empty() && (!p.burst.open || p.burst.stalled) && clockMs() - p.startedAt > kUnansweredMs);
+    return p.firstReplyApplied || ((p.gaveUp || p.burst.stalled) && g_q.empty());
 }
 
 void serverSpawn(float x, float y, float z) {
@@ -1192,14 +1244,14 @@ void serverSpawn(float x, float y, float z) {
     // QA.2: finite is parseNum's job; this is the range (the console's own =N ceiling), or a hostile SPAWN overflows the window origin.
     if (!(std::fabs(x) <= 1e7f && std::fabs(y) <= 1e7f && std::fabs(z) <= 1e7f)) return;
     setSpawn(x, y, z);
-    if (w->terrain && w->terrain->loaded && w->game_mode == GAME_MODE_PLAY) w->terrain->warpToPoint(x, z, y);
-    Pacer& p = g_pacer;
-    p.havePoint = true;
-    p.px = latticeOf(x);
-    p.pz = latticeOf(z);
-    p.want = true;
-    p.asks = 0;
-    p.gaveUp = false;
+    // warpToPoint takes a block and grounds the player; a SPAWN is where they stand.
+    if (inPlay() && !w->terrain->warpToPoint(std::floor(x), std::floor(z), y)) return;
+    setPoint(x, z);
+    g_pacer.gaveUp = false;
+    g_land.on = true;
+    g_land.pos = MakeVector(x, y, z);
+    g_land.since = clockMs();
+    holdLanding();
 }
 
 void reaskRegion() {
@@ -1251,6 +1303,7 @@ struct Intent {
             const Watch& o = w[i];
             const int t = ter->getLand(o.x, o.z, o.y), c = ter->getColor(o.x, o.z, o.y);
             if (t < 0 || (t == o.t && c == o.c) || (t == TYPE_NONE && o.t == TYPE_NONE)) continue;
+            if (o.t == TYPE_NONE) dropParked(o.x, o.y, o.z);   // a new block: not the one a sign hung on
             // K.1-3 (D7): a type byte >= 128 is world-local and never goes on the wire (the server's
             // build ids are 0..127; 254/255 are its cell sentinels). Nothing in a session can make one
             // (no palette, intentBuild refuses), so this only guards a future bug.
@@ -1298,8 +1351,9 @@ void intentBuild(int x, int z, int y) {
 bool intentCell(int kind, int x, int z, int y, int m, int cx, int cz, int cy, int type, int paint, std::string* why) {
     Terrain* t = World::getWorld->terrain;
     const int before = t->getLand(x, z, y);
-    if (!t->setCell(x, z, y, m, cx, cz, cy, type, paint, why)) return false;
-    ModScript::noteEdit(kind == 0 ? ModScript::EV_BUILD : (kind == 1 ? ModScript::EV_MINE : ModScript::EV_PAINT), x, z, y, before);
+    if (!(kind == 2 ? t->paintCell(x, z, y, m, cx, cz, cy, paint, why) : t->setCell(x, z, y, m, cx, cz, cy, type, paint, why)))
+        return false;
+    ModScript::noteEdit(kind == 0 ? ModScript::EV_BUILD : (kind == 1 ? ModScript::EV_MINE : ModScript::EV_PAINT), x, z, y, before, kind == 2 ? paint : -1);
     return true;
 }
 
@@ -1319,9 +1373,15 @@ void intentPaint(int x, int z, int y, int color) {
     if (!active()) {
         Terrain* t = World::getWorld->terrain;
         const int was = t->getColor(x, z, y);
-        t->paintBlock(x, z, y, color);
-        if (t->getColor(x, z, y) != was)   // a repaint in the same colour is no event
-            ModScript::noteEdit(ModScript::EV_PAINT, x, z, y, t->getLand(x, z, y));   // K.4
+        const bool host = t->getLand(x, z, y) == TYPE_CUSTOM;
+        bool changed;
+        if (host) changed = t->paintHost(x, z, y, color);   // the voxel's own paint stays 0
+        else {
+            t->paintBlock(x, z, y, color);
+            changed = t->getColor(x, z, y) != was;
+        }
+        if (changed)   // a repaint in the same colour is no event
+            ModScript::noteEdit(ModScript::EV_PAINT, x, z, y, t->getLand(x, z, y), host ? color : -1);   // K.4
         return;
     }
     Intent in(x, z, y);

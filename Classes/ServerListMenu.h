@@ -82,7 +82,7 @@ private:
     int  suggestedCount() const;
     void startJoin(const Pending& p);
     void continueJoin();      // after the profile / the password prompt
-    void promptPassword(bool again);
+    void promptPassword(const char* body);
     void showError(int err, const char* text);
     void pollJoin();
     void renderConnecting();

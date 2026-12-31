@@ -20,6 +20,7 @@ namespace {
 const size_t HEADER = 22;          // "EPFAB", version, then width, height, depth and the corner's height
 const size_t HOST_MAX = 5 + 128;   // of SMLB
 const size_t REST_MAX = 32u << 20, OTHER_MAX = 2u << 20;   // of the sections: small blocks, and all the others
+const size_t RECS_MAX = WorldTrailer::MAX_BYTES;
 const long long FILE_MAX_BYTES = 64ll << 20;
 const int PAINTS = 54;
 
@@ -117,6 +118,54 @@ bool readHosts(const uint8_t* p, size_t n, Region::Clip* k) {
     return p == end;
 }
 
+// RECS: a bare CMB1 and SGN1 section, each `magic, u32 1, u32 count` and its records, their places counted from the box's
+// corner. One that is empty is left out.
+template <class Rec> void putRecords(std::vector<uint8_t>& v, const char* magic, const Region::Clip& k, const std::vector<Region::Hung<Rec>>& from) {
+    if (from.empty()) return;
+    std::vector<Rec> recs;
+    for (const Region::Hung<Rec>& h : from) {
+        recs.push_back(h.rec);
+        Rec& r = recs.back();
+        r.x = h.at / k.ny / k.nz; r.y = h.at / k.ny % k.nz; r.z = h.at % k.ny;
+    }
+    std::stable_sort(recs.begin(), recs.end(), [](const Rec& a, const Rec& b) {   // as VuencEdit has them
+        return a.y != b.y ? a.y < b.y : a.x != b.x ? a.x < b.x : a.z < b.z;
+    });
+    v.insert(v.end(), magic, magic + 4);
+    put32(v, 1);
+    put32(v, (uint32_t)recs.size());
+    const uint8_t* p = (const uint8_t*)recs.data();
+    v.insert(v.end(), p, p + recs.size() * sizeof(Rec));
+}
+template <class Rec> bool getRecords(const uint8_t* p, size_t count, const Region::Clip& k, std::vector<Region::Hung<Rec>>* to) {
+    for (size_t i = 0; i < count; ++i) {
+        Rec r;
+        memcpy(&r, p + i * sizeof r, sizeof r);
+        if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= k.nx || r.y >= k.nz || r.z >= k.ny) return false;
+        const int at = k.at(r.x, r.y, r.z);
+        r.x = r.y = r.z = 0;
+        ((char*)&r)[sizeof r - 1] = 0;   // the text or script comes last, and ends
+        to->push_back({at, r});
+    }
+    std::stable_sort(to->begin(), to->end(), [](const Region::Hung<Rec>& a, const Region::Hung<Rec>& b) { return a.at < b.at; });
+    return true;
+}
+bool readRecords(const uint8_t* p, size_t n, Region::Clip* k) {
+    bool signs = false, cmds = false;
+    if (n > RECS_MAX) return false;
+    while (n) {
+        if (n < 12) return false;
+        const bool sign = !memcmp(p, "SGN1", 4), cmd = !memcmp(p, "CMB1", 4);
+        const size_t count = get32(p + 8), size = sign ? sizeof(TrailerSign) : sizeof(TrailerCmd);
+        if (!(sign || cmd) || (sign ? signs : cmds) || count > (n - 12) / size) return false;
+        if (!(sign ? getRecords(p + 12, count, *k, &k->signs) : getRecords(p + 12, count, *k, &k->cmds))) return false;
+        (sign ? signs : cmds) = true;
+        p += 12 + count * size;
+        n -= 12 + count * size;
+    }
+    return true;
+}
+
 bool hasEnding(const std::string& f) {
     static const char kEnd[] = ".epfab";
     if (f.size() <= 6 || f[0] == '.') return false;
@@ -176,8 +225,8 @@ int stock(Region::Clip* k) {
 std::vector<uint8_t> encode(const Region::Clip& k, const Origin& at) {
     const size_t n = k.cells();
     std::vector<uint8_t> v;
-    v.reserve(HEADER + 2 * n + 64 + k.hosts.size() * HOST_MAX);
-    for (char c : {'E', 'P', 'F', 'A', 'B', '\1'}) v.push_back((uint8_t)c);
+    v.reserve(HEADER + 2 * n + k.columns.size() / 8 + 64 + k.hosts.size() * HOST_MAX);
+    for (char c : {'E', 'P', 'F', 'A', 'B', k.columns.empty() ? '\1' : '\2'}) v.push_back((uint8_t)c);
     for (int s : {k.nx, k.nz, k.ny, at.y}) put32(v, (uint32_t)s);
     v.resize(HEADER + 2 * n);
     for (size_t i = 0; i < n; ++i) {
@@ -186,23 +235,37 @@ std::vector<uint8_t> encode(const Region::Clip& k, const Origin& at) {
         v[f] = k.types[i];
         v[f + n] = k.paints[i];
     }
+    if (!k.columns.empty()) {
+        v.push_back(1);
+        const size_t bits = v.size();
+        v.resize(bits + (k.columns.size() + 7) / 8);
+        for (int x = 0; x < k.nx; ++x)
+            for (int z = 0; z < k.nz; ++z) if (k.has(x, z)) v[bits + (z * k.nx + x) / 8] |= 1 << (z * k.nx + x) % 8;
+    }
     putTag(v, "ORGN", 21);
     for (int s : {at.x, at.z, at.y}) put32(v, (uint32_t)s);
     v.push_back(at.source);
     put32(v, (uint32_t)at.trip);
     put32(v, (uint32_t)(at.trip >> 32));
-    if (k.hosts.empty()) return v;
-    std::vector<std::pair<int, const SmallHost*>> hosts;
-    size_t len = 4;
-    for (const Region::Clip::Host& h : k.hosts) { hosts.push_back({fileIndex(k, h.at), &h.h}); len += 5 + 2 * h.h.count(); }
-    std::sort(hosts.begin(), hosts.end());
-    putTag(v, "SMLB", len);
-    put32(v, (uint32_t)hosts.size());
-    for (const auto& h : hosts) {
-        put32(v, (uint32_t)h.first);
-        v.push_back(h.second->n);
-        v.insert(v.end(), h.second->cells, h.second->cells + 2 * h.second->count());
+    if (!k.hosts.empty()) {
+        std::vector<std::pair<int, const SmallHost*>> hosts;
+        size_t len = 4;
+        for (const Region::Clip::Host& h : k.hosts) { hosts.push_back({fileIndex(k, h.at), &h.h}); len += 5 + 2 * h.h.count(); }
+        std::sort(hosts.begin(), hosts.end());
+        putTag(v, "SMLB", len);
+        put32(v, (uint32_t)hosts.size());
+        for (const auto& h : hosts) {
+            put32(v, (uint32_t)h.first);
+            v.push_back(h.second->n);
+            v.insert(v.end(), h.second->cells, h.second->cells + 2 * h.second->count());
+        }
     }
+    std::vector<uint8_t> recs;
+    putRecords(recs, "CMB1", k, k.cmds);
+    putRecords(recs, "SGN1", k, k.signs);
+    if (recs.empty()) return v;
+    putTag(v, "RECS", recs.size());
+    v.insert(v.end(), recs.begin(), recs.end());
     return v;
 }
 
@@ -219,6 +282,14 @@ std::vector<uint8_t> pack(const std::vector<uint8_t>& raw) {
     out.resize(z.total_out);
     deflateEnd(&z);
     return ok ? out : raw;
+}
+
+bool measure(const uint8_t* data, size_t n, int* nx, int* nz, int* ny, std::string* why) {
+    Source s(data, n);
+    int size[3], version;
+    if (!header(s, size, &version, why)) return false;
+    *nx = size[0]; *nz = size[1]; *ny = size[2];
+    return true;
 }
 
 bool decode(const uint8_t* data, size_t n, Loaded* out, std::string* why) {
@@ -259,7 +330,7 @@ bool decode(const uint8_t* data, size_t n, Loaded* out, std::string* why) {
             p = 1 + bits;
         } else p = 1;
     }
-    bool small = false;
+    bool small = false, records = false;
     while (rest.size() - p >= 8) {
         const uint8_t* tag = &rest[p];
         const size_t len = get32(tag + 4), room = rest.size() - p - 8;
@@ -268,7 +339,14 @@ bool decode(const uint8_t* data, size_t n, Loaded* out, std::string* why) {
             if (cut || !readHosts(tag + 8, len, &k)) return refuse(why, "Its small blocks are damaged");
             small = true;
         }
-        if (!memcmp(tag, "RECS", 4)) out->records = true;
+        if (!memcmp(tag, "RECS", 4) && !records) {
+            records = true;
+            if (cut || !readRecords(tag + 8, len, &k)) {   // the blocks are good without them
+                out->badRecords = true;
+                k.signs.clear();
+                k.cmds.clear();
+            }
+        }
         if (cut) break;   // the blocks are all there
         if (!memcmp(tag, "ORGN", 4) && len >= 21 && !out->hasOrigin) {
             const uint8_t* o = tag + 8;
@@ -298,12 +376,8 @@ std::vector<Entry> list() {
         e.file = f;
         e.name = nameOf(f);
         std::vector<uint8_t> head;
-        int size[3], version;
         if (!readFile(f, 4096, &head)) e.why = "It can't be opened";
-        else {
-            Source s(head.data(), head.size());
-            if (header(s, size, &version, &e.why)) { e.nx = size[0]; e.nz = size[1]; e.ny = size[2]; }
-        }
+        else measure(head.data(), head.size(), &e.nx, &e.nz, &e.ny, &e.why);
         v.push_back(e);
     }
     std::sort(v.begin(), v.end(), [](const Entry& a, const Entry& b) {

@@ -109,7 +109,8 @@
 //                        WATCH (not the poll loop -- see eden_lifecycle_event_watch) reaches
 //                        eden_app_will_background() and a real world file lands on disk. AUD.1: audio leaves
 //                        with the app (no voice, channel or device) and the bed comes back; music is silent
-//                        while "other audio" plays. --background-mutate=audio skips the suspend and must FAIL.
+//                        while "other audio" plays. --background-mutate=audio skips the suspend, =reset ignores a
+//                        lost GL context; both must FAIL.
 //   --save-roundtrip     criterion 4: create a world, edit a block, save, quit, reload, and print
 //                        the geometry checksum on both sides plus the saved file's path so the
 //                        bytes can be diffed against a web-written save.
@@ -305,8 +306,9 @@
 //                        flip, the mesh and the light against the engine's own, door and portal halves, fire, water,
 //                        signs, small and mod blocks, undo, refusals, save and reopen; prints the 128^3 write's time. BLD.2: the tools' history (Classes/RegionUndo).
 //                        --region-mutate=norelight (a write that moves lamps re-lights nothing) and =clobber (an
-//                        undo writes over what was changed since) and =prefabaxes (prefab files in the wrong
-//                        order) must FAIL it.
+//                        undo writes over what was changed since), =prefabaxes (prefab files in the wrong
+//                        order), =wholebox (a write ignores the clip's shape) and =keepsigns (an undo leaves a paste's signs)
+//                        must FAIL it.
 //   --horizon-selftest   RD.7b: the horizon's cells (Classes/Horizon). The cell rule on made-up columns and against
 //                        the baked asset, the generators, the toroidal grid, then worlds in --docs: Off holds
 //                        nothing, a save updates exactly its columns, a reopen reads them back, the `.emod` is
@@ -380,6 +382,16 @@
 //                        E10: no burn for a non-flammable, TNT's mine when its fuse runs out, none after a restore),
 //                        a sign as SIGNP, a peer's edits apply through the engine (door pairs, fire) and send
 //                        nothing back; `mp.edits` line. --mp-mutate=echo fails it.
+//                        MPR.1 adds leg 9: a reply that stalls, comes late or has a pushed strip in front erases
+//                        nothing, and signs return with their block; quietend, stripanswer, signslost fail it.
+//                        MPR.4 adds legs 10 (a reply on its way vs a newer edit, /tp, a VEL-only peer, 20,000 signs;
+//                        staleedit fails it) and 11 (the real join against a scripted loopback server: a taken name,
+//                        a late CAPS, a SPAWN during the load, the server lost or Cancel at every stage;
+//                        MPR.8: the EMOD handshake, which blindhello fails).
+//                        MPR.5 adds leg 12, a hostile server through the same join: places and text made to break the
+//                        client, 12,000 seeded lines; rawwire fails it. --mp-legs=join runs legs 11 and 12 only
+//                        (what the sanitize and tsan jobs run). --mp-legs=bench (MPR.6) checks nothing: it prints what peers,
+//                        signs, chat and a dense reply cost (`mp.bench` lines).
 //   --mp-join=HOST[:PORT] MP.3b: join a server (the dev path until MP.6's server list): interactive, or with
 //                        --headless a live gate (join -> playable, the `mp.join` line, window state, exit).
 //                        --mp-name=NAME (default Emod), --mp-password=P, --mp-type=N; --mp-reconcile=0 turns
@@ -452,6 +464,7 @@
 // its own harness::g_<group> namespace) and harness.h (the includes, externs and the declarations they share).
 
 #include "harness.h"
+#include "../eden_app_identity.h"
 #include "../seam/ActiveInput.h"
 #ifndef _WIN32
 #include <signal.h>
@@ -464,11 +477,14 @@
 // main() from -postFinishLaunch and exit()s with what it returns. That is why the harness's
 // argv parsing and exit codes still work under `simctl launch`.
 //
-// INCLUDED ONLY ON iOS, deliberately. On macOS, Linux and Windows SDL_main.h is a no-op-ish
+// Android is the same shape: SDLActivity loads libmain.so and calls its exported SDL_main on a thread of its own,
+// which is therefore the engine's main thread.
+//
+// INCLUDED ONLY ON THE PHONES, deliberately. On macOS, Linux and Windows SDL_main.h is a no-op-ish
 // convenience (SDL_MAIN_AVAILABLE, not NEEDED) — but it still renames main, and the three
 // desktop legs have working entry points that this stage has no business perturbing. One
 // platform's requirement should not become four platforms' indirection.
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
 #include <SDL3/SDL_main.h>
 #endif
 #include <SDL3/SDL_messagebox.h>
@@ -494,10 +510,26 @@ static int parse_arg_string(const char* text);
 // leave the harness sitting at the menu until its timeout instead of failing fast with rc 2.
 static int arg_error_exit(int rc) {
     std::fflush(stdout); std::fflush(stderr);
+#if defined(EDEN_PLATFORM_ANDROID)
+    return rc;   // main() returning ends the app there; SDL's activity must not be exit()ed under
+#else
     std::exit(rc);
+#endif
 }
 
+static int run_main(int argc, char** argv);
 int main(int argc, char** argv) {
+    // Before any SDL subsystem: the name the desktop shows for the process, its audio stream and windows.
+    SDL_SetAppMetadata(EDEN_APP_NAME, EMOD_VERSION_STRING, EDEN_APP_ID);
+    const int rc = run_main(argc, argv);
+#if defined(EDEN_PLATFORM_ANDROID)
+    std::fprintf(stderr, "[eden] exit rc=%d\n", rc);   // Android hands an app's exit code to nobody: tests read this line
+    std::fflush(nullptr);
+#endif
+    return rc;
+}
+
+static int run_main(int argc, char** argv) {
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);   // FX-4: CURLOPT_NOSIGNAL stops libcurl ignoring it; a dropped HTTPS peer must not kill the process
 #endif
@@ -515,7 +547,7 @@ int main(int argc, char** argv) {
     // stderr is dup2'd onto the SAME descriptor rather than opened separately, so the interleaving
     // is preserved: nearly every diagnostic in this port is fprintf(stderr) and the checksums are
     // printf(stdout), and reading them out of order would make a log worse than no log.
-    // ON iOS THE LOG IS ALWAYS WRITTEN, and to a place a player can reach. A tapped app has no
+    // ON A PHONE THE LOG IS ALWAYS WRITTEN, and to a place a player can reach. A tapped app has no
     // terminal, no environment and no way to be attached to — the first device pass came back as
     // four sentences of symptoms with no numbers behind them, and the numbers (which display
     // profile, what point space, what letterbox, what GL) are exactly what decides the diagnosis.
@@ -523,13 +555,11 @@ int main(int argc, char** argv) {
     // native/ios/Info.plist.in), so the file can be handed straight to the Files app and mailed.
     // Overwritten each launch: it is the LAST run, not a history, and a growing log on a phone is
     // its own bug.
-    std::string iosLog;
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
     if (!getenv("EDEN_LOG")) {
         const std::string d = g_opt.docs.empty() ? default_docs() : g_opt.docs;
         mkdirs(d);
-        iosLog = d + "/emod-last-run.log";
-        setenv("EDEN_LOG", iosLog.c_str(), 1);
+        setenv("EDEN_LOG", (d + "/emod-last-run.log").c_str(), 1);
     }
 #endif
     if (const char* logPath = getenv("EDEN_LOG")) {
@@ -800,6 +830,8 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--mp-replay="))     { g_opt.mode = "mp-replay"; g_opt.headless = true; g_opt.mpReplay = a + 12; }
         else if (!std::strcmp(a, "--windowed"))       g_windowed = true;   // FT.11: --mp-replay leg 7's pixel check
         else if (starts_with(a, "--mp-mutate="))     g_opt.mpMutate = a + 12;
+        else if (!std::strcmp(a, "--mp-legs=join"))   g_opt.mpLegs = "join";
+        else if (!std::strcmp(a, "--mp-legs=bench"))  g_opt.mpLegs = "bench";
         else if (starts_with(a, "--render-mutate=")) g_opt.renderMutate = a + 16;
         else if (starts_with(a, "--mp-overlay-mb=")) g_opt.mpOverlayMb = atoi(a + 16);
         else if (starts_with(a, "--mp-join="))       g_opt.mpJoin = a + 10;
@@ -974,7 +1006,11 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--power-log="))      power_log_set(atof(a + 12));
         else if (starts_with(a, "--power-exp="))      power_parse_exp(a + 12);
         else if (!std::strcmp(a, "--power-phases"))   power_phases_set(true);
+        else if (!std::strcmp(a, "--stream=map"))     eden_native_gl_set_stream(0, 0);
+        else if (!std::strcmp(a, "--stream=sub"))     eden_native_gl_set_stream(1, 0);
+        else if (starts_with(a, "--stream-ring="))    eden_native_gl_set_stream(-1, atoi(a + 14));
         else if (!std::strcmp(a, "--diag-clear"))     eden_native_gl_set_diag_clear(1);
+        else if (!std::strcmp(a, "--lose-context"))   g_opt.loseContext = true;
         else if (!std::strcmp(a, "--scale-probe"))    g_opt.mode = "scale-probe";
         else if (!std::strcmp(a, "--preset-probe"))   g_opt.mode = "preset-probe";
         else if (!std::strcmp(a, "--mem-trace"))      g_eden_mem_trace = 1;
@@ -1048,8 +1084,8 @@ static int eden_main_after_args(int argc, char** argv) {
     // touch layout, its UI scale and its on-screen joystick — this is an iPad's exact
     // configuration on a developer's desk.
     if (g_opt.mode && !std::strcmp(g_opt.mode, "touch-selftest")) {
-#if defined(EDEN_PLATFORM_IOS)
-        // ALWAYS windowed on iOS. There the window is the device's screen and the point space is
+#if defined(EDEN_PLATFORM_MOBILE)
+        // ALWAYS windowed on a phone. There the window is the device's screen and the point space is
         // derived from it, so the whole window->point mapping is live — which is exactly what
         // broke, and testing the degenerate headless mapping there would prove nothing.
         g_opt.headless = false;
@@ -1082,7 +1118,7 @@ static int eden_main_after_args(int argc, char** argv) {
     {
         std::vector<std::string> errs;
         if (!ContentPack::loadStock(eden_platform_bundle_root(), &errs)) {
-            std::string msg = "Emod cannot start: its block data (packs/eden/pack.json) is missing or damaged.\n\n";
+            std::string msg = "Eden CE cannot start: its block data (packs/eden/pack.json) is missing or damaged.\n\n";
             std::fprintf(stderr, "[eden] FATAL: the stock content pack did not load: %s\n", ContentPack::stockPath().c_str());
             for (size_t i = 0; i < errs.size(); ++i) {
                 if (i < 40) std::fprintf(stderr, "[pack] %s\n", errs[i].c_str());
@@ -1232,7 +1268,7 @@ static int eden_main_after_args(int argc, char** argv) {
     // desktop window is not a phone, so without this flag an iPad's configuration cannot be
     // reproduced anywhere a developer can see it — which is most of why the missing viewport call
     // survived three stages.
-#if defined(EDEN_PLATFORM_IOS)
+#if defined(EDEN_PLATFORM_MOBILE)
     eden_set_detected_touch(1);
 #else
     eden_set_detected_touch(g_opt.touchProfile ? 1 : 0);

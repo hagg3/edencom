@@ -6,7 +6,8 @@
 #   gates.sh --list <job>   print what <job> would run, in order (diff it in a PR)
 #   gates.sh --jobs         the job names
 #
-# Jobs: linux windows macos sanitize tsan.   Environment:
+# Jobs: linux windows macos sanitize tsan android.   `android` drives the debug APK installed on a running emulator
+# (android-emulator.sh installs it and copies the fixtures in first); its rows are their own section.   Environment:
 #   B           the binary (default ./build/eden_native[.exe])
 #   PY          python (default python3; windows: python)
 #   GATE_JOBS   how many `pgate`/`pmutant` rows run at once (default 1 = serial; CI sets 3)
@@ -38,18 +39,22 @@ SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 
 JOB=""; LIST=0; QUEUED=""
 case "${1:-}" in
-  --jobs)   echo "linux windows macos sanitize tsan"; exit 0 ;;
+  --jobs)   echo "linux windows macos sanitize tsan android"; exit 0 ;;
   --list)   LIST=1; JOB="${2:-}" ;;
   --run-queued) QUEUED="$2"; JOB="${3:-}" ;;
   -*)       echo "usage: gates.sh [--list] <job> | --jobs" >&2; exit 2 ;;
   *)        JOB="${1:-}" ;;
 esac
 case "$JOB" in
-  linux|windows|macos|sanitize|tsan) ;;
+  linux|windows|macos|sanitize|tsan|android) ;;
   *) echo "gates.sh: job must be one of: $(bash "$SELF" --jobs)" >&2; exit 2 ;;
 esac
 case "$JOB" in windows) : "${PY:=python}" ;; *) : "${PY:=python3}" ;; esac
-case "$JOB" in windows) : "${B:=./build/eden_native.exe}" ;; *) : "${B:=./build/eden_native}" ;; esac
+case "$JOB" in
+  windows) : "${B:=./build/eden_native.exe}" ;;
+  android) : "${B:=$HERE/android-run.sh}" ;;
+  *)       : "${B:=./build/eden_native}" ;;
+esac
 : "${GATE_JOBS:=1}"
 : "${GATE_RETRY:=1}"
 export B PY JOB GATE_JOBS
@@ -135,6 +140,51 @@ move_dump() {
 # --save-fail-selftest must also print the player-invisible half.
 save_fail_line() {
   grep -q '^emod: save failed: ' gate-save-fail-selftest.log || { echo "::error::--save-fail-selftest printed no 'emod: save failed:' line"; return 1; }
+}
+
+# Android: the app's own Documents, where android-emulator.sh puts the fixtures and the world Linux wrote.
+: "${ADOCS:=/data/user/0/io.github.hagg3.emod.debug/files/Documents}"
+# The app loads that world and must report the geometry Linux itself gets from it (ANDROID_WORLD_GEOM: a file).
+# The checksum alone can't tell: a new world has it too, and --stage1 makes one when it finds none. So this runs
+# before any other world exists, and afterwards the loose file must have moved into the only world folder.
+: "${APP_LS:=adb shell run-as io.github.hagg3.emod.debug ls}"
+android_crossload() {
+  local want got rc=0
+  "$B" --headless --stage1 --world=ci > gate-docs/android-crossload.out 2>&1 || rc=$?
+  cat gate-docs/android-crossload.out
+  [ "$rc" = 0 ] || return "$rc"
+  want=$(cat "${ANDROID_WORLD_GEOM:?}")
+  got=$(sed -n 's/.*"geom":"\([0-9a-f]*\)".*/\1/p' gate-docs/android-crossload.out | head -1)
+  echo "linux wrote it as $want; android read it as $got"
+  [ -n "$got" ] && [ "$want" = "$got" ] || { echo "crossload FAIL: android read Linux's world as '$got', linux reads it as '$want'"; return 1; }
+  local loose worlds
+  loose=$($APP_LS "$ADOCS" < /dev/null | grep -c 'world-linux')
+  worlds=$($APP_LS "$ADOCS/Worlds" < /dev/null | grep -c .)
+  [ "$loose" = 0 ] && [ "$worlds" = 1 ] || { echo "crossload FAIL: Linux's world was not the one loaded ($worlds world folder(s), $loose loose file(s))"; return 1; }
+}
+# Rows whose verdict is a line in an earlier row's log as well as its exit code.
+android_p1() {
+  local n
+  n=$(grep -c 'eden-p1. tick' gate-android-p1.log)
+  [ "$n" -ge 3 ] || { echo "::error::$n engine ticks, not 3"; return 1; }
+}
+android_es3() {   # the emulator must really give ES 3.0, or the smoke row proves nothing about the shaders
+  grep -E 'eden-smoke. (GL_VERSION|GL_RENDERER|world frame|centre)' gate-android-smoke.log
+  grep -q 'eden-smoke. GL_VERSION  OpenGL ES 3' gate-android-smoke.log || { echo "::error::not an OpenGL ES 3 context"; return 1; }
+}
+# A known fault: the row stays green only if the run failed for that and nothing else. Every use names what retires it.
+android_known() {   # android_known <regex of the known FAIL line> <cmd…>
+  local known="$1" out=gate-docs/android-known.out rc=0
+  shift
+  "$@" > "$out" 2>&1 || rc=$?
+  cat "$out"
+  [ "$rc" = 1 ] || return "$rc"
+  grep -E ' FAIL( |$)' "$out" | grep -Eq "$known" || return 1
+  ! grep -E ' FAIL( |$)' "$out" | grep -Evq "$known" || return 1
+  echo "::warning::known fault, not counted: $known" >&2
+}
+android_packs_ran() {   # the mode skips itself, and exits 0, when its fixture is missing
+  grep -q 'eden-packs. ALL PASS' gate-android-packs.log || { echo "::error::--packs-selftest did not run"; return 1; }
 }
 
 if [ -n "$QUEUED" ]; then   # a queued row, run by xargs below: output to <file>.out, status to <file>.rc
@@ -288,6 +338,10 @@ pmutant "region-norelight" all "light and mesh are a fresh sweep's" $B --region-
 pmutant "region-clobber" all "an undo keeps the four cells changed by hand since" $B --region-selftest --region-mutate=clobber --docs=@DOCS@
 # Prefabs whose blocks run in another order than VuencEdit's must FAIL its fixtures (a round trip would not notice).
 pmutant "region-prefabaxes" all "every block, small block and column of a prefab is where VuencEdit puts it" $B --region-selftest --region-mutate=prefabaxes --docs=@DOCS@
+# A write that ignores the shape of what it writes must FAIL: Cut would empty the box round an L.
+pmutant "region-wholebox" all "Cut of an L leaves the notch as it was" $B --region-selftest --region-mutate=wholebox --docs=@DOCS@
+# An undo that leaves the signs and command blocks a paste brought must FAIL.
+pmutant "region-keepsigns" all "byte for byte what they were" $B --region-selftest --region-mutate=keepsigns --docs=@DOCS@
 pgate "fly selftest"      every     $B --fly-selftest --docs=@DOCS@
 pgate "recolor selftest"  all     $B --recolor-selftest --docs=@DOCS@
 pgate "display selftest"  all     $B --display-selftest --docs=@DOCS@
@@ -339,6 +393,7 @@ pmutant "lua-storenotdirty" all 'save, reopen: every stored value is back exactl
 pmutant "lua-dialognoqueue" all 'two packs asking in one frame' $B --lua-selftest --lua-mutate=dialognoqueue --docs=@DOCS@
 pmutant "lua-dialognoclamp" all 'a 6000-byte dialog body' $B --lua-selftest --lua-mutate=dialognoclamp --docs=@DOCS@
 pmutant "lua-nogen"       all  'a stale handle to a reused slot'                  $B --lua-selftest --lua-mutate=nogen --docs=@DOCS@
+pmutant "lua-clipmem"     all  'clips count against the pack.s memory'          $B --lua-selftest --lua-mutate=clipmem --docs=@DOCS@
 pmutant "lua-nonfinite"  all  'h:setvel raises for a NaN'                        $B --lua-selftest --lua-mutate=nonfinite --docs=@DOCS@
 pmutant "lua-toastflood" all 'a second toast within 1 s returns false' $B --lua-selftest --lua-mutate=toastflood --docs=@DOCS@
 pmutant "lua-leaveaftersave" all 'a `leave` handler.s block and eden.store key are in the exit save' $B --lua-selftest --lua-mutate=leaveaftersave --docs=@DOCS@
@@ -354,6 +409,12 @@ pmutant "evict-noceiling" all  'ceiling layer: blocks at y = H-1'               
 pmutant "mp-noevictcommit" all 'leg 2: walking out and back'                      $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=noevictcommit --docs=@DOCS@
 pmutant "mp-nolandhook"   all  'leg 1: the window equals'                         $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nolandhook --docs=@DOCS@
 pmutant "mp-noreconcile"  all  'leg 3: a refused edit'                            $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=noreconcile --docs=@DOCS@
+pmutant "mp-quietend"     all  'leg 9b: a reply that stalls half way erases'        $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=quietend --docs=@DOCS@
+pmutant "mp-stripanswer"  all  'leg 9c: a pushed strip is not the answer'           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=stripanswer --docs=@DOCS@
+pmutant "mp-signslost"    all  'leg 9e: a sign comes back with the block'           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=signslost --docs=@DOCS@
+pmutant "mp-staleedit"    all  'leg 10a: a reply on its way'                       $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=staleedit --docs=@DOCS@
+pmutant "mp-rawwire"      all  'leg 12b: hostile chat stays readable'              $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=rawwire --docs=@DOCS@
+pmutant "mp-blindhello"   all  'leg 11f: only a server that says'                 $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=blindhello --docs=@DOCS@
 pmutant "mp-echo"         all  'leg 6: applying a peer'                           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=echo --docs=@DOCS@
 pmutant "mp-allow80"      all  'leg 6h: a peer.s or server.s type 80'             $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=allow80 --docs=@DOCS@
 pmutant "mp-nopair"       all  'leg 6h: a server mine of a portal bottom'          $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nopair --docs=@DOCS@
@@ -400,8 +461,8 @@ mutant "save-fail-reopen" linux,macos 'Warp Home with the file unreadable plays 
 # ROADMAP 5.9: Get Worlds end to end over OFFLINE fixtures it writes itself.
 gate "browser selftest"   all     $B --browser-selftest --docs=@DOCS@
 gate "folders crash loop" all bash ../port/tools/folders-crash-gate.sh $B @DOCS@
-gate "net selftest"       all     $B --net-selftest
-gate "mp selftest"        all     $B --mp-selftest
+gate "net selftest"       every   $B --net-selftest
+gate "mp selftest"        every   $B --mp-selftest
 gate "bundled map"        all,sanitize $B --bundled-map-selftest --bundled-emod=../Eden.emod
 gate "evict selftest"     all,sanitize $B --evict-selftest --docs=@DOCS@
 gate "ring light selftest" all    $B --ring-light-selftest --docs=@DOCS@
@@ -425,11 +486,14 @@ mutant "console-flipburst" all 'QA\.9 a night flip streams in'                  
 mutant "console-unbound"  all  'QA\.19 every settings value row is bound'         $B --console-selftest --console-mutate=unbound --docs=@DOCS@
 mutant "audio-shared-layer" all  'lava plays on its own channel and the bed keeps playing' $B --audio-selftest --audio-mutate=shared-layer
 mutant "background-audio" all  'WILL_ENTER_BACKGROUND ends all audio' $B --background-selftest --world=bg --docs=@DOCS@ --background-mutate=audio
+mutant "background-reset" all  'a lost GL context: the app does not draw again' $B --background-selftest --world=bg --docs=@DOCS@ --background-mutate=reset
 mutant "console-exprguard" all 'expr: precedence, unary'                         $B --console-selftest --console-mutate=exprguard --docs=@DOCS@
 mutant "console-slice"    all  'budget: a script that never waits'                 $B --console-selftest --console-mutate=slice --docs=@DOCS@
 mutant "console-noflag"   all  'QA\.20 every edit verb is refused'                 $B --console-selftest --console-mutate=noflag --docs=@DOCS@
 # C.5 gate 6: --live-cmds drives legacy verbs and `/` console lines; output pinned.
 gate "live-cmds gate"     all     ../port/tools/live-cmds-gate.sh $B @DOCS@
+# MPR.5: a session load, then a hostile server, through real sockets and both threads.
+gate "sanitize mp join"   sanitize $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --docs=@DOCS@
 # QA.2: worlds whose header spawn/home/yaw or a creature hold NaN/1e30/inf must load (the sanitize job
 # creates ./hostile-venv first: emod.py needs zstandard).
 gate "hostile worlds"     sanitize sh ../port/tools/hostile-world-gate.sh "$PWD/$B" @DOCS@ "$PWD/hostile-venv/bin/python3"
@@ -453,6 +517,37 @@ gate "tsan browser selftest" tsan $B --browser-selftest --docs=@DOCS@
 gate "tsan mods selftest" tsan    $B --mods-selftest --docs=@DOCS@
 gate "tsan net selftest"  tsan    $B --net-selftest
 gate "tsan mp selftest"   tsan    $B --mp-selftest
+# The real join, load and leave with both threads, then a hostile server (MPR.5). The whole --mp-replay takes 11 min here.
+gate "tsan mp join"       tsan    $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --docs=@DOCS@
+
+# ---- Android, on the emulator: what the iOS simulator leg of native.yml runs, plus the cross-load -----
+# Serial (one app at a time). No --docs: the app's log stays in its own Documents, and each world has its own name.
+gate "android crossload"      android android_crossload
+gate "android p1"             android $B --p1-gate
+gate "android p1 ticks"       android android_p1
+gate "android stage1 64z"     android $B --headless --stage1 --shadows=off --world=and64
+gate "android stage1 256z"    android env ANDROID_LIMIT=900 $B --headless --stage1 --shadows=off --height=256 --world=and256
+gate "android stage1 sums"    android $PY ../.github/scripts/check-stage1.py gate-android-stage1-64z.log gate-android-stage1-256z.log
+gate "android stage1 shadows" android $B --headless --stage1 --shadows=classic --world=and64s
+gate "android shadows sum"    android $PY ../.github/scripts/check-stage1.py --shadows gate-android-stage1-shadows.log
+gate "android content dump"   android $B --content-dump
+gate "android content check"  android $PY ../.github/scripts/check-content-dump.py gate-android-content-dump.log
+gate "android json"           android $B --json-selftest
+gate "android pack"           android $B --pack-selftest=$ADOCS/content-packs
+gate "android packs"          android $B --packs-selftest
+gate "android packs ran"      android android_packs_ran
+gate "android lua"            android $B --lua-selftest
+gate "android classic"        android $B --classic-selftest --classic-fixture=$ADOCS/classic-fixture.bin.gz
+gate "android console"        android $B --console-selftest --console-corpus=$ADOCS/cmds-corpus.txt --console-reference=$ADOCS/console-reference.md
+# Known until MPR.16: on a small touch screen a flood of chat fills more than the feed's corner.
+gate "android mp replay"      android android_known 'leg 12b: hostile chat' $B --mp-replay=$ADOCS/mp-replay-1.lines
+gate "android smoke"          android $B --smoke --frames=90 --world=andsmoke
+gate "android es3"            android android_es3
+# Known until AND.6 hides the system bars, whose insets shrink the safe area. One pattern per CI image (API 30, 36),
+# pinned to the rect and the count, so a new box outside it still fails.
+gate "android touch"          android android_known 'safe rect 0,0 636x295 in 676x320; 1 outside: paintframe|safe rect 25,26 626x274 in 676x320; 8 outside: block' env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
+gate "android background"     android $B --background-selftest --world=andbg
+gate "android base"           android $B --base-selftest --docs=$ADOCS/base
 
 flush
 if [ "$LIST" = 1 ]; then exit 0; fi

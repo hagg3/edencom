@@ -41,6 +41,8 @@ const int kMoreBar[] = {CUT, PASTE, REPLACE, REPAINT, PREFABS, MORE, DONE};
 const int kPasteBar[] = {TURN, FLIP, AIR, AGAIN, UNLOCK, DONE};
 const int kStackBar[] = {GAP_LESS, GAP_MORE, AIR, UNLOCK, DONE};
 const int kReplaceBar[] = {THIS, WITH, DONE};
+const int kFillBar[] = {STYLE, EMPTY, DONE};
+const int kOutlineBar[] = {DONE};
 
 bool g_on = false;
 int  g_back = MODE_BUILD;             // the tool to go back to
@@ -57,8 +59,20 @@ void click() { Resources::getResources->playSound(S_MENU_BUTTON_PRESS); }
 
 std::string blocks(int n) { return n == 1 ? "1 block" : strf("%d blocks", n); }
 
+std::string cantTake(const Region::Result& r) {
+    const std::string left = recordsText(r.leftSigns, r.leftCmds);
+    return left.empty() ? left : ". This world can't take " + left;
+}
+
 template <int N> Bar barOf(const int (&a)[N]) { return Bar{a, N}; }
 }  // namespace
+
+std::string recordsText(int signs, int cmds) {
+    std::string s;
+    if (signs) s = strf("%d sign%s", signs, signs == 1 ? "" : "s");
+    if (cmds) s += strf("%s%d command%s", signs ? " and " : "", cmds, cmds == 1 ? "" : "s");
+    return s;
+}
 
 const State& state() { return g; }
 Hud* hud() { return World::getWorld ? World::getWorld->hud : NULL; }
@@ -66,13 +80,16 @@ Bar bar() {
     if (g.step == PASTING) return barOf(kPasteBar);
     if (g.step == STACKING) return barOf(kStackBar);
     if (g.step == REPLACING) return barOf(kReplaceBar);
+    if (g.step == FILLING) return barOf(kFillBar);
+    if (g.step == OUTLINING) return barOf(kOutlineBar);
     if (g_roomy) return barOf(kSelectBar);
     return g.more ? barOf(kMoreBar) : barOf(kNarrowBar);
 }
 bool shown(int a) {   // is it a button of this step?
-    if (a == UNDO || a == REDO) return true;
-    if (a == OUT || a == IN) return g.step != REPLACING;
-    if (a == MOVE || a == HERE) return g.step == BOX;
+    if (a == UNDO || a == REDO || a == BLOCK) return true;
+    if (a == OUT || a == IN) return g.step != REPLACING && g.step != FILLING && g.step != OUTLINING;
+    if (a == MOVE || a == POLYGON) return g.step == BOX;
+    if (a == HERE) return g.step == BOX || g.step == OUTLINING;
     if (a == PLACE) return g.step != BOX;
     const Bar b = bar();
     return std::find(b.tool, b.tool + b.n, a) != b.tool + b.n;
@@ -82,8 +99,13 @@ bool isRampBase(int t) { return t >= TYPE_STONE_RAMP1 && t < TYPE_STONE_SIDE1 &&
 
 namespace {
 
-int focusStops() { return bar().n + 2; }   // then Undo, Redo
-int focusStop(int i) { const Bar b = bar(); return i < b.n ? b.tool[i] : i == b.n ? UNDO : REDO; }
+// The toolbar, then Undo, Redo, the block, and Polygon or its Close.
+int focusStops() { return bar().n + (g.step == BOX || g.step == OUTLINING ? 4 : 3); }
+int focusStop(int i) {
+    const Bar b = bar();
+    const int rest[] = {UNDO, REDO, BLOCK, g.step == OUTLINING ? PLACE : POLYGON};
+    return i < b.n ? b.tool[i] : rest[i - b.n];
+}
 
 Region::Box& current() { return g.step == PASTING ? g.paste : g.box; }
 int* start(int axis) { Region::Box& b = current(); return axis == 0 ? &b.x : axis == 1 ? &b.y : &b.z; }
@@ -114,7 +136,8 @@ int lookedAt() {
     }
     float t;
     int face = 0;
-    if (inside) {
+    const bool shaped = !g.columns.empty();   // then its top or bottom
+    if (inside && !shaped) {
         float best = 1e30f;
         for (int a = 0; a < 3; a++) {
             if (fabsf(v.dir[a]) < 1e-6f) continue;
@@ -124,8 +147,8 @@ int lookedAt() {
         }
         return face;
     }
-    if (sp_rayBox(v.eye, v.dir, lo, hi, &t, &face)) return face;
-    const int a = v.axis;
+    if (!shaped && sp_rayBox(v.eye, v.dir, lo, hi, &t, &face)) return face;
+    const int a = shaped ? 1 : v.axis;
     return 2 * a + (v.dir[a] > 0 ? v.eye[a] >= lo[a] : v.eye[a] > hi[a]);
 }
 
@@ -134,6 +157,7 @@ void nudge(int by) {   // 1 = out, -1 = in
     const int a = g.side / 2;
     const bool high = g.side & 1;
     int lo = *start(a), n = *length(a);
+    if (!moving() && a != 1 && !g.columns.empty()) return;
     if (moving()) lo += high ? by : -by;
     else {
         n += by;
@@ -147,9 +171,8 @@ void nudge(int by) {   // 1 = out, -1 = in
 void corner(int x, int z, int y) {
     click();
     if (g.corners != 1) {
-        g.box = {x, z, y, 1, 1, 1};
+        select({x, z, y, 1, 1, 1}, {});
         g.corners = 1;
-        g.whole = false;
         return;
     }
     const int to[3] = {x, y, z};
@@ -163,58 +186,57 @@ void corner(int x, int z, int y) {
     if (!Region::fits(g.box, &why)) say(why);
 }
 
-// Every cell of the box made one block; 0 = air.
-bool setAll(int type, int paint, Region::Result* r) {
+// The box made air.
+bool empty(Region::Result* r) {
     std::string why;
-    Region::Clip k;
+    Region::Clip air;
     if (!Region::fits(g.box, &why)) { say(why); return false; }   // before the clip: it may be far too big to make
-    k.size(g.box.nx, g.box.nz, g.box.ny);
-    if (type) {
-        std::fill(k.types.begin(), k.types.end(), (uint8_t)type);
-        std::fill(k.paints.begin(), k.paints.end(), (uint8_t)paint);
-    }
-    // EXACT: the ids are this world's own, a mod block's included. fits() above was the cap.
-    if (!RegionUndo::edit(g.box.x, g.box.z, g.box.y, k, Region::EXACT, NULL, r, &why)) { say(why); return false; }
+    air.size(g.box.nx, g.box.nz, g.box.ny);
+    air.columns = g.columns;
+    if (!RegionUndo::edit(g.box.x, g.box.z, g.box.y, air, Region::EXACT, NULL, r, &why)) { say(why); return false; }
     return true;
 }
 
 void clear() {
     Region::Result r;
-    if (setAll(TYPE_NONE, 0, &r)) say(r.cells ? "Cleared " + blocks(r.cells) : "Nothing to clear there");
+    if (empty(&r)) say(r.cells ? "Cleared " + blocks(r.cells) : "Nothing to clear there");
 }
 
-int colourInHand() { return g_back == MODE_PAINT ? hud()->paintColor : hud()->block_paintcolor; }
+// Why the tools can't write this block, or NULL. TYPE_CLOUD with a creature in hand is the creature.
+const char* unfillable(int t) {
+    if (hud_picker_is_mod(t)) return NULL;
+    if (hud_picker_is_tool(t)) return "Signs and command blocks are placed one at a time";
+    if (t <= 0 || (t == TYPE_CLOUD && hud()->holding_creature)) return "Hold a block first";
+    if ((t >= TYPE_DOOR1 && t <= TYPE_DOOR_TOP) || (t >= TYPE_PORTAL1 && t <= TYPE_PORTAL_TOP)) return "Doors and portals are placed one at a time";
+    if (t == TYPE_GOLDEN_CUBE) return "Golden cubes are placed one at a time";
+    return NULL;
+}
 
-// The block in hand, for Fill and Replace. A ramp comes as the first of its four. False: said why, or a dialog is asking.
+// A mod block not in this world yet gets its id now. False: a dialog is asking, or said why not.
+bool resolve(Block* b) {
+    if (!hud_picker_is_mod(b->type)) return true;
+    const int id = hud()->modBlockId(Hud::modCellName(b->type));
+    if (id < 0) return false;
+    b->type = id;
+    return true;
+}
+
+// The tools' block, to write. A ramp comes as the first of its four. False: said why, or a dialog is asking.
 bool handBlock(Block* out) {
-    Hud* h = hud();
-    if (hud_picker_is_mod(h->blocktype) && !h->resolveModBlock()) return false;
-    const int t = h->blocktype;
-    const char* why = NULL;
-    if (hud_picker_is_tool(t) || t <= 0 || (t == TYPE_CLOUD && h->holding_creature)) why = "Hold a block first";
-    else if ((t >= TYPE_DOOR1 && t <= TYPE_DOOR_TOP) || (t >= TYPE_PORTAL1 && t <= TYPE_PORTAL_TOP))
-        why = "Doors and portals are placed one at a time";
-    else if (t == TYPE_GOLDEN_CUBE) why = "Golden cubes are placed one at a time";
-    if (why) { say(why); return false; }
-    *out = {t, colourInHand()};
+    if (const char* why = unfillable(g.hand.type)) { say(why); return false; }
+    if (!resolve(&g.hand)) return false;
+    *out = g.hand;
     return true;
 }
 int facing(int type) { return isRampBase(type) ? type + yawQuadrant() : type; }   // as one built now would
 
-void fill() {
-    Block b;
-    Region::Result r;
-    if (!handBlock(&b) || !setAll(facing(b.type), b.paint, &r)) return;
-    say(r.cells ? "Filled " + blocks(r.cells) : "It is all that already");
-}
-
-// Repaint and Replace: the box read as it is, changed, and the cells that differ written back.
+// Fill, Repaint and Replace: the box read as it is, changed, and the cells that differ written back.
 template <class Change> void rewrite(const char* did, const char* none, Change change) {
     std::string why;
     Region::Clip k;
     std::vector<uint8_t> mask;
     Region::Result r;
-    if (!Region::fits(g.box, &why) || !Region::read(g.box, &k, Region::EXACT, &why)) { say(why); return; }
+    if (!Region::fits(g.box, &why) || !readBox(&k, Region::EXACT, &why)) { say(why); return; }
     change(k, &mask);
     if (std::find(mask.begin(), mask.end(), 1) == mask.end()) { say(none); return; }
     if (!RegionUndo::edit(g.box.x, g.box.z, g.box.y, k, Region::EXACT, mask.data(), &r, &why)) { say(why); return; }
@@ -222,7 +244,7 @@ template <class Change> void rewrite(const char* did, const char* none, Change c
 }
 
 void repaint() {
-    const int c = colourInHand();
+    const int c = g.hand.paint;
     rewrite(c ? "Repainted" : "Took the paint off", "Nothing to repaint there",
             [c](Region::Clip& k, std::vector<uint8_t>* mask) { Region::repaint(k, c, mask); });
 }
@@ -285,9 +307,66 @@ void endStep() {
     startStep(BOX);
     g_source = Region::Clip();
     BuildGhost::drop();
+    std::vector<Point>().swap(g.points);
+    std::vector<Point>().swap(g.undone);
 }
 
-// ---- Stack and Replace ----------------------------------------------------------------------------------------------
+// ---- Polygon --------------------------------------------------------------------------------------------------------
+
+void startOutline() {
+    startStep(OUTLINING);
+    g_focus = focusStops() - 1;   // Close, not Cancel
+}
+// The outline becomes the box's shape, from its lowest point to its highest.
+void closeOutline() {
+    if (g.points.size() < 3) { say("Set at least 3 points first"); return; }
+    std::vector<Region::Column> at;
+    Region::Box b;
+    int top = b.y = g.points[0].y;
+    for (const Point& p : g.points) {
+        at.push_back({p.x, p.z});
+        b.y = std::min(b.y, p.y);
+        top = std::max(top, p.y);
+    }
+    b.ny = top - b.y + 1;
+    std::vector<uint8_t> columns;
+    if (!Region::footprint(at, &b, &columns)) { say("That is too big. Undo a point, or start a smaller one"); return; }
+    for (Region::Column& c : at) { c.x -= b.x; c.z -= b.z; }
+    select(b, std::move(columns));
+    if (!g.columns.empty()) g.outline = std::move(at);
+    endStep();
+    click();
+    std::string why;
+    if (!Region::fits(g.box, &why)) say(why);
+}
+// A point on that cell. The first one's column again closes it.
+void addPoint(int x, int z, int y) {
+    const auto on = [&](const Point& p) { return p.x == x && p.z == z; };
+    if (g.points.size() > 1 && on(g.points[0])) { closeOutline(); return; }
+    if (!g.points.empty() && on(g.points.back())) { say("There is a point there already"); return; }
+    if ((int)g.points.size() == MAX_POINTS) { say(strf("%d points at most. Close it, or Undo one", MAX_POINTS)); return; }
+    g.points.push_back({x, z, y});
+    g.undone.clear();
+    click();
+}
+void stepPoint(std::vector<Point>& from, std::vector<Point>& to) {
+    if (from.empty()) return;
+    to.push_back(from.back());
+    from.pop_back();
+    click();
+}
+// Would its box be small enough?
+bool outlineFits() {
+    if (g.points.empty()) return true;
+    Point lo = g.points[0], hi = lo;
+    for (const Point& p : g.points) {
+        lo = {std::min(lo.x, p.x), std::min(lo.z, p.z), std::min(lo.y, p.y)};
+        hi = {std::max(hi.x, p.x), std::max(hi.z, p.z), std::max(hi.y, p.y)};
+    }
+    return (long long)(hi.x - lo.x + 1) * (hi.z - lo.z + 1) * (hi.y - lo.y + 1) <= Region::maxCells();
+}
+
+// ---- Stack, Replace and Fill ----------------------------------------------------------------------------------------------
 
 // All the copies and gaps, beside the box on the side the stack goes.
 Region::Box stackSpan() {
@@ -306,7 +385,7 @@ void aimStack() {
 }
 bool readSource() {
     std::string why;
-    if (!Region::read(g.box, &g_source, 0, &why)) { say(why); return false; }
+    if (!readBox(&g_source, 0, &why)) { say(why); return false; }
     if (std::count(g_source.types.begin(), g_source.types.end(), TYPE_NONE) == (long)g_source.cells()) { say("Nothing to stack there"); return false; }
     return true;
 }
@@ -325,40 +404,79 @@ void stack() {
     if (!Region::fits(to, &why) || !readSource()) { if (!why.empty()) say(why); return; }
     Region::repeat(g_source, g.axis, g.copies, g.gap, &k, &mask);
     if (!RegionUndo::edit(to.x, to.z, to.y, k, g.air ? 0 : Region::SKIP_AIR, mask.data(), &r, &why)) { say(why); return; }
-    std::string did = r.cells ? "Stacked " + std::string(g.copies == 1 ? "1 copy" : strf("%d copies", g.copies)) : "It is all there already";
-    if (k.signs || k.cmds) did += ", without signs and commands";
-    say(did);
+    std::string did = r.any() ? "Stacked " + std::string(g.copies == 1 ? "1 copy" : strf("%d copies", g.copies)) : "It is all there already";
+    say(did + cantTake(r));
     endStep();
 }
 
-// The block of a cell, for This and With. False: said why.
-bool pickBlock(int x, int z, int y) {
+// A pick's block or colour: in Replace it goes to the lit button, else it is the tools'. False: said why.
+bool take(bool colour, Block b) {
+    const bool replacing = g.step == REPLACING;
+    Block to = !replacing ? g.hand : g.pick == THIS ? g.from : g.to;
+    if (colour) to.paint = b.paint;
+    else to = b;
+    if (replacing && g.pick == THIS) {   // This is what is there: a door too, and a mod block by the id it has here
+        if (hud_picker_is_tool(to.type) && !hud_picker_is_mod(to.type)) { say(unfillable(to.type)); return false; }
+        if (hud_picker_is_mod(to.type)) {
+            const int id = BlockRegistry::idOf(Hud::modCellName(to.type));
+            if (id < 0) { say("None of that block in the box"); return false; }
+            to.type = id;
+        }
+        g.from = to;
+        return true;
+    }
+    // A colour alone leaves whatever block there was: that was answered when it was taken.
+    if (!colour) if (const char* why = unfillable(to.type)) { say(why); return false; }
+    g.hand = to;
+    if (replacing) g.to = to;
+    return true;
+}
+
+// The block of a cell. False: said why.
+bool cellBlock(int x, int z, int y, Block* out) {
     Terrain* t = World::getWorld->terrain;
     const int type = t->getLand(x, z, y);
     if (type == TYPE_CUSTOM) { say("Tap a whole block, not small ones"); return false; }
-    if (g.pick == WITH && ((type >= TYPE_DOOR1 && type <= TYPE_DOOR_TOP) || (type >= TYPE_PORTAL1 && type <= TYPE_PORTAL_TOP))) {
-        say("Doors and portals are placed one at a time");
-        return false;
-    }
-    (g.pick == THIS ? g.from : g.to) = {type, t->getColor(x, z, y)};
+    *out = {type, t->getColor(x, z, y)};
     return true;
+}
+// For This, With and Fill's block.
+bool pickBlock(int x, int z, int y) {
+    Block b;
+    return cellBlock(x, z, y, &b) && take(false, b);
 }
 void startReplace() {
     startStep(REPLACING);
     g.from = g.to = Block();
-    handBlock(&g.to);
+    if (!unfillable(g.hand.type)) g.to = g.hand;
+    else say(unfillable(g.hand.type));
     g.pick = THIS;
     int cell[3], face;
     if (lookedAtBlock(view(), cell, &face) && World::getWorld->terrain->getLand(cell[0], cell[2], cell[1]) != TYPE_CUSTOM)
         pickBlock(cell[0], cell[2], cell[1]);
 }
+void startFill() {
+    startStep(FILLING);
+    if (const char* why = unfillable(g.hand.type)) say(why);
+}
 void replace() {
     if (!g.from.type || !g.to.type) { say(!g.from.type ? "Tap the block to replace" : "Choose With, then tap a block"); return; }
+    if (!resolve(&g.to)) return;
     const Block from = g.from, to = g.to;
     const int with = facing(to.type);
     rewrite("Replaced", "None of that block in the box", [&](Region::Clip& k, std::vector<uint8_t>* mask) {
         Region::replace(k, from.type, from.paint, with, to.paint, mask);
     });
+    endStep();
+}
+
+void fill() {
+    Block b;
+    if (!handBlock(&b)) return;
+    const int with = facing(b.type);
+    const bool empty = g.onlyEmpty && g.style != Region::GROUND;
+    rewrite("Filled", empty ? "No empty space to fill there" : g.style == Region::GROUND ? "No ground there" : "It is all that already",
+            [&](Region::Clip& k, std::vector<uint8_t>* mask) { Region::fill(k, g.style, empty, with, b.paint, mask); });
     endStep();
 }
 
@@ -375,31 +493,26 @@ void rotateOrFlip(bool turn) {
 void copy(bool cut) {
     std::string why;
     Region::Clip k;
-    if (!Region::read(g.box, &k, 0, &why)) { say(why); return; }
+    if (!readBox(&k, 0, &why)) { say(why); return; }
     const int n = (int)(k.cells() - std::count(k.types.begin(), k.types.end(), TYPE_NONE));
     if (!n) { say(cut ? "Nothing to cut there" : "Nothing to copy there"); return; }
-    if (cut) {
-        Region::Clip air;
-        air.size(k.nx, k.nz, k.ny);
-        if (!RegionUndo::edit(g.box.x, g.box.z, g.box.y, air, 0, NULL, NULL, &why)) { say(why); return; }
-    }
-    std::string left;   // signs and command blocks stay behind
-    if (k.signs) left = strf("%d sign%s", k.signs, k.signs == 1 ? "" : "s");
-    if (k.cmds) left += strf("%s%d command%s", k.signs ? " and " : "", k.cmds, k.cmds == 1 ? "" : "s");
-    if (!left.empty()) left = ", without " + left + (cut ? ". Undo brings them back" : "");
+    if (cut && !empty(NULL)) return;
+    std::string with = recordsText((int)k.signs.size(), (int)k.cmds.size());
+    if (!with.empty()) with = (k.signs.empty() || k.cmds.empty() ? " and " : ", ") + with;
+    if (!World::getWorld->fm->trailer()->parsed()) with = ". This world's signs can't be read";
     g_clip = std::move(k);
     startPaste();
-    say((cut ? "Cut " : "Copied ") + blocks(n) + left);
+    say((cut ? "Cut " : "Copied ") + blocks(n) + with);
 }
 
 void place() {
     std::string why;
     Region::Result r;
-    const std::vector<uint8_t> shape = Region::shapeMask(g_clip);
-    if (!RegionUndo::edit(g.paste.x, g.paste.z, g.paste.y, g_clip, g.air ? 0 : Region::SKIP_AIR, shape.empty() ? NULL : shape.data(), &r, &why)) { say(why); return; }
-    std::string did = r.cells ? "Placed" : "It is all there already";
+    if (!g_clip.hosts.empty() && !hud()->confirmSmallBlocks()) return;   // the only edit that can bring small blocks into a world
+    if (!RegionUndo::edit(g.paste.x, g.paste.z, g.paste.y, g_clip, g.air ? 0 : Region::SKIP_AIR, NULL, &r, &why)) { say(why); return; }
+    std::string did = r.any() ? "Placed" : "It is all there already";
     if (r.standIns) did += ". Replaced " + blocks(r.standIns) + " this world doesn't have";
-    say(did);
+    say(did + cantTake(r));
     if (g.again) g.locked = false;
     else endStep();
 }
@@ -411,10 +524,15 @@ bool needsBox(int a) {
 }  // namespace
 
 bool ready(int a) {
+    if (g.step == OUTLINING) {
+        if (a == UNDO || a == REDO) return !(a == UNDO ? g.points : g.undone).empty();
+        if (a == PLACE) return g.points.size() > 2;
+    }
     if (a == UNDO || a == REDO) return RegionUndo::can(a == REDO);
     if (a == PASTE) return g_clip.cells() > 0;
     if (a == UNLOCK) return g.locked;
     if (a == GAP_LESS) return g.gap > 0;
+    if (a == EMPTY) return g.style != Region::GROUND;
     return g.corners == 2 || !needsBox(a);
 }
 
@@ -447,6 +565,15 @@ bool available() { return g_on && !MpWorld::active(); }
 bool active() { return hud() && hud()->mode == MODE_SELECT; }
 int corners() { return g.corners; }
 Region::Box box() { return g.box; }
+void select(const Region::Box& b, std::vector<uint8_t>&& columns) {
+    g.box = b;
+    g.columns.swap(columns);
+    g.outline.clear();
+    dropShape();
+    g.corners = 2;
+    g.whole = false;
+}
+bool readBox(Region::Clip* k, int flags, std::string* why) { return Region::read(g.box, k, flags, why, &g.columns); }
 int side() { return g.side; }
 int numberOf(int a) {
     const Bar b = bar();
@@ -457,11 +584,20 @@ bool wholeBox() { return g.whole; }
 bool pasting() { return g.step == PASTING; }
 bool stacking() { return g.step == STACKING; }
 bool replacing() { return g.step == REPLACING; }
+bool filling() { return g.step == FILLING; }
+bool outlining() { return g.step == OUTLINING; }
+int points() { return (int)g.points.size(); }
 Region::Box stackBox() { return stackSpan(); }
 bool locked() { return g.locked; }
 Region::Box pasteBox() { return g.paste; }
 const Region::Clip& clipboard() { return g_clip; }
 int focused() { return focusStop(g_focus); }
+Block block() { return g.hand; }
+bool picking() {
+    const Hud* h = hud();
+    return h && (h->mode == MODE_PICK_BLOCK || h->mode == MODE_PICK_COLOR) && h->pickerBack == MODE_SELECT;
+}
+bool inMode() { return active() || picking(); }
 int touched() { return g_touched; }
 void setTouched(int a) { g_touched = a; }
 
@@ -472,14 +608,19 @@ void setEnabled(bool on) {
     reset();
     g.copies = 1;
     g.gap = 0;
+    g.style = Region::SOLID;
+    g.onlyEmpty = false;
     RegionUndo::reset();
     g_clip = Region::Clip();
 }
 
 void reset() {
-    if (active()) hud()->mode = g_back;
+    if (inMode()) hud()->mode = g_back;
     ended();
     g.corners = 0;
+    std::vector<uint8_t>().swap(g.columns);
+    std::vector<Region::Column>().swap(g.outline);
+    dropShape();
     g.whole = false;
     g_focus = 0;
 }
@@ -487,12 +628,14 @@ void reset() {
 void enter() {
     World* w = World::getWorld;
     Hud* h = hud();
-    if (!g_on || active() || !h || w->game_mode != GAME_MODE_PLAY || !w->terrain->loaded || w->player->dead || h->hideui ||
+    if (!g_on || inMode() || !h || w->game_mode != GAME_MODE_PLAY || !w->terrain->loaded || w->player->dead || h->hideui ||
         h->inmenu || h->mode == MODE_CAMERA || GLDialog::active()) return;
     if (MpWorld::active()) { say("Building tools are single-player only"); return; }
     h->closePicker();
     if (eden_ui_wants_cursor()) return;   // the Console, a mod's menu
     g_back = h->mode;
+    // A mod block already placed is this world's id; a picked one is still its cell.
+    g.hand = {h->blocktype, g_back == MODE_PAINT ? h->paintColor : h->block_paintcolor};
     h->mode = MODE_SELECT;
     g_roomy = barFits(barOf(kSelectBar));
     g_focus = 0;
@@ -507,23 +650,59 @@ void leave() {
 }
 
 void toggle() {
+    if (picking()) hud()->closePicker();
     if (live()) leave();
     else if (!active()) enter();
 }
 
 // ---- input ----------------------------------------------------------------------------------------------------------
 
-void press(int a) {
+void openPicker(bool colours) {
+    if (!live() && !picking()) return;
+    Hud* h = hud();
+    if (h->mode == (colours ? MODE_PICK_COLOR : MODE_PICK_BLOCK)) { h->closePicker(); return; }
+    g.held[0] = g.held[1] = 0;
+    g_queued = g_touched = -1;
+    h->openPicker(colours, MODE_SELECT);
+    click();
+}
+
+void picked(bool colours, int cell) {
+    if (!picking()) return;
+    hud()->closePicker();
+    take(colours, colours ? Block{0, cell + 1} : Block{cell, 0});
+}
+
+void pickFromView() {
     if (!live()) return;
-    if (g.step != BOX && a == HERE) a = PLACE;   // one key and one button for the two
+    int cell[3], face;
+    Block b;
+    if (!lookedAtBlock(view(), cell, &face)) { say("No block there. Go closer"); return; }
+    if (cellBlock(cell[0], cell[2], cell[1], &b) && take(false, b)) click();
+}
+
+void press(int a) {
+    if (a == BLOCK) {
+        if (picking()) hud()->closePicker();
+        else openPicker(false);
+        return;
+    }
+    if (!live()) return;
+    if (g.step != BOX && g.step != OUTLINING && a == HERE) a = PLACE;   // one key and one button for the two
     if (!shown(a) || (needsBox(a) && !haveBox())) return;
     switch (a) {
     case HERE: {
         const Player* p = World::getWorld->player;
         const int y = (int)floorf(p->pos.y - p->boxheight / 2 + 0.05f);   // 0.05: feet rest a hair inside the floor
-        corner((int)floorf(p->pos.x), (int)floorf(p->pos.z), std::min(std::max(y, 0), T_HEIGHT - 1));
+        (g.step == OUTLINING ? addPoint : corner)((int)floorf(p->pos.x), (int)floorf(p->pos.z), std::min(std::max(y, 0), T_HEIGHT - 1));
         return;
     }
+    case UNDO: case REDO:
+        if (g.step != OUTLINING) { g_queued = a; break; }
+        if (a == UNDO) stepPoint(g.points, g.undone);
+        else stepPoint(g.undone, g.points);
+        return;
+    case POLYGON: startOutline(); break;
     case DONE:
         if (g.step == BOX) { leave(); return; }
         endStep();
@@ -533,12 +712,19 @@ void press(int a) {
         startPaste();
         break;
     case PLACE:
-        if (g.step == REPLACING || g.locked) g_queued = PLACE;
+        if (g.step == OUTLINING) { closeOutline(); return; }
+        if (g.step == REPLACING || g.step == FILLING || g.locked) g_queued = PLACE;
         else g.locked = true;
         break;
     case PREFABS: PrefabMenu::open(); break;
     case STACK: startStack(); break;
     case REPLACE: startReplace(); break;
+    case FILL: startFill(); break;
+    case STYLE: g.style = (Region::FillStyle)((g.style + 1) % Region::FILL_STYLES); break;
+    case EMPTY:
+        if (!ready(EMPTY)) { say("Ground takes the top block, not the empty space"); return; }
+        g.onlyEmpty = !g.onlyEmpty;
+        break;
     case MORE: g.more = !g.more; g_focus = 0; break;
     case GAP_LESS: g.gap = std::max(g.gap - 1, 0); break;
     case GAP_MORE: g.gap = std::min(g.gap + 1, MAX_GAP); break;
@@ -575,6 +761,15 @@ void paste(Region::Clip&& k, const std::string& what) {
     say(what);
 }
 
+bool offer(const Region::Clip& k, const std::string& what, std::string* why) {
+    if (!available()) { *why = "building tools are off"; return false; }
+    if (picking() || (active() && g.step != BOX)) { *why = "the player is using the building tools"; return false; }
+    if (!active()) enter();
+    if (!live()) { *why = "the building tools can't open now"; return false; }
+    paste(Region::Clip(k), what);
+    return true;
+}
+
 void letGo(Source by) { for (int& h : g.held) h &= ~(1 << by); }
 void pressNumber(int n) { if (n >= 0 && n < bar().n) press(bar().tool[n]); }
 void moveFocus(int by) { g_focus = (g_focus + by + focusStops()) % focusStops(); }
@@ -589,32 +784,44 @@ void tap(const itouch& t) {
     }
     const Point3D p = findWorldCoords(t.my, t.mx, FC_DESTROY, REACH);
     if (fwc_result != -1) { say("A creature is in the way"); return; }
-    if (p.x == -1 || !Region::loaded({p.x, p.z, p.y, 1, 1, 1})) { say("No block there. Go closer, or use Corner here"); return; }
-    if (g.step == REPLACING) { if (pickBlock(p.x, p.z, p.y)) click(); }
-    else corner(p.x, p.z, p.y);
+    if (p.x == -1 || !Region::loaded({p.x, p.z, p.y, 1, 1, 1})) { say(g.step == OUTLINING ? "No block there. Go closer, or use Point here" : "No block there. Go closer, or use Corner here"); return; }
+    if (g.step == REPLACING || g.step == FILLING) { if (pickBlock(p.x, p.z, p.y)) click(); }
+    else (g.step == OUTLINING ? addPoint : corner)(p.x, p.z, p.y);
 }
 
 void update(float etime) {
     if (!g_on) return;
+    if (picking()) {   // the step waits under the picker
+        if (World::getWorld->player->dead || hud()->inmenu || !available()) hud()->closePicker();
+        return;
+    }
     if (!active()) { ended(); return; }   // another tool from the wheel, or a photo, ends it too
     g_roomy = barFits(barOf(kSelectBar));
     PrefabMenu::update();
     const int a = g_queued;
     g_queued = -1;
     if (a == CLEAR) clear();
-    else if (a == FILL) fill();
     else if (a == REPAINT) repaint();
     else if (a == COPY || a == CUT) copy(a == CUT);
     else if (a == PLACE) {
         if (g.step == PASTING) place();
         else if (g.step == STACKING) stack();
         else if (g.step == REPLACING) replace();
+        else if (g.step == FILLING) fill();
     } else if (a == UNDO || a == REDO) {
         RegionUndo::press(a == REDO);
         if (g.step == STACKING && !g_queued && readSource()) BuildGhost::set(g_source);   // the preview is of what is there
     }
     if (g.step == PASTING && !g.locked) follow();
     if (g.step == STACKING && !g.locked) aimStack();
+    if (g.step == OUTLINING) {
+        g.fits = outlineFits();
+        g.labelOk = false;
+        if (g.points.empty()) return;
+        const Point& p = g.points[0];
+        g.labelOk = WorldToScreen().at(p.x + 0.5, p.y + 1, p.z + 0.5, &g.labelX, &g.labelY);
+        return;
+    }
     if (g.step != PASTING && !g.corners) return;
     const int dir = (g.held[0] != 0) - (g.held[1] != 0);
     if (g.held[0] || g.held[1]) {   // the side stays the one it was while a button is held
@@ -625,7 +832,7 @@ void update(float etime) {
         }
     } else g.side = lookedAt();
     const Region::Box b = g.step == STACKING ? stackSpan() : current();
-    g.fits = g.step == BOX || g.step == REPLACING ? !tooBig() : Region::fits(b, NULL);
+    g.fits = g.step != PASTING && g.step != STACKING ? !tooBig() : Region::fits(b, NULL);
     g.labelOk = WorldToScreen().at(b.x + b.nx * 0.5, b.y + b.ny, b.z + b.nz * 0.5, &g.labelX, &g.labelY);
 }
 

@@ -9,6 +9,8 @@
 #include "Graphics.h"
 #include "Globals.h"
 #include "Util.h"
+#include "Input.h"
+#include "Resources.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,10 +52,11 @@ struct FHint { int code; bool shown; std::string label; const void* press; };
 struct FScroll { ScrollView* sv; bool up, down, rail; };   // rail: an IconRail's tiles, not a list
 struct FList {
     const void* owner; const Button* def; const void* first; bool keys;
+    bool silent;                  // the screen plays its own button sounds
     bool (*side)(int, const void*);
     std::vector<FItem> items; std::vector<FScroll> svs; std::vector<FHint> hints; size_t svMark;
-    FList() : owner(NULL), def(NULL), first(NULL), keys(false), side(NULL), svMark(0) {}
-    void reset(const void* o, const Button* d, bool k, const void* f = NULL) { owner = o; def = d; first = f; keys = k; side = NULL; items.clear(); svs.clear(); hints.clear(); svMark = 0; }
+    FList() : owner(NULL), def(NULL), first(NULL), keys(false), silent(false), side(NULL), svMark(0) {}
+    void reset(const void* o, const Button* d, bool k, const void* f = NULL) { owner = o; def = d; first = f; keys = k; silent = false; side = NULL; items.clear(); svs.clear(); hints.clear(); svMark = 0; }
 };
 FList s_col, s_cur;
 const void* s_fObj = NULL;        // the focused control (obj + sub), NULL = none
@@ -414,6 +417,43 @@ void Focus::screen(const void* owner, const Button* defaultButton, bool keys, co
     s_col.reset(owner, defaultButton, keys, first);
     s_hintsDue = true;
     s_hintsUnder = false;
+}
+
+void Focus::ownSounds() { s_col.silent = true; }
+
+// --- click sounds -------------------------------------------------------------------------
+// Watches the touches, before the screen consumes them, against what the last frame drew. A button sounds
+// going down and coming up; a toggle sounds its new state; what sits in a list sounds only on a release that
+// did not travel, so scrolling is quiet. Controller and keyboard presses arrive as synthetic taps.
+void Focus::clickSounds() {
+    struct Press { int state; int kind; bool on, listed; CGRect r; float x, y; };   // state: 0 free, 1 down, 2 done
+    static Press s_press[MAX_TOUCHES];
+    Resources* res = Resources::getResources;
+    itouch* touches = Input::getInput()->getTouches();
+    for (int i = 0; i < MAX_TOUCHES; i++) {
+        const itouch& t = touches[i];
+        Press& p = s_press[i];
+        if (t.down == M_NONE) { p.state = 0; continue; }
+        const bool up = t.down == M_RELEASE;
+        if (p.state == 0 || (p.state == 2 && !up)) {
+            p.state = 1;
+            p.kind = -1;
+            const float x = up ? t.ffx : (float)t.mx, y = up ? t.ffy : (float)t.my;
+            for (size_t k = s_cur.items.size(); !s_cur.silent && k-- > 0;) {
+                const FItem& f = s_cur.items[k];
+                if (f.kind == FI_SLIDER || f.kind == FI_FIELD || !inBox(f.r, hitFor(f.r), x, y)) continue;
+                p = Press{ 1, f.kind, f.sel, f.sv != NULL, f.r, x, y };
+                if (!up && !p.listed && p.kind != FI_TOGGLE) res->playSound(S_MENU_BUTTON_PRESS);
+                break;
+            }
+        }
+        if (!up || p.state != 1) continue;
+        p.state = 2;
+        if (p.kind < 0 || !inBox(p.r, hitFor(p.r), t.mx, t.my)) continue;
+        if (p.listed && std::hypot(t.mx - p.x, t.my - p.y) > osPt(8)) continue;
+        if (p.kind == FI_TOGGLE) res->playSound(p.on ? S_SWITCH_TOGGLE_OFF : S_SWITCH_TOGGLE_ON);
+        else res->playSound(p.listed ? S_MENU_BUTTON_PRESS : S_MENU_BUTTON_RELEASE);
+    }
 }
 
 // --- the hint bar ---------------------------------------------------------------------------

@@ -12,8 +12,8 @@
 //
 //  MP.3b: a live session queues the server's world stream (enqueue*) and applies it in order at
 //  World::update's step 5c (update()), resident cells through Terrain::setCellState under a 2 ms /
-//  24-chunk budget; a REGION pacer asks the 128-block lattice point around the player, and every
-//  complete reply is reconciled (the box's cells it doesn't name go back to flat).
+//  24-chunk budget; a REGION pacer asks the 128-block lattice point around the player, and a burst that
+//  is certainly our whole reply is reconciled (the box's cells it doesn't name go back to flat).
 //
 //  MP.4: the player's edits leave at the intent sites (intent*: one ACTION per cell that changed,
 //  burns only for flammables, the follow-up mine when the fuse runs out), signs at SignTool's answer;
@@ -72,6 +72,9 @@ void applyAction(const char* who, int x, int y, int z, int mode, int extra);
 // SIGNP: upsert into the session trailer (wire y = height). Text is cut to 95 characters; empty text
 // (also after cleaning) removes the sign on that face.
 void applySign(int x, int y, int z, int a, int b, int c, const char* text);
+// SignTool::anchorBecameAir, before it drops the block's signs: in a session they wait and come back if the server
+// puts the block back (a snapshot, a restore). A block a player builds there, or an empty SIGNP, ends the wait.
+void parkSigns(int x, int y, int z);
 
 // ---- landing and commit -----------------------------------------------------------------------
 // The flat branch's hook: write column (cx, cz)'s delta into its CHUNKS_PER_COLUMN chunks' pblocks/pcolors.
@@ -127,8 +130,8 @@ void dropLink();         // inside pump(): deferred to the end of that tick
 
 // The ordered world stream (ACTION, SIGNP, SNAPZ in the order the server decided them). Queued here
 // and applied by tick() (before the window loads) or update() (in play), never out of order.
-// enqueueSnapz also feeds the pacer: a frame of < 3000 records (or 300 ms of quiet) ends a burst,
-// and a burst that answered our REGION is reconciled (§6.3) when it is applied.
+// enqueueSnapz also feeds the pacer: a frame of < 3000 records ends a burst, and one that certainly
+// answered our REGION (answerOf in MpWorld.cpp) is reconciled when it is applied.
 void enqueueSnapz(const MpRec* recs, size_t n);
 void enqueueAction(const char* who, int x, int y, int z, int mode, int extra);
 void enqueueSign(int x, int y, int z, int a, int b, int c, const char* text);
@@ -148,8 +151,8 @@ void update(float etime);
 // The 128-block REGION lattice and its pacer (§6.1-§6.2). After beginSession + setSpawn: caps =
 // the server said CAPS:region (ask the spawn's point now); !caps = the legacy push (never ask).
 void startRegions(bool caps);
-// The join may load (§7 step 3): the first REGION reply has been applied (reconcile included), or
-// its point went unanswered 3 times; legacy: a burst was applied or 3 s passed with none.
+// The join may load (§7 step 3): the first REGION reply has been applied (reconcile included) or has
+// stalled half way, or its point went unanswered 3 times; legacy: a burst was applied or 3 s passed with none.
 bool joinReady();
 // A SPAWN mid-session (a server /tp): warp there and ask that point's REGION at once.
 void serverSpawn(float x, float y, float z);
@@ -195,6 +198,10 @@ extern const char* testTagOnly;
 // verb 0 POS (v[0..2]), 1 VEL (v[3..5]), 2 POSVEL (v[0..5]); engine Vector order (y up), blocks/second.
 void peerSeen(const char* name, int characterType, int verb, const double v[6]);
 void peerLeft(const char* name);
+// Once a frame from update(): glide and pose the avatars, drop the silent, send our POSVEL. peersClear: all gone.
+void peersUpdate(float etime);
+void peersClear();
+enum { MAX_PEERS = 64 };   // the server's player limit; the first MAX_REMOTE_BODIES wear an avatar
 // Hud::render: the name tags, projected from the camera (the HUD's point space, y up).
 void renderPeerTags();
 // characterType 0..10 -> one of Emod's 7 creature models (the other 11 vanilla models are closed assets).
@@ -205,7 +212,7 @@ struct PeerView {
     float x, y, z;             // where the avatar is now
     float tx, ty, tz;          // the last reported position
     float yaw;
-    int slot;                  // its Model.cpp body slot
+    int slot;                  // its Model.cpp body slot, -1: none (tag only)
 };
 int peerCount();
 bool peerView(int i, PeerView* out);
@@ -213,7 +220,7 @@ bool peerView(int i, PeerView* out);
 int posVelSent();
 // Test hook (--mp-replay leg 7, FT.11): where renderPeerTags draws peer i's tag centre, in normalised device
 // coords of its ortho (y up), through the kit's point scaling; false when it would skip it (behind, far, off screen).
-bool peerTagNdc(int i, float* nx, float* ny);
+bool peerTagNdc(int i, float* nx, float* ny, std::string* text = nullptr);
 
 struct Stats {
     int actionsSent, signsSent, peerApplied;   // MP.4
@@ -229,6 +236,9 @@ void resetStats();
 // Test hooks: --mp-mutate=noreconcile; --mp-reconcile=0 (diagnosis: reconcile off); the pacer's
 // clock (ms, monotonic; the replay harness simulates one).
 extern bool testNoReconcile;
+// --mp-mutate=quietend: 300 ms without a frame ends a reply; =stripanswer: any burst answers the REGION in flight;
+// =signslost: signs don't wait for their block. Each fails --mp-replay leg 9.
+extern bool testQuietEnds, testAnyAnswer, testNoPark, testStaleEdit;
 extern bool reconcileOn;
 extern int64_t (*clockMs)();
 

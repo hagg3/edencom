@@ -1,6 +1,7 @@
 #pragma once
 #include "Util.h"
 #include "Constants.h"   // NUM_CREATURES
+#include <string>
 
 // MO-4: one row per creature type (index = M_*). Voices (Resources.cpp) and the model-space boxes stay
 // separate tables keyed by the same index.
@@ -57,6 +58,19 @@ bool CreatureVel(int slot,Vector* vel);             // false unless live
 int CreatureSetPos(int slot,Vector pos);            // 0 moved; 1 not live; 2 outside the creatures' update window
 bool CreatureSetVel(int slot,Vector vel);           // a launch the physics integrates; false unless live
 bool CreatureKnocked(int slot);                     // a launch is still running (the AI is held off)
+// MX.3b (docs/entities-and-creatures.md "Script handles"): the scripted walk, the name tag and the Use verb. All false /
+// NULL unless live; an empty string removes. `owner` is whoever set it, for CreatureForgetScript.
+bool CreatureWalkTo(int slot,Vector to);            // straight there, the AI held off until it arrives or gives up
+int CreatureColour(int slot);                      // its paint colour, 0 = none or not live
+bool CreatureStop(int slot);                        // ends a walk, with no `arrived`
+bool CreatureWalking(int slot);
+void CreatureSetLabel(int slot,const std::string& text,const void* owner);
+const char* CreatureLabel(int slot);
+int CreatureLabelCount();
+void CreatureSetUsable(int slot,const std::string& verb,const void* owner);
+const char* CreatureUseVerb(int slot);              // NULL: not a Use target
+void CreatureForgetScript(const void* owner);       // that pack is gone: its labels and verbs with it
+bool CreatureBounds(int slot,Vector* lo,Vector* hi);   // the box the pick tests (square round its radius)
 uint32_t CreatureSpawns(int* lastSlot);             // SpawnCreatureAt's success count and its latest slot
 bool CreatureSlotFree();                            // SpawnCreatureAt would find a slot
 // H.12: the third-person player body (Model.cpp's PLAYER_BODY slot, outside every creature loop).

@@ -181,10 +181,10 @@ static bool hostOverlaps(Terrain* ter,int x,int z,int y,float l,float r,float f,
     return false;
 }
 
-// Is the player's box, `pad` wider on each side, in this one? Strict, so leaning on it does not count.
-bool Player::touches(float x0,float x1,float z0,float z1,float y0,float y1,float pad){
-    const float e=.01f,r=boxbase/2+pad,h=boxheight/2;   // e: a float this far from 0 steps by 1/128
-    return pos.x-r<x1-e&&pos.x+r>x0+e&&pos.z-r<z1-e&&pos.z+r>z0+e&&pos.y-h<y1-e&&pos.y+h>y0+e;
+// Is the player's box, `padX` and `padZ` wider on each side, in this one? Strict, so leaning on it does not count.
+bool Player::touches(float x0,float x1,float z0,float z1,float y0,float y1,float padX,float padZ){
+    const float e=.01f,rx=boxbase/2+padX,rz=boxbase/2+padZ,h=boxheight/2;   // e: a float this far from 0 steps by 1/128
+    return pos.x-rx<x1-e&&pos.x+rx>x0+e&&pos.z-rz<z1-e&&pos.z+rz>z0+e&&pos.y-h<y1-e&&pos.y+h>y0+e;
 }
 
 // MB.5: autojump only onto a host whose top cell row is full (a slab or a lower step is walked, not jumped).
@@ -283,16 +283,19 @@ void Player::smallEdit(int mode,const Point3D& point,const FwcCell& fc){
     }
     const SmallHost* h=terrain->hostAt(x,z,y);
     const int ct=h?sp_cellType(*h,fc.m,fc.cx,fc.cz,fc.cy):terrain->getLand(x,z,y);
-    const int cp=h?sp_cellPaint(*h,fc.m,fc.cx,fc.cz,fc.cy):terrain->getColor(x,z,y);
     if(ct<=0)return;
     if(mode==MODE_MINE){
         if(trait_unbreakable(ct))return;
+        // MB.17: a split flags the world like a small build does (a block that can't split is refused below, unasked)
+        if(trait_smallCellAllowed(ct)&&!hud->confirmSmallBlocks())return;
         if(MpWorld::intentCell(1,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,0,0,&why)){
             Resources::getResources->playSound(trait_breakSound(ct));
             eden_pad_rumble(EDEN_RUMBLE_BREAK,1);
         }else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
     }else if(mode==MODE_PAINT){
-        if(cp==hud->paintColor)return;
+        // no early out on `cp`: it is one cell's paint, and the others under this one may differ
+        const bool splits=trait_smallCellAllowed(ct)&&(h||terrain->getColor(x,z,y)!=hud->paintColor);
+        if(splits&&!hud->confirmSmallBlocks())return;
         if(MpWorld::intentCell(2,x,z,y,fc.m,fc.cx,fc.cz,fc.cy,ct,hud->paintColor,&why))
             Resources::getResources->playSound(S_PAINT_BLOCK);
         else if(!why.empty())hud->sb->setStatus(why.c_str(),2.0f);
@@ -1089,7 +1092,7 @@ struct Player::Push{
         }
     }
 };
-// MB.5: small cells low enough to step onto: the highest one's lift and, should the lift be refused, the push they owe (as a wall).
+// MB.5: what is low enough to step onto: the highest one's lift and, should the lift be refused, the push they owe (as a wall).
 struct Player::StepUp{
     float lift=0;
     Push push;
@@ -1105,6 +1108,26 @@ static bool ladderInReach(float left,float right,float front,float back,float bo
         }
     }
     return false;
+}
+
+// Is the overlap collidePolyhedra just found a sideways one with something whose top, `rise` above the feet, can be stepped onto?
+bool Player::canStep(float rise){
+    const float highest=.52f;   // 1/2, and the little that gravity sinks the feet into the floor each step
+    return !FLY_MODE&&!inLiquid&&minTranDist.y==0&&rise>0&&rise<=highest;
+}
+
+// Does a small cell carry the player? (bot: their feet.)
+bool Player::onSmallBlock(float bot){
+    const float left=pos.x-boxbase/2,right=pos.x+boxbase/2,front=pos.z-boxbase/2,back=pos.z+boxbase/2;
+    const int y=(int)floorf(bot-.05f);
+    for(int x=(int)left;x<=(int)right;x++)for(int z=(int)front;z<=(int)back;z++)
+        if(getLandc2(x,z,y)==TYPE_CUSTOM&&hostOverlaps(world->terrain,x,z,y,left,right,front,back,bot-.05f,bot))return true;
+    return false;
+}
+
+// A block with a flat top to step onto (not a slope, a door, a portal, a liquid or something climbed).
+static bool isStepBlock(int type){
+    return !(blockinfo[type]&(IS_RAMP|IS_SIDE|IS_RAMPORSIDE|IS_LIQUID|IS_LAVA|IS_DOOR|IS_PORTAL))&&type!=TYPE_GOLDEN_CUBE&&!trait_climbable(type);
 }
 
 // MB.5: a small-block host collides as one box per non-air cell; a cell no higher than 1/2 above the feet is stepped onto.
@@ -1123,7 +1146,7 @@ void Player::collideHost(int x,int z,int y,float bot,Push& push,StepUp& step){
         Polyhedra cbox=makeBox(bx0,bx1,bz1,bz0,cy0,cy0+cs);
         if(!collidePolyhedra(pbox,cbox))continue;
         const float rise=cy0+cs-bot;
-        if(!FLY_MODE&&!inLiquid&&minTranDist.y==0&&rise>0&&rise<=.5f){
+        if(canStep(rise)){
             if(rise>step.lift)step.lift=rise;
             step.push.deepen(ct);
             continue;
@@ -1173,7 +1196,7 @@ static bool throughPortalFront(int type,int x,int z,int y,float bot){
 }
 
 // Collides the player's box with one whole block: what touching it does, then its push.
-void Player::collideBlock(int type,int x,int z,int y,float bot,Push& push){
+void Player::collideBlock(int type,int x,int z,int y,float bot,Push& push,StepUp& step){
     Polyhedra shape;
     if(blockinfo[type]&IS_DOOR){
         Terrain::DoorPanel p;
@@ -1198,14 +1221,28 @@ void Player::collideBlock(int type,int x,int z,int y,float bot,Push& push){
     }else if(blockinfo[type]&IS_PORTAL&&throughPortalFront(type,x,z,y,bot)){
         return;
     }
+    // MB.15: from a small block a whole one is a step too. Only from there: a ramp's side and a jump keep their wall.
+    const float rise=y+1-bot;
+    if(canStep(rise)&&!jumping&&isStepBlock(type)&&onSmallBlock(bot)){
+        if(rise>step.lift)step.lift=rise;
+        step.push.deepen(type);
+        return;
+    }
     push.deepen(type);
 }
 
-// Lifts the player onto small cells; under a low ceiling or by a wall they push like a wall instead.
+// Lifts the player onto the step; under a low ceiling or against a wall behind it, it pushes like a wall instead.
 void Player::stepUp(const StepUp& step,Push& push){
+    const Vector& in=step.push.mtd;
+    if(in.x==0&&in.z==0)return;   // only touched: nothing to climb yet, nothing to push
+    // Room above is judged wider along the way in, so a wall the box only grazes this frame still stops the climb, and
+    // narrower across it, so a wall the player leans on does not (far out a float steps by 1/128: 0 would still touch).
+    const float pad=.02f;
     pos.y+=step.lift+.002f;
-    if(boxBlocked(.02f)){   // padded: a wall the box only grazes this frame still stops the climb
+    if(boxBlocked(in.x!=0?pad:-pad,in.z!=0?pad:-pad)){
         pos.y-=step.lift+.002f;
+        // Pressed deeper than that into a wall beside the step: out of the wall first, the next pass tries the step again.
+        if(push.type&&push.mtd.y==0&&dotProduct(push.mtd,in)==0)return;
         if(v_length2(step.push.mtd)>v_length2(push.mtd))push=step.push;
     }else{
         eyeStepLift+=step.lift;
@@ -1295,7 +1332,7 @@ bool Player::vertc(){
                 const int type=getLandc2(x,z,y);
                 if(type<=0)continue;
                 if(type==TYPE_CUSTOM)collideHost(x,z,y,bot,push,step);
-                else collideBlock(type,x,z,y,bot,push);
+                else collideBlock(type,x,z,y,bot,push,step);
             }
         }
     }
@@ -1355,21 +1392,22 @@ void Player::groundPlayer(){
 // box overlaps (checkCollision()'s 3x3 would also count a wall beside the player). Liquids,
 // flowers, open doors, portals, golden cubes and ladders/vines don't count, so leaving noclip under
 // water stays under water.
-bool Player::boxBlocked(float pad,bool doors){
+bool Player::boxBlocked(float padX,float padZ,bool doors){
+    const float rx=boxbase/2+padX,rz=boxbase/2+padZ;
     float bot=pos.y-boxheight/2;
     float top=pos.y+boxheight/2;
-    for(int x=(int)floorf(pos.x-boxbase/2-pad);x<=(int)floorf(pos.x+boxbase/2+pad-.001f);x++){
-        for(int z=(int)floorf(pos.z-boxbase/2-pad);z<=(int)floorf(pos.z+boxbase/2+pad-.001f);z++){
+    for(int x=(int)floorf(pos.x-rx);x<=(int)floorf(pos.x+rx-.001f);x++){
+        for(int z=(int)floorf(pos.z-rz);z<=(int)floorf(pos.z+rz-.001f);z++){
             for(int y=(int)floorf(bot);y<=(int)floorf(top-.001f);y++){
                 int type=getLandc2(x,z,y);
                 if(type<=0)continue;
                 if(blockinfo[type]&(IS_LIQUID|IS_PORTAL))continue;
                 if(blockinfo[type]&IS_DOOR){
                     Terrain::DoorPanel p;
-                    if(!doors||!world->terrain->doorBlocks(x,z,y,&p)||!touches(p.x0,p.x1,p.z0,p.z1,y,y+1,pad))continue;
+                    if(!doors||!world->terrain->doorBlocks(x,z,y,&p)||!touches(p.x0,p.x1,p.z0,p.z1,y,y+1,padX,padZ))continue;
                 }
                 if(type==TYPE_FLOWER||type==TYPE_GOLDEN_CUBE||trait_climbable(type))continue;   // K.2-2: climbables pass
-                if(type==TYPE_CUSTOM&&!hostOverlaps(world->terrain,x,z,y,pos.x-boxbase/2-pad,pos.x+boxbase/2+pad,pos.z-boxbase/2-pad,pos.z+boxbase/2+pad,bot,top))continue;
+                if(type==TYPE_CUSTOM&&!hostOverlaps(world->terrain,x,z,y,pos.x-rx,pos.x+rx,pos.z-rz,pos.z+rz,bot,top))continue;
                 return true;
             }
         }
@@ -1381,7 +1419,7 @@ bool Player::boxBlocked(float pad,bool doors){
 // player off its panel sideways, not two blocks up onto its top.
 void Player::unstick(){
     bool moved=false;
-    while(boxBlocked(0,false)&&pos.y<=T_HEIGHT+36){
+    while(boxBlocked(0,0,false)&&pos.y<=T_HEIGHT+36){
         pos.y+=1;
         moved=true;
     }

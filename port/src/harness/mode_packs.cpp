@@ -20,6 +20,7 @@
 #include "eden_image.h"
 #include "../../../Classes/BlockRegistry.h"
 #include "../../../Classes/BlockTraits.h"
+#include "../../../Classes/BuildTools.h"
 #include "../../../Classes/Console.h"
 #include "../../../Classes/ContentPack.h"
 
@@ -149,8 +150,8 @@ int run_packs_selftest() {
     const std::string docs = eden_platform_documents_root();
     const std::string packs = docs + "/Packs", off = docs + "/Packs-off";
     const std::string src = fixturePack("emod_example");
-#if defined(EDEN_PLATFORM_IOS)
-    // X.33: an installed ipa ships only packs/eden; the fixture is there only when CI (or the tester)
+#if defined(EDEN_PLATFORM_MOBILE)
+    // X.33: an installed app ships only packs/eden; the fixture is there only when CI (or the tester)
     // copied it to Documents/pack-fixtures. Without it the run is skipped, not 15 false failures.
     if (!eden_fs_exists(src + "/pack.json")) {
         std::printf("[eden-packs] SKIP: no emod_example fixture (copy it to Documents/pack-fixtures/)\n");
@@ -471,6 +472,49 @@ int run_packs_selftest() {
         if (haveBtn) { ui_tap_rect(cancel); tick(5); }
         const bool cancelled = !GLDialog::active() && !World::getWorld->fm->smallBlocksFlagged();
         const bool askedAgain = !hud->confirmSmallBlocks() && GLDialog::active();
+        tick(3);
+        // MB.17: mine, paint and paste would flag the world too, so each asks first and changes nothing
+        Player* pl = World::getWorld->player;
+        const int mx = (int)pl->pos.x + 3, mz = (int)pl->pos.z, my = (int)pl->pos.y + 4;
+        t->updateChunks(mx, mz, my, TYPE_STONE);
+        const auto dismiss = [&] {
+            const bool up = GLDialog::active();
+            tick(3);
+            if (haveBtn) { ui_tap_rect(cancel); tick(5); }
+            return up && !GLDialog::active() && !World::getWorld->fm->smallBlocksFlagged() && !t->hostAt(mx, mz, my) &&
+                   t->getLand(mx, mz, my) == TYPE_STONE && t->getColor(mx, mz, my) == 0;
+        };
+        if (haveBtn) { ui_tap_rect(cancel); tick(5); }
+        const Point3D at = {mx, my, mz};
+        const FwcCell cell = {2, 0, 0, 0};
+        hud->paintColor = 5;
+        pl->smallEdit(MODE_MINE, at, cell);
+        const bool mineAsked = dismiss();
+        pl->smallEdit(MODE_PAINT, at, cell);
+        const bool paintAsked = dismiss();
+        set_setting_by_key("build_tools", 1);
+        Region::Clip clip;
+        clip.size(1, 1, 1);
+        Region::Clip::Host host = {};
+        sh_fill(host.h, 2, 0, 0);
+        host.h.cells[0] = TYPE_STONE;
+        clip.types[0] = TYPE_CUSTOM;
+        clip.hosts.push_back(host);
+        hud->mode = MODE_BUILD;
+        BuildTools::enter();
+        BuildTools::paste(std::move(clip), "");
+        BuildTools::press(BuildTools::PLACE);
+        const Region::Box to = BuildTools::pasteBox();
+        const int under = t->getLand(to.x, to.z, to.y);
+        BuildTools::press(BuildTools::PLACE);
+        tick(3);
+        const bool pasteAsked = GLDialog::active() && t->getLand(to.x, to.z, to.y) == under && !t->hostAt(to.x, to.z, to.y);
+        const bool pasteHeld = dismiss();
+        BuildTools::leave();
+        set_setting_by_key("build_tools", 0);
+        std::snprintf(d, sizeof(d), "mine %d paint %d paste %d/%d", mineAsked, paintAsked, pasteAsked, pasteHeld);
+        check(mineAsked && paintAsked && pasteAsked && pasteHeld, "mining, painting and pasting small blocks ask first; Cancel changes nothing", d);
+        hud->confirmSmallBlocks();
         tick(3);
         if (haveBtn) { ui_tap_rect(okr); tick(5); }
         const bool go = hud->confirmSmallBlocks() && !GLDialog::active();

@@ -243,7 +243,7 @@ void WorldTrailer::touch(int kind) {
 
 bool WorldTrailer::fits() const {
     const size_t n = payloadSize();
-    return n == 0 || (n + tail_.size() + ROW_PAYLOAD - 1) / ROW_PAYLOAD * ROW <= MAX_BYTES;
+    return n == 0 || (n + tail_.size() + ROW_PAYLOAD - 1) / ROW_PAYLOAD * ROW <= maxBytes_;
 }
 
 WorldTrailer::Result WorldTrailer::addSign(const TrailerPos& anchor, int face, int colour, int facing, const char* text,
@@ -338,7 +338,8 @@ WorldTrailer::Result WorldTrailer::insertSign(size_t at, const TrailerSign& s) {
     const auto it = signs_.insert(signs_.begin() + (ptrdiff_t)std::min(at, signs_.size()), s);
     touch(K_SIGN);
     if (!fits()) { signs_.erase(it); sections_ = before; dirty_ = wasDirty; return TR_FULL; }
-    reindex();
+    if (at + 1 >= signs_.size()) signIndex_[key(s.pos())].push_back((int)signs_.size() - 1);   // the last: a paste adds many
+    else reindex();
     return TR_OK;
 }
 
@@ -350,8 +351,27 @@ WorldTrailer::Result WorldTrailer::insertCmd(size_t at, const TrailerCmd& c) {
     const auto it = cmds_.insert(cmds_.begin() + (ptrdiff_t)std::min(at, cmds_.size()), c);
     touch(K_CMD);
     if (!fits()) { cmds_.erase(it); sections_ = before; dirty_ = wasDirty; return TR_FULL; }
-    reindex();
+    if (at + 1 >= cmds_.size()) cmdIndex_[key(c.pos())].push_back((int)cmds_.size() - 1);
+    else reindex();
     return TR_OK;
+}
+
+void WorldTrailer::removeAt(const std::vector<int>& signs, const std::vector<int>& cmds) {
+    if (!parsed_ || (signs.empty() && cmds.empty())) return;
+    const auto drop = [](auto& v, const std::vector<int>& gone) {
+        size_t n = 0, g = 0;
+        for (size_t i = 0; i < v.size(); i++) {
+            if (g < gone.size() && gone[g] == (int)i) { g++; continue; }
+            if (n != i) v[n] = v[i];
+            n++;
+        }
+        v.resize(n);
+    };
+    drop(signs_, signs);
+    drop(cmds_, cmds);
+    if (!signs.empty()) touch(K_SIGN);
+    if (!cmds.empty()) touch(K_CMD);
+    reindex();
 }
 
 int WorldTrailer::removeAnchored(const TrailerPos& block) {

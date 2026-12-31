@@ -16,6 +16,8 @@
 
 namespace Region {
 
+bool testWholeBox = false;
+
 namespace {
 
 enum { DOORS = 1, PORTALS = 2 };
@@ -165,6 +167,19 @@ struct Writer {
     }
 };
 
+template <class T> void sortByCell(std::vector<T>& v) {   // stable: two signs on one block keep their order
+    std::stable_sort(v.begin(), v.end(), [](const T& a, const T& b) { return a.at < b.at; });
+}
+template <class Rec> bool sameRecord(Rec a, const Rec& b) {   // wherever they are
+    a.x = b.x; a.y = b.y; a.z = b.z;
+    return !memcmp(&a, &b, sizeof a);
+}
+template <class Rec> bool carries(const std::vector<Hung<Rec>>& v, int at, const Rec& rec) {
+    auto it = std::lower_bound(v.begin(), v.end(), at, [](const Hung<Rec>& h, int i) { return h.at < i; });
+    for (; it != v.end() && it->at == at; ++it) if (sameRecord(it->rec, rec)) return true;
+    return false;
+}
+
 int worldType(int x, int z, int y) { return y < 0 || y >= T_HEIGHT ? 0 : GBLOCK(x, z, y); }
 
 }  // namespace
@@ -249,15 +264,43 @@ void repaint(Clip& k, int paint, std::vector<uint8_t>* mask) {
     eachCell(k, mask, [&](uint8_t&, uint8_t& p, bool) { p = (uint8_t)paint; });
 }
 
+void fill(Clip& k, FillStyle style, bool onlyEmpty, int type, int paint, std::vector<uint8_t>* mask) {
+    mask->assign(k.cells(), 0);
+    const auto inside = [&](int x, int z) {
+        return x >= 0 && z >= 0 && x < k.nx && z < k.nz && k.has(x, z);
+    };
+    const auto set = [&](int i) {
+        if (k.types[i] == type && k.paints[i] == paint) return;
+        k.types[i] = (uint8_t)type;
+        k.paints[i] = (uint8_t)paint;
+        (*mask)[i] = 1;
+    };
+    for (int x = 0; x < k.nx; ++x)
+        for (int z = 0; z < k.nz; ++z) {
+            if (!inside(x, z)) continue;
+            const int base = k.at(x, z, 0);
+            const bool outer = !inside(x - 1, z) || !inside(x + 1, z) || !inside(x, z - 1) || !inside(x, z + 1);
+            if (style == GROUND) {
+                int y = k.ny - 1;
+                while (y >= 0 && (k.types[base + y] == TYPE_NONE || k.types[base + y] == TYPE_FLOWER)) --y;
+                if (y >= 0) set(base + y);
+                continue;
+            }
+            for (int y = 0; y < k.ny; ++y) {
+                const bool wanted = style == SOLID || outer || (style == HOLLOW && (y == 0 || y == k.ny - 1));
+                if (wanted && !(onlyEmpty && k.types[base + y])) set(base + y);
+            }
+        }
+}
+
 void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint8_t>* mask) {
     const int len[3] = {k.nx, k.ny, k.nz};
     int to[3] = {k.nx, k.ny, k.nz};
     to[axis] = n * len[axis] + (n - 1) * gap;
     out->size(to[0], to[2], to[1]);
     out->names = k.names;
-    out->signs = k.signs * n;
-    out->cmds = k.cmds * n;
     mask->assign(out->cells(), 0);
+    if (!k.columns.empty()) out->columns.assign((size_t)out->nx * out->nz, 0);
     for (int copy = 0; copy < n; ++copy) {
         int off[3] = {0, 0, 0};
         off[axis] = copy * (len[axis] + gap);
@@ -267,15 +310,22 @@ void repeat(const Clip& k, int axis, int n, int gap, Clip* out, std::vector<uint
                 memcpy(&out->types[dst], &k.types[from], (size_t)k.ny);
                 memcpy(&out->paints[dst], &k.paints[from], (size_t)k.ny);
                 memset(&(*mask)[dst], 1, (size_t)k.ny);
+                if (!k.columns.empty()) out->columns[(size_t)(x + off[0]) * out->nz + z + off[2]] = k.has(x, z);
             }
-        for (const Clip::Host& h : k.hosts) {
-            const int col = h.at / k.ny;
-            Clip::Host o = h;
-            o.at = out->at(col / k.nz + off[0], col % k.nz + off[2], h.at % k.ny + off[1]);
-            out->hosts.push_back(o);
-        }
+        const auto copyTo = [&](const auto& from, auto& to) {
+            for (auto o : from) {
+                const int col = o.at / k.ny;
+                o.at = out->at(col / k.nz + off[0], col % k.nz + off[2], o.at % k.ny + off[1]);
+                to.push_back(o);
+            }
+        };
+        copyTo(k.hosts, out->hosts);
+        copyTo(k.signs, out->signs);
+        copyTo(k.cmds, out->cmds);
     }
-    std::sort(out->hosts.begin(), out->hosts.end(), [](const Clip::Host& a, const Clip::Host& c) { return a.at < c.at; });
+    sortByCell(out->hosts);
+    sortByCell(out->signs);
+    sortByCell(out->cmds);
 }
 
 void tidy(Clip& k) {
@@ -291,13 +341,31 @@ void tidy(Clip& k) {
         }
         if (drop) { k.types[i] = 0; k.paints[i] = 0; }
     }
+    const auto loose = [&](const auto& h) { return !k.types[h.at]; };
+    k.signs.erase(std::remove_if(k.signs.begin(), k.signs.end(), loose), k.signs.end());
+    k.cmds.erase(std::remove_if(k.cmds.begin(), k.cmds.end(), loose), k.cmds.end());
 }
 
-bool read(const Box& b, Clip* out, int flags, std::string* why) {
+namespace {
+bool holds(const Box& b, const TrailerPos& p) {   // the file's (x, y, z) is (x, z, y) here
+    return p.x >= b.x && p.x < b.x + b.nx && p.y >= b.z && p.y < b.z + b.nz && p.z >= b.y && p.z < b.y + b.ny;
+}
+}  // namespace
+
+void hungIn(const Box& b, int* signs, int* cmds) {
+    const WorldTrailer* t = World::getWorld->fm->trailer();
+    *signs = *cmds = 0;
+    for (size_t i = 0; i < t->signCount(); ++i) *signs += holds(b, t->sign(i).pos());
+    for (size_t i = 0; i < t->cmdCount(); ++i) *cmds += holds(b, t->cmd(i).pos());
+}
+
+bool read(const Box& b, Clip* out, int flags, std::string* why, const std::vector<uint8_t>* shape) {
     if (!boxOk(b, !(flags & EXACT), why)) return false;
     Clip& k = *out;
     k.size(b.nx, b.nz, b.ny);
-    runs(b, [&](TerrainChunk* ch, int i, int, int, int, int o, int n) {
+    if (shape) k.columns = *shape;
+    runs(b, [&](TerrainChunk* ch, int i, int x, int z, int, int o, int n) {
+        if (!k.has(x - b.x, z - b.z)) return;
         memcpy(&k.types[o], ch->pblocks + i, (size_t)n);
         memcpy(&k.paints[o], ch->pcolors + i, (size_t)n);
         if (ch->hosts.empty()) return;
@@ -305,14 +373,19 @@ bool read(const Box& b, Clip* out, int flags, std::string* why) {
             if (k.types[o + j] == TYPE_CUSTOM)
                 if (const SmallHost* h = sh_find(ch->hosts, i + j)) k.hosts.push_back({o + j, *h});
     });
-    std::sort(k.hosts.begin(), k.hosts.end(), [](const Clip::Host& a, const Clip::Host& c) { return a.at < c.at; });
-    const WorldTrailer* t = World::getWorld->fm->trailer();
-    const auto in = [&](const TrailerPos& p) {   // the file's (x, y, z) is (x, z, y) here
-        return p.x >= b.x && p.x < b.x + b.nx && p.y >= b.z && p.y < b.z + b.nz && p.z >= b.y && p.z < b.y + b.ny;
-    };
-    for (size_t i = 0; i < t->signCount(); ++i) k.signs += in(t->sign(i).pos());
-    for (size_t i = 0; i < t->cmdCount(); ++i) k.cmds += in(t->cmd(i).pos());
+    sortByCell(k.hosts);
     if (flags & EXACT) return true;
+    const WorldTrailer* t = World::getWorld->fm->trailer();
+    const auto take = [&](auto rec, auto& to) {
+        const TrailerPos p = rec.pos();
+        if (!holds(b, p) || !k.has(p.x - b.x, p.y - b.z)) return;
+        rec.x = rec.y = rec.z = 0;
+        to.push_back({k.at(p.x - b.x, p.y - b.z, p.z - b.y), rec});
+    };
+    for (size_t i = 0; i < t->signCount(); ++i) take(t->sign(i), k.signs);
+    for (size_t i = 0; i < t->cmdCount(); ++i) take(t->cmd(i), k.cmds);
+    sortByCell(k.signs);
+    sortByCell(k.cmds);
     tidy(k);
     bool used[256] = {};
     for (uint8_t v : k.types) used[v] = true;
@@ -336,10 +409,10 @@ bool write(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, R
     r = Result();
     const Box b = {x, z, y, k.nx, k.nz, k.ny};
     if (!boxOk(b, !(flags & EXACT), why)) return false;
-    const bool skipAir = flags & SKIP_AIR;
+    const bool skipAir = flags & SKIP_AIR, shaped = !k.columns.empty() && !testWholeBox;
     // Does the clip decide this cell? (Bedrock apart: that is the world's say too.)
     const auto asked = [&](int o) {
-        if (mask && !mask[o]) return false;
+        if ((mask && !mask[o]) || (shaped && !k.columns[o / k.ny])) return false;
         const int t = k.types[o];
         return t != TYPE_BEDROCK && !(skipAir && !t);
     };
@@ -366,6 +439,7 @@ bool write(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, R
     const Remap m = exact ? Remap() : remapFor(k);   // the last thing that can touch the world's file; from here on it is done
     Writer w;
     runs(b, [&](TerrainChunk* ch, int i, int cx, int cz, int cy, int o, int n) {
+        if (shaped && !k.columns[o / k.ny]) return;
         w.enter(ch);
         const uint8_t *t = &k.types[o], *c = &k.paints[o];
         const block8* pt = ch->pblocks + i;
@@ -430,28 +504,46 @@ bool write(int x, int z, int y, const Clip& k, int flags, const uint8_t* mask, R
     };
     w.ter->dropDynamicsAt(written);
 
-    // What hangs on a block goes with it; a command block is its steel block.
+    // What hangs on a block goes with it. An exact write leaves the rest, but for a command block that is no longer steel; a copy
+    // brings its own.
     WorldTrailer* tr = World::getWorld->fm->trailer();
-    std::vector<TrailerPos> anchors;
-    const auto consider = [&](const TrailerPos& p) {
+    const auto goes = [&](const auto& rec, const auto& ours, bool cmd) {
+        const TrailerPos p = rec.pos();
         const auto same = [&](const Writer::Cell& c) { return c.x == p.x && c.z == p.y && c.y == p.z; };
-        if (!written(p.x, p.y, p.z) && std::none_of(cleared.begin(), cleared.end(), same)) return;
-        if (std::find(anchors.begin(), anchors.end(), p) == anchors.end()) anchors.push_back(p);
+        const bool in = written(p.x, p.y, p.z);
+        if (!in && std::none_of(cleared.begin(), cleared.end(), same)) return false;
+        const int now = worldType(p.x, p.y, p.z);
+        if (now == TYPE_NONE) return true;
+        return exact ? cmd && now != TYPE_STEEL : in && !carries(ours, k.at(p.x - x, p.y - z, p.z - y), rec);
     };
-    for (size_t i = 0; i < tr->signCount(); ++i) consider(tr->sign(i).pos());
-    for (size_t i = 0; i < tr->cmdCount(); ++i) consider(tr->cmd(i).pos());
-    for (const TrailerPos& p : anchors) {   // listed before any goes: `at` counts them all
-        const int now = worldType(p.x, p.y, p.z), cmd = tr->findCmd(p);
-        if (now == TYPE_NONE)
-            for (int i : tr->signsOn(p)) r.signs.push_back({i, tr->sign((size_t)i)});
-        if (cmd >= 0 && now != TYPE_STEEL) r.cmds.push_back({cmd, tr->cmd((size_t)cmd)});
+    std::vector<int> goneSigns, goneCmds;
+    for (int i = 0; i < (int)tr->signCount(); ++i) {
+        const TrailerSign& s = tr->sign((size_t)i);
+        if (goes(s, k.signs, false)) { r.signs.push_back({i, s}); goneSigns.push_back(i); }
     }
-    for (const Gone<TrailerCmd>& c : r.cmds) {
-        CmdTool::setRunning(c.rec.pos(), false);
-        tr->removeCmd((size_t)tr->findCmd(c.rec.pos()));
+    for (int i = 0; i < (int)tr->cmdCount(); ++i) {
+        const TrailerCmd& c = tr->cmd((size_t)i);
+        if (!goes(c, k.cmds, true)) continue;
+        r.cmds.push_back({i, c});
+        goneCmds.push_back(i);
+        CmdTool::setRunning(c.pos(), false);
     }
-    for (const TrailerPos& p : anchors)
-        if (worldType(p.x, p.y, p.z) == TYPE_NONE) SignTool::anchorBecameAir(p.x, p.y, p.z);
+    tr->removeAt(goneSigns, goneCmds);
+    const auto place = [&](const auto& h, auto& came, int& left, auto have, auto add) {
+        auto rec = h.rec;
+        rec.x = x + h.at / k.ny / k.nz; rec.y = z + h.at / k.ny % k.nz; rec.z = y + h.at % k.ny;
+        if (!written(rec.x, rec.y, rec.z) || worldType(rec.x, rec.y, rec.z) == TYPE_NONE || have(rec)) return;
+        if (add(rec) == WorldTrailer::TR_OK) came.push_back(rec);
+        else ++left;
+    };
+    if (!exact) {
+        for (const Hung<TrailerSign>& h : k.signs)
+            place(h, r.newSigns, r.leftSigns, [&](const TrailerSign& s) { return tr->findSign(s.pos(), s.a) >= 0; },
+                  [&](const TrailerSign& s) { return tr->insertSign(tr->signCount(), s); });
+        for (const Hung<TrailerCmd>& h : k.cmds)
+            place(h, r.newCmds, r.leftCmds, [&](const TrailerCmd& c) { return tr->findCmd(c.pos()) >= 0; },
+                  [&](const TrailerCmd& c) { return tr->cmdCount() < CmdTool::MAX_PER_WORLD ? tr->insertCmd(tr->cmdCount(), c) : WorldTrailer::TR_FULL; });
+    }
 
     r.cells = w.cells;
     if (w.x1 >= 0) r.changed = {w.x0, w.z0, w.y0, w.x1 - w.x0 + 1, w.z1 - w.z0 + 1, w.y1 - w.y0 + 1};
@@ -469,11 +561,32 @@ int base4(int t) {
     return -1;
 }
 
+// The side of a block a sign hangs on (0 -x, 1 +x, 4 -z, 5 +z) and the way it reads (0 -x, 1 -z, 2 +x, 3 +z), after a turn and
+// after a flip along x and along z. Top, bottom and what the game never writes stay.
+struct Facing { int face[6], reads[4]; };
+const Facing kTurned = {{5, 4, 2, 3, 0, 1}, {3, 0, 1, 2}}, kFlippedX = {{1, 0, 2, 3, 4, 5}, {2, 1, 0, 3}}, kFlippedZ = {{0, 1, 2, 3, 5, 4}, {0, 3, 2, 1}};
+
 // Every cell to where `to` says, at each level of the clip (x, z) -> (x', z') and inside a host alike.
-template <class To> void rearrange(Clip& k, int nx, int nz, const uint8_t* types, To to) {
+template <class To> void rearrange(Clip& k, int nx, int nz, const uint8_t* types, const Facing& facing, To to) {
     Clip n;
     n.size(nx, nz, k.ny);
-    n.names = k.names; n.signs = k.signs; n.cmds = k.cmds;
+    n.names = k.names;
+    n.signs = std::move(k.signs);
+    n.cmds = std::move(k.cmds);
+    const auto move = [&](auto& v) {
+        for (auto& h : v) {
+            int a, c;
+            to(h.at / k.ny / k.nz, h.at / k.ny % k.nz, k.nx, k.nz, &a, &c);
+            h.at = n.at(a, c, h.at % k.ny);
+        }
+        sortByCell(v);
+    };
+    move(n.signs);
+    move(n.cmds);
+    for (Hung<TrailerSign>& s : n.signs) {
+        if (s.rec.a >= 0 && s.rec.a < 6) s.rec.a = facing.face[s.rec.a];
+        if (s.rec.c >= 0 && s.rec.c < 4) s.rec.c = facing.reads[s.rec.c];
+    }
     n.columns.resize(k.columns.size());
     for (int x = 0; x < k.nx; ++x)
         for (int z = 0; z < k.nz; ++z) {
@@ -498,7 +611,7 @@ template <class To> void rearrange(Clip& k, int nx, int nz, const uint8_t* types
             }
         n.hosts.push_back(o);
     }
-    std::sort(n.hosts.begin(), n.hosts.end(), [](const Clip::Host& a, const Clip::Host& c) { return a.at < c.at; });
+    sortByCell(n.hosts);
     k = std::move(n);
 }
 
@@ -516,21 +629,64 @@ int flipType(int t, bool alongX) {
     return b + ((o & 1) == (alongX ? 1 : 0) ? o ^ 2 : o);
 }
 
-std::vector<uint8_t> shapeMask(const Clip& k) {
-    std::vector<uint8_t> mask(k.columns.empty() ? 0 : k.cells());
-    for (size_t i = 0; i < mask.size(); ++i) mask[i] = k.columns[i / k.ny];
-    return mask;
+bool footprint(const std::vector<Column>& points, Box* b, std::vector<uint8_t>* columns) {
+    columns->clear();
+    if (points.empty()) return false;
+    Column lo = points[0], hi = lo;
+    for (const Column& p : points) {
+        lo = {std::min(lo.x, p.x), std::min(lo.z, p.z)};
+        hi = {std::max(hi.x, p.x), std::max(hi.z, p.z)};
+    }
+    const long long wide = (long long)hi.x - lo.x + 1, deep = (long long)hi.z - lo.z + 1;
+    if (wide > maxCells() || wide * deep > maxCells()) return false;
+    const int nx = hi.x - lo.x + 1, nz = hi.z - lo.z + 1;
+    b->x = lo.x; b->z = lo.z; b->nx = nx; b->nz = nz;
+    enum { FLIP = 1, LINE = 2 };   // FLIP: from here on along x, inside becomes outside or the other way
+    std::vector<uint8_t>& c = *columns;
+    c.assign((size_t)nx * nz, 0);
+    const auto cell = [&](int x, int z) -> uint8_t& { return c[(size_t)(x - lo.x) * nz + z - lo.z]; };
+    for (size_t i = 0; i < points.size(); ++i) {
+        const Column p = points[i], q = points[(i + 1) % points.size()];
+        const Column &low = p.z < q.z ? p : q, &high = p.z < q.z ? q : p;
+        for (int z = low.z; z < high.z; ++z) {   // without its last row: a corner between two sides counts once
+            const long long rise = (long long)(high.x - low.x) * (z - low.z), run = high.z - low.z;
+            const int x = low.x + (int)(rise / run - (rise % run < 0)) + 1;   // the first column past the line
+            if (x <= hi.x) cell(x, z) ^= FLIP;
+        }
+        // Every column the line passes through; exactly over a corner, it goes from one to the other across it.
+        const long long dx = std::abs(q.x - p.x), dz = std::abs(q.z - p.z);
+        int x = p.x, z = p.z;
+        cell(x, z) |= LINE;
+        for (long long ix = 0, iz = 0; ix < dx || iz < dz;) {
+            const long long side = (1 + 2 * ix) * dz - (1 + 2 * iz) * dx;
+            if (side <= 0) { x += q.x > p.x ? 1 : -1; ++ix; }
+            if (side >= 0) { z += q.z > p.z ? 1 : -1; ++iz; }
+            cell(x, z) |= LINE;
+        }
+    }
+    bool whole = true;
+    for (int z = 0; z < nz; ++z) {
+        int in = 0;
+        for (int x = 0; x < nx; ++x) {
+            uint8_t& v = c[(size_t)x * nz + z];
+            in ^= v & FLIP;
+            v = in || (v & LINE);
+            whole &= v != 0;
+        }
+    }
+    if (whole) c.clear();
+    return true;
 }
 
 void turn(Clip& k) {
     uint8_t types[256];
     for (int i = 0; i < 256; ++i) types[i] = (uint8_t)turnType(i);
-    rearrange(k, k.nz, k.nx, types, [](int x, int z, int nx, int, int* a, int* b) { *a = z; *b = nx - 1 - x; });
+    rearrange(k, k.nz, k.nx, types, kTurned, [](int x, int z, int nx, int, int* a, int* b) { *a = z; *b = nx - 1 - x; });
 }
 void flip(Clip& k, bool alongX) {
     uint8_t types[256];
     for (int i = 0; i < 256; ++i) types[i] = (uint8_t)flipType(i, alongX);
-    rearrange(k, k.nx, k.nz, types, [alongX](int x, int z, int nx, int nz, int* a, int* b) {
+    rearrange(k, k.nx, k.nz, types, alongX ? kFlippedX : kFlippedZ, [alongX](int x, int z, int nx, int nz, int* a, int* b) {
         *a = alongX ? nx - 1 - x : x;
         *b = alongX ? z : nz - 1 - z;
     });

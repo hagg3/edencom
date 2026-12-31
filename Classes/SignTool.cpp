@@ -134,6 +134,7 @@ int SignTool::use(int x, int z, int y, int dx, int dyUp, int dz, float yaw) {
     GLDialog::prompt(existing >= 0 ? "Edit sign" : "New sign",
                      existing >= 0 ? "Leave it empty to remove the sign." : NULL,
                      initial, 95, kButtons, 2, answer, 3);
+    if (MpWorld::active()) GLDialog::setCounter();   // MPR.3: others read it, some on a narrower sign
     return existing >= 0 ? USE_PROMPT_EDIT : USE_PROMPT_NEW;
 }
 
@@ -222,6 +223,7 @@ void SignTool::anchorBecameAir(int x, int z, int y) {
     const TrailerPos pos = TrailerPos::fromTerrainArgs(x, z, y);
     if (t->hasAnchored(pos)) {
         if (t->findCmd(pos) >= 0) CmdTool::setRunning(pos, false);
+        MpWorld::parkSigns(x, y, z);   // MPR.1: in a session the server may put the block back
         t->removeAnchored(pos);
     }
 }

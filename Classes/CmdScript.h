@@ -213,6 +213,7 @@ public:
 
     // ---- runtime (main thread, in play)
     static void freshWork();             // K.6-2: ModScript::leaving() gets one WORK_PER_FRAME of its own
+    static bool takeWork();              // a mod script's paste: all of this frame's WORK_PER_FRAME, or false when it is spent
     static void update(float etime);     // World::update, once a frame: resume waits, fire triggers
     // @touch on this block (file-order anchor): the Use action (UseAction.h), and the harness's entry point.
     static int press(const TrailerPos& block);

@@ -965,7 +965,7 @@ int run_rejoin_selftest() {
         // The bug put back: a game texture's name destroyed behind its owner's back. The HUD draws it (a
         // stale use) and the owner destroys it again at world exit (a stale destroy).
         if (c == 0 && g_opt.rejoinMutate == "doubledestroy") {
-            R::texDestroy(Resources::getResources->getTex(ICO_BUILD)->name);
+            R::texDestroy(Resources::getResources->getTex(ICO_BUILD2)->name);
             tick(4);
         }
         if (!quit_to_menu()) return 1;

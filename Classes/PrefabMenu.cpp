@@ -87,7 +87,7 @@ void show(const std::string& at) {   // reads the folder, and brings the prefab 
     if (g_list.empty()) {
         ModMenu::Row r;
         r.type = ModMenu::R_TEXT;
-        r.label = g_folderRow ? "No prefabs yet." : "No prefabs yet. Files from elsewhere go in the Prefabs folder: the Files app, under Emod.";
+        r.label = g_folderRow ? "No prefabs yet." : "No prefabs yet. Files from elsewhere go in the Prefabs folder: the Files app, under Eden CE.";
         rows.push_back(r);
     }
     ModMenuScreen::open(SERIAL, s, 0);
@@ -131,13 +131,12 @@ void askName(const std::string& name) {
 void saveBox() {
     const Region::Box b = BuildTools::box();
     std::string why;
-    if (!Region::read(b, &g_clip, 0, &why)) { tell("Not saved", why); return; }
+    if (!BuildTools::readBox(&g_clip, 0, &why)) { tell("Not saved", why); return; }
     bool any = false;
     for (uint8_t t : g_clip.types) any |= t != 0;
     if (!any) { tell("Not saved", "There is only air in the box."); return; }
     g_note.clear();
-    if (g_clip.signs || g_clip.cmds) g_note = "Signs and commands stay behind.";
-    if (Prefab::stock(&g_clip)) g_note += std::string(g_note.empty() ? "" : " ") + "Mod blocks become ordinary ones.";
+    if (Prefab::stock(&g_clip)) g_note = "Mod blocks become ordinary ones.";
     g_from = Prefab::Origin();
     g_from.x = b.x; g_from.z = b.z; g_from.y = b.y;
     askName(Prefab::freeName());
@@ -170,7 +169,9 @@ void place(const Prefab::Entry& e) {
     std::string why;
     if (!Prefab::load(e.file, &l, &why)) { tell("Not placed", why); return; }
     std::string say = e.name;
-    if (l.records) say += ", without signs and commands";
+    const std::string with = BuildTools::recordsText((int)l.clip.signs.size(), (int)l.clip.cmds.size());
+    if (!with.empty()) say += ", with " + with;
+    if (l.badRecords) say += ". Its signs and commands are damaged";
     if (l.standIns) say += strf(". %d unknown blocks are stone", l.standIns);
     close();
     BuildTools::paste(std::move(l.clip), say);
@@ -218,7 +219,6 @@ void close() {
     while (!g_pictures.empty()) dropPicture(std::string(g_pictures.begin()->first));
     std::vector<Prefab::Entry>().swap(g_list);
     g_clip = Region::Clip();
-    BuildGhost::drop();   // the colours the pictures were made with
 }
 
 void update() {

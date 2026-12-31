@@ -31,7 +31,8 @@ everything below it are shared.
   `SDL_EVENT_TERMINATING` call `App::onPageHide()` — save the open world
   (`eden_app_will_background()`, docs/save-load.md "Save-on-background"), then `stopAnimation()`, then
   `eden_native_audio_suspend(1)` closes all audio (and the iOS session); `SDL_EVENT_DID_ENTER_FOREGROUND` reopens it
-  and replays the channels that were playing (port/docs/resources-and-audio.md).
+  and replays the channels that were playing (port/docs/resources-and-audio.md). On Android a GL context lost while away
+  (`SDL_EVENT_RENDER_DEVICE_RESET`) stops the frame for good and restarts the app (port/docs/android.md "Leaving and coming back").
   Focus loss only pauses the loop (`onVisibilityHidden`, no save); focus gain / foreground resume it.
 - **Idle branch (QA.8)**: the interactive loop body is `interactive_iteration()` (`port/src/harness/core.cpp`).
   While `!isAnimating()` it draws nothing and calls no `World::update`: it blocks in

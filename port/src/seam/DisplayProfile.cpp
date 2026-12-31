@@ -200,8 +200,11 @@ extern "C" int eden_device_class(void) {
     const int ram_mib = SDL_GetSystemRAM();   // 0 when SDL can't tell: not low
     cached = (eden_hw_air2_list() || (ram_mib > 0 && ram_mib <= 3072)) ? EDEN_DEVICE_MOBILE_LOW
            : ram_mib >= 5500 ? EDEN_DEVICE_MOBILE_HIGH : EDEN_DEVICE_MOBILE;   // 6 GB reports a little under 6144
+#elif defined(EDEN_PLATFORM_ANDROID)
+    const int ram_mib = SDL_GetSystemRAM();   // never MOBILE_HIGH: 6 GB is common on slow Android phones, unlike iPhones
+    cached = (ram_mib > 0 && ram_mib <= 3072) ? EDEN_DEVICE_MOBILE_LOW : EDEN_DEVICE_MOBILE;
 #else
-    cached = EDEN_DEVICE_DESKTOP;   // N.6-2a: Android = mobile, low at <= 3 GB, once the platform macro exists
+    cached = EDEN_DEVICE_DESKTOP;
 #endif
     return cached;
 }

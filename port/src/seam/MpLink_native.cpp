@@ -17,7 +17,9 @@
 #include "../../../Classes/MpWorld.h"
 #include "../../../Classes/MpServers.h"
 #include "../../../Classes/ChatFeed.h"   // MP.7
+#include "../../../port/src/net/MpExtras.h"
 #include "../../../port/src/net/MpSession.h"
+#include "../../../Classes/ConsoleMenu.h"
 #include "World.h"
 #include "Menu.h"
 #include "Terrain.h"
@@ -53,12 +55,25 @@ std::string errorText(const eden_net::MpSideEvent& e, const eden_net::MpConfig& 
         case MpError::ServerFull: return "The server is full.";
         case MpError::WrongPassword: return "Wrong password.";
         case MpError::InvalidName: return "The server refused the name " + c.username + ": " + e.text + ".";
-        case MpError::NoWelcome: return "No reply from the server.";
+        case MpError::NoWelcome: return e.text.empty() ? "No reply from the server." : "The server didn't let you in. It said: \"" + e.text + "\"";
         case MpError::ServerClosed: return e.text.empty() ? "The server closed the connection." : e.text;
-        case MpError::Lost: return e.text.rfind("no reply", 0) == 0 ? "Connection lost (" + e.text + ")." : e.text + ".";
+        case MpError::Protocol: return "The server sent something Eden CE can't read (" + e.text + ").";
+        case MpError::Lost:
+            if (!e.name.empty()) return "The server closed the connection. It said: \"" + e.name + "\"";
+            return e.text.rfind("no reply", 0) == 0 ? "Connection lost (" + e.text + ")." : e.text + ".";
         case MpError::TooMuchData: return "Server sent more than this device can hold.";
         default: return e.text.empty() ? "Connection error." : e.text;
     }
+}
+
+#ifndef EMOD_VERSION_STRING
+#define EMOD_VERSION_STRING "dev"
+#endif
+
+// The INFO asked beside a session (MpExtras.h). Never deleted: a worker may sit in connect() at exit.
+eden_net::ServerProber& infoProber() {
+    static eden_net::ServerProber* p = new eden_net::ServerProber();
+    return *p;
 }
 
 eden_net::MpConfig g_rejoinCfg;
@@ -83,7 +98,7 @@ class NativeLink : public MpWorld::Link {
 public:
     enum St { Connecting, Welcomed, Syncing, Loading, Playing, Dead };
 
-    explicit NativeLink(const eden_net::MpConfig& c) : cfg_(c) {}
+    explicit NativeLink(const eden_net::MpConfig& c) : cfg_(c), me_(c.username) {}
 
     bool start() {
         t0_ = nowMs();
@@ -98,27 +113,41 @@ public:
         for (const auto& e : side) {
             switch (e.kind) {
                 case eden_net::MpSideEvent::Welcome:
-                    if (st_ == Connecting) { st_ = Welcomed; tWelcome_ = nowMs(); }
+                    if (st_ == Connecting) { st_ = Welcomed; tWelcome_ = nowMs(); ask_.start(tWelcome_); }
+                    if (!e.name.empty()) me_ = e.name;   // "Sam-2" if there is a Sam already: that one is a peer
                     std::printf("[mp] %s\n", e.text.c_str());
                     ChatFeed::addWire(true, "", e.text);   // MP.7: kept in the chat scrollback
                     jsLine(e.text);
                     break;
-                case eden_net::MpSideEvent::Caps: caps_ = true; break;
+                case eden_net::MpSideEvent::Caps:
+                    if (!caps_ && begun_) MpWorld::startRegions(true);   // late: the legacy path had begun, and would never ask
+                    caps_ = true;
+                    break;
                 case eden_net::MpSideEvent::Spawn:
-                    if (begun_) MpWorld::serverSpawn((float)e.v[0], (float)e.v[1], (float)e.v[2]);
-                    else { spawn_ = true; for (int i = 0; i < 3; ++i) sp_[i] = (float)e.v[i]; }
+                    for (int i = 0; i < 3; ++i) sp_[i] = (float)e.v[i];
+                    if (st_ == Loading) spawnLate_ = true;   // the load thread is reading the header: once it has landed
+                    else if (begun_) MpWorld::serverSpawn(sp_[0], sp_[1], sp_[2]);
+                    else spawn_ = true;
                     break;
                 case eden_net::MpSideEvent::Peer:   // MP.5: the other players
-                    if (e.name != cfg_.username) MpWorld::peerSeen(e.name.c_str(), e.type, e.peerVerb, e.v);
+                    if (e.name != me_) MpWorld::peerSeen(e.name.c_str(), e.type, e.peerVerb, e.v);
                     break;
-                case eden_net::MpSideEvent::Chat:   // MP.7: the panel and the HUD feed; the log has it too
-                    ChatFeed::addWire(e.fromServer, e.name, e.text);
+                case eden_net::MpSideEvent::Chat: {   // MP.7: the panel and the HUD feed; the log has it too
+                    using eden_net::MpSay;
+                    static const int kKinds[] = {0, ChatFeed::K_BOT, ChatFeed::K_WHISPER, ChatFeed::K_WHISPER,
+                                                 ChatFeed::K_REPLY, ChatFeed::K_STAFF};   // by MpSay
+                    const bool own = e.say == MpSay::Told;
+                    ChatFeed::addWire(e.fromServer, e.name, e.text, kKinds[(int)e.say], own);
+                    // Not `[Server]` lines: the welcome, MOTD, joins and command replies all look alike.
+                    if (!e.fromServer && !own && e.name != me_ && st_ == Playing) ChatFeed::chirp();
                     if (e.fromServer && e.text.size() > 10 && e.text.compare(e.text.size() - 10, 10, " has left.") == 0)
                         MpWorld::peerLeft(e.text.substr(0, e.text.size() - 10).c_str());
                     std::printf("[mp] chat %s%s%s\n", e.fromServer ? "[Server] " : "", e.name.empty() ? "" : (e.name + ": ").c_str(),
                                 e.text.c_str());
                     if (st_ != Playing) jsLine(std::string(e.fromServer ? "[Server] " : "") + (e.name.empty() ? "" : e.name + ": ") + e.text);
                     break;
+                }
+                case eden_net::MpSideEvent::Extras: std::printf("[mp] extras: %s\n", e.text.c_str()); break;
                 case eden_net::MpSideEvent::Error: fail(errorText(e, cfg_), (int)e.err); break;
                 default: break;
             }
@@ -127,6 +156,10 @@ public:
         std::fflush(stdout);
         if (st_ == Dead) return;
         const int64_t now = nowMs();
+        if (ask_.due(now)) infoProber().request(0, cfg_.host, cfg_.port);
+        std::vector<eden_net::ProbeResult> info;
+        infoProber().drain(info);
+        for (const auto& r : info) if (ask_.answered(now, r)) s_->sendHello(EMOD_VERSION_STRING);
         if (st_ == Welcomed && ((caps_ && (spawn_ || now - tWelcome_ >= 500)) || (!caps_ && now - tWelcome_ >= 1000))) begin();
         if (begun_) {
             std::vector<eden_net::MpWorldEvent> w;
@@ -171,9 +204,11 @@ public:
                         (long long)(now - t0_), records_, s_->bytesReceived(), (int)caps_);
             std::fflush(stdout);
             if (!lostText_.empty()) showDisconnected();
+            else if (spawnLate_) MpWorld::serverSpawn(sp_[0], sp_[1], sp_[2]);
         }
     }
 
+    const std::string& me() const { return me_; }
     void sendLine(const char* l) override { s_->sendLine(l); }
 
     // MP.6: the Connecting window's Cancel (before Loading only). Called outside pump, so the drop
@@ -191,6 +226,7 @@ public:
 
     void release() override {
         s_->detach();
+        infoProber().cancel();   // an answer still to come is not for the next session
         if (g_cur == this) g_cur = nullptr;
         delete this;
         // Reconnect (§12): a fresh join once the old session is gone (endSession is what released us).
@@ -229,6 +265,8 @@ private:
     void showDisconnected() {
         static const char* const kButtons[2] = {"Reconnect", "Exit"};
         g_rejoinCfg = cfg_;
+        ConsoleMenu* con = World::getWorld->menu->console;
+        if (con && con->isOpen()) con->close();   // typing in the chat: a phone's keyboard would cover the buttons
         GLDialog::show("Disconnected", lostText_.c_str(), kButtons, 2, [](int chosen) {
             g_rejoinPending = chosen == 0;
             exit_to_menu = true;   // World::renderFrame -> exitToMenu -> MpWorld::endSession -> release
@@ -238,11 +276,13 @@ private:
     }
 
     eden_net::MpConfig cfg_;
+    std::string me_;   // the name the server gave us
     // Q.6 (F20): shared so release() can detach it: a Cancel during a connect or DNS lookup returns at
     // once and the thread finishes alone (it never touches engine state, rule 8).
     std::shared_ptr<eden_net::MpSession> s_ = std::make_shared<eden_net::MpSession>();
+    eden_net::ExtrasAsk ask_;
     St st_ = Connecting;
-    bool caps_ = false, spawn_ = false, begun_ = false;
+    bool caps_ = false, spawn_ = false, spawnLate_ = false, begun_ = false;
     float sp_[3] = {0, 0, 0};
     int64_t t0_ = 0, tWelcome_ = 0, tSync_ = 0, tLoad_ = 0;
     size_t records_ = 0;
@@ -286,6 +326,12 @@ extern "C" int eden_mp_join(const char* host, int port, const char* name, int ch
 extern "C" int eden_mp_join_state(EdenMpJoinState* out) {
     if (out) *out = g_js;
     return g_js.stage;
+}
+
+extern "C" int eden_mp_session_name(char* buf, int cap) {
+    if (!g_cur || !buf || cap <= 0) return 0;
+    std::snprintf(buf, (size_t)cap, "%s", g_cur->me().c_str());
+    return 1;
 }
 
 extern "C" int eden_mp_join_line(int i, char* buf, int cap) {

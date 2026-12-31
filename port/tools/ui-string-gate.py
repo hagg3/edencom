@@ -18,7 +18,7 @@ import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXTS = ('.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm')
-NAMES = {'My Worlds', 'Get Worlds', 'Get Mods', 'About Emod', 'Community Edition', 'World Saved',
+NAMES = {'My Worlds', 'Get Worlds', 'Get Mods', 'About Eden CE', 'Community Edition', 'World Saved',
          'Loading World', 'Kit Settings'}   # product names and toasts
 ALLOW = set()          # 'Classes/File.cpp:123'
 TITLE = re.compile(r'^[A-Z][a-z]+(?: (?:to|of|the|a|for|in|on|and|from|with))* [A-Z][a-z]+(?: [A-Z][a-z]+)*$')

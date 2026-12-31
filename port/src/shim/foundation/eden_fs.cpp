@@ -164,6 +164,7 @@ static void sync_parent(const std::string& path) {
 #endif
 // CX-10: also the .emod store's first-commit rename (FX-3), so every branch is an atomic no-replace and a
 // moved file's directory entry is fsynced.
+bool eden_fs_test_no_renameat2 = false;
 bool eden_fs_move_new(const std::string& from, const std::string& to) {
     if (x_exists(to)) return false;
 #if defined(_WIN32)
@@ -175,14 +176,20 @@ bool eden_fs_move_new(const std::string& from, const std::string& to) {
 #  else
     ok = false;
 #    if defined(__linux__) && defined(SYS_renameat2)
-    if (syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), 1u /*RENAME_NOREPLACE*/) == 0) ok = true;
-    else if (errno != ENOSYS && errno != EINVAL) return false;      // EEXIST or a real failure
-    else
+    if (eden_fs_test_no_renameat2) errno = ENOSYS;
+    else if (syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), 1u /*RENAME_NOREPLACE*/) == 0) ok = true;
+    if (!ok && errno != ENOSYS && errno != EINVAL) return false;      // EEXIST or a real failure
+    if (!ok)
 #    endif
     // The filesystem lacks RENAME_NOREPLACE: link+unlink for a file; check-then-rename for a directory
-    // (only ever our own fresh dot-name, so there is no race).
+    // (only ever our own fresh dot-name, so there is no race). On Android a file too: apps may not link(),
+    // and nothing else can write to the app's private storage.
+#    if defined(__ANDROID__)
+    ok = rename(from.c_str(), to.c_str()) == 0;
+#    else
     if (x_is_dir(from)) ok = rename(from.c_str(), to.c_str()) == 0;
     else if (link(from.c_str(), to.c_str()) == 0) { unlink(from.c_str()); ok = true; }
+#    endif
 #  endif
     if (ok) sync_parent(to);
     return ok;

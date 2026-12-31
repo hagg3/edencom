@@ -387,15 +387,17 @@ n³ cells (n = 2 for ½ blocks, 4 for ¼) are in its chunk's `TerrainChunk::host
 (`Classes/SmallHost.h`: `idx` = CC index, `n`, `cells` = n³ types then n³ paints, index `(cx·n + cz)·n + cy`)
 sorted by `idx`, empty in almost every chunk (24 B per chunk + 132 B per host, ≤ 256 hosts per chunk). Stock
 had only commented-out scaffolding (a dense `SmallBlock*` array that never shipped); it is gone.
-- **First use asks once** (player placement only, `Hud::confirmSmallBlocks` from `Player::smallEdit`): a world without FileHeader bit 1 shows "This world will need Emod 0.7+"; OK lets the next tap place (and `prepareSmallBlocks` sets the bit), Cancel places nothing. `Terrain::setCell` itself never asks.
+- **First use asks once** (`Hud::confirmSmallBlocks`; every player path that can set the bit: building, mining and painting at ½/¼ in `Player::smallEdit`, and placing a copy or prefab that holds small blocks in Select mode): a world without FileHeader bit 1 shows "This world will need Emod 0.7+"; OK lets the next try do it (and `prepareSmallBlocks` sets the bit), Cancel changes nothing. `Terrain::setCell` and `Region::write` never ask, so scripts don't.
 - **Badges:** `FileManager::getName(name,&badges)` and `WorldProps::badges` read bit 1 (EXP) and the palette bit (MOD) from the header-only open; the My Worlds row draws them as chips (`ListRow::setBadges`), World Properties as two value rows.
 - **One API** on `Terrain`: `hostAt`, `setCell(x,z,y, m, cx,cz,cy, type, paint, &why)` (a 1/m cell; a plain voxel
   of an allowed type becomes a host of itself first, a ¼ cell upgrades a ½ host losslessly, and the result is
   stored canonical: uniform → that block or air, a ¼ host that fits ½ → ½) and `clearHost`. It refuses in a
   session, for a cell type `trait_smallCellAllowed` rejects (plain cubes and grasses, stock list
   `emod::small_cell_type_ok`, plus every palette id), splitting a block that is not allowed, a non-resident
-  column, the 257th host in a chunk, and a file that cannot be flagged (`FileManager::prepareSmallBlocks`). Edits
-  go through `updateChunks`, so the chunk is `modified` and re-meshed.
+  column, the 257th host in a chunk, splitting a block with a sign or command block on it, and a file that cannot be
+  flagged (`FileManager::prepareSmallBlocks`). Edits go through `updateChunks`, so the chunk is `modified` and
+  re-meshed; an edit that leaves the host as it was returns before that. `paintCell` is the same call for paint
+  alone: types and air stay.
 - **The choke point:** `Terrain::setLand` erases the host entry whenever anything but 80 is written over an 80,
   so mining, TNT, fire, a console `set` or a remote edit can never leave stale cells. `setBounds` and
   `resetForReuse` empty the vector, so a column landing in a slot never inherits the old occupant's hosts.
@@ -407,20 +409,25 @@ had only commented-out scaffolding (a dense `SmallBlock*` array that never shipp
   reader. Gate: `--smallblocks-selftest`.
 - **Rules (MB.6):** a host is solid to liquids (water spreads around it, never into it), never burns, and a mine or
   an explosion removes it whole; creatures see a full voxel. A sign (`SignTool::use`/`set`, `eden.setsign`) can't
-  hang on one; the command-block tool only ever places into an empty cell, so a host is never its anchor. Type 80
+  hang on one; the command-block tool only ever places into an empty cell, and a block with a sign or command block is
+  never split by mining or painting, so those edits never make a host of an anchor. Type 80
   stays unplaceable by `set`/`fill`/`eden.set` (`CmdScript.cpp` `placeable`); `set … air` over a host removes it
   through the `setLand` choke point. Gate: `--smallblocks-selftest` section 7.
 - **Editing (MB.4):** `Terrain::smallCellFree`, `paintHost` (a size-1 paint: every cell takes the colour, the voxel's
-  own paint byte stays 0) and `destroyBlock` on a host (clears it; the break or blast debris is the host's most common cell type). The pick, the Build size and the
+  own paint byte stays 0; a repaint changes nothing and sends mods no
+  `paint` event, a change sends one with the painted colour) and `destroyBlock` on a host (clears it; the break or blast debris is the host's most common cell type). The pick, the Build size and the
   badge: player-input-camera.md "Block picking".
 
 ### Boxes of blocks (`Classes/Region`)
-Reads a box of the world as data (a `Clip`), turns or flips it, writes it back anywhere in the loaded area. It is the only bulk
+Reads a box of the world as data (a `Clip`), turns or flips it, writes it back anywhere in the loaded area. The building tools and mod scripts ([scripting.md](scripting.md) "Clips") use it. It is the only bulk
 writer of voxels, has no UI, and is single-player only. Main thread, before the frame's mesh pass.
 - **A clip** holds types and paints (`(x·nz + z)·ny + y`, y fastest), the cells of each small-block voxel, and the name and stand-in of
-  each mod block. Signs and command blocks are counted, not carried.
+  each mod block, and its signs and command blocks (`Hung`: the record with its position zeroed, and its cell).
+- **A clip can have a shape,** seen from above: `Clip::columns`, a byte a column, empty = the whole box. `read` takes one and neither reads nor counts what is
+  outside it; `write` leaves those columns to the world, whatever its flags and mask; `turn`, `flip`, `fill` and `repeat` carry it along. Sizes and limits are
+  those of the box round it. `footprint(points)` makes one from an outline: the columns inside by the even-odd rule, and every one the outline crosses.
 - **Two kinds of read.** A copy (`flags` 0) is made fit to place elsewhere: half a door or portal at the edge becomes air, air is
-  unpainted, mod blocks get their names. `EXACT` keeps the bytes as they are, for undo in the same world; give `write` the same flag. It also lifts the size cap,
+  unpainted, mod blocks get their names, and signs and command blocks come along. `EXACT` keeps the bytes as they are and reads no signs or command blocks, for undo in the same world; give `write` the same flag. It also lifts the size cap,
   since such a box can be a row taller than the edit.
 - **`write` is whole or nothing.** It refuses, with a reason and nothing changed, a box that is empty, over `maxCells()` (64³ on Air 2-class
   devices, 128³ elsewhere), outside the world or not wholly loaded, a session, a chunk that would hold more than 256 small-block voxels,
@@ -434,8 +441,11 @@ writer of voxels, has no UI, and is single-player only. Main thread, before the 
   written over, so `Result::changed` can be one row taller than the box. Written liquids do not start to flow, liquid already running in the box
   stops there, fires in the box go out and leave their block, and doors in it are shut.
 - **`SKIP_AIR` and `mask`** leave cells to the world. The rules above follow the cells written, not the box.
-- **Signs and command blocks** go with their block (a sign when it becomes air, a command block when it is no longer steel), and
-  `Result` returns them with their place in the trailer.
+- **Signs and command blocks** go with a block that becomes air. An `EXACT` write leaves the others alone, except a command block that is no longer
+  steel. A copy brings its own: a cell it writes gets the clip's records in place of those it had, and one that is there already, byte for byte, stays, so a
+  copy pasted over itself changes nothing (VuencEdit's rule too). New ones go at the end of the trailer. What the world can't take (512 command blocks, 1 MiB, a
+  trailer that can't be read) is left out and counted (`leftSigns`, `leftCmds`); the blocks land all the same. `Result` returns those that went, with their
+  place in the trailer, and those that came.
 - **Turning.** `turn` sends `(x, z)` to `(z, nx−1−x)`, the direction VuencEdit's rotate uses. A type that faces somewhere is one of four in a row,
   and a turn subtracts 1 within its four:
 
@@ -445,25 +455,27 @@ writer of voxels, has no UI, and is single-player only. Main thread, before the 
   | Corner pieces 40–55 | solid sides +x+z, −x+z, −x−z, +x−z |
   | Doors 66–69, portals 75–78 | faces −z, +x, +z, −x |
 
+  A sign's side (`a`) and the way it reads (`c`) turn and flip with it.
+
 - **Mod blocks** pasted into another world take that world's number for the name. Where the name has no definition they become the stand-in its
   palette recorded; in a small block, stone if the stand-in cannot be a small cell.
-- **Gate:** `--region-selftest`; its mutant `--region-mutate=norelight`.
+- **Gate:** `--region-selftest`; its mutants `--region-mutate=norelight` and `=wholebox` (a write ignores the shape).
 
 ### Undo for boxes (`Classes/RegionUndo`)
 A building tool writes through `RegionUndo::edit`, never `Region::write`. `step(redo)` undoes or redoes one edit; `press(redo)` is that for a button or
 key, with the result in the status line. The tools themselves are Select mode ([player-input-camera.md](player-input-camera.md) "Select mode").
-- **An entry** is the box that changed, before and after, packed with zstd, and the signs and command blocks the last write there took down. A 128³
+- **An entry** is the box that changed, before and after, packed with zstd, and the signs and command blocks the last write there took down and put up. A 128³
   edit of a building holds about 13 KB and takes about 20 ms on a Mac, its undo the same; 64³ about 2 ms. An edit that changes nothing makes no entry.
 - **The limit** is 2 MB on Air 2-class devices, 8 MB elsewhere. The oldest go first. An edit too large to hold alone is refused before anything is written.
 - **Only cells the edit changed are written back**, and of those only the ones still as the edit left them. Anything placed, painted, mined or burnt since
   stays and is counted (`Outcome::kept`). A liquid that ran into the gap or out of it is no such change: it is less than a full block, or has its own kind above.
 - **Signs and command blocks** come back byte for byte to their old place in the trailer (`WorldTrailer::insertSign` / `insertCmd`), so an edit and its undo leave the
-  same trailer bytes. A sign hung on a pasted block since goes with the undo and returns with the redo.
+  same trailer bytes. Those a paste brought go again, unless their block or their words were changed since. A sign hung by hand since goes only if its block becomes air, and returns with the redo.
 - **Not loaded:** `step` answers `AWAY` and changes nothing; `goThere` warps to the chunk corner in the middle of the box, whose window holds any box that
   was ever loaded whole. `press` asks first.
 - **A player buried** by an edit or an undo is lifted to the first free space above (`Player::unstick`), except in noclip.
 - **It ends with the world** (`Terrain::unloadTerrain(true)`); a warp keeps it. Nothing is allocated before the first edit.
-- **Gate:** `--region-selftest`; its mutant `--region-mutate=clobber`.
+- **Gate:** `--region-selftest`; its mutants `--region-mutate=clobber` and `=keepsigns` (an undo leaves the signs a paste brought).
 
 Dirty-list mechanics: `chunksToUpdate[]` (per chunk) + `columnsToUpdate[]` (per
 column, an iteration accelerator). Drained once per frame by
@@ -781,10 +793,6 @@ useless, and `Terrain::renderTree` just iterates the chunk table.
   streaming save window can be lost.
 - `blockarray` holds **types only**. Any new per-voxel attribute needs either the
   chunk arrays (persisted) or a parallel toroidal array (transient, like light).
-- The `TYPE_CUSTOM` / `SmallBlock` half-resolution sub-block system is dead code
-  (commented out everywhere) — don't resurrect it casually; the save format never
-  supported it. A type-80 byte can still arrive from a world file; since FIX.1 it meshes as
-  nothing (rendering.md, "The count/fill guard"), and multiplayer drops an 80 from the wire.
 
 ## Safe vs. risky to modify
 - **Safe:** stock block properties in `media/packs/eden/pack.json` (K.2-3; never renumber a `stock_id`

@@ -105,12 +105,15 @@ public:
     // small, a block that cannot be split, a column not resident, the 257th host in a chunk, and when the world
     // file cannot take small blocks (FileManager::prepareSmallBlocks). Marks the chunk modified and re-meshes it.
     bool setCell(int x,int z,int y,int m,int cx,int cz,int cy,int type,int paint,std::string* why);
+    // setCell for paint alone: the non-air cells under the 1/m cell take `paint`; types and air stay (a plain block is
+    // split first, under setCell's rules). False with *why empty when no paint would change.
+    bool paintCell(int x,int z,int y,int m,int cx,int cz,int cy,int paint,std::string* why);
     // The host at (x,z,y) becomes air (a size-1 mine). False if it is not a host.
     bool clearHost(int x,int z,int y);
     // MB.4: can a 1/m cell (m 2 or 4) go at (cx,cz,cy) of voxel (x,z,y)? An air voxel yes; a host yes when every cell the
     // new one covers is air; anything else (a block, a liquid, an unloaded column) no.
     bool smallCellFree(int x,int z,int y,int m,int cx,int cz,int cy);
-    // MB.4: every non-air cell of the host at (x,z,y) takes `paint` (a size-1 paint); stored canonical like setCell.
+    // MB.4: every non-air cell of the host at (x,z,y) takes `paint` (a size-1 paint); stored canonical like setCell. False if none changed.
     bool paintHost(int x,int z,int y,int paint);
     // addChunk's first step: drop entries whose voxel is not 80, and set each 80 without an entry (an orphan: an
     // unflagged world, a damaged record) to (0, 0) WITHOUT marking the chunk modified, counted in g_orphan80.
@@ -160,6 +163,7 @@ public:
     
     
 private:
+    bool editCell(int x,int z,int y,int m,int cx,int cz,int cy,int type,int paint,bool paintOnly,std::string* why);
     std::set<std::array<int,3>> openDoors;   // bottom halves, (x,z,y); main thread only
     int tntSoundForBlast(int x,int z,int y);
 };

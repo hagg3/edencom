@@ -41,7 +41,7 @@ namespace ModMenu { struct Row; }   // Classes/ModMenuScreen.h
 namespace ModScript {
 
 enum { HOOK_EVERY = 1000, MAX_COROUTINES = 64, MAX_EVENTS = 256, MAX_HANDLERS = 32, MAX_PRINTS = 50,
-       PATTERN_MAX = 64 * 1024, API_VERSION = 2 };
+       PATTERN_MAX = 64 * 1024, API_VERSION = 3 };
 
 size_t defaultAllMemBytes();              // K.8-5: 24 MiB when eden_device_class() is mobile_low (N.6-2b), else 64 MiB
 struct Limits {
@@ -68,15 +68,23 @@ void reset();                             // the world closed (Terrain::unloadTe
 void leaving();
 
 // ---- events from the local player's edits (MpWorld::intent*, terrain order x, z, y like the call they wrap)
-enum Event { EV_LOAD = 0, EV_TICK, EV_BUILD, EV_MINE, EV_PAINT, EV_BURN, EV_WEATHER, EV_USE, EV_SIGN, EV_LEAVE, EV_SETTING, EV_MENU, EV_COUNT };
+enum Event { EV_LOAD = 0, EV_TICK, EV_BUILD, EV_MINE, EV_PAINT, EV_BURN, EV_WEATHER, EV_USE, EV_SIGN, EV_LEAVE, EV_SETTING, EV_MENU, EV_TIMER,
+             EV_INTERACT, EV_ARRIVED, EV_GONE, EV_COUNT };
 // `before` = the cell's type before the edit. Queues the event when it changed something.
-void noteEdit(int ev, int x, int z, int y, int before);
+void noteEdit(int ev, int x, int z, int y, int before, int colour = -1);   // colour: EV_PAINT on small blocks
 void noteUse(int x, int z, int y, int type);   // K.6-1b: `use` with how="tap" (the Use action on a usable block)
 // AT.1c: Weather::update calls this when the spell's kind changed (Weather::Kind values); queues the `weather` event.
 void noteWeather(int kind, int previous);
 // K.6-3: SignTool::answer calls this when the player placed or edited a sign (engine order x, z, y; `face` the
 // record's a); queues the `sign` event.
 void noteSign(int x, int z, int y, int face, const char* text);
+
+// MX.3b: creature events (docs/scripting.md "Creatures"), by slot and generation (Model.h). `gone` is queued by Model.cpp
+// just before the generation moves on, so the handler gets the handle the script holds (no longer valid).
+enum GoneWhy { GONE_DIED = 0, GONE_PICKED_UP, GONE_UNLOADED, GONE_REMOVED };
+void noteInteract(int slot, uint32_t gen);              // UseAction: Use on a creature made usable
+void noteArrived(int slot, uint32_t gen, bool ok);      // h:walkto ended by itself
+void noteGone(int slot, uint32_t gen, int why);
 
 // ---- the console (Classes/Console.cpp: `lua`, `scripts`, `mod`)
 // Runs a chunk in the console's own state (created on first use, closed with the world): an expression's
@@ -114,6 +122,28 @@ bool runCommand(const std::string& name, const std::vector<std::string>& args, C
 void menuInput(int serial, int tab, int row, const ModMenu::Row& now);   // a value changed, or a row / button was tapped
 void menuClosed(int serial);                                             // the player closed it (Back, Escape, the menu key)
 
+// ---- MX.3a: eden.hud (docs/scripting.md "HUD panels"): one panel a pack, kept as plain data here and drawn by
+// Hud::renderModHud, which owns its place and look. Timers count in update(), so a script needs no `tick` for one.
+enum { HUD_ROWS_MAX = 4, HUD_PANELS_SHOWN = 2, HUD_ROWS_SHOWN = 6 };
+enum HudRowType { HUD_TEXT = 0, HUD_BAR, HUD_TIMER };
+struct HudRow {
+    int type = HUD_TEXT;
+    std::string id, label, text;          // text: a HUD_TEXT row's value
+    double num = 0;                       // a bar's fill 0..1; a timer's seconds
+    int run = 0;                          // a timer: 1 up, -1 down, 0 held
+    int icon = -1;                        // UIIcons.h id, -1 none
+};
+struct HudPanel {
+    int serial = 0;
+    std::string id;
+    bool shown = true;
+    std::vector<HudRow> rows;
+    float widthPt = 0;                    // Hud's: the widest it has been (OS points), so a changing value never shrinks it
+};
+// The panels to draw, in pack order (shown ones of running packs, at most HUD_PANELS_SHOWN). Valid until the next
+// script call. Returns how many.
+int hudPanels(HudPanel* out[HUD_PANELS_SHOWN]);
+
 // ---- K.7-3b (U2): the pause menu's Mods page. Offered only when a loaded pack declares settings or handles "menu".
 // The page is a ModMenuScreen (serial MODS_PAGE) with one tab per such pack (at most 8): its "Open menu" button
 // (when the pack has an eden.on("menu") handler) and its pack.json settings. A change is saved at once
@@ -136,6 +166,8 @@ size_t storeEntries();                        // packs with an entry (tests)
 struct Stats { int started, finished, errors, preempted, stopped, events, eventsDropped, edits, skipped, leaves; };
 Stats stats();
 const char* describe();                   // one JSON line
+// Runs a chunk in a state of its own named packId (the console's sandbox), for --fit-selftest's second HUD panel.
+bool testRunAs(const std::string& packId, const std::string& code);
 extern bool testNoHook;                   // mutation: the count hook never pauses or stops anything
 extern bool testLoadEarly;                // mutation: `load` is dispatched at start, before the top levels finish (K.8-1)
 extern bool testUseFilter;               // mutation: `use` keeps `burn`'s flammable test (K.6-1a)
@@ -148,6 +180,7 @@ extern bool testLookBuild;               // mutation: eden.look returns the buil
 extern bool testNoReport;                // mutation: the Mods screen gets no script report (K.8-6)
 extern bool testNonFinite;               // mutation: h:setvel takes a NaN / inf (K.6-4b)
 extern bool testCapError;                 // mutation: the coroutine cap is an error that counts toward maxErrors (K.8-2)
+extern bool testClipMem;                  // mutation: a clip's bytes are not counted against its pack
 extern bool testNoSandbox;                // mutation: io/os-like globals are left in (the escape checks must fail)
 
 }  // namespace ModScript

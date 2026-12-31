@@ -19,6 +19,7 @@
 #include "SkyCycle.h"   // DN.2: world.time
 #include "Weather.h"    // SX.6: weather.now, weather.lock (MO-3: they replaced the weather / weatherlock verbs)
 #include "MpWorld.h"   // MP.3a: world.* writes are refused in a session
+#include "ChatFeed.h"  // holdsPin
 #include "eden_prefs.h"   // G.2b-1: console.history
 #include "ContentPack.h"   // K.2-4: packs
 #include "ModScript.h"     // K.4: lua, scripts, mod
@@ -1019,8 +1020,10 @@ int run(const char* line) {
     while (k < l.size() && std::isspace((unsigned char)l[k])) ++k;
     l = l.substr(k);
     if (l.empty()) return CmdScript::RUN_EMPTY;
-    historyAdd(l);
-    historySave();
+    if (!ChatFeed::holdsPin(l)) {   // typed on the wrong tab: the history is a file
+        historyAdd(l);
+        historySave();
+    }
     int ax, ay, az;
     currentAnchor(&ax, &ay, &az);
     return CmdScript::runLine(l.c_str(), ax, ay, az, CmdScript::SRC_CONSOLE, &g_sink, &kExt);

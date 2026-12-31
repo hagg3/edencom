@@ -7,10 +7,6 @@
   in here is a requirement rather than metadata — see the block comment in native/CMakeLists.txt
   ("The iOS app bundle") for what each one prevents.
 
-  NOT PRESENT, deliberately: CFBundleIconFiles / an app icon. Eden.xcodeproj's Images.xcassets has
-  the original 2010-2014 icons and launch images, and wiring an asset catalogue needs actool,
-  i.e. a real Xcode build rather than a CMake one. That is Stage 4.6's packaging work; an app with
-  no icon installs and runs.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -32,9 +28,38 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Emod</string>
+	<string>Eden CE</string>
 	<key>CFBundleDisplayName</key>
-	<string>Emod</string>
+	<string>Eden CE</string>
+	<!-- Loose PNGs in the bundle (native/icons/ios, port/tools/app-icons.py): no asset catalogue, so no actool. -->
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon20x20</string>
+				<string>AppIcon29x29</string>
+				<string>AppIcon40x40</string>
+				<string>AppIcon60x60</string>
+			</array>
+		</dict>
+	</dict>
+	<key>CFBundleIcons~ipad</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon20x20</string>
+				<string>AppIcon29x29</string>
+				<string>AppIcon40x40</string>
+				<string>AppIcon60x60</string>
+				<string>AppIcon76x76</string>
+				<string>AppIcon83.5x83.5</string>
+			</array>
+		</dict>
+	</dict>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

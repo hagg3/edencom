@@ -283,7 +283,7 @@ the player. A creature can still hurt a player who is typing (no auto-pause; rev
   console verbs (`Console::commandAt`), a tap puts `verb ` in the input. It is the cmd.html reference, kept
   current by the same tables.
 
-**Strip layout** (Collapse): the last three lines over a 1-line input + Run, with *Menu* (C.11: the collapsed button's label; *Collapse* when expanded) and *Back*,
+**Strip layout** (Collapse): the last three lines over a 1-line input + Run, with *Menu* (the bar's button; *Collapse* when expanded; it lowers an on-screen keyboard before opening the panel) and *Back*,
 docked to the **top** edge so the world shows below; the panel is 55% translucent (MP.14), and a fresh `openChat` opens in this layout. The choice is remembered for the session.
 
 **Cost.** A scrollback line is one `Label` built the first frame it is shown and kept, keyed by
@@ -301,8 +301,8 @@ rebuilt (`ConsoleMenu::frame`) from just above the keyboard to just under the sc
 rail** (the tabs come back when it goes; C.11: a *Tabs* chip beside *Back* hints at them, a tap blurs the field); the input is then the lowest thing above the keyboard and
 re-announces its rect, so SDL's view shift has nothing to do (`keep_visible` is not used). If that panel
 would show fewer than **4** scrollback lines (iPhone landscape), or the height is still -1, the
-**auto strip** is used: the top-docked strip, no *Menu* button, dropping lines (to one) rather than
-reach under the keyboard; it is not the player's collapse and ends with the keyboard. The field is a
+**auto strip** is used: the top-docked strip, dropping lines (to one) rather than reach under the
+keyboard; it is not the player's collapse and ends with the keyboard (its *Menu* lowers it). The field is a
 **code field** (`TextField::setCodeMode`): text input starts through `eden_text_input_start_code()`
 (no autocorrect, no autocapitalisation), and a hardware keyboard's **Tab / Up / Down** arrive as the
 bytes `EDEN_TEXT_KEY_TAB/UP/DOWN` and do what the buttons do (`TextField::takeKey()`; a field not in code

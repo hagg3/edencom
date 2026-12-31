@@ -31,6 +31,7 @@ native check replaced each web test.
 ## Index
 - [architecture-overview.md](architecture-overview.md) — the port's layers over the engine and the
   build-flag/seam/shim/edit lever table. **Start here.**
+- [android.md](android.md) — the Android build and its answer at every platform `#if`.
 - [conventions-and-pitfalls.md](conventions-and-pitfalls.md) — the port's own hard-won rules.
 - [objc-runtime.md](history/objc-runtime.md) — the hand-written GNU gnustep-1.9 runtime (Linux, Windows; the
   `-dealloc` rule).

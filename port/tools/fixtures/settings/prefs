@@ -11,6 +11,7 @@ autosave	n:0
 block_preview	n:0
 build_tools	n:0
 camera_view	n:2000
+chat_sound	n:1000
 clouds	n:1000
 creature_walk_voices	n:1000
 crosshair	n:1000
@@ -56,6 +57,7 @@ mouse_sensitivity	n:3000
 mouse_sensitivity_y	n:3000
 music_volume	n:0
 mute_in_background	n:0
+nameplates	n:0
 night_ambience	n:1000
 noclip_speed	n:100000
 original_lighting	n:1000

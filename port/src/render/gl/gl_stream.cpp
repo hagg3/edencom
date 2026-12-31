@@ -10,6 +10,13 @@ StreamRing g_iring = {0, GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)256 << 10};
 
 static std::vector<unsigned char> g_stream_scratch;
 static bool g_stream_mapped = false;
+// Adreno 619 (Nokia X10): every mapped range cost the kernel a pass over the whole 4 MB ring, and the main
+// menu ran at 3.5 fps. Android stages in memory and uses glBufferSubData instead.
+#if defined(EDEN_PLATFORM_ANDROID)
+static bool g_stream_sub = true;
+#else
+static bool g_stream_sub = false;
+#endif
 
 void ensureRings() {
     if (!g_vring.name) glGenBuffers(1, &g_vring.name);
@@ -27,10 +34,13 @@ void* streamBegin(StreamRing& r, GLsizeiptr bytes, GLsizeiptr phase, GLintptr* o
     }
     r.head = at + bytes;
     *off = (GLintptr)at;
-    void* p = glMapBufferRange(r.target, (GLintptr)at, bytes,
-                               GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
-                               GL_MAP_UNSYNCHRONIZED_BIT);
-    stat_issued();
+    void* p = nullptr;
+    if (!g_stream_sub) {
+        p = glMapBufferRange(r.target, (GLintptr)at, bytes,
+                             GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
+                             GL_MAP_UNSYNCHRONIZED_BIT);
+        stat_issued();
+    }
     g_stream_mapped = (p != nullptr);
     if (p) return p;
     if (g_stream_scratch.size() < (size_t)bytes) g_stream_scratch.resize((size_t)bytes);
@@ -41,6 +51,11 @@ void streamEnd(StreamRing& r, GLintptr off, GLsizeiptr bytes) {
     if (g_stream_mapped) glUnmapBuffer(r.target);
     else glBufferSubData(r.target, off, bytes, g_stream_scratch.data());
     stat_issued();
+}
+
+void setStream(int sub, int ringKB) {
+    if (sub >= 0) g_stream_sub = sub != 0;
+    if (ringKB > 0) g_vring.size = (GLsizeiptr)ringKB << 10;
 }
 
 void invalidateRings() {
@@ -58,3 +73,5 @@ GLsizei typeSize(GLenum type) {
 }
 
 }  // namespace rgl
+
+extern "C" void eden_native_gl_set_stream(int sub, int ringKB) { rgl::setStream(sub, ringKB); }

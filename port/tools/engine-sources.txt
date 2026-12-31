@@ -69,6 +69,8 @@ Classes/CmdExpr.cpp
 Classes/Console.cpp
 Classes/ConsoleMenu.cpp
 Classes/MpWorld.cpp
+Classes/MpPeers.cpp
+Classes/NameTags.cpp
 Classes/ChatFeed.cpp
 Classes/BlockIcon.cpp
 Classes/Hotbar.cpp
@@ -97,6 +99,7 @@ Classes/Clouds.cpp
 Classes/Ambient.cpp
 Classes/ModScript.cpp
 Classes/ModScriptApi.cpp
+Classes/ModScriptClip.cpp
 Classes/ModScriptStore.cpp
 Classes/ModScriptUi.cpp
 Classes/ModMenuScreen.cpp

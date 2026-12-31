@@ -2301,7 +2301,7 @@ bool EdenEmodConverter::finish() {
     // A newer Eden stamps version 6 on worlds whose columns are not fixed-stride blocks. Read as blocks they
     // would convert to garbage, so refuse before anything is written.
     if (L.version == 6 && !fixed_stride(L))
-        return fail(E_V6, "this world was saved by a newer version of Eden that Emod does not open. Share it from Eden instead.");
+        return fail(E_V6, "this world was saved by a newer version of Eden that Eden CE does not open. Share it from Eden instead.");
     std::vector<uint8_t> creatures, data, rec, payload, enc;
     if (!readSource(L.blockEnd, (uint64_t)EDEN_ENT * L.slots, creatures) || creatures.size() != (size_t)EDEN_ENT * L.slots)
         return fail(E_IO, "cannot read the creature block back from the spill");

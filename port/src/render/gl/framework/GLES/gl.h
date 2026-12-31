@@ -5,7 +5,7 @@
 //
 // It supplies, per platform:
 //   1. the GL header with every type, every enum and the entry points the backend calls
-//      (iOS: <OpenGLES/ES3/gl.h>; macOS: <OpenGL/gl3.h>; Linux/Windows: SDL_opengl.h through
+//      (iOS: <OpenGLES/ES3/gl.h>; Android: <GLES3/gl3.h>; macOS: <OpenGL/gl3.h>; Linux/Windows: SDL_opengl.h through
 //      gl_loader_native.h's explicit entry-point table);
 //   2. the few ES 1.1 enums core profile dropped that the backend still names, listed below.
 //
@@ -22,6 +22,10 @@
 #define GL_SILENCE_DEPRECATION 1
 #include <OpenGLES/ES3/gl.h>
 #include <OpenGLES/ES3/glext.h>
+#elif defined(EDEN_PLATFORM_ANDROID)
+// Android: the same OpenGL ES 3.0, linked directly from the NDK's libGLESv3 (no loader: the table in
+// gl_loader_native.h is desktop-shaped).
+#include <GLES3/gl3.h>
 #elif defined(__APPLE__)
 // macOS ships OpenGL 4.1 core; <OpenGL/gl3.h> declares the 3.2-core subset statically, which is
 // everything the backend uses (no loader needed — that is the one genuine convenience

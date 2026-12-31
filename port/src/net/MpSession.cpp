@@ -1,12 +1,14 @@
 // MpSession.cpp — see MpSession.h.
 #include "MpSession.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "NetFramer.h"
+#include "WireText.h"
 
 namespace eden_net {
 
@@ -38,7 +40,7 @@ static bool parseNum(const std::string& s, double& v) {
     if (s.empty()) return false;
     char* e = nullptr;
     v = std::strtod(s.c_str(), &e);
-    return !*e && std::isfinite(v);   // QA.2: SPAWN/POS/VEL reach (int) casts
+    return !*e && (std::fabs(v) <= kMaxPlace || (g_testRawWire && std::isfinite(v)));   // false for NaN; SPAWN/POS/VEL reach (float) and (int) casts
 }
 
 static bool startsWith(const std::string& s, const char* p) { return s.compare(0, std::strlen(p), p) == 0; }
@@ -46,7 +48,15 @@ static bool startsWith(const std::string& s, const char* p) { return s.compare(0
 // ---- control ------------------------------------------------------------------------------
 
 void MpSession::setStage(MpStage s) {
-    if (stage_.exchange(s) == s) return;
+    if (stage_.exchange(s) != s) pushStage(s);
+}
+
+void MpSession::setPlaying() {   // main thread; the network thread may be closing at the same moment
+    MpStage from = MpStage::Receiving;
+    if (stage_.compare_exchange_strong(from, MpStage::Playing)) pushStage(MpStage::Playing);
+}
+
+void MpSession::pushStage(MpStage s) {
     MpSideEvent e;
     e.kind = MpSideEvent::Stage;
     e.stage = s;
@@ -72,13 +82,14 @@ void MpSession::pushSide(MpSideEvent&& e) {
     fail(MpError::TooMuchData, "Server sent more than this device can hold");   // net thread: only it parses lines
 }
 
-void MpSession::fail(MpError err, const std::string& text) {
+void MpSession::fail(MpError err, const std::string& text, const std::string& lastWords) {
     if (terminal_) return;
     terminal_ = true;
     MpSideEvent e;
     e.kind = MpSideEvent::Error;
     e.err = err;
     e.text = text;
+    e.name = lastWords;
     pushSide(std::move(e));
 }
 
@@ -91,8 +102,8 @@ size_t MpSession::eventBytes(const MpWorldEvent& w) {
 void MpSession::pushWorld(MpWorldEvent&& w) {
     const size_t bytes = eventBytes(w);
     if (worldBytes_ + heldBytes_ + bytes > cfg_.worldQueueCapBytes) { fail(MpError::TooMuchData, "Server sent more than this device can hold"); return; }
+    std::lock_guard<std::mutex> g(mu_);   // a drain zeroes worldBytes_ with the queue
     worldBytes_ += bytes;
-    std::lock_guard<std::mutex> g(mu_);
     worldQ_.push_back(std::move(w));
 }
 
@@ -100,7 +111,9 @@ bool MpSession::start(const MpConfig& cfg) {
     stop();
     cfg_ = cfg;
     stop_ = false;
-    terminal_ = joined_ = false;
+    terminal_ = joined_ = extras_ = kinds_ = false;
+    say_ = MpSay::Plain;
+    helloSent_ = false;
     lastServerLine_.clear();
     rxBytes_ = snapzRecs_ = worldBytes_ = heldBytes_ = 0;
     {
@@ -179,6 +192,11 @@ void MpSession::sendAction(int x, int y, int z, int mode, int extra) {
     sendLine(l);
 }
 
+void MpSession::sendHello(const std::string& version) {
+    helloSent_ = true;
+    sendLine("EMOD:hello:rev=1:app=" + version + ":can=nostrips,kinds");
+}
+
 bool MpSession::flushOut() {
     std::string& pending = pendingOut_;
     if (pending.empty()) {
@@ -218,18 +236,30 @@ void MpSession::run() {
         LineFramer fr;
         std::string line;
         std::vector<char> rb(64 * 1024);
+        int64_t lastLoop = nowMs();
         while (!stop_ && !terminal_) {
-            if (!flushOut()) { if (!terminal_) fail(joined_ ? MpError::Lost : MpError::ServerClosed, lastServerLine_); break; }
-            bool closed = false;
+            if (const int ms = testStallMs.exchange(0)) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            const int64_t wake = nowMs(), gap = wake - lastLoop;
+            lastLoop = wake;
+            if (gap > cfg_.suspendGapMs) {
+                if (!joined_) joinSentMs_ += gap;
+                else {
+                    lastPongMs_ = std::max(lastPongMs_, wake - cfg_.pongSilenceMs + std::min(cfg_.resumeGraceMs, cfg_.pongSilenceMs));
+                    lastPingMs_ = pingSentMs_ = wake;
+                    sendLine("PING");
+                }
+            }
+            bool closed = !flushOut();   // still read: the server's last words may be waiting
             if (waitReadable(sock_, 15)) {
-                for (;;) {
+                // At most 1 MB a round: a server that never pauses must not keep us from stopping, sending or timing out.
+                for (int reads = 0; reads < 16 && !stop_; ++reads) {
                     const int r = recvSome(sock_, rb.data(), rb.size());
                     if (r > 0) {
                         rxBytes_ += (size_t)r;
                         fr.feed(rb.data(), (size_t)r);
                         while (!terminal_ && fr.next(line)) {
                             handleLine(line);
-                            if (line.capacity() > kShrinkAbove) std::string().swap(line);   // Q.6: not a SNAPZ line's 64 MB
+                            if (line.capacity() > kShrinkAbove) std::string().swap(line);   // Q.6: not a SNAPZ line's megabytes
                         }
                         if (fr.overflowed()) { fail(MpError::Protocol, "line too long"); break; }
                         continue;
@@ -239,15 +269,17 @@ void MpSession::run() {
                     break;
                 }
             }
+            // What is queued can take more room once applied, with nothing more arriving for pushWorld to refuse.
+            if (heldBytes_ > cfg_.worldQueueCapBytes) fail(MpError::TooMuchData, "Server sent more than this device can hold");
             if (terminal_) break;
             if (closed) {
                 if (!joined_) fail(MpError::ServerClosed, lastServerLine_);
-                else fail(MpError::Lost, "The connection closed");
+                else fail(MpError::Lost, "The connection closed", nowMs() - lastServerMs_ <= kLastWordsMs ? lastServerLine_ : "");
                 break;
             }
             const int64_t now = nowMs();
             if (!joined_) {
-                if (now - joinSentMs_ > cfg_.welcomeTimeoutMs) { fail(MpError::NoWelcome, ""); break; }
+                if (now - joinSentMs_ > cfg_.welcomeTimeoutMs) { fail(MpError::NoWelcome, lastServerLine_); break; }
             } else {
                 if (now - lastPongMs_ > cfg_.pongSilenceMs) {
                     fail(MpError::Lost, "no reply for " + std::to_string(cfg_.pongSilenceMs / 1000) + " s");
@@ -270,7 +302,7 @@ void MpSession::handleLine(const std::string& line) {
     if (line.empty()) return;
 
     if (startsWith(line, "[Server] ")) {
-        const std::string body = line.substr(9);
+        const std::string body = cleanText(line.substr(9), kMaxText);
         if (!joined_) {
             if (startsWith(body, "Welcome, ")) {
                 // "Welcome, <name>! (Character Type: <n>)"
@@ -279,7 +311,7 @@ void MpSession::handleLine(const std::string& line) {
                 e.text = body;
                 const size_t bang = body.find("! (Character Type: ");
                 if (bang != std::string::npos) {
-                    e.name = body.substr(9, bang - 9);
+                    e.name = cleanText(body.substr(9, bang - 9), kMaxName);
                     parseInt(body.substr(bang + 19, body.size() - bang - 20), e.type);
                 } else {
                     e.name = cfg_.username;
@@ -299,7 +331,13 @@ void MpSession::handleLine(const std::string& line) {
                 fail(MpError::InvalidName, why);
                 return;
             }
-            lastServerLine_ = body;   // reported if the server then closes (UI plan §7)
+            // The server says this, then holds the socket open and silent, so that a client doesn't come back every second.
+            if (startsWith(body, "You are banned")) { fail(MpError::ServerClosed, body); return; }
+        }
+        auto ends = [&body](const std::string& t) { return body.size() > t.size() && body.compare(body.size() - t.size(), t.size(), t) == 0; };
+        if (!ends(" has joined.") && !ends(" has left.")) {   // reported if the server then closes (a kick's reason)
+            lastServerLine_ = body;
+            lastServerMs_ = nowMs();
         }
         if (body.compare(0, 9, "The name ") == 0) {
             const size_t p = body.find("; you are ");
@@ -315,25 +353,28 @@ void MpSession::handleLine(const std::string& line) {
         c.kind = MpSideEvent::Chat;
         c.fromServer = true;
         c.text = body;
+        c.say = say_;
         pushSide(std::move(c));
         return;
     }
 
     if (line[0] == '[') {   // "[name (T3)] text"
-        const size_t close = line.find("] ");
-        const size_t paren = line.find(" (T");
-        if (close != std::string::npos && paren != std::string::npos && paren < close) {
+        const size_t close = line.find("] ");   // a name holds no ']', but it may hold " (T"
+        const size_t paren = close == std::string::npos ? close : line.rfind(" (T", close);
+        if (paren != std::string::npos) {
             MpSideEvent c;
             c.kind = MpSideEvent::Chat;
-            c.name = line.substr(1, paren - 1);
+            c.say = say_;
+            c.name = cleanText(line.substr(1, paren - 1), kMaxName);
             parseInt(line.substr(paren + 3, close - paren - 4), c.type);
-            c.text = line.substr(close + 2);
+            c.text = cleanText(line.substr(close + 2), kMaxText);
             pushSide(std::move(c));
             return;
         }
         MpSideEvent c;
         c.kind = MpSideEvent::Chat;
-        c.text = line;
+        c.say = say_;
+        c.text = cleanText(line, kMaxText);
         pushSide(std::move(c));
         return;
     }
@@ -405,9 +446,35 @@ void MpSession::handleLine(const std::string& line) {
         bool ok = f.size() == 3 + n && parseInt(f[2], e.type);
         for (size_t i = 0; ok && i < n; ++i) ok = parseNum(f[3 + i], e.v[(vel ? 3 : 0) + i]);
         if (ok) {
-            e.name = f[1];
+            e.name = cleanText(f[1], kMaxName);
             pushSide(std::move(e));
         }
+        return;
+    }
+    if (startsWith(line, "EMOD:hello:")) {   // the answer to ours: EMOD:hello:rev=1:use=a,b; once, unknown keys skipped
+        if (!helloSent_ || extras_ || line.size() > kMaxHello) return;
+        MpSideEvent e;
+        e.kind = MpSideEvent::Extras;
+        int rev = 0;
+        for (const std::string& f : splitN(line, ':', kMaxHello)) {
+            if (startsWith(f, "rev=")) { if (!parseInt(f.substr(4), rev)) return; }
+            else if (startsWith(f, "use=")) e.text = cleanText(f.substr(4), kMaxHello);
+        }
+        if (rev < 1) return;
+        extras_ = true;
+        kinds_ = (',' + e.text + ',').find(",kinds,") != std::string::npos;
+        pushSide(std::move(e));
+        return;
+    }
+    if (startsWith(line, "EMOD:say:")) {   // a chat line, and what it is. Only chat: the inner line starts with '['.
+        const size_t colon = line.find(':', 9);
+        if (!kinds_ || colon == std::string::npos || line.compare(colon + 1, 1, "[") != 0) return;
+        static const char* const kWords[] = {"bot", "whisper", "told", "reply", "staff"};   // MpSay from Bot
+        const std::string word = line.substr(9, colon - 9);
+        for (int i = 0; i < 5; ++i)
+            if (word == kWords[i]) say_ = (MpSay)(i + 1);
+        handleLine(line.substr(colon + 1));
+        say_ = MpSay::Plain;
         return;
     }
     // Unknown verbs are ignored (protocol: "A verb the server does not know is ignored").

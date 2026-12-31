@@ -248,7 +248,7 @@ Responsibilities:
   wrap the field to its width (`Label::set`'s `keepLastLines`, which also cuts a word longer than a
   line) and keep the caret's last n lines in view; Return still commits. Signs use 3, scripts 6. **The SIGN tool** (`Classes/SignTool.{h,cpp}`; K.6-3: the prompt's answer and `eden.setsign` (`SignTool::set`, no prompt, no sound, text refused rather than trimmed) share one commit, `commitSign`: trailer edit, the renderer's `forget` of the old text's texture, the server; only the prompt fires the `sign` script event): the face is the
   `FC_PLACE` − `FC_DESTROY` cell delta; the bottom is refused with the toast "Can't place a sign
-  under the block"; otherwise `GLDialog::prompt` (95 bytes, printable ASCII kept) — a new sign,
+  under the block"; otherwise `GLDialog::prompt` (95 bytes, printable ASCII kept; in a multiplayer session `GLDialog::setCounter` shows used/95 at the title's right) — a new sign,
   or, on a face that already has one, an edit prefilled with its text, where an empty answer
   deletes it. Colour = the build paint (`block_paintcolor`, set by tapping build in paint mode or by a hotbar painted slot)
   or 45 (charcoal); an edit recolours only when a paint is picked. Refusals from the trailer
@@ -281,9 +281,11 @@ Responsibilities:
   `Classes/Util.cpp` reads the real drawable size (`eden_gl_context_get_drawable_size`; `R::pickViewport` answers the point space for picking, so never size from it, H.16b), reads the frame with `R::readPixels` (G.5b-3), centre-crops to 3:2, box-downsizes to a long side ≤ 1440 and
   writes `<world>.png` with its own zlib PNG encoder (`photoEncodePNG`; the stock body is under `#if 0`
   because the shim's `UIImagePNGRepresentation` is a nil stub). Gate: `--photo-selftest`. A mouse click in camera mode is the shutter too: `eden_click_begin` forwards it without resolving a tool mode (X.24); `--shot` takes its photo that way.
-- `MODE_SELECT` (the building tools; player-input-camera.md "Select mode"): the way in is `rtools`, a 45-point cube 50 points under the gear, there while
-  `BuildTools::available()`. In the mode the tool column, size badge, hotbar, version tag and controller hints are gone, and `BuildTools::render()` draws a
-  toolbar along the top (`kSelectBar[]`, or `kPasteBar[]` in the paste step), Undo, Redo, Out, In and *Move box* on the right, and *Corner here* at the bottom. The paste step
+- `MODE_SELECT` (the building tools; player-input-camera.md "Select mode"): the way in is `rtools`, a 45-point flag 50 points under the gear, there while
+  `BuildTools::available()`. Below it, or in its place while there are no building tools, is `rsize`, the small-block size button (`sizeButtonShown()`:
+  *Small blocks* on, single-player, not in Select mode): `blocktoggle1.png` on whole blocks, `blocktoggle2.png` on 1/2 or 1/4. The flag has the tools' yellow halo in the mode. In the mode the tool column, size badge, hotbar, version tag and controller hints are gone (the square under the flag, where the size button was, opens
+  the pickers for the tools' block; player-input-camera.md), and `BuildTools::render()` draws a
+  toolbar along the top (`kSelectBar[]`, or `kPasteBar[]` in the paste step), Undo, Redo, Out, In and *Move box* on the right, and *Corner here* and *Polygon* at the bottom. The paste step
   has *Lock* / *Place* instead of the last two, above Jump on touch. A button shows its
   key's cap or controller picture (`GLW::drawHintButton`). All its rectangles go into one `FillBatch` and all its words into one
   `GLW::WordSheet`, a draw each. The sheet is one texture that starts over when full, so its text may change without end (sizes, block names); `hintLabel`
@@ -713,6 +715,13 @@ picture (the prefab list, player-input-camera.md "Prefabs").
   order + Return on a pointer profile, no ring or tint on touch, Back / Escape / `m:close` with `on_close` once, the world's close);
   `--shot` / `--fit-selftest` pages `mod-menu` (every row type), `mod-menu-rail`, `mod-menu-tabs` (opened directly with a C++ spec).
 
+### Script HUD panels (MX.3a)
+
+`Hud::renderModHud` draws the panels of scripts' `eden.hud` ([scripting.md](scripting.md) "HUD panels"), at the top of
+`playRect()` between the corner buttons and the tool column, only while nothing is over play. Words are menu-sized
+(`TXT_BTN`, OS points), not HUD units. `Hud::modHud` records what the last frame drew, and `placeUseButton` keeps the
+touch Use button off the panels.
+
 ### The map (`Classes/MapScreen`, `Classes/MapTiles`)
 A play-only screen over a frozen world, like Settings: `World::update` runs `MapScreen::update` and nothing else while it is open. It is there while
 `BuildTools::available()` (Settings › Experiments › *Building tools*, and not in a session): the pause menu's *Map*, key `map` (M), or a controller
@@ -954,8 +963,8 @@ Crouch off): the touch sets the frame-derived `hud->m_flyup/m_flydown` instead o
 and `Player` ORs them with the keyboard `FLY_UP/FLY_DOWN`. The old tap-latch on the fire/pickaxe
 buttons is gone: they no longer move y. The cycle button (`rflyhit/rflyrender`) exists only when
 *Allow fly* is on and the menu is closed; a tap (claim on down, act on release, like `rchat`) calls
-`fly_cycle_state()`. Its glyph is a GL-kit `Label` ("OFF" / "FLY" / "NC", lime while flying) on a
-dark plate, built once per state; no new art.
+`fly_cycle_state()`. Its picture is
+`fly_off.png` (grey wings), `fly_on.png` or `fly_noclip.png` (a ghost), on jump's round button.
 
 ## Version tag
 `GLW::drawVersionTag()` (GLWidgets.cpp) draws "Emod <version>" (white, 1u black shadow; size `textPt(14, FACE_DISPLAY)`, so never under 15 OS pt) in the top-left
