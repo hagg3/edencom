@@ -13,6 +13,7 @@
         android:theme="@style/AppTheme"
         android:appCategory="game"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:enableOnBackInvokedCallback="false">
 
         <!-- configChanges: SDL can't survive the activity being made again, so it handles every change itself. -->
@@ -23,6 +24,7 @@
             android:alwaysRetainTaskState="true"
             android:screenOrientation="sensorLandscape"
             android:preferMinimalPostProcessing="true"
+            android:windowSoftInputMode="adjustNothing"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

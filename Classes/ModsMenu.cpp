@@ -33,6 +33,7 @@ int  eden_pick_zip_available(void);          // port/src/seam/Input_native.cpp
 void eden_pick_zip_begin(void);
 const char* eden_pick_zip_take(void);
 int  eden_pick_zip_busy(void);
+int  eden_pick_world_available(void);   // AND.8: a phone whose files only the picker reaches
 }
 
 #define MM_MAX_ROWS 80   // a 4K window at 1x shows about 70; entry v is drawn by rows[v % MM_MAX_ROWS]
@@ -810,7 +811,7 @@ static void mm_layout(ModsImpl* d) {
                     add(p->lines[i], TXT_BODY, p->lines[i].find("warning:") != std::string::npos ? kTextSecondary : kTextError);
             } else {
                 add("No mods installed.", TXT_ROW, kText);
-                add("Put a pack folder in Packs/, or install a .zip.", TXT_BODY, kTextSecondary);
+                add(eden_pick_world_available() ? "Install a mod from a .zip file." : "Put a pack folder in Packs/, or install a .zip.", TXT_BODY, kTextSecondary);
             }
         } else {
             const PackInstall::CatalogueEntry* e = d->entry();
@@ -1001,7 +1002,7 @@ void ModsMenu::render() {
         if (emptyText.empty()) { d->empty.clear(); d->emptyHint.clear(); }
         else {
             d->empty.set(emptyText.c_str(), TXT_TITLE, UITextAlignmentCenter);
-            const char* hint = inst ? "Put a pack folder in Packs/ or install a .zip." : (!d->catStatus.empty() ? d->catStatus.c_str() : "");
+            const char* hint = inst ? (eden_pick_world_available() ? "Install a mod from a .zip file." : "Put a pack folder in Packs/ or install a .zip.") : (!d->catStatus.empty() ? d->catStatus.c_str() : "");
             d->emptyHint.set(hint, TXT_BODY, UITextAlignmentCenter, d->list.size.width - osPt(20));
         }
     }

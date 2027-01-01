@@ -217,6 +217,10 @@ public:
     // its size goes on the .emod's original_bytes. Adoption is NOT run here (callers run adoptLooseWorlds first).
     struct WorldEntry{ std::string key,name; long long mtime=0,original_bytes=0; bool needs_convert=false; int badges=0; };
     void listWorlds(std::vector<WorldEntry>* out);
+    // AND.8: moves a world file from outside (`.emod`, `.eden`, `.gz`, `.zip`) into the Documents root, under a
+    // name no file there has; the next listing adopts or converts it. False with `err`: not a world, and the
+    // source is gone or untouched. `nameOut` is the name it got.
+    bool importWorldFile(const std::string& path,std::string* nameOut,std::string* err);
     bool removeWorldDir(const std::string& relDir);
     // K.0w-2 (plan §4): recovers any `Worlds/.<id>.migrating` and moves every loose, readable `<X>.emod`
     // in the Documents root (but the open world) into `Worlds/<id>/` with its photo, paired original

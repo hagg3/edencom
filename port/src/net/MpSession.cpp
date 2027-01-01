@@ -66,7 +66,7 @@ void MpSession::pushStage(MpStage s) {
 // QA.8 (A3-08): a consumer that stops draining (a stalled main thread, a chat or POSVEL flood) must
 // not grow the side queue without bound. Past the cap the session ends with TooMuchData, as the world
 // queue does. Stage and Error are exempt: they are few, and fail() itself pushes an Error.
-size_t MpSession::eventBytes(const MpSideEvent& e) { return sizeof(MpSideEvent) + e.text.size() + e.name.size(); }
+size_t MpSession::eventBytes(const MpSideEvent& e) { return sizeof(MpSideEvent) + e.text.size() + e.name.size() + (e.menu ? e.menu->bytes() : 0); }
 
 void MpSession::pushSide(MpSideEvent&& e) {
     const size_t bytes = eventBytes(e);
@@ -111,7 +111,8 @@ bool MpSession::start(const MpConfig& cfg) {
     stop();
     cfg_ = cfg;
     stop_ = false;
-    terminal_ = joined_ = extras_ = kinds_ = false;
+    terminal_ = joined_ = extras_ = kinds_ = menu_ = false;
+    menuIn_.reset();
     say_ = MpSay::Plain;
     helloSent_ = false;
     lastServerLine_.clear();
@@ -194,7 +195,7 @@ void MpSession::sendAction(int x, int y, int z, int mode, int extra) {
 
 void MpSession::sendHello(const std::string& version) {
     helloSent_ = true;
-    sendLine("EMOD:hello:rev=1:app=" + version + ":can=nostrips,kinds");
+    sendLine("EMOD:hello:rev=1:app=" + version + ":can=nostrips,kinds,menu");
 }
 
 bool MpSession::flushOut() {
@@ -463,6 +464,7 @@ void MpSession::handleLine(const std::string& line) {
         if (rev < 1) return;
         extras_ = true;
         kinds_ = (',' + e.text + ',').find(",kinds,") != std::string::npos;
+        menu_ = (',' + e.text + ',').find(",menu,") != std::string::npos;
         pushSide(std::move(e));
         return;
     }
@@ -475,6 +477,15 @@ void MpSession::handleLine(const std::string& line) {
             if (word == kWords[i]) say_ = (MpSay)(i + 1);
         handleLine(line.substr(colon + 1));
         say_ = MpSay::Plain;
+        return;
+    }
+    if (startsWith(line, "EMOD:menu:")) {
+        MpMenu m;
+        if (!menu_ || !menuIn_.line(line, m)) return;
+        MpSideEvent e;
+        e.kind = MpSideEvent::Menu;
+        e.menu = std::make_shared<const MpMenu>(std::move(m));
+        pushSide(std::move(e));
         return;
     }
     // Unknown verbs are ignored (protocol: "A verb the server does not know is ignored").

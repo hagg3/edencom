@@ -1,20 +1,34 @@
 package io.github.hagg3.emod;
 
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -38,6 +52,9 @@ public class EmodActivity extends SDLActivity {
     private static final long MESSAGE_DELAY_MS = 1000;       // a copy faster than this shows nothing
     private static final long ENGINE_END_MS = 3000;          // the engine's time to save and stop when the app is closed
     private static final int COMMAND_GRAPHICS_LOST = COMMAND_USER + 1;   // from the engine (harness/core.cpp)
+    private static final int COMMAND_LIFT = COMMAND_USER + 2;            // from seam/Input_native.cpp: pixels to move the picture up
+    private static final int COMMAND_PLAYING = COMMAND_USER + 3;         // same file: 1 in play, 0 over a menu
+    private static final int COMMAND_KEYBOARD = COMMAND_USER + 4;        // same file: show the keyboard for the field again
 
     static final String RESTARTED = "restarted";             // why RestartActivity started the app:
     private static final int GRAPHICS_LOST = 1;
@@ -45,6 +62,11 @@ public class EmodActivity extends SDLActivity {
 
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private TextView mProgress;   // the UI thread's; null unless shown
+
+    private static final int REQUEST_FILE = 0x456d;   // SDL's own dialogs count up from 0
+    private boolean mPicking;      // the UI thread's, as the two below: a file picker is up
+    private boolean mPickCovered;  // and has covered the game
+    private File mSaving;          // what to write into the picked file; null when opening one
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -90,12 +112,184 @@ public class EmodActivity extends SDLActivity {
         if (level != TRIM_MEMORY_UI_HIDDEN) super.onTrimMemory(level);
     }
 
-    /** The GL context was gone when the app came back, and every texture with it. The engine has stopped drawing. */
     @Override
     protected boolean onUnhandledMessage(int command, Object param) {
-        if (command != COMMAND_GRAPHICS_LOST) return super.onUnhandledMessage(command, param);
-        RestartActivity.start(this, Integer.valueOf(0).equals(param) ? GRAPHICS_LOST : GRAPHICS_LOST_NOT_SAVED);
-        return true;
+        final int value = param instanceof Integer ? (Integer) param : 0;
+        switch (command) {
+            case COMMAND_GRAPHICS_LOST:
+                // The GL context was gone when the app came back, and every texture with it. The engine has stopped drawing.
+                RestartActivity.start(this, value == 0 ? GRAPHICS_LOST : GRAPHICS_LOST_NOT_SAVED);
+                return true;
+            case COMMAND_LIFT:   // touches follow the view, so they still land where the picture shows
+                if (mSurface != null) mSurface.setTranslationY(-value);
+                return true;
+            case COMMAND_PLAYING:   // a drag that starts at the edge looks around; over a menu it is Back
+                if (mSurface != null) {
+                    mSurface.setSystemGestureExclusionRects(value == 0 ? Collections.emptyList()
+                            : Collections.singletonList(new Rect(0, 0, mSurface.getWidth(), mSurface.getHeight())));
+                }
+                return true;
+            case COMMAND_KEYBOARD:
+                if (mTextEdit != null) getSystemService(InputMethodManager.class).showSoftInput(mTextEdit, 0);
+                return true;
+            default:
+                return super.onUnhandledMessage(command, param);
+        }
+    }
+
+    /** Back usually reaches the engine as a key; this is the way round it, which would close the app. */
+    @Override
+    public void onBackPressed() {
+        onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+        onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+    }
+
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new EmodSurface(context);
+    }
+
+    // ---- files in and out (ROADMAP AND.8): the system's picker, for seam/Input_native.cpp ----
+
+    private static native void nativeKeyboard(int cover);   // seam/Input_native.cpp
+    private static native void nativePicked(byte[] path, int saveResult);   // same file: 1 saved, 0 cancelled, -1 failed
+
+    /** From the engine's thread. With no source: pick a file to read. With one: pick where to save a copy of it. */
+    public void pickFile(byte[] source, byte[] name) {
+        final File saving = source == null ? null : new File(new String(source, StandardCharsets.UTF_8));
+        final String title = name == null ? null : new String(name, StandardCharsets.UTF_8);
+        mUi.post(() -> {
+            final Intent intent = new Intent(saving == null ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(saving == null ? "*/*" : "application/octet-stream");   // .emod and .eden have no type
+            if (title != null) intent.putExtra(Intent.EXTRA_TITLE, title);
+            mSaving = saving;
+            mPicking = true;
+            mPickCovered = false;
+            try {
+                startActivityForResult(intent, REQUEST_FILE);
+            } catch (ActivityNotFoundException e) {
+                Log.e(TAG, "no file picker", e);
+                mPicking = false;
+                nativePicked(null, saving == null ? 0 : -1);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQUEST_FILE) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        if (!mPicking) return;   // an activity made again since: nothing is waiting, and the engine may not be loaded
+        mPicking = false;
+        final Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        final File saving = mSaving;
+        if (uri == null) {
+            nativePicked(null, 0);
+            return;
+        }
+        // A world can be large, and the provider slow (a cloud drive): not on the UI thread.
+        new Thread(() -> {
+            if (saving == null) {
+                final File copy = copyPicked(uri);
+                nativePicked(copy == null ? null : copy.getPath().getBytes(StandardCharsets.UTF_8), 0);
+            } else {
+                nativePicked(null, writePicked(saving, uri) ? 1 : -1);
+            }
+        }, "files").start();
+    }
+
+    @Override
+    protected void onStop() {
+        mPickCovered = mPicking;
+        super.onStop();
+    }
+
+    /** A result arrives before this. Without one, the player came back past the picker: don't wait for it. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mPicking && mPickCovered) {
+            mPicking = false;
+            nativePicked(null, 0);
+        }
+    }
+
+    /** The picked file as a real one in the cache, under its own name; the last one picked is dropped. Null: failed. */
+    private File copyPicked(Uri uri) {
+        try {
+            final File dir = new File(getCacheDir(), "picked");
+            deleteTree(dir);
+            Files.createDirectories(dir.toPath());
+            String name = null;
+            try (Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            }
+            // The name comes from another app: it must stay one file name inside the folder.
+            if (name != null) name = name.replaceAll("[/\\\\\\x00-\\x1f]", "_");
+            if (name == null || name.isEmpty() || name.startsWith(".")) name = "picked" + (name == null ? "" : name);
+            final File out = new File(dir, name);
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                Files.copy(in, out.toPath());
+            }
+            return out;
+        } catch (IOException | RuntimeException e) {   // a provider can throw anything
+            Log.e(TAG, "could not read the picked file", e);
+            return null;
+        }
+    }
+
+    private boolean writePicked(File source, Uri uri) {
+        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+            Files.copy(source.toPath(), out);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            Log.e(TAG, "could not save the file", e);
+            try {
+                DocumentsContract.deleteDocument(getContentResolver(), uri);   // no half a world left behind
+            } catch (IOException | RuntimeException ignored) {
+                // the failure is reported either way
+            }
+            return false;
+        }
+    }
+
+    /**
+     * SDL counts every gesture zone as unsafe, also with the system bars hidden. The strips along the top and bottom
+     * would cost a phone in landscape a sixth of its height, so there only the camera cutout counts. The sides keep
+     * SDL's rule: they hold the Back gesture and the screen's round corners.
+     */
+    private static class EmodSurface extends SDLSurface {
+        private static final int SIDES = WindowInsets.Type.systemBars() | WindowInsets.Type.systemGestures()
+                | WindowInsets.Type.mandatorySystemGestures() | WindowInsets.Type.tappableElement()
+                | WindowInsets.Type.displayCutout();
+        private Insets mSafe = Insets.NONE;
+        private int mCover;
+
+        EmodSurface(Context context) {
+            super(context);
+        }
+
+        @Override
+        public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+            final boolean typing = insets.isVisible(WindowInsets.Type.ime());
+            if (!typing) {   // the keyboard can bring the navigation bar with it: nothing should move for that
+                final Insets sides = insets.getInsets(SIDES), cutout = insets.getInsets(WindowInsets.Type.displayCutout());
+                mSafe = Insets.of(sides.left, cutout.top, sides.right, cutout.bottom);
+            }
+            final int cover = typing ? insets.getInsets(WindowInsets.Type.ime()).bottom : 0;
+            if (cover != mCover) {
+                mCover = cover;
+                nativeKeyboard(cover);
+            }
+            super.onApplyWindowInsets(v, new WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.systemBars(), mSafe)
+                    .setVisible(WindowInsets.Type.ime(), typing)
+                    .build());
+            return insets;
+        }
     }
 
     /**

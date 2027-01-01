@@ -16,6 +16,7 @@
 // "Disconnected" dialog (Reconnect = a fresh join, Exit). Chat is MP.7; peers are MP.5.
 #include "../../../Classes/MpWorld.h"
 #include "../../../Classes/MpServers.h"
+#include "../../../Classes/ServerMenu.h"
 #include "../../../Classes/ChatFeed.h"   // MP.7
 #include "../../../port/src/net/MpExtras.h"
 #include "../../../port/src/net/MpSession.h"
@@ -138,6 +139,7 @@ public:
                                                  ChatFeed::K_REPLY, ChatFeed::K_STAFF};   // by MpSay
                     const bool own = e.say == MpSay::Told;
                     ChatFeed::addWire(e.fromServer, e.name, e.text, kKinds[(int)e.say], own);
+                    if (e.say == MpSay::Reply) ServerMenu::reply(e.text);
                     // Not `[Server]` lines: the welcome, MOTD, joins and command replies all look alike.
                     if (!e.fromServer && !own && e.name != me_ && st_ == Playing) ChatFeed::chirp();
                     if (e.fromServer && e.text.size() > 10 && e.text.compare(e.text.size() - 10, 10, " has left.") == 0)
@@ -147,7 +149,11 @@ public:
                     if (st_ != Playing) jsLine(std::string(e.fromServer ? "[Server] " : "") + (e.name.empty() ? "" : e.name + ": ") + e.text);
                     break;
                 }
-                case eden_net::MpSideEvent::Extras: std::printf("[mp] extras: %s\n", e.text.c_str()); break;
+                case eden_net::MpSideEvent::Extras:
+                    std::printf("[mp] extras: %s\n", e.text.c_str());
+                    menu_ = ("," + e.text + ",").find(",menu,") != std::string::npos;
+                    break;
+                case eden_net::MpSideEvent::Menu: ServerMenu::setMenu(*e.menu); break;
                 case eden_net::MpSideEvent::Error: fail(errorText(e, cfg_), (int)e.err); break;
                 default: break;
             }
@@ -210,6 +216,7 @@ public:
 
     const std::string& me() const { return me_; }
     void sendLine(const char* l) override { s_->sendLine(l); }
+    bool offersMenu() const override { return st_ == Playing && (menu_ || eden_net::g_testBlindMenu); }
 
     // MP.6: the Connecting window's Cancel (before Loading only). Called outside pump, so the drop
     // below deletes this object at once: nothing may touch a member after it.
@@ -266,6 +273,7 @@ private:
         static const char* const kButtons[2] = {"Reconnect", "Exit"};
         g_rejoinCfg = cfg_;
         ConsoleMenu* con = World::getWorld->menu->console;
+        ServerMenu::close();
         if (con && con->isOpen()) con->close();   // typing in the chat: a phone's keyboard would cover the buttons
         GLDialog::show("Disconnected", lostText_.c_str(), kButtons, 2, [](int chosen) {
             g_rejoinPending = chosen == 0;
@@ -282,7 +290,7 @@ private:
     std::shared_ptr<eden_net::MpSession> s_ = std::make_shared<eden_net::MpSession>();
     eden_net::ExtrasAsk ask_;
     St st_ = Connecting;
-    bool caps_ = false, spawn_ = false, spawnLate_ = false, begun_ = false;
+    bool caps_ = false, spawn_ = false, spawnLate_ = false, begun_ = false, menu_ = false;
     float sp_[3] = {0, 0, 0};
     int64_t t0_ = 0, tWelcome_ = 0, tSync_ = 0, tLoad_ = 0;
     size_t records_ = 0;

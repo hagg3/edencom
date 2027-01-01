@@ -51,6 +51,7 @@ public:
     void layoutForScreen();
     void update(float etime);
     void loadWorlds();
+    void importWorld(const std::string& path);   // AND.8: a picked file joins the list
     void render();
     void addWorld(WorldNode* node);
     void removeWorld(WorldNode* node);

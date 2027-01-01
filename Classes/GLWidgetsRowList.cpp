@@ -368,6 +368,7 @@ void RowList::layout(CGRect C, CGRect bar) {
             labelButtons(it);
         }
     }
+    m_contentH = 0;
     m_vis.clear();
     m_ord.assign((size_t)n, -1);
     for (int k = 0; k < n; ++k)
@@ -407,6 +408,7 @@ void RowList::layout(CGRect C, CGRect bar) {
         it->line.setMuted(r.kind == HEADING || !r.enabled || r.muted);
         it->line.setHintColor(r.hintColor);
         heights[(size_t)v] = it->line.height();
+        m_contentH += heights[(size_t)v];
     }
     m_scroll.setRowHeights(nv ? &heights[0] : NULL, nv, C.size.height);
     const bool touch = touchFloor() > 0.0f;

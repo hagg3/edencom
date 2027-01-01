@@ -14,6 +14,7 @@
 #include "Hud.h"
 #include "Player.h"
 #include "Util.h"
+#include "ServerMenu.h"
 #include "ChatFeed.h"   // MP.7
 #include "WorldTrailer.h"
 #include "SkyCycle.h"   // DN.2: the session-local clock
@@ -249,6 +250,7 @@ bool gateCreatures(bool wanted) {
 void beginSession(const char* host, int port, const char* displayName) {
     World* w = World::getWorld;
     ChatFeed::reset();   // MP.7: a new session starts with an empty chat
+    ServerMenu::reset();
     g_overlay.clear();
     g_burstTouched.clear();
     g_inBurst = false;

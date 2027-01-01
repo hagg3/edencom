@@ -31,6 +31,7 @@ namespace g_ui {
 // (eden_keybind_action_after) is new code with exactly one caller.
 extern "C" void eden_test_force_touch_input(void);   // Settings.cpp (X.19)
 extern "C" void eden_text_input_clamp_keep(float, float, float*, float*);   // Input_native.cpp (FT.6)
+extern "C" float eden_text_input_lift(float fieldTop, float areaBottom, float windowH, float cover);   // same file
 extern "C" {
 int  eden_keybind_count(void);
 int  eden_keybind_index(const char* action);
@@ -1000,6 +1001,21 @@ int run_menu_selftest() {
         check(took == 1 && !m->showsettings && !m->showhome, "QA.22: Escape closes Settings and stays on the list", "");
         check(eden_menu_back() == 1 && m->showhome, "QA.22: Escape on the list returns home", "");
         check(eden_menu_back() == 0 && m->showhome, "QA.22: Escape on home is not consumed", "");
+        {   // Android's Back: a screen over home closes; only home itself leaves the app
+            const int n0 = eden_native_debug_system_back(1);
+            m->showsettings = true;
+            tick(3);
+            push_tap_key(SDL_SCANCODE_AC_BACK);
+            tick(3);
+            const int n1 = eden_native_debug_system_back(1);
+            const bool closed = !m->showsettings;
+            ui_menu_to(true);
+            push_tap_key(SDL_SCANCODE_AC_BACK);
+            tick(3);
+            const int n2 = eden_native_debug_system_back(0);
+            std::snprintf(detail, sizeof(detail), "closed %d, left the app %d then %d", closed, n1 - n0, n2 - n1);
+            check(closed && n1 == n0 && n2 == n1 + 1 && m->showhome, "Back closes a screen, and leaves the app from home", detail);
+        }
         ui_menu_to(false);
     }
 
@@ -2486,6 +2502,12 @@ int run_ui_selftest() {
                 float ky2 = fy - 20.0f, kh2 = fh + 40.0f;
                 eden_text_input_clamp_keep(fy, fh, &ky2, &kh2);
                 check(ky2 == fy - 20.0f && kh2 == fh + 40.0f, "FT.6: a small keep-visible rect is left alone", "");
+                // Android's lift, y down, a 1080-high window and a 600 px keyboard: enough for the area, nothing when
+                // it is clear already, never past the field's top, nothing without a keyboard.
+                const float a = eden_text_input_lift(500, 700, 1080, 600), b = eden_text_input_lift(100, 400, 1080, 600),
+                            c = eden_text_input_lift(200, 900, 1080, 600), d = eden_text_input_lift(500, 700, 1080, 0);
+                std::snprintf(detail, sizeof(detail), "%.0f %.0f %.0f %.0f", a, b, c, d);
+                check(a == 220 && b == 0 && c == 200 && d == 0, "the lift above an on-screen keyboard", detail);
             }
 
             // FT.5: on touch the full layout's titlebar hit boxes (touch-floor tall) must not outlive it, or

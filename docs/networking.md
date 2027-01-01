@@ -27,6 +27,7 @@ seam-excluded). The port's browser is `Classes/WorldBrowser.{h,mm}` (docs/ui.md)
 non-blocking seam, `eden_net_fetch/poll/body/error/release` — implemented natively in
 `port/src/seam/Net_native.cpp` over a backend chosen at build time: `AppleNet_native.mm`
 (NSURLSession, macOS/iOS), `NetWinHttp_native.cpp` (Windows), `NetCurl_native.cpp` (libcurl, Linux),
+`NetAndroid_native.cpp` (`HttpURLConnection` through JNI, Android),
 or `NetNone_native.cpp` ("no network" — a Linux build without libcurl; Get Worlds is then not offered). A body kept in
 memory (no `destPath`: the list and preview fetches) is capped at 32 MB (Q.6, `kMaxMemoryBody`); a download goes
 to a file. **Download ceilings (QA.15, A3-07):** `eden_net_fetch(url, dest, maxBytes)`; `Net_native.cpp`'s `on_data` (shared by every backend and the fixture path) aborts a job past `maxBytes` (Get Worlds 4 GB, Get Mods 32 MB; 0 = none for a file, 32 MB for a memory body), on a body longer than its own Content-Length, and when the destination volume drops under 32 MB free (rechecked every 8 MB; `EDEN_TEST_FREE_BYTES` overrides). The `.part` is removed and the job's error says why. Gate: `--net-selftest` `legDownloadCeilings`. **A preview PNG is sized from its IHDR before anything else (QA.4, A3-04):** a side over
@@ -261,7 +262,7 @@ Plan §5-§7; code `Classes/MpWorld.cpp` (second half), `Terrain::setCellState`,
 The two ends can agree on things the official protocol lacks. Neither ever sends a stranger anything new. The wire contract is
 `ewb-server/docs/protocol.md` § `EMOD`; code `port/src/net/MpExtras.h`, `MpSession::sendHello`, `NativeLink::pump`.
 - **Finding out.** At the welcome the link asks the same address for `INFO` on a second, short connection (the server list's probe,
-  on a `ServerProber` of its own). Only if the reply's `flags` hold `x` does `EMOD:hello:rev=1:app=<version>:can=nostrips,kinds` go out in the
+  on a `ServerProber` of its own). Only if the reply's `flags` hold `x` does `EMOD:hello:rev=1:app=<version>:can=nostrips,kinds,menu` go out in the
   session, once; the server answers `EMOD:hello:rev=1:use=…` with what both ends support (`MpSideEvent::Extras`, an `[mp] extras:` line).
 - **The rule: no `EMOD` byte to a server that didn't show `x`.** What the official server does with an unknown line is not known. It
   gets the one `INFO` and, as it says nothing, no second. Only a server that was full or refused the connection is asked again, after
@@ -278,9 +279,30 @@ The two ends can agree on things the official protocol lacks. Neither ever sends
   plain line. Each kind has a colour in the HUD feed and the Chat tab and its own words: `Name (bot):`, `[Kim whispers]`,
   `->` before a command's answer, `[Alert]`. A reply, and `told` (our own whisper), don't mark the chat unseen; `told` makes no
   blip. An official server's lines look as they always did.
+- **`menu`**: the server describes a menu of its commands ("The server menu" below).
 - **Adding a feature:** a word in `can=` and in the server's `use=`; more lines are `EMOD:<kind>:…`, sent only after the hellos.
 - Gates: `--mp-selftest` `legExtras` (when to ask, what counts as an answer), `--mp-replay` leg 11f (the real join against a server that is
   silent, one without `x` and one with it; `--mp-mutate=blindhello` fails).
+
+### The server menu (MPR.10a)
+
+A server that agreed on `menu` answers the chat command `/emod` with a menu made of data: tabs, lines of text, and commands with a
+label and maybe fields. Emod draws it (`Classes/ServerMenu`, [ui.md](ui.md) "The server menu") and sends what is tapped as an
+ordinary `MSG:/...`, so **the menu can do nothing the player could not type**; the server checks every command as always.
+- **Reading it** (`port/src/net/MpMenu.h`, on the network thread, plain data): `EMOD:menu:begin`, then `tab`, `text` and `item` lines, then
+  `end`; tab-separated `key=value`. It is shown only when whole. A new `begin` starts over, unknown kinds and keys are skipped, control
+  bytes are stripped. Caps: 8 tabs, 48 rows a tab, 160 in all, labels 40 bytes, texts 200, commands 256, lines 1024, 32 KB together. Over a
+  cap the whole menu is dropped; an item whose command doesn't start with `/` or whose fields don't parse is left out.
+- **Fields**: `{Label:type}`, a `?` after the type = optional, last ones only. Types `player`, `block`, `color`, `number`, `word`, `text` (to the end of the
+  command, may hold spaces), `pin`, or choices `90|180|270`; an unknown type is a text field. `parseMenuRun` reads them, `fillMenuRun` builds the
+  command or says which field is wrong. `player`, `block`, `color` and choices are picked on the screen (block and colour send the id).
+- **Asking**: the button, the key (`serverMenu`, O) and a typed `/emod` all open the screen, which sends `/emod` without a chat echo, one
+  question at a time. After 3 s without an answer it says so and keeps the last menu; a late answer still counts. After a `/login` it asks
+  again, because the menu depends on who is asking. `MpWorld::Link::offersMenu()` is the one gate: without `menu` there is no button and
+  no key, and a typed `/emod` is the chat command it always was.
+- **Answers**: lines of the kind `reply` go to the chat as always, and to the screen while it is open. A PIN is masked and kept nowhere.
+- Gates: `--mp-selftest` `legMenu` (caps, half a menu, unknown words, fields, what a form sends), `--mp-replay` leg 11g (a server with and without
+  `menu`; `--mp-mutate=blindmenu` fails), pages `session-menu-*`.
 
 ## Edits out and in (Stage MP, MP.4)
 Plan §8-§10; code `MpWorld::intent*` (end of `Classes/MpWorld.cpp`), `applyActionLive`, `Terrain::update`'s burn list,
@@ -452,7 +474,7 @@ The home **Multiplayer** tile opens `Classes/ServerListMenu` (list, Connecting w
   not "online".
 - Not built (plan §8.4): the hold-Tab player overlay, "server reports n" in the Players header (needs MP.9's `INFO`), the model name per
   player.
-- Pictures: `--shot` pages `session-hud`, `-chat-bar`, `-chat`, `-chat-keyboard`, `-players`, `-pause`, `-lost` (an offline session; also
+- Pictures: `--shot` pages `session-hud`, `-chat-bar`, `-chat`, `-chat-keyboard`, `-players`, `-pause`, `-lost`, `-menu-*` (an offline session; also
   walked by `--fit-selftest`).
 - Gates: `--mp-replay` leg 8 (lines in, `MSG:` out, `:` safe, the bucket, `/login`, the panel, Players, the feed's cap and fade);
   leg 12b (7,000-byte lines and terminal escapes from a hostile server).

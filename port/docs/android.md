@@ -1,7 +1,7 @@
 # Android: the platform differences
 
 Android compiles the same sources as every other target. It is an arm64-v8a build for Android 11 and later (API 30), landscape only;
-x86_64 is built too, for the emulator. Both come from `.github/workflows/android.yml`, the only place the target is built.
+x86_64 is built too, for the emulator. `.github/workflows/android.yml` builds both, and is the check that counts.
 **State:** a debug APK that boots; there is no release build yet.
 
 ## Shape of the build
@@ -11,7 +11,7 @@ x86_64 is built too, for the emulator. Both come from `.github/workflows/android
 - **It can't run from `adb shell` without an APK**, headless or not. With no Java VM, SDL's storage and gamepad calls crash and
   `SDL_PollEvent` never returns: the semaphore it waits on is made by SDL's Java start-up. Test modes need the installed app.
 - Assets are copied into `<build>/bundle`, apart from the libraries, and packaged under `assets/bundle/` in the APK.
-- OpenGL ES 3.0, linked directly (`libGLESv3`), with no entry-point loader. No HTTP backend: Get Worlds is not offered.
+- OpenGL ES 3.0, linked directly (`libGLESv3`), with no entry-point loader. HTTP goes through Java ("Internet").
 
 **`char` is signed by flag.** arm64 Android (and arm64 Linux) make plain `char` unsigned; every other target makes it signed, and
 the engine relies on that. `-fsigned-char` is on for every target, and `eden_prefix.h` has a `static_assert` for it. The x86_64
@@ -41,7 +41,7 @@ emulator can't show this fault, because `char` is signed there anyway.
 - Android's backup is off: it has a size cap that worlds exceed.
 - `.github/scripts/android-emulator.sh` installs the APK on an emulator (CI: API 30 and 36, x86_64), checks the first launch, runs
   `gates.sh android`, then checks the repair of an emptied asset and `--shot`. The gates are the iOS simulator's set plus loading a
-  world Linux wrote (the same geometry checksum, and no second world made). Each runs through `android-run.sh`, which takes the engine's options and returns
+  world Linux wrote (the same geometry checksum, and no second world made) and the HTTP backend. Each runs through `android-run.sh`, which takes the engine's options and returns
   its log and exit code, and also works against a phone on `adb`. A new emulator applies its overlays some seconds after boot, which makes Android
   make every activity again and so restarts the app: the script waits for that first.
 - `.github/scripts/android-lifecycle.sh` (run by the script above, or by hand against a phone) opens a world, places a block, and
@@ -64,6 +64,52 @@ where every other save does (`eden_lifecycle_event_watch`), just after `onStop` 
 | Left while a world loads | nothing is unsaved; loading goes on after the return |
 
 `RestartActivity` has a process of its own (`:restart`), because the old one has to be gone before the app can start.
+
+## Internet
+- **HTTP** (Get Worlds, Get Mods, Share) is `HttpURLConnection` in `Http.java`, called through JNI by
+  `seam/NetAndroid_native.cpp`, so no HTTP or TLS library is cross-built. Each request runs on its own worker thread, which
+  attaches to the Java VM for the call and detaches after it. Only bytes cross: no engine state.
+- A thread Java did not start sees only system classes, so `Http` is looked up on the engine's main thread, in
+  `eden_net_backend_available()`, before any worker exists. Addresses cross as UTF-8 bytes: JNI's strings can't hold all of UTF-8.
+- Redirects are followed by hand (Java's own never go from http to https). `Accept-Encoding: identity`, or Android asks for
+  gzip, unpacks it itself and drops the length the progress bar needs. A cancel is seen between reads; a silent connection
+  takes its 30 s timeout to notice, and nothing waits for it.
+- **Plain http** is refused by Android except where `res/xml/network_security_config.xml` lists the host: only `edengame.net`,
+  whose `app`, `app2`, `files` and `files2` servers answer nothing else. A Get Mods catalogue set to another `http://` address
+  fails, as on iOS. `src/debug/` has a copy that also lists `127.0.0.1`, for the selftest.
+- **Multiplayer** (the server list, matchmakers, joining) uses plain sockets, as everywhere: no Java, and the rule above
+  does not apply to it.
+- Check: `--http-selftest` against `port/tools/http-gate.py --adb`, which serves from the machine running adb.
+
+## Back, the keyboard and the screen's edges
+- **Back** (button or gesture) reaches the engine as the `AC_BACK` key and does what Escape does, whatever the menu key is bound to
+  (`back_button()`, `seam/Input_native.cpp`): it closes what is open, opens the pause menu in play, and leaves the app from the home screen.
+- **The keyboard:** the window is `adjustNothing`, so Android moves nothing. SDL's own way, letting Android pan the window, follows the
+  place where typing began and not a field that moves. `EmodActivity` reports the height the keyboard covers (`nativeKeyboard`), and
+  `android_keyboard_tick()` answers with how far to lift the picture: the field and its keep-visible rect, as SDL does on iOS. Screens that
+  lay themselves out above the keyboard (the Console, the server form) are lifted only if the field itself is still covered. The surface view is moved, so
+  touches still land where the picture shows. A keyboard the player puts away ends the typing; one that
+  goes by itself just after typing began (Android 16, when two dialogs follow each other quickly) is asked for once more. Log: `[eden-input] keyboard N of H px, field A..B, lift L`.
+- **Safe area:** SDL counts Android's gesture zones as unsafe even with the system bars hidden. `EmodSurface` keeps that at the sides
+  (the Back gesture and round corners) and drops it at the top and bottom, where only a camera cutout counts.
+- **Edge swipes:** in play the whole screen is excluded from the Back gesture, so a drag that starts at an edge moves the camera. Over a menu
+  the gesture is Back.
+- `android-lifecycle.sh` checks Back on the home screen, and types into a dialog with the keyboard up.
+
+## Files in and out
+App storage is private, so the system's file picker is the only way a player's files get in or out.
+- **Where:** *Import* on My Worlds (`.emod`, `.eden`, `.gz`, `.zip`), *Share > Export* (the save picker, with the file's name
+  filled in) and Mods > *Install from file...*.
+- **How:** `seam/Input_native.cpp` calls `EmodActivity.pickFile` through JNI. The picker answers with a `content://` URI and the
+  engine opens paths, so Java copies the picked file to `cache/picked/` under its own name, on its own thread, and answers through
+  `nativePicked`, which only stores the answer. SDL's own dialogs are not used: its save dialog can't suggest a name.
+- **Import** moves that copy into `Documents/` under a free name (`FileManager::importWorldFile`): an `.emod` is adopted into
+  `Worlds/` at once, a `.eden` or archive is converted on Play. A file that is no world is removed.
+- **Export** writes to `Documents/Exports/` as elsewhere, the picker copies it out, and that copy is deleted, also on Cancel.
+- Coming back to the app past an open picker counts as Cancel. With *Don't keep activities* on, opening the picker closes the
+  game (the world list holds nothing unsaved), so nothing is picked.
+- Without a phone: `EDEN_TEST_PICK=<file>` and `EDEN_TEST_SAVE_DIR=<dir>` stand in for the two world pickers on any desktop (the
+  picked file is consumed). Gate: `--folders-selftest`'s import checks.
 
 ## Which macro
 | Macro | Meaning |
@@ -95,11 +141,14 @@ where every other save does (`eden_lifecycle_event_watch`), just after `onStop` 
 | `seam/DisplayMode_native.cpp`, `seam/Input_native.cpp` look trace | window units to points | its own: window units are pixels, so sizes and safe insets are divided by the display scale |
 | `render/gl/gl_stream.cpp` upload path | map a ring range, or `glBufferSubData` | its own: `glBufferSubData` (on Adreno 619 each map cost a pass over the whole ring: 3.5 fps menu); `--stream=map` and `--stream-ring=KB` compare |
 | `harness/core.cpp` `graphics_lost`, `gl_context_native.cpp` `--lose-context` | the GL context lost while the app was away | its own: the app starts again; no other target sends the event |
+| `seam/NetAndroid_native.cpp` | the HTTP backend | its own: Java, through JNI ("Internet") |
+| `harness/mode_browser.cpp` `--http-selftest` | plain http to an unlisted host is refused | its own: only Android's rule is ours to check |
 | `seam/App.cpp` `eden_native_thermal_state` | thermal state | -1 (unknown), as on desktops |
 | `seam/DisplayProfile.cpp` Air 2 hardware list | 75% scale, 30 fps defaults | iOS only |
 | `seam/DisplayProfile.cpp` `eden_device_class` | option lists, memory caps | its own: `mobile_low` at 3 GB or less, else `mobile`; never `mobile_high` |
-| `seam/Input_native.cpp` keyboard height, keep-visible area | the on-screen keyboard covers a field | iOS only: `eden_text_input_keyboard_top()` answers 0 on Android, so a field can be covered |
-| `seam/Input_native.cpp` `eden_pick_zip_available` | install a mod from a file | as iOS: not offered |
+| `seam/Input_native.cpp` keyboard height, keep-visible area | the on-screen keyboard covers a field | both, each with its own source: `IOSKeyboard_native.mm`, or `EmodActivity` through JNI; Android lifts the picture itself (above) |
+| `seam/Input_native.cpp` `g_systemBack`, `kCommandPlaying` | the `AC_BACK` key is the Back button; edge swipes in play | its own |
+| `seam/Input_native.cpp` `eden_pick_*` | the system file dialogs: a mod from a file, world import and export | its own: `EmodActivity`'s picker ("Files in and out"); iOS offers none, desktops only the mod dialog |
 | `seam/WindowState_native.cpp` | window size, Quit button | as iOS |
 | `seam/Prefs_native.cpp` | prefs file | its own: internal storage `/prefs` |
 | `seam/HeapProbe_native.cpp` | memory probe | `/proc/self/status`; live bytes read as resident memory (no `mallinfo2`) |

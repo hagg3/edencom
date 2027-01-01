@@ -87,7 +87,7 @@ chrome at token size; `docs/ui.md`), on every screen. A modal `GLDialog` forgets
 `port/tools/ui-device-shots.sh [preset…]` writes every `--shot` page to `TESTERS/iphone-ui/<preset>/` (+ `log.txt`);
 the preset `desktop` runs without `--device`. MP.6's pages are `mp-list`, `mp-list-empty`, (MP.8) `mp-list-matchmakers`, `mp-form-add`, `mp-form-edit`,
 `mp-form-keyboard`, `mp-profile`, `mp-password`, `mp-connecting`, `mp-error-refused`, `mp-error-name` (over a canned
-fixture; `--mp-mock` gives the interactive app the same 7-row list, no sockets, nothing written). `session-*` (HUD, chat bar, Chat, Players, pause, Disconnected)
+fixture; `--mp-mock` gives the interactive app the same 7-row list, no sockets, nothing written). `session-*` (HUD, chat bar, Chat, Players, the server menu, pause, Disconnected)
 are an offline session with canned lines and peers.
 `--pad-in-use` shows any page as a controller player sees it (no touch stick or jump button, crosshair and hotbar on), adds `tool-wheel`, `tool-wheel-small` and `no-tool`, and draws the controller's highlight on the picker pages and adds the page `pad-lost`.
 The pages `use` and `use-aside` are a command block 2.5 blocks away: the hint under the crosshair, or with `--touch-profile` the round button.
@@ -135,6 +135,7 @@ names this port stubs are registered as `Eden_*` because real UIKit is in the pr
                                                                   # server: taken name, late CAPS, SPAWN in the load,
                                                                   # server lost / Cancel / Reconnect at every stage)
                                                                   # MPR.8: 11f, the EMOD handshake; blindhello must FAIL.
+                                                                  # MPR.10a: 11g, the server menu; blindmenu must FAIL.
                                                                   # MPR.5: leg 12 (a hostile server through the same join:
                                                                   # impossible places, screen-breaking text, 12,000 seeded
                                                                   # lines; rawwire must FAIL). --mp-legs=join runs legs 11
@@ -458,6 +459,9 @@ SDL_AUDIO_DRIVER=dummy ./build/eden_native --audio-bench --docs=$PWD/b   # AUD.0
                                                                   # (Texture2D resolves relative ones
                                                                   # against the bundle: the preview
                                                                   # check fails otherwise)
+python3 -I ../port/tools/http-gate.py ./build/eden_native --http-selftest={url} --docs=<scratch dir>
+                                                                  # AND.7: the platform's HTTP backend over a real socket;
+                                                                  # --http-mutate=nocancel must FAIL
 ./build/eden_native --net-live-selftest --docs=<scratch dir>      # 5.9: the same against the REAL
                                                                   # archive + both Eden servers; the
                                                                   # smallest archive world is
@@ -720,7 +724,7 @@ flushes after every texture upload, and the 64z footprint on the iPad went 338 �
 interactive session that also tails `<file>` and runs world-edit commands appended to it (`open`,
 `set`, `tp`, `rate`, `save`, …) — a native stand-in for the retired web build's dev console, used to build into a
 world while someone watches. Since D.4c it can also `press` a command block, print `cells`, `cmdprobe`,
-`cmdtrace` and `quit`, and (Q.5) `photo` takes the F2 screenshot, which lands as the world's thumbnail `<world file>.png` in Documents; (EX.1-0) `shot NAME [KBTOP]` writes the next frame **with its UI** (menus, dialogs, a mod pack's `eden.menu`/`ask`/`input`) as `NAME.bmp` (the same not-presented readback as `--shot`; works on the main menu too; the queue waits for it), and `KBTOP` (0..1) fakes an on-screen keyboard covering that fraction of the screen from the bottom for 6 frames first (only screens that lay out from `eden_text_input_keyboard_top()` move: the Console, the server form; an `eden.input` prompt is lifted by the iOS view, so it does not move on a desktop); `key NAME` presses one key (an SDL scancode name: `key escape` picks a dialog's safe button) `modspage` opens the pause menu's Mods page, and `installzip PATH` installs a pack zip into `Packs/` as Mods › Install from file does; `small X Y Z M CX CY CZ TYPE [COLOR]` sets one small-block cell (block split M = 2 or 4 ways). `port/tools/world-shots.py` drives this mode to take framed pictures inside a saved world (a JSON list of camera, time of day and keys), and `port/tools/site-shots.sh` makes all the website's pictures with it. A line starting with `/` is a Console line
+`cmdtrace` and `quit`, and (Q.5) `photo` takes the F2 screenshot, which lands as the world's thumbnail `<world file>.png` in Documents; (EX.1-0) `shot NAME [KBTOP]` writes the next frame **with its UI** (menus, dialogs, a mod pack's `eden.menu`/`ask`/`input`) as `NAME.bmp` (the same not-presented readback as `--shot`; works on the main menu too; the queue waits for it), and `KBTOP` (0..1) fakes an on-screen keyboard covering that fraction of the screen from the bottom for 6 frames first (only screens that lay out from `eden_text_input_keyboard_top()` move: the Console, the server form; an `eden.input` prompt is lifted by the iOS view, so it does not move on a desktop); `key NAME` presses one key (an SDL scancode name: `key escape` picks a dialog's safe button) `prompt TEXT` opens a dialog with a text field (for a phone's on-screen keyboard), `modspage` opens the pause menu's Mods page, and `installzip PATH` installs a pack zip into `Packs/` as Mods › Install from file does; `small X Y Z M CX CY CZ TYPE [COLOR]` sets one small-block cell (block split M = 2 or 4 ways). `port/tools/world-shots.py` drives this mode to take framed pictures inside a saved world (a JSON list of camera, time of day and keys), and `port/tools/site-shots.sh` makes all the website's pictures with it. A line starting with `/` is a Console line
 (`/fill 64100 62 64096 64101 62 64096 glass`, anchor `=0 =0 =0` so relative = absolute; output `[live] …`);
 `port/tools/live-cmds-gate.sh` is the CI gate (C.5). Protocol and the Python tooling that drives it:
 the world-scripting tooling kept in the private working tree.

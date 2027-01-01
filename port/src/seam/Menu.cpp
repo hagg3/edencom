@@ -29,6 +29,7 @@
 #include "../../../Classes/Menu.h"
 #include "../../../Classes/WorldPropertiesMenu.h"   // H.15: eden_world_props_menu_back
 #include "../../../Classes/ConsoleMenu.h"           // C.3: eden_console_menu_*
+#include "../../../Classes/ServerMenu.h"
 #include "../../../Classes/ModMenuScreen.h"         // K.7-3a: a mod's menu owns the keys while open
 #include "../../../Classes/MapScreen.h"
 #include "../../../Classes/ServerListMenu.h"        // MP.6
@@ -203,6 +204,15 @@ int eden_menu_back(void) {
     return (m && m->back()) ? 1 : 0;
 }
 
+// Android's Back leaves the app from here: the home screen, nothing loading, no screen or dialog over it.
+int eden_menu_at_home(void) {
+    World* w = World::getWorld;
+    Menu* m = menu_ptr();
+    if (!m || !w || w->game_mode != GAME_MODE_MENU || !m->showhome || m->loading || GLDialog::active()) return 0;
+    for (int i = 0; i < Menu::screenCount(); ++i) if (m->*Menu::screenFlag(i)) return 0;
+    return 1;
+}
+
 // C.3: the Console (Classes/ConsoleMenu.h) over a running world. Unlike the screens above it is not
 // a modal that freezes the world: World::update runs it first and then the play step. `_open` is the
 // pause menu's Console button; `_toggle` is the `console` key (opens from play, closes while the
@@ -225,7 +235,7 @@ int eden_console_menu_toggle(void) {
     Menu* m = menu_ptr();
     if (!m || !m->console || !World::getWorld || World::getWorld->game_mode != GAME_MODE_PLAY) return 0;
     // Not over another screen: a GL dialog, in-game Settings, the pause menu or a mod's menu (K.7-3a) owns the keys.
-    if (!m->console->isOpen() && (m->showsettings || GLDialog::active() || eden_hud_in_menu() || ModMenuScreen::isOpen() || MapScreen::isOpen())) return 0;
+    if (!m->console->isOpen() && (m->showsettings || GLDialog::active() || eden_hud_in_menu() || ModMenuScreen::isOpen() || MapScreen::isOpen() || ServerMenu::isOpen())) return 0;
     m->console->toggle();
     return 1;
 }
@@ -243,7 +253,7 @@ int eden_chat_open(int slash) {
         m->console->open();
         return 1;
     }
-    if (!m->console->isOpen() && (m->showsettings || GLDialog::active() || eden_hud_in_menu())) return 0;
+    if (!m->console->isOpen() && (m->showsettings || GLDialog::active() || eden_hud_in_menu() || ServerMenu::isOpen())) return 0;
     m->showconsole = true;
     m->console->openChat(slash ? "/" : "");
     return 1;
@@ -252,7 +262,7 @@ int eden_chat_open(int slash) {
 // Keys belong to the Console while it is open, even with its field blurred (desktop): typing must
 // never walk the player. Input_native.cpp lets only the `menu` and `console` keys through.
 int eden_ui_captures_keys(void) {
-    return eden_console_menu_active() || MapScreen::isOpen() || ModMenuScreen::isOpen();   // K.7-3a: a mod's menu too (the world runs under it)
+    return eden_console_menu_active() || MapScreen::isOpen() || ServerMenu::isOpen() || ModMenuScreen::isOpen();   // K.7-3a: a mod's menu too (the world runs under it)
 }
 
 // -----------------------------------------------------------------------------------------------

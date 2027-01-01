@@ -9,6 +9,7 @@
 #include "Menu.h"
 #include "WorldPropertiesMenu.h"   // H.15 (Menu.h only forward-declares it)
 #include "ConsoleMenu.h"           // C.3 (likewise)
+#include "ServerMenu.h"
 #include "ModMenuScreen.h"         // K.7-3a: Escape closes a mod's menu first
 #include "MapScreen.h"
 #include "ServerListMenu.h"        // MP.6 (likewise)
@@ -23,6 +24,13 @@
 #include "zpipe.h"
 #include "Alert.h"
 #include "WorldShare.h"
+
+extern "C" {   // port/src/seam/Input_native.cpp: the system's file picker (AND.8)
+int eden_pick_world_available(void);
+void eden_pick_world_begin(void);
+int eden_pick_zip_busy(void);
+const char* eden_pick_zip_take(void);
+}
 
 #include <algorithm>
 #include <cmath>
@@ -65,6 +73,8 @@ struct MenuKit {
     // I.7: the home screen. `settings` and `getWorlds` above moved there (the Settings button and
     // the Get Worlds button); the list's titlebar has `back` in Settings' old place.
     GLW::Button     back, myWorlds, multiplayer;
+    GLW::Button     importBtn;   // AND.8: beside New, where the host has a picker
+    bool            importWait;  // it is open
     static const int ABOUT_PARAS=8;
     GLW::Button     about, aboutBack, modsBtn, quitBtn;   // quitBtn: UX.5, desktop only   // modsBtn: K.3-5, beside About
     GLW::Label      aboutTitle;
@@ -92,6 +102,7 @@ struct MenuKit {
     int             listTouch, barTouch, downRow;
     MenuKit() : homeSubY(0), pitch(30), titleY(0), builtU(0), built(false), photo(NULL), photoAspect(1.5f),
                 lastSelected(NULL), listTouch(-1), barTouch(-1), downRow(-1) {
+        importWait=false;
         logo=aboutPanel=panel=listBox=list=detail=photoBox=homePanel=CGRectMake(0,0,0,0);
         for(int k=0;k<MK_MAX_ROWS;k++) rowBuilt[k]=false, rowBadges[k]=-1;
     }
@@ -170,6 +181,8 @@ void Menu::layoutKit(){
         k->subtitle.set("Community Edition",TXT_BTN_L,UITextAlignmentCenter);
         k->betaTag.set("BETA",TXT_BADGE,UITextAlignmentLeft);
         k->create.setIcon(UIICON_PLUS);
+        k->importBtn.setLabel("Import");
+        k->importBtn.sizeToFit();
         k->play.setLabel("Play",TXT_BTN_L);
         k->play.setTone(GLW::Button::TONE_POSITIVE);
         k->del.setLabel("Delete");
@@ -191,6 +204,11 @@ void Menu::layoutKit(){
     titlebarHit(k->back);
     k->create.setRect(f.barButton(barR-osPt(36),osPt(36)));
     titlebarHit(k->create);
+    if(eden_pick_world_available()){
+        const float w=k->importBtn.rect().size.width;
+        k->importBtn.setRect(f.barButton(k->create.rect().origin.x-osPt(6)-w,w));
+        titlebarHit(k->importBtn);
+    }
     k->titleY=f.titleY(k->title);
 
     // The body: list | pane, as Get Worlds.
@@ -227,6 +245,7 @@ void Menu::layoutKit(){
     rect_rename.setEnabled(idle&&selected_world!=NULL);   // H.15: Properties
     kit_share.setEnabled(idle&&WorldShare::offered(selected_world));
     k->create.setEnabled(idle);
+    k->importBtn.setEnabled(idle&&!k->importWait);
     k->back.setEnabled(idle);
 
     // Keep the selection on screen when it moved under us (New, a web accessor, a delete).
@@ -442,6 +461,7 @@ bool Menu::back(){
     World* w=World::getWorld;
     // K.7-3a: a mod's menu screen is over play and over everything the table lists (it closes the Console when
     // it opens), so it takes Escape first; its Back is the script's on_close.
+    if(ServerMenu::isOpen()&&w&&w->game_mode==GAME_MODE_PLAY){ ServerMenu::back(); return true; }
     if(ModMenuScreen::isOpen()&&w&&w->game_mode==GAME_MODE_PLAY){ ModMenuScreen::back(); return true; }
     if(MapScreen::isOpen()){ MapScreen::back(); return true; }
     for(int i=0;i<kScreenCount;i++){
@@ -573,6 +593,21 @@ void Menu::loadWorlds(){
 	// card; the GL carousel simply draws nothing, its layout is already NULL-guarded).
 	// selected_world stays NULL in that case -- every deref of it reachable from an empty list is
 	// guarded; see Menu::activate and the layout block below.
+}
+void Menu::importWorld(const std::string& path){
+	FileManager* fm=World::getWorld->fm;
+	std::string name,err;
+	if(!fm->importWorldFile(path,&name,&err)){
+		sbar->setStatus(err,6);
+		return;
+	}
+	loadWorlds();
+	const std::string key=fm->adoptedKeyOf(name);
+	for(WorldNode* n=world_list;n;n=n->next)
+		if(n->file_name==key){
+			selected_world=n;
+			sbar->setStatus("Imported "+n->display_name,4);
+		}
 }
 void Menu::addWorld(WorldNode* node){
 	if(world_list_end==NULL){
@@ -821,6 +856,11 @@ void Menu::update(float etime){
 	menu_back->update(etime);
 	kit->toast.update(etime);   // before the loading return: "Loading" fades in too
 	WorldShare::update();   // S.5: a running export/upload advances a slice per menu frame
+	if(kit->importWait&&!eden_pick_zip_busy()){   // AND.8: the picker answered
+		kit->importWait=false;
+		const std::string path=eden_pick_zip_take();   // "" = cancelled
+		if(!path.empty()) importWorld(path);
+	}
     if(loading){
         return;
     }
@@ -854,6 +894,7 @@ void Menu::update(float etime){
 			const float mx=touches[i].mx, my=touches[i].my;
 			k->back.setPressed(k->back.hit(mx,my));
 			k->create.setPressed(k->create.hit(mx,my));
+			k->importBtn.setPressed(eden_pick_world_available()&&k->importBtn.enabled()&&k->importBtn.hit(mx,my));
 			k->play.setPressed(k->play.hit(mx,my));
 			k->del.setPressed(k->del.hit(mx,my));
 			rect_rename.setPressed(rect_rename.hit(mx,my));
@@ -881,12 +922,13 @@ void Menu::update(float etime){
 			touches[i].down=M_NONE;
 			const bool backHit=k->back.pressed()&&k->back.hit(mx,my);
 			const bool createHit=k->create.pressed()&&k->create.hit(mx,my);
+			const bool importHit=k->importBtn.pressed()&&k->importBtn.hit(mx,my);
 			const bool playHit=k->play.pressed()&&k->play.hit(mx,my);
 			const bool delHit=k->del.pressed()&&k->del.hit(mx,my);
 			const bool propsHit=rect_rename.pressed()&&rect_rename.hit(mx,my);
 			const bool shareHit=kit_share.pressed()&&kit_share.hit(mx,my);
 			kit_share.setPressed(false);
-			k->back.setPressed(false); k->create.setPressed(false); k->play.setPressed(false);
+			k->back.setPressed(false); k->create.setPressed(false); k->importBtn.setPressed(false); k->play.setPressed(false);
 			k->del.setPressed(false); rect_rename.setPressed(false);
 
 			if(i==k->barTouch){ k->scroll.endDrag(); k->barTouch=-1; continue; }
@@ -920,6 +962,11 @@ void Menu::update(float etime){
 				showAlertDeleteConfirm(selected_world->display_name.c_str());
 				return;
 			}
+			if(importHit&&!loading){
+				k->importWait=true;
+				eden_pick_world_begin();
+				return;
+			}
 			if(createHit){
 				openNewWorld();   // U.5: the entry is made by the screen's Play, not here
 				return;
@@ -941,6 +988,7 @@ void Menu::renderKit(){
     bevel(k->panel,BEVEL_WINDOW);
     k->back.render();
     k->create.render();
+    if(eden_pick_world_available()) k->importBtn.render();
     k->title.drawCentered(k->panel.origin.x+k->panel.size.width*0.5f,k->titleY,kText);
 
     bevel(k->listBox,BEVEL_CONTENT);

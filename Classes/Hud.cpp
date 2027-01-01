@@ -22,6 +22,7 @@ extern bool pendingRespawnSound;
 #include "GLDialog.h"
 #include "NameTags.h"
 #include "MpWorld.h"   // MP.3a: pause-menu gates
+#include "ServerMenu.h"
 #include "ChatFeed.h"   // MP.7: the feed and the chat button
 #include "Menu.h"
 #include "BlockTraits.h"   // K.2-1: per-type behaviour
@@ -302,6 +303,8 @@ void Hud::layoutForScreen(){
     rchat.origin.y=sT-45;
     rchat.size.width=45;
     rchat.size.height=45;
+    rservermenu=rchat;
+    rservermenu.origin.x+=50;
     rcons=rchat;   // the singleplayer console button takes the chat button's place
     rtools=rmenu;   // under the gear
     rtools.origin.y-=50;
@@ -922,6 +925,10 @@ void Hud::touchMenuRelease(itouch* touches,int i){
                 eden_chat_open(0);
                 rchat.pressed=false;
             }
+            if(ServerMenu::offered()&&!inmenu&&inbox2(touches[i].mx,touches[i].my,&rservermenu)){
+                rservermenu.pressed=false;
+                if(ServerMenu::open()) Input::getInput()->clearAll();
+            }
             if(consoleBtnShown()&&!inmenu&&inbox2(touches[i].mx,touches[i].my,&rcons)){
                 rcons.pressed=false;
                 eden_console_menu_open();
@@ -1038,6 +1045,11 @@ int Hud::touchClaim(itouch* touches,int i,Input* input){
                 Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
             }
             if(MpWorld::active()&&!inmenu&&inbox3(touches[i].mx,touches[i].my,&rchat)){   // MP.7: claims the touch
+                touches[i].inuse=usage_id2;
+                touches[i].down=M_NONE;
+                Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
+            }
+            if(ServerMenu::offered()&&!inmenu&&inbox3(touches[i].mx,touches[i].my,&rservermenu)){   // likewise
                 touches[i].inuse=usage_id2;
                 touches[i].down=M_NONE;
                 Resources::getResources->playSound(S_MENU_BUTTON_PRESS);
@@ -2081,7 +2093,7 @@ bool Hud::hotbarLayout(HbLayout* L){
         left=s0x+(safe.size.width-(NS*cell+(NS-1)*gap))*0.5f;
         left=floorf(left);
     }else{        // touch: top centre, between the corner buttons and the mode column; 9, else 7, else 5 cells
-        const float tagEnd=s0x+((consoleBtnShown()||MpWorld::active())?175.0f:121.0f);
+        const float tagEnd=s0x+((consoleBtnShown()||MpWorld::active())?175.0f:121.0f)+(ServerMenu::offered()?50.0f:0.0f);
         const float ends=padHintsShown(this)?padGlyphSize()+gap:0.0f;   // PAD.8: LB and RB
         const float lo=tagEnd+8+ends,hi=HUDR_X-8-ends;
         const int tiers[3]={9,7,5};
@@ -2929,8 +2941,12 @@ void Hud::render(){
     if(BuildTools::available()&&!inmenu) columnButton(rtools,BuildTools::inMode()?ART_FLAG_ACTIVE:ART_FLAG,"buildTools");
     if(sizeButtonShown()) columnButton(rsize,buildDiv==1?ART_SIZE_WHOLE:ART_SIZE_SMALL,"buildSize");
     if(MpWorld::active()){   // MP.7: the chat feed (inert) and the touch button
-        ChatFeed::renderHud(consoleUp);
-        if(!inmenu&&!consoleUp) ChatFeed::renderButton(CGRectMake(rchat.origin.x,rchat.origin.y,rchat.size.width,rchat.size.height),rchat.pressed);
+        const bool panelUp=consoleUp||ServerMenu::isOpen();
+        ChatFeed::renderHud(panelUp);
+        if(!inmenu&&!panelUp){
+            ChatFeed::renderButton(CGRectMake(rchat.origin.x,rchat.origin.y,rchat.size.width,rchat.size.height),rchat.pressed);
+            if(ServerMenu::offered()) ServerMenu::renderButton(CGRectMake(rservermenu.origin.x,rservermenu.origin.y,rservermenu.size.width,rservermenu.size.height),rservermenu.pressed);
+        }
     }
     renderHotbar();   // UX.8-4 (sets the toast lift before the toast draws)
     renderPadHints();
@@ -2993,7 +3009,7 @@ void Hud::render(){
   
     Pen::textured(true);
     // UX.3 (B2): right of the corner buttons (menu gear, then chat/console), not over the gear.
-    if(mode!=MODE_SELECT&&!(World::getWorld->menu&&World::getWorld->menu->showconsole)) GLW::drawVersionTag((consoleBtnShown()||MpWorld::active()?rchat.origin.x+rchat.size.width:rmenu.origin.x+rmenu.size.width)-rmenu.origin.x+6);
+    if(mode!=MODE_SELECT&&!(World::getWorld->menu&&World::getWorld->menu->showconsole)) GLW::drawVersionTag((ServerMenu::offered()?rservermenu.origin.x+rservermenu.size.width:consoleBtnShown()||MpWorld::active()?rchat.origin.x+rchat.size.width:rmenu.origin.x+rmenu.size.width)-rmenu.origin.x+6);
     
     Graphics::endHud();
     

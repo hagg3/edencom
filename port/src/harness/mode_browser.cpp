@@ -24,6 +24,7 @@ namespace g_browser {
 // The legacy server gets NO fixtures on purpose: that is the "server unreachable" path.
 // --net-live-selftest below runs the same screen against the real servers (not a CI gate).
 extern "C" void eden_net_set_fixture_root(const char* dir);
+extern "C" void eden_net_set_test_no_cancel(int on);
 
 namespace {
 std::vector<std::string> g_fixtureFiles;
@@ -618,6 +619,140 @@ int run_browser_selftest(bool live) {
     const int rc = run_browser_selftest_body(live);
     std::printf("[eden-browser] %s (%d failure(s))\n", (rc || g_selftestFailures) ? "FAILURES" : "ALL PASS", g_selftestFailures);
     return (rc || g_selftestFailures) ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+// --http-selftest=URL  (AND.7: the platform's HTTP backend, over a real socket)
+// ---------------------------------------------------------------------------------------------
+// --browser-selftest answers from fixtures above the backend, so nothing there opens a connection.
+// This drives eden_net_* against port/tools/http-gate.py's server on loopback, whose routes and byte
+// pattern are the other half of it.
+namespace {
+namespace fs = std::filesystem;
+
+struct HttpReply {
+    int state = 0;                 // 1 done, -1 failed, 0 never finished
+    long long total = -1;
+    std::string body, err;
+};
+
+// 0 when the job finished (or was never started).
+HttpReply http_wait(int job) {
+    HttpReply r;
+    if (!job) { r.state = -1; r.err = "not started"; return r; }
+    const Uint64 until = SDL_GetTicks() + 60000;
+    long long got = 0;
+    while ((r.state = eden_net_poll(job, &got, &r.total)) == 0 && SDL_GetTicks() < until) SDL_Delay(5);
+    int len = 0;
+    const unsigned char* b = eden_net_body(job, &len);
+    if (b) r.body.assign((const char*)b, (size_t)len);
+    r.err = eden_net_error(job);
+    eden_net_release(job);
+    return r;
+}
+
+std::string http_pattern() {
+    std::string s((size_t)(3 * 1024 * 1024 + 17), '\0');
+    for (size_t i = 0; i < s.size(); ++i) s[i] = (char)((i * 31 + (i >> 8) * 7) & 0xff);
+    return s;
+}
+
+std::string http_file(const std::string& path) {
+    std::vector<unsigned char> v;
+    return read_file(path.c_str(), &v) ? std::string(v.begin(), v.end()) : std::string();
+}
+
+bool http_has_part(const fs::path& dir, const char* name) {
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+        if (e.path().filename().string().rfind(std::string(name) + ".part", 0) == 0) return true;
+    return false;
+}
+}  // namespace
+
+int run_http_selftest() {
+    g_selftestTag = "eden-http";
+    if (!mutation_known("eden-http", "--http-mutate", g_opt.httpMutate, { "nocancel" })) return 2;
+    eden_net_set_fixture_root("");        // the real backend, whatever EDEN_NET_FIXTURES says
+    eden_net_set_test_no_cancel(g_opt.httpMutate == "nocancel");
+    const std::string url = g_opt.httpServer;
+    const std::string pattern = http_pattern();
+    const fs::path dir = fs::path(eden_platform_documents_root()) / ".http-selftest";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    mkdirs(dir.string());
+    char detail[300];
+    const auto say = [&](const HttpReply& r) {
+        std::snprintf(detail, sizeof(detail), "state %d, %zu bytes, total %lld, \"%s\"", r.state, r.body.size(), r.total, r.err.c_str());
+        return detail;
+    };
+    const auto get = [&](const char* path) { return http_wait(eden_net_fetch((url + path).c_str(), NULL, 0)); };
+    const long long size = (long long)pattern.size();
+
+    check(eden_net_available() != 0, "this build has an HTTP backend", "");
+    if (!eden_net_available()) return 1;
+
+    HttpReply r = get("/file");
+    check(r.state == 1 && r.body == pattern && r.total == size, "a body arrives whole, with its length", say(r));
+    r = get("/chunked");
+    check(r.state == 1 && r.body == pattern && r.total == -1, "a chunked body arrives whole", say(r));
+    r = get("/negotiate");
+    check(r.state == 1 && r.body == pattern, "a server that would compress still gives the right bytes", say(r));
+    r = get("/redirect");
+    check(r.state == 1 && r.body == pattern, "a redirect is followed", say(r));
+    r = get("/missing");
+    check(r.state == -1 && r.err == "HTTP 404" && r.body.empty(), "a missing page is HTTP 404", say(r));
+    r = get("/loop");
+    check(r.state == -1, "a redirect to itself ends", say(r));
+
+    const std::string dest = (dir / "file.bin").string();
+    r = http_wait(eden_net_fetch((url + "/file").c_str(), dest.c_str(), 0));
+    check(r.state == 1 && http_file(dest) == pattern && !http_has_part(dir, "file.bin"), "a download lands in its file", say(r));
+    const std::string cut = (dir / "cut.bin").string();
+    r = http_wait(eden_net_fetch((url + "/short").c_str(), cut.c_str(), 0));
+    check(r.state == -1 && !fs::exists(cut) && !http_has_part(dir, "cut.bin"), "a body cut short leaves no file", say(r));
+
+    std::vector<int> jobs;
+    for (int i = 0; i < 8; ++i) jobs.push_back(eden_net_fetch((url + "/file").c_str(), NULL, 0));
+    int whole = 0;
+    for (int job : jobs) { r = http_wait(job); whole += r.state == 1 && r.body == pattern; }
+    std::snprintf(detail, sizeof(detail), "%d of 8", whole);
+    check(whole == 8, "eight requests at once", detail);
+
+    // Cancel: release() returns at once, so what shows the transfer stopped is the worker removing its .part.
+    // The server would take more than a minute to send the whole body.
+    const std::string slow = (dir / "slow.bin").string();
+    const int job = eden_net_fetch((url + "/slow").c_str(), slow.c_str(), 0);
+    long long got = 0, total = -1;
+    Uint64 until = SDL_GetTicks() + 20000;
+    while (job && eden_net_poll(job, &got, &total) == 0 && got == 0 && SDL_GetTicks() < until) SDL_Delay(5);
+    const bool started = got > 0 && http_has_part(dir, "slow.bin");
+    eden_net_release(job);
+    until = SDL_GetTicks() + 10000;
+    while (http_has_part(dir, "slow.bin") && SDL_GetTicks() < until) SDL_Delay(20);
+    std::snprintf(detail, sizeof(detail), "got %lld of %lld before the cancel", got, total);
+    check(started && !http_has_part(dir, "slow.bin") && !fs::exists(slow), "a cancelled download stops and leaves nothing", detail);
+
+    const std::string upload = (dir / "upload.bin").string();
+    if (FILE* f = std::fopen(upload.c_str(), "wb")) { std::fwrite(pattern.data(), 1, pattern.size(), f); std::fclose(f); }
+    r = http_wait(eden_net_post_file((url + "/upload").c_str(), "application/x-selftest", upload.c_str()));
+    check(r.state == 1 && r.body == "YES", "an upload arrives whole, with its length and type", say(r));
+    r = http_wait(eden_net_post_file((url + "/refuse").c_str(), "application/x-selftest", upload.c_str()));
+    check(r.state == -1 && r.err == "HTTP 500", "a refused upload says so", say(r));
+    r = http_wait(eden_net_fetch("http://127.0.0.1:1/", NULL, 0));
+    check(r.state == -1 && !r.err.empty(), "no server is an error, not a hang", say(r));
+
+#if defined(EDEN_PLATFORM_ANDROID)
+    // The debug build's network config lists 127.0.0.1 and not this name for it.
+    std::string named = url;
+    named.replace(named.find("127.0.0.1"), 9, "localhost");
+    r = http_wait(eden_net_fetch((named + "/file").c_str(), NULL, 0));
+    check(r.state == -1 && r.err == "plain http is not allowed for this address", "plain http to an unlisted host is refused", say(r));
+#endif
+
+    fs::remove_all(dir, ec);
+    std::printf("[eden-http] %s (%d failure(s))\n", g_selftestFailures ? "FAILURES" : "ALL PASS", g_selftestFailures);
+    return g_selftestFailures ? 1 : 0;
 }
 
 int run_keybind_selftest() {

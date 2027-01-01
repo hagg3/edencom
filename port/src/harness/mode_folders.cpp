@@ -9,6 +9,7 @@
 //                                                  once with its bytes unchanged, no sidecar lost, no dot-dir
 //                                                  left, and a further scan is a no-op
 // port/tools/folders-crash-gate.sh loops n over every step: fixture, kill at n, verify.
+#include "EdenWorldExport.h"
 #include "harness.h"
 #include "../shim/foundation/eden_fs.h"
 #include <sys/stat.h>
@@ -536,6 +537,45 @@ int run_folders_selftest() {
                 std::snprintf(d, sizeof d, "%zu-byte name in the menu, on disk \"%s\"", std::strlen(bad), fm->getName(key).c_str());
                 check(quit && fm->getName(key) == longName, "a save never blanks the name", d);
             }
+        }
+    }
+    // AND.8: a world picked from outside (the system's file picker on a phone) joins the list, as a copy of
+    // the world (.emod) and as an export (.eden.gz); a file that is no world leaves nothing behind.
+    {
+        Menu* menu = World::getWorld->menu;
+        const std::string out = dd + "/outside";
+        SDL_CreateDirectory(out.c_str());
+        menu->loadWorlds();
+        bool ok = open_world("and8", 64) && quit_to_menu();
+        std::string key;
+        for (int i = 0; i < eden_menu_world_count(); ++i)
+            if (std::strcmp(eden_menu_world_name(i), "and8") == 0) key = eden_menu_world_file(i);
+        emod::ExportOptions opt;
+        std::string err;
+        ok = ok && !key.empty() && emod::copy_emod_world(dd + "/" + key, out + "/and8.emod", true, &err) &&
+             emod::export_world_file(dd + "/" + key, out + "/and8.eden.gz", opt, true, nullptr, &err);
+        check(ok, "import: the two source files are written", err.c_str());
+        if (ok) {
+            const std::string want = sha_of(out + "/and8.emod");
+            menu->importWorld(out + "/and8.emod");
+            const std::string got = menu->selected_world ? menu->selected_world->file_name : std::string();
+            check(got != key && FileManager::isFolderWorld(got) && sha_of(dd + "/" + got) == want,
+                  "import: a .emod becomes a second world, byte for byte, and is selected", got.c_str());
+            menu->importWorld(out + "/and8.eden.gz");
+            const WorldNode* n = menu->selected_world;
+            check(n && n->file_name == "and8.eden.gz" && n->needs_convert && n->display_name == "and8",
+                  "import: an export is listed, to be converted on Play", n ? n->file_name.c_str() : "(none)");
+            const int count = eden_menu_world_count();
+            std::string name;
+            put_file(out + "/junk.emod", "not a world");
+            put_file(out + "/junk.eden", "not a world");
+            put_file(out + "/junk.txt", "not a world");
+            const bool refused = !fm->importWorldFile(out + "/junk.emod", &name, &err) &&
+                                 !fm->importWorldFile(out + "/junk.eden", &name, &err) &&
+                                 !fm->importWorldFile(out + "/junk.txt", &name, &err);
+            menu->loadWorlds();
+            check(refused && eden_menu_world_count() == count && !eden_fs_exists(dd + "/junk.emod") &&
+                  !eden_fs_exists(dd + "/junk.eden"), "import: files that are no world are refused and removed", err.c_str());
         }
     }
     return finish();

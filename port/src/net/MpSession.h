@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "MpMenu.h"
 #include "NetSock.h"
 #include "Snapz.h"
 
@@ -37,7 +38,7 @@ enum class MpError {
 enum class MpSay { Plain, Bot, Whisper, Told, Reply, Staff };
 
 struct MpSideEvent {
-    enum Kind { Stage, Welcome, Renamed, Chat, Spawn, Caps, Peer, Pong, Extras, Error } kind = Stage;
+    enum Kind { Stage, Welcome, Renamed, Chat, Spawn, Caps, Peer, Pong, Extras, Menu, Error } kind = Stage;
     MpStage stage = MpStage::Idle;
     MpError err = MpError::None;
     std::string text;       // chat text, welcome line, error text, new name (Renamed), the features both ends have (Extras)
@@ -48,6 +49,7 @@ struct MpSideEvent {
     int peerVerb = 0;       // Peer: 0 POS, 1 VEL, 2 POSVEL
     double v[6] = {0, 0, 0, 0, 0, 0};   // Spawn: v[0..2]; Peer: position then velocity
     int rttMs = 0;          // Pong
+    std::shared_ptr<const MpMenu> menu;   // Menu: a whole one, within its caps
 };
 
 struct MpWorldEvent {
@@ -150,6 +152,8 @@ private:
     std::string pendingOut_;   // taken from outQ_, not yet accepted by the socket
     bool joined_ = false, terminal_ = false, extras_ = false;   // extras_: the server answered our hello
     bool kinds_ = false;       // ... and agreed to `kinds`
+    bool menu_ = false;        // ... to `menu`
+    MpMenuReader menuIn_;
     MpSay say_ = MpSay::Plain;   // the kind of the line being handled
     std::string lastServerLine_;   // the last [Server] line that isn't somebody joining or leaving
     static constexpr int64_t kLastWordsMs = 3000;   // said this shortly before a close, it is taken for the reason

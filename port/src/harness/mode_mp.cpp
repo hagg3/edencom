@@ -12,6 +12,7 @@ extern "C" int gluProject(double, double, double, const double*, const double*, 
 extern float eden_fov_degrees;
 
 #include "../../../Classes/SignRenderer.h"
+#include "../../../Classes/ServerMenu.h"
 #include "../../../Classes/MpServers.h"   // leg 11: the join's stage
 #include "../net/NetFramer.h"   // leg 11's scripted server
 #include "../net/MpExtras.h"
@@ -446,6 +447,191 @@ bool mp_leg11() {
               "leg 11f: only a server that says it understands EMOD hears it", d);
         if (!quit_to_menu()) return false;
     }
+    // 11g (MPR.10a): the server menu. Without the word `menu` there is no button, no key and no `/emod`; with it, one question,
+    // and everything on the screen goes out as the chat command it says it is.
+    for (const bool offers : {false, true}) {
+        JoinMock m;
+        std::atomic<bool> loggedIn{false}, deaf{false};
+        m.infoReply = "INFO:rev=1:name=a:players=1:max=64:locked=0:flags=zx:motd=hi";
+        m.hello = [&](JoinMock&, eden_net::Sock& c) { JoinMock::put(c, welcome); JoinMock::put(c, "CAPS:region"); JoinMock::put(c, spawn); };
+        m.onLine = [&](JoinMock&, eden_net::Sock& c, const std::string& l) {
+            if (l.compare(0, 11, "EMOD:hello:") == 0) JoinMock::put(c, offers ? "EMOD:hello:rev=1:use=nostrips,kinds,menu" : "EMOD:hello:rev=1:use=nostrips,kinds");
+            if (l.compare(0, 5, "MSG:/") != 0 || deaf) return;
+            if (l == "MSG:/emod") {
+                JoinMock::put(c, std::string("EMOD:menu:begin\ttitle=Castle\tlevel=1\tfrozen=0\tlogin=") + (loggedIn ? "done" : "needed"));
+                JoinMock::put(c, "EMOD:menu:tab\ttitle=You");
+                if (!loggedIn) JoinMock::put(c, "EMOD:menu:item\tlabel=Log in\trun=/login {PIN:pin}");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Who\trun=/who");
+                JoinMock::put(c, "EMOD:menu:tab\ttitle=Staff");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Freeze\trun=/freeze {Player:player} {Minutes:number?} {Reason:text?}");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Undo all\trun=/undoall\tflags=confirm");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Ban\trun=/ban {Player:player} {Reason:text?}\tflags=confirm");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Fill\trun=//set {Block:block} {Color:color?}");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Turn\trun=//rotate {Degrees:90|180|270}");
+                JoinMock::put(c, "EMOD:menu:item\tlabel=Home\trun=/spawn\tflags=moves");
+                JoinMock::put(c, "EMOD:menu:end");
+                return;
+            }
+            if (l == "MSG:/login 123456") loggedIn = true;
+            JoinMock::put(c, "EMOD:say:reply:[Server] did " + l.substr(4, 6));
+        };
+        const auto count = [&m](const std::string& what) {
+            const std::string s = m.sofar();
+            int n = 0;
+            for (size_t p = s.find(what); p != std::string::npos; p = s.find(what, p + 1)) ++n;
+            return n;
+        };
+        const auto key = [] {
+            SDL_Event e{};
+            e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_O;
+            eden_native_input_handle_event(e);
+            e.type = SDL_EVENT_KEY_UP;
+            eden_native_input_handle_event(e);
+            tick(2);
+        };
+        Hud* hud = World::getWorld->hud;
+        const auto button = [hud] { ui_tap_rect(RectFromButton(hud->rservermenu)); tick(2); };
+        const auto tapRow = [](const char* title) {
+            CGRect r;
+            if (!ServerMenu::rowRect(ServerMenu::rowOf(title), &r)) return false;
+            ui_tap_rect(r);
+            tick(2);
+            return true;
+        };
+        const auto type = [](int i, const char* t) { if (GLW::TextField* f = ServerMenu::field(i)) f->setText(t); tick(1); };
+        bool ok = m.start() && eden_mp_join("127.0.0.1", m.port, "Sam", 3, "") && wait(10000, joined);
+        ok = wait(4000, [&] { return count("EMOD:hello:") == 1; }) && ok;
+        wait(offers ? 4000 : 800, [] { return ServerMenu::offered(); });
+        button();
+        if (!offers) {
+            const bool byButton = ServerMenu::isOpen();
+            key();
+            wait(500, [] { return false; });
+            std::snprintf(d, sizeof d, "joined %d, open by button %d, by key %d, %d /emod", (int)ok, (int)byButton, (int)ServerMenu::isOpen(), count("/emod"));
+            check(ok && !byButton && !ServerMenu::isOpen() && count("/emod") == 0, "leg 11g: a server that offers no menu is never asked for one", d);
+            ServerMenu::close();
+            if (!quit_to_menu()) return false;
+            continue;
+        }
+        const size_t chat0 = ChatFeed::lines().size();
+        const bool shown = ServerMenu::isOpen() && wait(3000, [] { return ServerMenu::rowOf("Who") >= 0; });
+        std::snprintf(d, sizeof d, "joined %d, shown %d, %d /emod, %d chat lines, rows: %s", (int)ok, (int)shown, count("/emod"), (int)(ChatFeed::lines().size() - chat0),
+                      ServerMenu::rowTitle(0).c_str());
+        check(ok && shown && count("MSG:/emod\n") == 1 && ChatFeed::lines().size() == chat0 && ServerMenu::field(0) && ServerMenu::rowOf("Log in") < 0 &&
+                  ServerMenu::rowTitle(0).find("Playing as Sam. Not logged in") == 0, "leg 11g: the button asks once, unechoed, and shows the login state and a PIN field", d);
+        const Vector p0 = World::getWorld->player->pos;
+        eden_native_input_handle_event([] { SDL_Event e{}; e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = SDL_SCANCODE_W; return e; }());
+        tick(20);
+        eden_native_input_handle_event([] { SDL_Event e{}; e.type = SDL_EVENT_KEY_UP; e.key.scancode = SDL_SCANCODE_W; return e; }());
+        const Vector p1 = World::getWorld->player->pos;
+        check(std::fabs(p1.x - p0.x) + std::fabs(p1.z - p0.z) < 0.01f && eden_chat_open(0) == 0, "leg 11g: its keys walk nobody, and the chat doesn't open over it", "");
+        // A plain button; the answer lands in the screen and in the chat.
+        tapRow("Who");
+        const bool said = wait(3000, [] { return ServerMenu::replies() == "did /who\n"; });
+        check(said && count("MSG:/who\n") == 1 && ServerMenu::isOpen() && ChatFeed::lines().back().text == "-> did /who", "leg 11g: a button sends its command and shows the answer", ServerMenu::replies().c_str());
+        // The PIN: masked, sent, gone, and the menu asked for again.
+        type(0, "123456");
+        const std::string stars = ServerMenu::field(0) ? ServerMenu::field(0)->shownText() : "";
+        ui_tap_rect(ServerMenu::controlRect("pin"));
+        const bool in = wait(3000, [] { return ServerMenu::rowTitle(0).find("Logged in as Sam. You are a moderator.") == 0; });
+        bool leaked = false;
+        for (const Console::Line& l : ChatFeed::lines()) leaked = leaked || l.text.find("123456") != std::string::npos;
+        for (size_t i = 0; i < ChatFeed::historyCount(); ++i) leaked = leaked || ChatFeed::historyGet(i).find("123456") != std::string::npos;
+        std::snprintf(d, sizeof d, "field shows %s, in %d, %d /emod, leaked %d", stars.c_str(), (int)in, count("MSG:/emod\n"), (int)leaked);
+        check(stars == "******" && in && !ServerMenu::field(0) && count("MSG:/login 123456\n") == 1 && count("MSG:/emod\n") == 2 && !leaked,
+              "leg 11g: logging in masks the PIN, keeps it nowhere and asks for the menu again", d);
+        // A form.
+        ui_tap_rect(ServerMenu::tabRect(1));
+        tick(2);
+        tapRow("Freeze");
+        const bool empty = ServerMenu::onForm() && !ServerMenu::sendEnabled();
+        // A player who is not in sight is typed on the picker's page.
+        tapRow("Player");
+        const bool page = ServerMenu::picking();
+        type(0, "Bob");
+        ui_tap_rect(ServerMenu::controlRect("use"));
+        tick(2);
+        check(page && ServerMenu::onForm(), "leg 11g: the player field opens a page, and a typed name comes back to the form", "");
+        type(2, "being rude");
+        const std::string says = ServerMenu::shownCommand();
+        ui_tap_rect(ServerMenu::controlRect("send"));
+        const bool froze = wait(3000, [&] { return count("MSG:/freeze Bob being rude\n") == 1; });
+        std::snprintf(d, sizeof d, "empty %d, says '%s', sent %d", (int)empty, says.c_str(), (int)froze);
+        check(empty && says == "/freeze Bob being rude" && froze && ServerMenu::onForm(), "leg 11g: a form sends the command it shows, and only once it is filled in", d);
+        eden_menu_back();
+        const bool list = ServerMenu::isOpen() && !ServerMenu::onForm() && ServerMenu::tab() == 1;
+        tapRow("Undo all");
+        const bool asks = GLDialog::active() && count("/undoall") == 0;
+        eden_menu_back();   // Cancel
+        tick(2);
+        const bool kept0 = !GLDialog::active() && ServerMenu::isOpen() && count("/undoall") == 0;
+        tapRow("Undo all");
+        CGRect yes;
+        if (GLDialog::buttonRect(0, &yes)) ui_tap_rect(yes);
+        const bool once = wait(3000, [&] { return count("MSG:/undoall\n") == 1; });
+        check(list && asks && kept0 && once, "leg 11g: Back returns to the tab; what the server wants confirmed is asked about first", "");
+        // The other pickers: a player in sight, the block and colour in hand or not, a choice.
+        const double at[6] = {0, 0, 0, 0, 0, 0};
+        MpWorld::peerSeen("Kim", 0, 0, at);
+        tapRow("Ban");
+        tapRow("Player");
+        tapRow("Kim");
+        const std::string ban = ServerMenu::shownCommand();
+        ui_tap_rect(ServerMenu::controlRect("send"));
+        tick(2);
+        const std::string body = GLDialog::active() && GLDialog::bodyText() ? GLDialog::bodyText() : "";
+        const bool held = count("/ban") == 0;
+        if (GLDialog::buttonRect(0, &yes)) ui_tap_rect(yes);
+        const bool banned = wait(3000, [&] { return count("MSG:/ban Kim\n") == 1; });
+        std::snprintf(d, sizeof d, "says '%s', asked '%s', sent %d", ban.c_str(), body.c_str(), (int)banned);
+        check(ban == "/ban Kim" && body == "Player: Kim. Sends: /ban Kim" && held && banned, "leg 11g: a seen player is picked, and the ban names them before it goes", d);
+        eden_menu_back();
+        tapRow("Fill");
+        tapRow("Block");
+        tapRow("Air");
+        tapRow("Color");
+        tapRow("White");
+        const std::string fill = ServerMenu::shownCommand();
+        tapRow("Color");
+        tapRow("Leave empty");
+        const std::string bare = ServerMenu::shownCommand();
+        eden_menu_back();
+        tapRow("Turn");
+        tapRow("Degrees");
+        tapRow("180");
+        const std::string turn = ServerMenu::shownCommand();
+        eden_menu_back();
+        std::snprintf(d, sizeof d, "'%s' '%s' '%s'", fill.c_str(), bare.c_str(), turn.c_str());
+        check(fill == "//set 0 9" && bare == "//set 0" && turn == "//rotate 180", "leg 11g: block, colour and choice pages send ids and words", d);
+        // A menu that is late, then one that moves the player closes.
+        key();
+        const bool shut = !ServerMenu::isOpen();
+        deaf = true;
+        ServerMenu::answerMs = 300;
+        key();
+        wait(2000, [] { return !ServerMenu::notice().empty(); });
+        const bool kept = ServerMenu::rowOf("Home") >= 0 && ServerMenu::notice().find("may be old") != std::string::npos;
+        ServerMenu::answerMs = 3000;
+        deaf = false;
+        tapRow("Home");
+        const bool went = wait(2000, [&] { return count("MSG:/spawn\n") == 1; });
+        check(shut && kept && went && !ServerMenu::isOpen(), "leg 11g: the key opens and closes it; unanswered it keeps the last menu; a move closes it", "");
+        // Typed in the chat; and the end of the session takes it down.
+        const int asked = count("MSG:/emod\n");
+        eden_chat_open(0);
+        World::getWorld->menu->console->setInput("/emod ");
+        World::getWorld->menu->console->submit();
+        const bool typed = ServerMenu::isOpen() && !World::getWorld->menu->showconsole && wait(2000, [&] { return count("MSG:/emod\n") == asked + 1; });
+        tapRow("Undo all");   // a question left up when the server goes
+        m.stop = true;
+        const bool lost = wait(5000, [] { return GLDialog::active() && !ServerMenu::isOpen(); });
+        tick(5);
+        check(typed && lost && GLDialog::active() && !ServerMenu::isOpen(), "leg 11g: /emod typed in the chat opens it; losing the server closes it", "");
+        CGRect r;
+        if (GLDialog::buttonRect(1, &r)) ui_tap_rect(r);
+        if (!wait(5000, [] { return game_mode() == 0; })) return false;
+        tick(5);
+    }
     // 11b: CAPS:region a second and a half after the welcome (one lost packet).
     {
         JoinMock m;
@@ -855,7 +1041,7 @@ int mp_bench(const MpReplayData& rep) {
 int run_mp_replay() {
     g_selftestTag = "eden-mp-replay";
     if (!mutation_known("eden-mp-replay", "--mp-mutate", g_opt.mpMutate, {"noevictcommit", "nolandhook", "noreconcile", "echo", "allow80", "nopair", "count80", "loneportal",
-                         "quietend", "stripanswer", "signslost", "staleedit", "rawwire", "blindhello"})) return 2;
+                         "quietend", "stripanswer", "signslost", "staleedit", "rawwire", "blindhello", "blindmenu"})) return 2;
     MpWorld::testNoEvictCommit = g_opt.mpMutate == "noevictcommit";
     MpWorld::testNoLandHook = g_opt.mpMutate == "nolandhook";
     MpWorld::testNoReconcile = g_opt.mpMutate == "noreconcile";
@@ -866,6 +1052,7 @@ int run_mp_replay() {
     MpWorld::testStaleEdit = g_opt.mpMutate == "staleedit";      // MPR.4: fails leg 10a
     eden_net::g_testRawWire = g_opt.mpMutate == "rawwire";       // MPR.5: fails leg 12
     eden_net::g_testBlindHello = g_opt.mpMutate == "blindhello"; // MPR.8: fails leg 11f
+    eden_net::g_testBlindMenu = g_opt.mpMutate == "blindmenu";   // MPR.10a: fails leg 11g
     MpWorld::testAllow80 = g_opt.mpMutate == "allow80";   // FIX.1: fails leg 6h
     ::g_test_no_cell_pair = g_opt.mpMutate == "nopair";      // FIX.1: fails leg 6h
     ::g_test_count80 = g_opt.mpMutate == "count80";          // FIX.1: fails leg 6h (the fill guard keeps the heap)

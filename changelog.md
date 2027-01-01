@@ -2,10 +2,11 @@
 
 ## New
 - **Eden CE:** the app is now called *Eden CE* (home screen, window, program and menus) and has a new icon on every platform: Moof, under the original icon's sunburst sky. On a Mac it is a normal app, *Eden CE.app*. Your worlds and settings stay where they were.
-- **Credits:** *About* now credits Kenney, the fonts, Lua and the other work Emod uses.
+- **Credits:** *About* now credits Kenney, the fonts, Lua and the other work Eden CE uses.
 - **Multiplayer, names at any distance:** you now see where other players are from far away, smaller and with the distance in blocks. *Settings > Interface > Player names* limits them to nearby players or turns them off. More than 16 players can have a name shown.
 - **Multiplayer, kinds of message:** on a server that says what each line is, the bot, whispers, answers to your commands and staff alerts each have their own colour and mark, so you can tell them apart. Other servers look as before.
 - **Multiplayer, chat sound:** a short blip when another player says something. Turn it off in *Settings > Audio > Chat sound*.
+- **Multiplayer, server menu:** on a server that offers one, a new button beside the chat (or the *O* key) opens a menu of its commands. Tap one instead of typing it, fill in a form where it needs a name or number, pick players, blocks and colours from lists, log in with your PIN, and read the answer right there. It asks "are you sure?" before things like kicking or banning.
 - **Multiplayer, sign length:** the sign editor now counts your characters.
 - **Scores and timers for mods:** a mod can keep a small panel on screen while you play, with text, a progress bar and a timer that counts up or down. Mod scripting is now version 3.
 - **Characters for mods:** a mod can give a creature a name over its head, let you *Use* it (to talk or trade), walk it somewhere and change its colour, and hears when it arrives or is gone. Mods can also tell whether you are playing with keyboard, touch or a controller.
@@ -27,7 +28,7 @@
 - **Small blocks, aiming (experiment):** a full-size block now goes against the side of the small block you aim at: on top of a slab when you aim at its top, even at a shallow angle.
 - **Small blocks, editing (experiment):** painting at half size over quarter blocks no longer fills the gaps or changes their block types; a block with a sign or command block can't be cut into small blocks; and painting small blocks at full size now reaches mods.
 - **Small blocks, walking (experiment):** you can climb small stairs and slabs while touching a wall, half steps no longer stop you for a moment, and a half slab now leads up onto a full block with *Auto-jump* off too.
-- **Small blocks, older builds (experiment):** mining or painting at half or quarter size, and placing a copy with small blocks, now ask first, as building already did, before a world becomes one that Emod builds older than 0.7 can't open.
+- **Small blocks, older builds (experiment):** mining or painting at half or quarter size, and placing a copy with small blocks, now ask first, as building already did, before a world becomes one that versions older than 0.7 can't open.
 - **Chat on a phone:** the *Menu* button on the small chat bar did nothing while the keyboard was up. It now puts the keyboard away and opens the full screen, and the bar keeps its *Menu* button while you type.
 - **Multiplayer, builds that vanished:** on a slow connection, or while walking, everything around you could disappear, come back a moment later and leave the signs missing until you rejoined. Builds now stay, and signs come back with their block.
 - **Multiplayer, your own edits undone:** a block you placed, mined or painted while the area was still arriving could jump back. It now stays.

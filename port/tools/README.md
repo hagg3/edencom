@@ -11,6 +11,7 @@ Finished one-off scripts (`bool-modernise`, `sm2-spelling`, `atlas-d2t`, `atlas-
 | `objc-surface.py` | fails on a `.mm`/`.m` outside the three Apple walls or ObjC in a `.cpp`/`.h` | CI |
 | `pod2edm.py --check` | the shipped `.edm` models are the `.pod` art's conversion | CI |
 | `mp-replay.py` | multiplayer protocol replay | CI |
+| `http-gate.py` | serves `--http-selftest`'s routes on loopback and runs the command given, `{url}` replaced; `--adb` forwards the port to a phone or emulator | CI |
 | `eden-convert.js`, `eden-convert-test.js`, `convert64-crosscheck.js` | `.eden` converter and cross-check | CI |
 | `folders-crash-gate.sh`, `live-cmds-gate.sh`, `hostile-world-gate.sh` | crash/command/hostile-world kill-point gates | CI |
 | `emod.py` | `.emod` reference reader/writer, `bake-default`, `bake-horizon`, fixtures | CI + generator |

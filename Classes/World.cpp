@@ -41,6 +41,7 @@
 #include "Horizon.h"    // RD.7
 #include "ContentPack.h"   // K.2-4: mod packs at world entry
 #include "ModScript.h"     // K.4: mod scripts
+#include "ServerMenu.h"
 #include "ModMenuScreen.h" // K.7-3a: a script's eden.menu screen
 
 // port/src/seam/LoadFailure.cpp: FileManager::loadWorld reports a save it could not read; loadWorld below asks.
@@ -429,6 +430,7 @@ bool World::update(float etime){
 	}
 	// C.3: the Console is a play-only screen; leaving play closes it.
 	if(menu->showconsole&&game_mode!=GAME_MODE_PLAY) menu->console->close();
+	if(ServerMenu::isOpen()&&game_mode!=GAME_MODE_PLAY) ServerMenu::close();
 	if(ModMenuScreen::isOpen()&&game_mode!=GAME_MODE_PLAY) ModMenuScreen::close();   // K.7-3a: likewise (no on_close: the world is going)
 	if(game_mode==GAME_MODE_MENU){
 		menu->update(etime);
@@ -439,6 +441,7 @@ bool World::update(float etime){
 		// tap) and claims every touch; the play step below then runs as usual with no player
 		// input. Unlike Settings it freezes nothing.
 		if(menu->showconsole) menu->console->update(etime);
+		if(ServerMenu::isOpen()) ServerMenu::update(etime);   // MPR.10a: likewise
 		// K.7-3a: a mod's eden.menu screen, in the same slot and on the same terms (the world runs, it claims
 		// every touch); what the player did there runs in ModScript::update below, before meshing (V10, V12).
 		if(ModMenuScreen::isOpen()) ModMenuScreen::update(etime);
@@ -563,6 +566,7 @@ void World::renderFrame(bool draw){
 		if(menu->showsettings) menu->settings->render();   // Stage 5.5, see update()
 		if(MapScreen::isOpen()&&!ModMenuScreen::isOpen()) MapScreen::render();   // its list of places takes its place
 		if(menu->showconsole) menu->console->render();      // C.3, over the HUD
+		if(ServerMenu::isOpen()) ServerMenu::render();
 		if(ModMenuScreen::isOpen()) ModMenuScreen::render(); // K.7-3a, over the HUD (a dialog draws over it)
         pass_end(P_R_HUD);
         pass_end(P_RENDER);

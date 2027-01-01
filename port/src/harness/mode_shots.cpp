@@ -20,6 +20,7 @@
 #include "../../../Classes/BlockRegistry.h"
 #include "../../../Classes/Graphics.h"
 #include "../../../Classes/DebugMenu.h"
+#include "../../../Classes/ServerMenu.h"
 #include "../../../Classes/ModMenuScreen.h"
 #include "../../../Classes/ModScript.h"
 #include "../../../Classes/UIIcons.h"
@@ -369,7 +370,101 @@ static void shoot_icon_pages() {
 
 // MPR.7: what a player sees inside a session, with no server: chat as a bar, full and over a keyboard, the Players
 // tile with names of full length, the HUD feed and the Disconnected dialog. From the main menu and back to it.
+struct MenuLink : MpWorld::Link {   // a server that agreed on `menu` and answers what the page wants
+    void pump() override {}
+    void sendLine(const char*) override {}
+    void release() override {}
+    bool offersMenu() const override { return true; }
+};
+
+// MPR.10a: the server menu, as ewb-server writes one for a moderator, then one at every cap.
+static void server_menu_pages() {
+    auto show = [](const std::vector<std::string>& lines) {
+        eden_net::MpMenuReader r;
+        eden_net::MpMenu m;
+        for (const std::string& l : lines) if (r.line("EMOD:menu:" + l, m)) ServerMenu::setMenu(m);
+        tick(5);
+    };
+    auto begin = [](const char* login) { return std::string("begin\ttitle=Castle Build\tlevel=1\tfrozen=0\tlogin=") + login; };
+    auto tap = [](CGRect r) { ui_tap_rect(r); tick(3); };
+    ServerMenu::open();
+    tick(5);
+    capture("session-menu-asking");
+    std::vector<std::string> menu = {begin("needed"), "tab\ttitle=You", "item\tlabel=Log in\trun=/login {PIN:pin}",
+        "item\tlabel=Send a private message\trun=/msg {Player:player} {Message:text}", "item\tlabel=Reply to the last whisper\trun=/r {Message:text}",
+        "item\tlabel=Report a player\thint=tell staff about a player\trun=/report {Player:player} {What happened:text}",
+        "tab\ttitle=Travel", "item\tlabel=Return to spawn\trun=/spawn\tflags=moves", "item\tlabel=Back to last session\thint=return to where you were last session\trun=/last\tflags=moves",
+        "tab\ttitle=Build", "item\tlabel=First corner here\thint=first corner (default: your feet)\trun=//pos1", "item\tlabel=Fill\thint=fill the selection\trun=//set {Block:block} {Color:color?}",
+        "item\tlabel=Replace around you\trun=//replacenear {Radius:number} {Old block:block} {New block:block} {New color:color?} {Only this old color:color?}",
+        "item\tlabel=Who changed a block\thint=who changed a block (default: the last one inspected, or //pos1)\trun=/blame",
+        "tab\ttitle=Staff", "item\tlabel=Who is online\trun=/who", "item\tlabel=Freeze a player\thint=stop a player editing (default: until lifted)\trun=/freeze {Player:player} {Minutes:number?} {Reason:text?}",
+        "item\tlabel=Kick a player\thint=disconnect a player\trun=/kick {Player:player} {Minutes:number?} {Reason:text?}\tflags=confirm", "end"};
+    show(menu);
+    if (GLW::TextField* f = ServerMenu::field(0)) f->setText("123456");
+    capture("session-menu-login");
+    menu[0] = begin("done");
+    menu.erase(menu.begin() + 2);
+    show(menu);
+    ServerMenu::reply("Logged in as Sam. Your level is 1.");
+    ServerMenu::reply("2 open reports: /reports lists them.");
+    capture("session-menu");
+    tap(ServerMenu::tabRect(2));
+    capture("session-menu-build");
+    tap(ServerMenu::tabRect(3));
+    CGRect r;
+    if (ServerMenu::rowRect(ServerMenu::rowOf("Freeze a player"), &r)) tap(r);
+    capture("session-menu-form");
+    auto tapRow = [&](const char* title) { CGRect at; if (ServerMenu::rowRect(ServerMenu::rowOf(title), &at)) tap(at); };
+    tapRow("Player");
+    capture("session-menu-pick-player");
+    tapRow("Leave empty");   // none: a required field
+    if (GLW::TextField* f = ServerMenu::field(0)) f->setText("Kim");
+    tap(ServerMenu::controlRect("use"));
+    if (GLW::TextField* f = ServerMenu::field(1)) { f->setText("ten"); f->focus(); }
+    eden_native_debug_set_keyboard_top(SCREEN_HEIGHT * 0.55f);
+    tick(5);
+    capture("session-menu-keyboard");
+    eden_native_debug_set_keyboard_top(-2.0f);
+    ServerMenu::back();
+    tap(ServerMenu::tabRect(2));
+    tapRow("Fill");
+    tapRow("Block");
+    capture("session-menu-pick-block");
+    ServerMenu::back();
+    tapRow("Color");
+    ServerMenu::back();
+    tapRow("Block");
+    tapRow("Air");
+    tapRow("Color");
+    capture("session-menu-pick-color");
+    ServerMenu::back();
+    ServerMenu::back();
+    tap(ServerMenu::tabRect(3));
+    tapRow("Kick a player");
+    tapRow("Player");
+    if (GLW::TextField* f = ServerMenu::field(0)) f->setText("Kim");
+    tap(ServerMenu::controlRect("use"));
+    tap(ServerMenu::controlRect("send"));
+    capture("session-menu-confirm");
+    GLDialog::dismiss();
+    ServerMenu::back();
+    std::vector<std::string> big = {std::string("begin\tlogin=done\ttitle=") + std::string(40, 'W')};
+    for (int t = 0; t < 8; ++t) {
+        big.push_back("tab\ttitle=" + std::string(40, 'W'));
+        for (int i = 0; i < 6; ++i) big.push_back("item\tlabel=" + std::string(40, 'W') + "\thint=" + std::string(200, 'W') + "\trun=/x {" + std::string(200, 'W') + ":text}");
+    }
+    big.push_back("end");
+    show(big);
+    for (int i = 0; i < 80; ++i) ServerMenu::reply(std::string(300, 'W'));
+    capture("session-menu-hostile");
+    if (ServerMenu::rowRect(2, &r)) tap(r);
+    capture("session-menu-hostile-form");
+    ServerMenu::close();
+    tick(2);
+}
+
 static void session_pages() {
+    static MenuLink menuLink;
     MpWorld::beginSession("castle.example", 27015, "Castle Build");
     MpWorld::setSpawn(65536.5f, 34.0f, 65536.5f);
     if (!MpWorld::openSession() || !tick_until([] { return game_mode() == 1; }, 60000, "the session world")) return;
@@ -385,8 +480,10 @@ static void session_pages() {
     ChatFeed::addWire(false, "Robo", "Ask me about /home.", ChatFeed::K_BOT);
     ChatFeed::addWire(true, "", "Returned to spawn.", ChatFeed::K_REPLY);
     ChatFeed::addWire(false, "", "[Alert] Kim is breaking blocks fast", ChatFeed::K_STAFF);
+    MpWorld::setLink(&menuLink);
     tick(5);
     capture("session-hud");
+    server_menu_pages();
     ConsoleMenu* cm = World::getWorld->menu->console;
     eden_chat_open(0);
     tick(5);

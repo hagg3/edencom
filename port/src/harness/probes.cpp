@@ -1,6 +1,7 @@
 // probes.cpp (was seam/DebugState.cpp) — the probe surface the harness checks read: `eden_debug_*` accessors for Menu/HUD rects and flags,
 // the pick viewport, the model and recolor probes and the sign pass. Plain C functions returning static buffers
 // (one string, single-frame use, no ownership). Nothing ships to a player; the harness modes call them.
+#include "../../../Classes/ServerMenu.h"
 #include <vector>
 #include "../shim/foundation/eden_base.h"
 #include "../shim/foundation/eden_image.h"
@@ -207,6 +208,7 @@ int eden_debug_hotbar_overlaps(char* buf, int cap) {
     add("rmenu", h->rmenu); add("rbuild", h->rbuild); add("rpaint", h->rpaint); add("rmine", h->rmine);
     add("rburn", h->rburn); add("rjumphit", h->rjumphit); add("rcrouchhit", h->rcrouchhit);
     add("rflyhit", h->rflyhit); add("rcons", h->rcons); add("rchat", h->rchat);
+    if (ServerMenu::offered()) add("rservermenu", h->rservermenu);   // the hotbar makes room only then
     add("rtools", h->rtools); add("rsize", h->rsize);
     auto hit = [](CGRect a, CGRect b) {
         const float e = 0.01f;   // abutting rects share an edge: float rounding is not an overlap

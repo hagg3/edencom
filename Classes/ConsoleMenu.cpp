@@ -21,6 +21,7 @@
 #include "Util.h"
 #include "World.h"
 #include "Hud.h"
+#include "ServerMenu.h"
 #include "ChatFeed.h"     // MP.7: the Chat tab
 #include "MpServers.h"    // eden_mp_profile_name (the Players tab's own row)
 #include "Player.h"
@@ -280,6 +281,13 @@ void ConsoleMenu::blurInput(){ m_field.blur(); }
 // ---------------------------------------------------------------------------------------------
 void ConsoleMenu::submit(){
     if(m_tab==TAB_CHAT){
+        if(ServerMenu::offered()&&ServerMenu::asksFor(m_field.text())){   // typed: the same as the button
+            m_field.setText("");
+            m_histPos=-1; m_draft.clear();
+            close();
+            ServerMenu::open();
+            return;
+        }
         // MP.7: a chat line (or a `/` command, which the server runs). The field clears only on a
         // send; a too-fast line stays for the next try.
         switch(ChatFeed::send(m_field.text())){

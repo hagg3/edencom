@@ -90,6 +90,7 @@ public:
     
     Button rcam,rexit,rsave,rhome,rmenu;
     Button rcons;   // singleplayer developer-console button (same spot as rchat)
+    Button rservermenu;   // MPR.10a: right of it, while the server offers a menu
     Button rchat;   // MP.7: the touch chat button, right of the pause gear (a session only)
     Button rtools;  // the building tools: under the gear, while BuildTools::available()
     Button rsize;   // the small-block size: under rtools, or in its place while there are no building tools

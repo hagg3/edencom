@@ -68,6 +68,7 @@ std::map<int, std::shared_ptr<Job>> g_jobs;
 int g_next = 1;
 std::string g_fixtureRoot;
 bool g_fixtureInit = false;
+std::atomic<bool> g_testNoCancel{false};   // --http-mutate=nocancel
 
 const std::string& fixture_root() {
     if (!g_fixtureInit) {
@@ -125,7 +126,7 @@ int on_data(void* ctx, const void* data, size_t n) {
     return 1;
 }
 
-int cancelled(void* ctx) { return static_cast<Job*>(ctx)->cancel.load(); }
+int cancelled(void* ctx) { return g_testNoCancel.load() ? 0 : static_cast<Job*>(ctx)->cancel.load(); }
 
 // `scheme://host/path?query` -> `root/host/path@query`. '?' is the one URL character no Windows
 // filename can carry; '&' and '=' are fine everywhere.
@@ -236,6 +237,8 @@ void eden_net_set_fixture_root(const char* dir) {
     g_fixtureInit = true;
     g_fixtureRoot = dir ? dir : "";
 }
+
+void eden_net_set_test_no_cancel(int on) { g_testNoCancel.store(on != 0); }
 
 int eden_net_available(void) {
     return (!fixture_root().empty() || eden_net_backend_available()) ? 1 : 0;

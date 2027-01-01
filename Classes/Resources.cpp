@@ -1363,7 +1363,7 @@ Texture2D* Resources::getArtTex(int id){
     static const char* const kArtFiles[ART_COUNT]={"sign_icon.png","cmd_block_V2_icon.png",
         "crouch_pressed.png","crouch_depressed.png","console_button.png","chat_button.png","sky_sprites.png",
         "report_flag.png","report_flag_active.png","blocktoggle1.png","blocktoggle2.png",
-        "fly_off.png","fly_on.png","fly_noclip.png"};
+        "fly_off.png","fly_on.png","fly_noclip.png","server_menu_button.png"};
     static Texture2D* art[ART_COUNT];
     if(id<0||id>=ART_COUNT) return NULL;
     // Mipmapped: the 90 px icons draw at ~30-50 px and the 32 px block face at any distance, and

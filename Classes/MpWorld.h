@@ -123,6 +123,7 @@ struct Link {
     virtual void pump() = 0;
     virtual void sendLine(const char* line) = 0;
     virtual void release() = 0;
+    virtual bool offersMenu() const { return false; }   // the server agreed on `menu` (Classes/ServerMenu)
 };
 void setLink(Link* l);   // releases any earlier link
 Link* link();

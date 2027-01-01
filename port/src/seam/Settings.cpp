@@ -1502,6 +1502,7 @@ static const Keybind kKeybinds[] = {
   // MP.7: both act only in a multiplayer session (Menu.cpp eden_chat_open).
   { "chat",        "Chat",                  "Interface", KC_T,       0 },
   { "chatCommand", "Chat command",          "Interface", KC_SLASH,   0 },
+  { "serverMenu",  "Server menu",           "Interface", KC_O,       0 },   // only on a server that offers one
   { "buildSize",   "Cycle block size",      "Actions",   KC_X,       0 },   // MB.4: hidden while Experiments > Small blocks is off
   { "blockPreview","Toggle block preview",  "Interface", KC_B,       0 },
   { "hideHud",     "Hide HUD",              "Interface", KC_F1,      0 },
@@ -1702,6 +1703,7 @@ static const Padbind kPadbinds[] = {
   { "menu",         "Menu / pause",         "Interface", PB_BACK },
   { "cameraView",   "Camera view",          "Interface", PB_UP },
   { "chat",         "Chat",                 "Interface", PB_RIGHT },
+  { "serverMenu",   "Server menu",          "Interface", EDEN_PAD_NONE },
   { "console",      "Console",              "Interface", EDEN_PAD_NONE },
   { "hideHud",      "Hide HUD",             "Interface", EDEN_PAD_NONE },
   { "screenshot",   "Screenshot",           "Interface", EDEN_PAD_NONE },

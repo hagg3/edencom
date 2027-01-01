@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Leaving the app and coming back, for real: every way Android ends or restarts it, with a world open and one unsaved
-# block per case. Needs the debug APK on the running emulator, or on a phone on adb (unlocked).
-#   android-lifecycle.sh <output dir>
+# block per case; then the Back button and the on-screen keyboard. Needs the debug APK on the running emulator, or on a phone on adb (unlocked).
+#   android-lifecycle.sh <output dir> [regex of the cases to run]
 # The engine is driven through --live-cmds; a block that is there after the next launch was saved.
 set -euo pipefail
 OUT="$1"
+ONLY="${2:-.}"
 PKG=io.github.hagg3.emod.debug
 ACTIVITY="$PKG/io.github.hagg3.emod.EmodActivity"
 DOCS=files/Documents
@@ -41,7 +42,9 @@ front() { adb shell am start -n "$ACTIVITY" < /dev/null > /dev/null; }
 FAILED=""
 case_() {   # case_ <function> <name>: every case runs, whatever became of the one before
   local rc
-  CASE="$2"; echo "== $CASE"
+  CASE="$2"
+  grep -qE -- "$ONLY" <<< "$CASE" || return 0
+  echo "== $CASE"
   adb logcat -c < /dev/null || true
   set +e; (set -e; "$1"); rc=$?; set -e   # not `if ! (…)`: that would switch -e off inside
   [ $rc = 0 ] || FAILED="$FAILED; $CASE"
@@ -153,6 +156,45 @@ context_lost() {
   java_log 'starting again, reason 1' || fail "the restart did not come from the lost context"
   launch; saved 9 3
 }
+press() { adb shell input keyevent "$1" < /dev/null; }
+back_leaves() {
+  launch
+  local p; p="$(pid)"
+  press KEYCODE_BACK
+  until_true 20 "Back on the home screen" in_log 'Back on the home screen: leaving the app'
+  until_true 20 "save on leaving" in_log 'leaving the app: save status 1'   # 1: no world open
+  front
+  echoed back
+  [ "$(pid)" = "$p" ] || fail "coming back started a new process"
+}
+keyboard_up() { log | grep '^\[eden-input\] keyboard' | tail -1 | grep -q 'keyboard [1-9]'; }
+keyboard() {   # the field is lifted clear of the keyboard; Back puts the keyboard away, then closes the dialog
+  local was line cover high bottom lift
+  was="$(adb shell settings get secure show_ime_with_hard_keyboard < /dev/null | tr -d '\r')"
+  if [ "$was" = null ]; then was="delete secure show_ime_with_hard_keyboard"; else was="put secure show_ime_with_hard_keyboard $was"; fi
+  trap "adb shell settings $was < /dev/null > /dev/null" EXIT   # each case is a subshell
+  adb shell settings put secure show_ime_with_hard_keyboard 1 < /dev/null   # an emulator counts as having one
+  launch
+  tell "prompt first"
+  until_true 30 "keyboard" in_log '^\[eden-input\] keyboard [1-9]'
+  sleep 2
+  adb exec-out screencap -p < /dev/null > "$OUT/keyboard.png"
+  line="$(log | grep '^\[eden-input\] keyboard [1-9]' | tail -1)"; echo "$line"
+  read -r cover high bottom lift < <(sed -E 's/.*keyboard ([0-9]+) of ([0-9]+) px, field -?[0-9]+\.\.([0-9]+), lift ([0-9]+)/\1 \2 \3 \4/' <<< "$line")
+  [ $((bottom - lift)) -le $((high - cover)) ] || fail "the keyboard covers the field: $line"
+  adb shell input text abc < /dev/null
+  press KEYCODE_ENTER
+  until_true 20 "the typed text" in_log '^\[live\] prompt 0 first[Aa]bc$'   # a phone's keyboard may capitalise
+  until_true 20 "end of the lift" in_log '^\[eden-input\] keyboard 0 of .* lift 0$'
+  tell "prompt second"   # at once: Android may still be hiding the first one's keyboard
+  sleep 4
+  until_true 20 "keyboard for the second dialog" keyboard_up
+  press KEYCODE_BACK
+  sleep 2
+  ! in_log '^\[live\] prompt 1 ' || fail "the first Back closed the dialog, not only the keyboard"
+  press KEYCODE_BACK
+  until_true 20 "Cancel from the second Back" in_log '^\[live\] prompt 1 '
+}
 
 case_ home_and_back "home and back"
 case_ ended_in_background "ended in the background"
@@ -163,6 +205,8 @@ case_ closed_in_front "closed while in front"
 case_ left_while_loading "left while a world loads"
 case_ made_again "the activity made again"
 case_ context_lost "the GL context lost"
+case_ back_leaves "Back on the home screen"
+case_ keyboard "the on-screen keyboard"
 
 adb shell am force-stop "$PKG" < /dev/null
 [ -z "$FAILED" ] || { echo "::error::lifecycle, red:${FAILED#;}"; exit 1; }

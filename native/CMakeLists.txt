@@ -648,7 +648,7 @@ endif()
 # ---------------------------------------------------------------------------------------------
 # Apple: NSURLSession, already in eden_apple_net above (Foundation is linked anyway).
 # Windows: WinHTTP, part of the OS — no DLL joins the release zip.
-# Android: none yet (NetNone_native.cpp: the world browser is not offered).
+# Android: HttpURLConnection through JNI (NetAndroid_native.cpp and native/android/.../Http.java).
 # Linux: libcurl when its headers are present (CI installs libcurl4-openssl-dev); without them
 # the build still succeeds and the browser is simply not offered (NetNone_native.cpp).
 if(APPLE)
@@ -657,7 +657,7 @@ elseif(WIN32)
   target_sources(eden_native PRIVATE ${EDEN_PORT_DIR}/src/seam/NetWinHttp_native.cpp)
   target_link_libraries(eden_native PRIVATE winhttp)
 elseif(ANDROID)
-  target_sources(eden_native PRIVATE ${EDEN_PORT_DIR}/src/seam/NetNone_native.cpp)
+  target_sources(eden_native PRIVATE ${EDEN_PORT_DIR}/src/seam/NetAndroid_native.cpp)
 else()
   find_package(CURL)
   if(CURL_FOUND)

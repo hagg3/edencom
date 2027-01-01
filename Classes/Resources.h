@@ -328,6 +328,7 @@ enum {
     ART_FLY_OFF,         // the fly button, by fly_get_state(): walking
     ART_FLY,             // ... flying
     ART_NOCLIP,          // ... noclip
+    ART_SERVER_MENU,     // the server menu's button, beside the chat's
     ART_COUNT
 };
 

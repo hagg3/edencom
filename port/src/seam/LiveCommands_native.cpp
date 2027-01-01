@@ -60,6 +60,7 @@
 #include "../../../Classes/Console.h"
 #include "../../../Classes/ModScript.h"  // EX.1-0: modspage
 #include "../../../Classes/PackInstall.h" // EX.1-0: installzip
+#include "../../../Classes/GLDialog.h"    // prompt
 #include "../../../Classes/Renderer.h"   // EX.1-0: R::readPixels
 #include "../render/gl/gl_context.h"     // EX.1-0: eden_gl_context_get_drawable_size
 #include <SDL3/SDL.h>
@@ -232,6 +233,13 @@ bool run(const std::string& line) {
     else if (!std::strcmp(cmd, "wait")) g_wait = atoi(rest);
     else if (!std::strcmp(cmd, "say"))  { std::printf("[live] %s\n", rest); std::fflush(stdout); }
     else if (!std::strcmp(cmd, "shot")) start_shot(rest);
+    else if (!std::strcmp(cmd, "prompt")) {   // a dialog with a text field, for the on-screen keyboard
+        static const char* const kButtons[] = {"OK", "Cancel"};
+        GLDialog::prompt("Prompt", nullptr, rest, 40, kButtons, 2, [](int chosen, const char* text) {
+            std::printf("[live] prompt %d %s\n", chosen, text ? text : "");
+            std::fflush(stdout);
+        });
+    }
     else if (!std::strcmp(cmd, "installzip")) {
         const PackInstall::Result r = PackInstall::installZip(rest, eden_platform_documents_root(), "");
         if (r.ok) std::printf("[live] installzip ok %s %s -> Packs/%s\n", r.id.c_str(), r.version.c_str(), r.folder.c_str());

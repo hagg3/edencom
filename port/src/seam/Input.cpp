@@ -52,6 +52,7 @@
 #include "../../../Classes/SmallPick.h"   // MB.4
 #include "../../../Classes/Util.h"
 #include "../../../Classes/GLDialog.h"
+#include "../../../Classes/ServerMenu.h"
 #include "../../../Classes/ModMenuScreen.h"   // K.7-3a
 #include "../../../Classes/TouchLook.h"
 #include "eden_settings.h"
@@ -720,7 +721,7 @@ int eden_ui_wants_cursor(void) {
     if (GLDialog::active()) return 1;
     if (eden_console_menu_active()) return 1;   // C.3: the Console is pointed at and typed into
     if (ModMenuScreen::isOpen()) return 1;      // K.7-3a: a mod's menu is pointed at
-    if (MapScreen::isOpen()) return 1;
+    if (MapScreen::isOpen() || ServerMenu::isOpen()) return 1;
     if (!World::getWorld) return 1;
     if (World::getWorld->game_mode == 0) return 1;  // menu
     if (!World::getWorld->hud) return 1;

@@ -137,10 +137,11 @@ focus every key belongs to it**: Escape cancels the edit instead of opening the 
 - The platform ending input on its own (the iOS keyboard dismissed) is `EV_BLURRED`, distinct from Return (`EV_COMMIT`)
   and Escape (`EV_CANCEL`).
 - **Keyboard avoidance.** SDL shifts the whole view up until the bottom of the text-input area meets the keyboard.
-  `setKeepVisible(rect)` widens that area on iOS (a dialog passes its panel, so its buttons stay reachable), clamped by
+  On Android the port lifts the view itself, by the same rule (`port/docs/android.md`).
+  `setKeepVisible(rect)` widens that area on a phone (a dialog passes its panel, so its buttons stay reachable), clamped by
   `eden_text_input_clamp_keep` to the field plus ~38 % of the screen height so the field is never pushed off the top.
   Desktops ignore it, so the IME window stays on the field.
-- A screen that lays itself out around the keyboard instead uses `eden_text_input_keyboard_top()` (iOS only),
+- A screen that lays itself out around the keyboard instead uses `eden_text_input_keyboard_top()` (iOS and Android),
   `setCodeMode` (no autocorrect or capitalisation) and `takeKey()` (Tab/Up/Down). The Console is the one user
   ([console.md](console.md), *The on-screen keyboard*). A strip layout must reset the `titlebarHit()` boxes the full one left.
 
@@ -373,7 +374,7 @@ Nine slots per world; the strip and its interaction are the next two sections.
   touch. Off = zero draws, no toast lift (HUD shots byte-identical to before); the 1-9 keys work either way.
 - **Layout** (point space, drawn after the joystick/chat button and before the toast): desktop = bottom centre, cells
   `du(40)`, `du(8)` above the safe bottom, and `GLW::Toast::setLift` raises the status toast above it. Touch = top
-  centre between the version tag (tag end taken as safe-left + 121, or + 175 with the chat/console button) and
+  centre between the version tag (tag end taken as safe-left + 121, + 175 with the chat/console button, + 225 with the server menu's too) and
   `HUDR_X - 8`; cell 44 pt shrinking to a 36 pt floor, else a 7- then 5-cell window centred on the selection (`<` `>`
   at an end mean more slots). Sized from the free width, never from the profile name.
 - **Look**: dark plate, 2u `#646464` keyline, 2u hard shadow; the selected cell is lifted 2u with a 3u lime ring
@@ -429,6 +430,7 @@ Nine slots per world; the strip and its interaction are the next two sections.
   `FileManager::readWorldProperties` only when the selection changes (`Menu::forgetDetail`). `sbar`'s message is a
   `GLW::Toast` over the window. **The state and the actions are stock:** `selected_world`, tap-the-selected-row-to-play,
   the create branch, `loading`'s ladder in `render()`, `showAlertDeleteConfirm` → `a_deleteConfirm`, `showsettings`.
+  Where the host has a file picker for worlds (Android; `eden_pick_world_available`), *Import* sits beside **+** (`Menu::importWorld`) and an export ends in the system's save dialog instead of `Exports/`.
   **Share** (`kit_share`; `WorldShare::offered`)
   opens `Classes/WorldShare.{h,cpp}`'s GLDialog chain: **Export** / **Upload** / **Remove original**
   (only for an `.emod` with its `.eden` kept) → a format picker (Automatic = own format, first; Legacy64z,
@@ -651,6 +653,29 @@ Console tab over `ChatFeed`'s lines (`srcLines()`; the label cache is flushed wh
 `MenuKit::betaTag`, `GLW::badge()`). The server list's Suggested and Show all tabs need addresses in Experiments › Matchmakers
 ([networking.md](networking.md) "Matchmakers"). `SettingsMenu` draws a `KIND_TEXT` row as a button that opens a prompt.
 
+### The server menu (MPR.10a)
+
+`Classes/ServerMenu` is the menu a multiplayer server describes ([networking.md](networking.md) "The server menu"), over the running world
+like the Console: `railFrame()` without a rail, a `TabRail` for two or more tabs, a `RowList`. Updated and drawn in the Console's slot, touch claim
+id 25 (`TOUCH_SERVERMENU`), every touch claimed while it is open; it closes the Console on opening, and the Console and chat keys refuse while it is up.
+- **Four `RowList`s:** the tab's rows; the form; a picked field's page; the strip *The server says* under either (the answers since the last tap, at most 40% of the
+  height, sized with `RowList::contentHeight()`, away while a keyboard covers the panel). List, form and page are separate, so Back finds each as it was.
+- **List:** a row without an arrow sends on tap (or asks first, below); one with an arrow opens a form. The tab that can log in (else *You*, else the first) starts with
+  who you are, and a masked PIN row while the name needs one.
+- **Form:** a field per row with its error under the label, *Sends:* and the command as it will go, *Send* in the titlebar, enabled once it is
+  complete. An optional field is grey until the one before it is filled. Return goes to
+  the next typed field, then sends. The form stays open; a command flagged `moves` closes the screen so you see where you are.
+- **Picked fields** (`player`, `block`, `color`, a choice) are rows with an arrow, showing the value, *Choose* or *Optional*. Their page is
+  one row per option (*Leave empty* first when optional), scrolled to the chosen one, else the one in hand, and marked *Chosen* / *In hand*.
+  Players are those in sight; blocks are the picker grid's stock ones with *Air*, drawn with `Hud::drawSlotIcon`; colours are *No paint* and
+  the 54, named by tone and hue. Player and block pages start with a typed box (someone offline, a block the grid lacks). The id or name is what is sent.
+- **Are you sure:** a command flagged `confirm` goes through a `GLDialog` (*Send* in the danger tone, *Cancel*) that says the player or zone and the
+  whole command: on tap when it has no fields, else on *Send*. Closing the screen takes the question with it.
+- **Server text** can be any length: tab labels are cut to their tile, titles to the bar, the rest wraps or is clipped by its row.
+- **HUD button** `Hud::rservermenu`, right of `rchat`, `ART_SERVER_MENU` (`server_menu_button.png`), only while the server offers a menu; claimed on the
+  down edge like `rchat`. Key `serverMenu` (O; it closes the screen too) and a controller action of the same name, unbound: every button has a job.
+- Pages `session-menu-*` for `--shot` / `--fit-selftest`: asking, login, list, form, keyboard, the pickers, the question, and one menu at every cap.
+
 ### The Mods screen (K.3-5 / K.3-6)
 
 `Classes/ModsMenu` (`Menu::mods` / `showmods`, `Menu::openMods()`; updated and drawn in the slot of `showbrowser`, touch claim id 20) is
@@ -661,7 +686,7 @@ WorldBrowser's shape: a bar (Back; title or `TabRail`; *Install from file...* an
 - **Installed** (always): `ContentPack::scanPacks(documents, &lines)` on open and after every change, one row per pack folder (name, else id,
   else folder; right-hand word On / Off / Refused / Skipped). The pane's buttons act on the selection: *Turn off/on* (`setPackEnabled`), *Up*/*Down*
   (`movePack`; `--packs=` rows are fixed and the detail pane says so), *Remove* (`removePackFolder` behind a `GLDialog` naming `Packs/<folder>`);
-  a Refused pack has Remove only. The bar's *Install from file...* (desktop only: `eden_pick_zip_*`, SDL's open-file dialog in `Input_native.cpp`;
+  a Refused pack has Remove only. The bar's *Install from file...* (desktop and Android: `eden_pick_zip_*` in `Input_native.cpp`, SDL's open-file dialog or Android's picker;
   iOS/Android report it unavailable and the button is not drawn; the result goes to `PackInstall::installZip(path, docs, "")`; a zip older than the installed pack asks first, below). Over the pane's buttons:
   "Changes apply when a world opens" until an action replaces it with its outcome. The pane above that: id/version, the loader's `why` (amber, ahead of what a short pane cuts), folder, state + block count,
   requires/conflicts, then the validator lines (errors red, `warning:` grey). K.8-6: a pack with scripts also gets
@@ -704,8 +729,8 @@ more are a `TabRail` across the top of the content (the content then takes the r
 Updated and drawn in the Console's slot of `World::update` / `render` (after the Console; a `GLDialog` draws over it), touch
 claim id 23, every touch claimed while it is open. One at a time across all packs; opening it closes the Console, and the
 Console key and chat refuse while it is open (`eden_console_menu_toggle`, `eden_chat_open`). `eden_ui_captures_keys()` and
-`eden_ui_wants_cursor()` answer 1 while it is open, so no key walks the player. Escape is the first row of `Menu::back()` in
-play (`ModMenuScreen::back`: closes, then `ModScript::menuClosed`). Focus: `Focus::screen(owner, NULL, true)`, Back and every
+`eden_ui_wants_cursor()` answer 1 while it is open, so no key walks the player. Escape is a row of `Menu::back()` in play,
+after the server menu's (`ModMenuScreen::back`: closes, then `ModScript::menuClosed`). Focus: `Focus::screen(owner, NULL, true)`, Back and every
 enabled row is a Tab stop in row order (an ITEM row is its own `FI_BUTTON` stop with a ring; RowList's other kinds register
 their controls), Return taps the focused one; nothing on touch.
 A screen of the game's own uses it too: `Spec::pressed` takes the taps instead of `ModScript`, and `Row::pictureH` with `setPicture()` gives a row a
@@ -969,7 +994,7 @@ buttons is gone: they no longer move y. The cycle button (`rflyhit/rflyrender`) 
 ## Version tag
 `GLW::drawVersionTag()` (GLWidgets.cpp) draws "Emod <version>" (white, 1u black shadow; size `textPt(14, FACE_DISPLAY)`, so never under 15 OS pt) in the top-left
 corner: from `Menu::render` on the home screen only (every other menu screen has its bar there) and at the end of
-`Hud::render` (hidden with the UI and in camera mode), where `drawVersionTag(xOffset)` moves it right of the corner buttons (menu gear, then chat/console). The touch jump button is not drawn when `!eden_profile_touch_chrome()` (its hit rect stays: Space drives it). The string is `EMOD_VERSION_STRING`, defined by
+`Hud::render` (hidden with the UI and in camera mode), where `drawVersionTag(xOffset)` moves it right of the corner buttons (menu gear, then chat/console, then the server menu). The touch jump button is not drawn when `!eden_profile_touch_chrome()` (its hit rect stays: Space drives it). The string is `EMOD_VERSION_STRING`, defined by
 `native/CMakeLists.txt` from the repo-root `VERSION.txt` (fallback "dev"); the iOS Info.plist takes the
 same value. Change it with `./bump-version.sh`. (Not `VERSION`: on case-insensitive filesystems
 `#include <version>` finds it.)

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The debug build's copy of src/main's file, plus the loopback address the HTTP selftest's server is reached at.
+     "localhost" stays unlisted: the selftest checks that it is refused. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">edengame.net</domain>
+        <domain>127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

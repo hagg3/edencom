@@ -271,6 +271,7 @@ struct Options {
     std::string bundle;
     std::string shot;                    // --shot=PREFIX: file prefix for --shot's captures
     std::string netServer;               // --server=host:port: --net-selftest / --mp-selftest live leg
+    std::string httpServer, httpMutate;  // --http-selftest=URL, --http-mutate=NAME
     std::string mpReplay, mpMutate;      // --mp-replay=FILE, --mp-mutate=noevictcommit|nolandhook (MP.3a)
     std::string mpLegs;                  // --mp-legs=join: --mp-replay runs legs 11 and 12 only; bench: timings only
     std::string renderMutate;            // --render-mutate=u16cap | clipleak | depthleak: --render-selftest's big-chunk leg (FIX.2), its clip and depth-range invariants
@@ -474,9 +475,10 @@ using g_ui::run_menu_selftest;
 using g_ui::run_convert_prompt_selftest;
 using g_ui::run_picker_selftest;
 using g_ui::run_ui_selftest;
-namespace g_browser { int run_browser_selftest_body(bool live); int run_browser_selftest(bool live); int run_keybind_selftest(); }
+namespace g_browser { int run_browser_selftest_body(bool live); int run_browser_selftest(bool live); int run_http_selftest(); int run_keybind_selftest(); }
 using g_browser::run_browser_selftest_body;
 using g_browser::run_browser_selftest;
+using g_browser::run_http_selftest;
 using g_browser::run_keybind_selftest;
 namespace g_session { int run_input_selftest(); int run_background_selftest(); int run_save_roundtrip(); int run_save_fail_selftest(); int run_load_fail_selftest(); }
 namespace g_weather { int run_weather_selftest(); }   // AT.1a

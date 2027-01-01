@@ -9,6 +9,8 @@ namespace eden_net {
 
 inline bool g_testBlindHello = false;   // --mp-mutate=blindhello: hello whatever INFO says (fails --mp-replay leg 11f)
 
+inline bool g_testBlindMenu = false;    // --mp-mutate=blindmenu: a menu offered whatever the hello says (fails leg 11g)
+
 class ExtrasAsk {
 public:
     void start(int64_t now) { due_ = now; tries_ = 0; }   // at the welcome: a socket that waits to join is rationed

@@ -19,9 +19,16 @@
 #  include <direct.h>
 #endif
 
+extern "C" {   // port/src/seam/Input_native.cpp: the system's save dialog (AND.8)
+int eden_pick_save_available(void);
+void eden_pick_save_begin(const char* src, const char* name);
+int eden_pick_zip_busy(void);
+int eden_pick_save_take(void);
+}
+
 namespace {
 
-enum Stage { S_IDLE, S_EXPORT, S_BODY, S_POST };
+enum Stage { S_IDLE, S_EXPORT, S_BODY, S_POST, S_SAVE };
 
 struct ShareState {
     Stage stage;
@@ -87,6 +94,17 @@ void finish(const std::string& msg, bool ok) {
     status(msg, ok ? 6 : 8);
 }
 
+// An export is on disk at s.out. Where the system has a save dialog (Android, where Exports/ is out of the
+// player's reach) the player places it, and the copy here goes.
+void deliver(const std::string& how) {
+    ShareState& s = st();
+    const std::string name = s.out.substr(s.out.find_last_of('/') + 1);
+    if (!eden_pick_save_available()) { finish("Exported to Exports/" + name + (how.empty() ? "" : " " + how), true); return; }
+    s.stage = S_SAVE;
+    status("Choose where to save it", 9999);
+    eden_pick_save_begin(s.out.c_str(), name.c_str());
+}
+
 bool start() {
     ShareState& s = st();
     emod::ExportOptions o;
@@ -120,14 +138,14 @@ bool do_copy(bool includeModData) {
     const std::string dir = docs() + "/Exports";
     make_dir(dir);
     const std::string stem = safe_name(s.display);
-    std::string out;
+    std::string& out = s.out;
     for (int k = 1; k < 1000; k++) {
         out = dir + "/" + stem + (k == 1 ? std::string() : "-" + std::to_string(k)) + ".emod";
         if (!exists(out)) break;
     }
     std::string err;
     if (!emod::copy_emod_world(s.src, out, includeModData, &err)) { finish("Export: " + err, false); return false; }
-    finish("Exported to Exports/" + out.substr(out.find_last_of('/') + 1) + (includeModData ? "" : " (mod data left out)"), true);
+    deliver(includeModData ? "" : "(mod data left out)");
     return true;
 }
 
@@ -227,7 +245,9 @@ void target_cb(int chosen) {
 
 void pick_target() {
     GLDialog::show(st().upload ? "Upload format" : "Export format",
-                   st().upload ? "Automatic keeps the world's own format (the default)." : "Saved as a .eden.gz in the Exports folder; World copy keeps the .emod.",
+                   st().upload ? "Automatic keeps the world's own format (the default)."
+                   : eden_pick_save_available() ? "Saved as a .eden.gz file; World copy keeps the .emod."
+                   : "Saved as a .eden.gz in the Exports folder; World copy keeps the .emod.",
                    st().upload ? kTargets : kExportTargets, st().upload ? 5 : 6, target_cb);
 }
 
@@ -336,8 +356,7 @@ void update() {
             return;
         }
         if (s.stage == S_EXPORT) {
-            const size_t sl = s.out.find_last_of('/');
-            finish("Exported to Exports/" + s.out.substr(sl + 1) + " (" + mb(s.job.written()) + ")", true);
+            deliver("(" + mb(s.job.written()) + ")");
             return;
         }
         s.job.abort();
@@ -345,6 +364,13 @@ void update() {
         if (!s.netJob) { finish("Upload: no network on this device", false); return; }
         s.stage = S_POST;
         status("Uploading...", 9999);
+        return;
+    }
+    if (s.stage == S_SAVE) {
+        if (eden_pick_zip_busy()) return;
+        const int r = eden_pick_save_take();
+        std::remove(s.out.c_str());
+        finish(r > 0 ? "World saved" : r == 0 ? "Export cancelled" : "Couldn't save the file", r > 0);
         return;
     }
     if (s.stage == S_POST) {

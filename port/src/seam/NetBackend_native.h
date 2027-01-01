@@ -3,11 +3,12 @@
 // against the real SDK headers (src/seam/AppleNet_native.mm, the same wall AppleAudio_native.h
 // draws, for the same reason), so nothing engine-shaped may cross this line.
 //
-// Three implementations, one per platform, and exactly one is linked:
+// One implementation per platform, and exactly one is linked:
 //   Apple (macOS + iOS)  AppleNet_native.mm   NSURLSession — the only HTTP stack iOS offers, and
 //                                             testing it on the Mac tests the code the iPad runs
 //   Linux                NetCurl_native.cpp   libcurl (found by CMake; absent -> NetNone_native.cpp)
 //   Windows              NetWinHttp_native.cpp WinHTTP — in the OS, no DLLs to ship in the zip
+//   Android              NetAndroid_native.cpp HttpURLConnection through JNI — no TLS to cross-build
 //
 // The job table, the worker threads, the .part/rename discipline and the offline fixture mode all
 // live ABOVE this, in Net_native.cpp, so they are written once.

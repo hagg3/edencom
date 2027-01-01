@@ -1232,6 +1232,95 @@ void legExtras() {
     }
 }
 
+// MPR.10a: the menu a server describes, one meant to do harm included.
+void legMenu() {
+    const std::string begin = "EMOD:menu:begin\ttitle=My: world\tlevel=1\tlogin=needed\tfrozen=0\tzz=1", end = "EMOD:menu:end";
+    auto item = [](const std::string& run, const std::string& label = "Do it") { return "EMOD:menu:item\tlabel=" + label + "\trun=" + run; };
+    auto menus = [](MpSession& s) {
+        std::vector<MpSideEvent> ev;
+        s.drainSide(ev);
+        std::vector<MpMenu> out;
+        for (const auto& e : ev) if (e.kind == MpSideEvent::Menu) out.push_back(*e.menu);
+        return out;
+    };
+    auto read = [&](const std::vector<std::string>& lines) {
+        MpSession s;
+        s.sendHello("0.11");
+        s.feedLine("EMOD:hello:rev=1:use=nostrips,kinds,menu");
+        for (const std::string& l : lines) s.feedLine(l);
+        return menus(s);
+    };
+    {   // only once agreed
+        MpSession s;
+        s.sendHello("0.11");
+        s.feedLine("EMOD:hello:rev=1:use=nostrips,kinds,menus");
+        s.feedLine(begin);
+        s.feedLine(end);
+        CHECK(menus(s).empty());
+    }
+    {
+        const auto got = read({begin, item("/lost"), "EMOD:menu:tab\ttitle=Travel", "[Server] chat between", "EMOD:menu:later\tx=1", "EMOD:menu:text\ttext=Read\x1b me",
+                               "EMOD:menu:item\tflags=moves,new\thint=go: home\trun=/spawn\tlabel=Home", "EMOD:menu:tab\ttitle=Staff",
+                               "EMOD:menu:item\tlabel=Freeze\trun=/freeze {Player:player} {Minutes:number?} {Reason: why:text?}\tflags=confirm", item("say hi"), item(" /x"), item(""), end});
+        CHECK(got.size() == 1);
+        if (got.size() == 1) {
+            const MpMenu& m = got[0];
+            CHECK(m.title == "My: world" && m.level == 1 && m.login == MpMenu::Needed && !m.frozen && m.tabs.size() == 2);
+            CHECK(m.tabs[0].title == "Travel" && m.tabs[0].rows.size() == 2 && m.tabs[0].rows[0].text == "Read me" && m.tabs[0].rows[0].run.empty());
+            const MpMenuRow& home = m.tabs[0].rows[1];
+            CHECK(home.text == "Home" && home.hint == "go: home" && home.run == "/spawn" && home.moves && !home.confirm && home.fields.empty());
+            CHECK(m.tabs[1].rows.size() == 1);   // what isn't a `/` command is not there
+            const MpMenuRow& fr = m.tabs[1].rows[0];
+            CHECK(fr.confirm && !fr.moves && fr.fields.size() == 3 && fr.fields[1].type == "number" && fr.fields[1].optional && !fr.fields[0].optional &&
+                  fr.fields[2].label == "Reason: why" && fr.prose(2) && !fr.prose(0));
+        }
+    }
+    // Half a menu, a new begin, an end alone, nothing in it.
+    CHECK(read({begin, "EMOD:menu:tab\ttitle=A"}).empty() && read({end, "EMOD:menu:tab\ttitle=A", end}).empty() && read({begin, end}).size() == 1);
+    {
+        const auto got = read({begin, "EMOD:menu:tab\ttitle=Old", "EMOD:menu:begin", "EMOD:menu:tab\ttitle=New", end});
+        CHECK(got.size() == 1 && got[0].tabs.size() == 1 && got[0].tabs[0].title == "New" && got[0].login == MpMenu::None);
+    }
+    // At a cap it shows, one past it nothing does.
+    auto sized = [&](int tabs, int rows, size_t label, size_t hint, size_t run) {
+        std::vector<std::string> l = {begin};
+        for (int t = 0; t < tabs; ++t) {
+            l.push_back("EMOD:menu:tab\ttitle=T");
+            for (int r = 0; r < rows; ++r) l.push_back(item("/" + std::string(run - 1, 'r'), std::string(label, 'l')) + "\thint=" + std::string(hint, 'h'));
+        }
+        l.push_back(end);
+        return read(l).size() == 1;
+    };
+    CHECK(sized(8, 1, 40, 200, 256) && !sized(9, 1, 1, 1, 2) && sized(1, 48, 1, 1, 2) && !sized(1, 49, 1, 1, 2) && sized(4, 40, 1, 1, 2) && !sized(5, 33, 1, 1, 2));
+    CHECK(!sized(1, 1, 41, 1, 2) && !sized(1, 1, 1, 201, 2) && !sized(1, 1, 1, 1, 257) && !sized(2, 40, 40, 200, 256));   // the last: over 32 KB
+    CHECK(read({begin, "EMOD:menu:tab\ttitle=T\tx=" + std::string(1100, 'x'), end}).empty());
+    // Commands that can't be filled in are not items.
+    MpMenuRow r;
+    for (const char* bad : {"/", "/a {b", "/a {b}", "/a {:text}", "/a {b:}", "/a {b:?}", "/a {b:text} c", "/a {b:word?} c", "/a {b:word?} {c:word}", "/a {b:word}c",
+                            "/a b}", "{a:word}", "/a {b{c:word}"})
+        CHECK(!parseMenuRun(bad, r));
+    // What a form sends.
+    std::string cmd, why;
+    int bad = 0;
+    auto fill = [&](const char* run, std::vector<std::string> v, bool mask = false) {
+        CHECK(parseMenuRun(run, r));
+        return fillMenuRun(r, v, cmd, bad, why, mask);
+    };
+    const char* const freeze = "/freeze {Player:player} {Minutes:number?} {Reason:text?}";
+    CHECK(fill(freeze, {" Bob ", "", ""}) && cmd == "/freeze Bob");
+    CHECK(fill(freeze, {"Bob", "5", "too: rude "}) && cmd == "/freeze Bob 5 too: rude");
+    CHECK(fill(freeze, {"Bob", "", "being rude"}) && cmd == "/freeze Bob being rude");
+    CHECK(!fill(freeze, {"", "5", ""}) && bad == 0 && why.empty() && cmd == "/freeze <Player> 5");
+    CHECK(!fill(freeze, {"Bob B", "", ""}) && bad == 0 && !why.empty() && !fill(freeze, {"Bob", "five", ""}) && bad == 1);
+    CHECK(fill("/verify {Player:player} confirm", {"Bob"}) && cmd == "/verify Bob confirm");
+    CHECK(!fill("/near {Radius:number?} {Minutes:number?}", {"", "5"}) && bad == 1 && why == "Fill in Radius first.");
+    CHECK(fill("/tp {X:number} {Y:number} {Z:number}", {"~", "~-3", "-65536.5"}) && cmd == "/tp ~ ~-3 -65536.5" && !fill("/up {N:number}", {"-"}) && !fill("/up {N:number}", {"1.2.3"}));
+    CHECK(fill("/rotate {D:90|180|270}", {"180"}) && !fill("/rotate {D:90|180|270}", {"18"}) && !fill("/rotate {D:90|180|270}", {"90|180"}));
+    CHECK(fill("/new {A:later}", {"two words"}) && cmd == "/new two words" && !fill("/new {A:later} {B:word}", {"two words", "x"}));
+    CHECK(fill("/login {PIN:pin}", {"123456"}, true) && cmd == "/login ****" && fill("/login {PIN:pin}", {"123456"}) && cmd == "/login 123456");
+    CHECK(fill("/r {M:text}", {std::string(253, 'x')}) && !fill("/r {M:text}", {std::string(254, 'x')}) && bad == -1 && !why.empty());
+}
+
 }  // namespace
 
 extern "C" int eden_net_selftest_run(const char* server) {
@@ -1258,6 +1347,7 @@ extern "C" int eden_mp_selftest_run(const char* server) {
     legSuspend();      // MPR.4
     legHostile();      // MPR.5
     legExtras();       // MPR.8
+    legMenu();         // MPR.10a
     legServerList();   // MP.6
     legProbe();
     if (server && *server) legLiveMp(server);

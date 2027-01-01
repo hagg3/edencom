@@ -172,17 +172,6 @@ android_es3() {   # the emulator must really give ES 3.0, or the smoke row prove
   grep -E 'eden-smoke. (GL_VERSION|GL_RENDERER|world frame|centre)' gate-android-smoke.log
   grep -q 'eden-smoke. GL_VERSION  OpenGL ES 3' gate-android-smoke.log || { echo "::error::not an OpenGL ES 3 context"; return 1; }
 }
-# A known fault: the row stays green only if the run failed for that and nothing else. Every use names what retires it.
-android_known() {   # android_known <regex of the known FAIL line> <cmd…>
-  local known="$1" out=gate-docs/android-known.out rc=0
-  shift
-  "$@" > "$out" 2>&1 || rc=$?
-  cat "$out"
-  [ "$rc" = 1 ] || return "$rc"
-  grep -E ' FAIL( |$)' "$out" | grep -Eq "$known" || return 1
-  ! grep -E ' FAIL( |$)' "$out" | grep -Evq "$known" || return 1
-  echo "::warning::known fault, not counted: $known" >&2
-}
 android_packs_ran() {   # the mode skips itself, and exits 0, when its fixture is missing
   grep -q 'eden-packs. ALL PASS' gate-android-packs.log || { echo "::error::--packs-selftest did not run"; return 1; }
 }
@@ -415,6 +404,7 @@ pmutant "mp-signslost"    all  'leg 9e: a sign comes back with the block'       
 pmutant "mp-staleedit"    all  'leg 10a: a reply on its way'                       $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=staleedit --docs=@DOCS@
 pmutant "mp-rawwire"      all  'leg 12b: hostile chat stays readable'              $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=rawwire --docs=@DOCS@
 pmutant "mp-blindhello"   all  'leg 11f: only a server that says'                 $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=blindhello --docs=@DOCS@
+pmutant "mp-blindmenu"    all  'leg 11g: a server that offers no menu'             $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-legs=join --mp-mutate=blindmenu --docs=@DOCS@
 pmutant "mp-echo"         all  'leg 6: applying a peer'                           $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=echo --docs=@DOCS@
 pmutant "mp-allow80"      all  'leg 6h: a peer.s or server.s type 80'             $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=allow80 --docs=@DOCS@
 pmutant "mp-nopair"       all  'leg 6h: a server mine of a portal bottom'          $B --mp-replay=../port/tools/fixtures/mp/replay-1.lines --mp-mutate=nopair --docs=@DOCS@
@@ -460,6 +450,9 @@ mutant "save-fail-stream" linux,macos 'a walk does not stream over the unsaved c
 mutant "save-fail-reopen" linux,macos 'Warp Home with the file unreadable plays on' $B --save-fail-selftest --save-fail-mutate=reopen --docs=@DOCS@
 # ROADMAP 5.9: Get Worlds end to end over OFFLINE fixtures it writes itself.
 gate "browser selftest"   all     $B --browser-selftest --docs=@DOCS@
+# The HTTP backend over a real socket (NSURLSession here; Android's is the row in its own section).
+gate "http selftest"      macos   $PY -I ../port/tools/http-gate.py $B --http-selftest={url} --docs=@DOCS@
+mutant "http-nocancel"    macos   'a cancelled download stops and leaves nothing' $PY -I ../port/tools/http-gate.py $B --http-selftest={url} --http-mutate=nocancel --docs=@DOCS@
 gate "folders crash loop" all bash ../port/tools/folders-crash-gate.sh $B @DOCS@
 gate "net selftest"       every   $B --net-selftest
 gate "mp selftest"        every   $B --mp-selftest
@@ -542,11 +535,10 @@ gate "android console"        android $B --console-selftest --console-corpus=$AD
 gate "android mp replay"      android $B --mp-replay=$ADOCS/mp-replay-1.lines
 gate "android smoke"          android $B --smoke --frames=90 --world=andsmoke
 gate "android es3"            android android_es3
-# Known until AND.6 hides the system bars, whose insets shrink the safe area. One pattern per CI image (API 30, 36),
-# pinned to the rect and the count, so a new box outside it still fails.
-gate "android touch"          android android_known 'safe rect 0,0 636x295 in 676x320; 1 outside: paintframe|safe rect 25,26 626x274 in 676x320; 8 outside: block' env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
+gate "android touch"          android env ANDROID_LIMIT=1200 $B --touch-selftest --world=andtouch
 gate "android background"     android $B --background-selftest --world=andbg
 gate "android base"           android $B --base-selftest --docs=$ADOCS/base
+gate "android http"           android $PY -I ../port/tools/http-gate.py --adb $B --http-selftest={url}
 
 flush
 if [ "$LIST" = 1 ]; then exit 0; fi

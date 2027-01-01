@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android refuses plain http unless a host is listed here. The Eden world servers (app, app2, files and files2.
+     edengame.net) answer nothing else. Everything else is HTTPS, as on iOS. Raw sockets (multiplayer) are not covered. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">edengame.net</domain>
+    </domain-config>
+</network-security-config>

@@ -399,6 +399,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `keys.console` | a key name, or none | - | at once | Console |
 | `keys.chat` | a key name, or none | - | at once | Chat |
 | `keys.chatCommand` | a key name, or none | - | at once | Chat command |
+| `keys.serverMenu` | a key name, or none | - | at once | Server menu |
 | `keys.buildSize` | a key name, or none | - | at once | Cycle block size |
 | `keys.blockPreview` | a key name, or none | - | at once | Toggle block preview |
 | `keys.hideHud` | a key name, or none | - | at once | Hide HUD |
@@ -450,6 +451,7 @@ A variable is `group.name`. **`NAME`** prints it, **`NAME VALUE`** sets it. Name
 | `pad.menu` | a button name, or none | - | at once | Menu / pause |
 | `pad.cameraView` | a button name, or none | - | at once | Camera view |
 | `pad.chat` | a button name, or none | - | at once | Chat |
+| `pad.serverMenu` | a button name, or none | - | at once | Server menu |
 | `pad.console` | a button name, or none | - | at once | Console |
 | `pad.hideHud` | a button name, or none | - | at once | Hide HUD |
 | `pad.screenshot` | a button name, or none | - | at once | Screenshot |

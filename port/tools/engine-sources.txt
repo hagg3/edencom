@@ -72,6 +72,7 @@ Classes/MpWorld.cpp
 Classes/MpPeers.cpp
 Classes/NameTags.cpp
 Classes/ChatFeed.cpp
+Classes/ServerMenu.cpp
 Classes/BlockIcon.cpp
 Classes/Hotbar.cpp
 Classes/ToolWheel.cpp

@@ -1010,6 +1010,31 @@ void FileManager::listWorlds(std::vector<WorldEntry>* out){
             if((*out)[j].key==hidden[i].first){(*out)[j].original_bytes=hidden[i].second;break;}
 }
 
+bool FileManager::importWorldFile(const std::string& path,std::string* nameOut,std::string* err){
+    const std::string base=path.substr(path.find_last_of('/')+1);
+    std::string low=base;
+    for(size_t i=0;i<low.size();i++)low[i]=(char)tolower((unsigned char)low[i]);
+    std::string stem,ext;
+    static const char* const kExt[]={".eden.gz",".emod",".eden",".gz",".zip"};
+    for(const char* e:kExt){
+        if(path_has_suffix(low,e)){ext=e;stem=base.substr(0,base.size()-ext.size());break;}
+    }
+    if(ext.empty()){*err="Not a world file";return false;}
+    while(!stem.empty()&&stem[0]=='.')stem.erase(0,1);   // a hidden name is never listed
+    if(stem.empty())stem="world";
+    std::string name=stem+ext;
+    for(int k=2;eden_fs_exists(documents+"/"+name);k++)name=stem+"-"+std::to_string(k)+ext;
+    if(!eden_fs_move_new(path,documents+"/"+name)){*err="Couldn't copy the world in";return false;}
+    const std::string got=getName(name);
+    if(got=="error~"||(ext==".eden"&&eden_fs_size(documents+"/"+name)<(long long)sizeof(WorldFileHeader))){
+        eden_fs_remove(documents+"/"+name);
+        *err="Not a world Eden CE can read";
+        return false;
+    }
+    *nameOut=name;
+    return true;
+}
+
 bool FileManager::removeWorldDir(const std::string& relDir){
     const std::string pre=std::string(kWorldsDir)+"/";
     if(relDir.size()<=pre.size()||relDir.compare(0,pre.size(),pre)!=0||!validWorldId(relDir.substr(pre.size())))return false;

@@ -57,6 +57,9 @@
 //                        zip-in-zip, no-overwrite, two-member gzip, an HTML page that must be
 //                        refused), the unreachable-server state, and plays a downloaded world.
 //                        Headless; cleans up after itself.
+//   --http-selftest=URL  AND.7: the HTTP backend (NetBackend_native.h) over a real socket: lengths, redirects,
+//                        refusals, cancel, upload. Run it through port/tools/http-gate.py, which serves URL.
+//                        --http-mutate=nocancel makes the backend deaf to cancel; that leg must fail.
 //   --net-live-selftest  the same screen against the REAL archive and edengame.net servers: every
 //                        source's lists and a preview, and the smallest archive world downloaded
 //                        and loaded. Not a gate (it depends on three hosts being up).
@@ -684,6 +687,7 @@ static const char* const kModeHelp[][2] = {
     {"--mp-selftest", "the multiplayer protocol session"},
     {"--net-selftest", "the multiplayer TCP seam"},
     {"--net-live-selftest", "Get Worlds against the real servers (not a gate)"},
+    {"--http-selftest[=URL]", "the platform's HTTP backend against port/tools/http-gate.py's server"},
     {"--newblocks-selftest", "the 2026 block ids build and draw"},
     {"--packs-selftest", "mod packs at run time"},
     {"--pack-selftest=DIR", "the stock pack equals a fresh compile; bad packs in DIR are refused"},
@@ -916,6 +920,8 @@ static int parse_one_arg(const char* a) {
         else if (starts_with(a, "--convert-answer=")) g_opt.convertAnswer = a + 17;
         else if (!std::strcmp(a, "--browser-selftest")) { g_opt.mode = "browser-selftest"; g_opt.headless = true; }
         else if (!std::strcmp(a, "--net-live-selftest")) { g_opt.mode = "net-live-selftest"; g_opt.headless = true; }
+        else if (starts_with(a, "--http-selftest="))  { g_opt.mode = "http-selftest"; g_opt.headless = true; g_opt.httpServer = a + 16; }
+        else if (starts_with(a, "--http-mutate="))    g_opt.httpMutate = a + 14;
         else if (starts_with(a, "--net-fixtures="))  eden_net_set_fixture_root(a + 15);
         // G.5b-7 folded the shim's no-context check into --render-selftest ("null backend: ids nonzero
         // and distinct"); the old flag runs it.
@@ -1323,6 +1329,7 @@ static int eden_main_after_args(int argc, char** argv) {
         }
         else if (!std::strcmp(g_opt.mode, "browser-selftest")) rc = run_browser_selftest(false);
         else if (!std::strcmp(g_opt.mode, "net-live-selftest")) rc = run_browser_selftest(true);
+        else if (!std::strcmp(g_opt.mode, "http-selftest"))  rc = run_http_selftest();
         else if (!std::strcmp(g_opt.mode, "audio-selftest")) rc = run_audio_selftest();
         else if (!std::strcmp(g_opt.mode, "audio-bench")) rc = g_audio::run_audio_bench();
         else if (!std::strcmp(g_opt.mode, "gamepad-selftest")) rc = run_gamepad_selftest();
