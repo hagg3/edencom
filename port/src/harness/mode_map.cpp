@@ -309,11 +309,13 @@ bool go(int x, int z) {
 }
 void section_teleport(int X, int Z) {
     const auto feet = [] { return pl()->pos.y - pl()->boxheight / 2; };
+    g_app->setFixedEtime(1.0f / 60.0f);   // how deep a resting player dips grows with the frame's length
     const bool near = go(X + 6, Z + 6);
     const float at = feet();
     tick(30);
     std::snprintf(d, sizeof d, "at %.1f, %.1f, feet %.2f then %.2f on %d", pl()->pos.x - X, pl()->pos.z - Z, at, feet(), g_top + 1);
     check(near && (int)pl()->pos.x == X + 6 && (int)pl()->pos.z == Z + 6 && std::fabs(feet() - (g_top + 1)) < 0.2f, "a tap and Teleport here put the player on top of what is there", d);
+    g_app->setFixedEtime(0.0f);
 
     // Far off, on land never saved: what the generator promised need not be exact, standing on the ground must be.
     int bad = 0, went = 0;

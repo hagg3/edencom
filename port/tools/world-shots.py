@@ -9,7 +9,7 @@ SHOTLIST.json is a list of worlds:
       "weather": "clear", "hud": false, "cmds": ["key g"], "settle": 200}]}
 "at" is Vector order (y up); yaw 0 looks along +x, 90 along +z. "time" is the console's clock (0 dawn, 0.25 noon,
 0.5 dusk, 0.75 midnight). "hud" keeps the HUD in the picture. "cmds" are extra --live-cmds lines run just before the
-picture. "set" (per world) adds settings, e.g. {"small_blocks": 1}. "build" (per world) is a
+picture. "set" (per world) adds settings, e.g. {"small_blocks": 1}, "args" command-line flags, e.g. ["--lamp-light=newdawn"]. "build" (per world) is a
 command, run from the repo root, whose output is fed in first; "new": true makes the world ("name": "flat:NAME")
 instead of opening a file.
 The world file is DIR/<id>/<id>.gz (as downloaded; unpacked only into the scratch folder), .eden or .emod. Each world gets a scratch docs folder and its own game process,
@@ -86,7 +86,7 @@ def shoot(world, worlds, out, window, docs):
             os.remove(p)
     with open(log, "w") as f:
         p = subprocess.Popen([BIN, "--live-cmds=" + live, "--docs=" + docs, "--window=" + window]
-                             + [f"--set={k}={v}" for k, v in sets.items()],
+                             + [f"--set={k}={v}" for k, v in sets.items()] + world.get("args", []),
                              env=env, stdout=f, stderr=subprocess.STDOUT)
         fed, seen, last = False, 0, time.time()
         try:
